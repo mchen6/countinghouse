@@ -22,28 +22,27 @@ const LIBRARIES = ['resolve-from', 'import-fresh', 'source-map-support', 'module
 
 // [the use, its outcome in single-thread mode, then in a worker under off,
 // audit, enforce]. Why each fails is in docs/security-model.md's table:
-// - resolve-from, import-fresh, module-alias: they hand Node's resolver a
-//   path made from the module's own directory, which is virtual (/app/...)
-//   in every mode, single-thread included, and Node reads that name as the
-//   host's own /app; under enforce the reduced `module` has no
-//   _nodeModulePaths or statics either;
+// - resolve-from, import-fresh: they hand Node's resolver a parent made from
+//   the module's own directory, which is virtual (/app/...) in every mode,
+//   single-thread included; it reaches Node in its host form (the file
+//   broker's mapping in a worker, the single-thread facade's by the calling
+//   module there), and under enforce the reduced `module` has confined
+//   _nodeModulePaths and _resolveFilename, so they work in every mode;
+// - module-alias: in a worker a module's requires are resolved by the file
+//   broker with Node's own resolver, so its replaced _resolveFilename is
+//   never asked (F4-1): use relative requires;
 // - source-map-support's hookRequire, require-in-the-middle, module-alias:
 //   they replace the loader's statics, held in both modes (S, F7), or
 //   process.getBuiltinModule (held); module-alias's alias is never asked in
 //   a worker, whose resolution is the file broker's own (F4-1); under
 //   enforce the reduced `module` has no prototype or statics to replace.
-// (below Node 24.15 the resolve shim, lib/resolve-shim.js, takes
-// Module._resolveFilename through the file broker's hook, which maps the
-// module's virtual parent: there resolve-from and import-fresh work in a
-// worker under off and audit)
-const SHIM = require('../../lib/node-version').NEEDS_RESOLVE_SHIM;
 const TABLE = [
-  ['resolve-from', 'threw MODULE_NOT_FOUND', SHIM ? 'works' : 'threw MODULE_NOT_FOUND', SHIM ? 'works' : 'threw MODULE_NOT_FOUND', 'threw TypeError'],
-  ['import-fresh', 'threw MODULE_NOT_FOUND', SHIM ? 'works' : 'threw MODULE_NOT_FOUND', SHIM ? 'works' : 'threw MODULE_NOT_FOUND', 'threw TypeError'],
+  ['resolve-from', 'works', 'works', 'works', 'works'],
+  ['import-fresh', 'works', 'works', 'works', 'works'],
   ['source-map-support', 'works', 'works', 'works', 'works'],
   ['source-map-support hookRequire', 'works', 'works', 'no hook', 'threw TypeError'],
   ['module-alias', 'no alias (threw MODULE_NOT_FOUND)', 'no alias (threw MODULE_NOT_FOUND)', 'no alias (threw MODULE_NOT_FOUND)', 'threw TypeError'],
-  ['require-in-the-middle', 'works', 'works', 'threw TypeError', 'no hook']
+  ['require-in-the-middle', 'works', 'works', 'threw TypeError', 'threw TypeError']
 ];
 // [the column's name, its start flags]
 const MODES = [['single-thread', ['--no-workerThread']], ['off', ['--workerThread', '--moduleSandbox', 'off']],
