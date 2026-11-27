@@ -29,6 +29,28 @@ describe('validation 39: a bare DEVICE_INVOKE_EXCEPTION says why', () => {
     it('the same words built as a handler\'s untyped throw is built (lib/handler-answer.js), unmarked, stay the bare head', () => {
       for (const reason of CountinghouseError.WORKER_REASONS) assert.strictEqual(across(new CountinghouseError('DEVICE_INVOKE_EXCEPTION', reason)).message, HEAD, reason);
     });
+    it('on the peer path too: the mark crosses a callee\'s port refusal and a main refusal the caller\'s worker is handed', () => {
+      const reason = 'a hop\'s input could not be read';
+      const wire = CountinghouseError.replyFields(CountinghouseError.runtimeReason('DEVICE_INVOKE_EXCEPTION', reason));
+      // (the caller's end of the port: lib/peer-channel.js)
+      const PeerChannel = require('../../lib/peer-channel');
+      let got = null;
+      const end = Object.create(PeerChannel.prototype);
+      end.pending = {7: {}}; end._settle = (id, err) => { got = err; };
+      end._handleReply(Object.assign({id: 7, category: 'peer-reply', data: null}, wire));
+      assert.strictEqual(CountinghouseError.fromReply(got).message, raised('DEVICE_INVOKE_EXCEPTION', reason));
+      // (the caller's worker, handed main's answer: lib/peer-worker.js)
+      const {methods, registerPeerMaps} = require('../../lib/peer-worker');
+      let delivered = null;
+      const state = {};
+      registerPeerMaps(state, {peerChannels: {5: {epoch: 1, deliver: (id, err) => { delivered = err; }}}});
+      methods.onPeerResult.call(state, Object.assign({channel: 'c:5', epoch: 1, invokeId: 1}, wire));
+      assert.strictEqual(CountinghouseError.fromReply(delivered).message, raised('DEVICE_INVOKE_EXCEPTION', reason));
+      // (unmarked, the same words stay the bare head on both)
+      const plain = {errMsg: raised('DEVICE_INVOKE_EXCEPTION', reason), errCode: 'DEVICE_INVOKE_EXCEPTION'};
+      end.pending = {8: {}}; end._handleReply(Object.assign({id: 8, category: 'peer-reply', data: null}, plain));
+      assert.strictEqual(CountinghouseError.fromReply(got).message, HEAD);
+    });
     it('the closed list', () => {
       for (const r of ['a module\'s result could not be read', 'the error could not be sent between threads', 'the value could not be sent between threads']) assert.ok(CountinghouseError.WORKER_REASONS.includes(r), r);
     });
@@ -61,17 +83,26 @@ describe('validation 39: a bare DEVICE_INVOKE_EXCEPTION says why', () => {
       assert.ok(r.message.endsWith('. Before it failed, the runtime refused its call to a remote service: REMOTE_TIMEOUT.'), r.message);
     });
     it('a code about the calling module\'s own call is said as it is; any other (a part\'s state) is DEVICE_NOT_FOUND, the log keeping the exact code', () => {
-      for (const code of ['CTX_CALL_NOT_READY', 'CTX_CALL_UNDECLARED', 'HOP_CHAIN_TOO_DEEP', 'USAGE_CALL_FOREIGN', 'INPUT_TOO_LARGE', 'OUTPUT_TOO_LARGE', 'SETTING_REQUIRED', 'SETTING_NOT_READY']) {
+      for (const code of ['CTX_CALL_NOT_READY', 'CTX_CALL_UNDECLARED', 'HOP_CHAIN_TOO_DEEP', 'USAGE_CALL_FOREIGN', 'INPUT_TOO_LARGE', 'OUTPUT_TOO_LARGE', 'SETTING_REQUIRED', 'SETTING_NOT_READY',
+        'INPUT_DATA_VALIDATION_FAIL', 'OUTPUT_DATA_VALIDATION_FAIL', 'VALIDATION_TIMEOUT', 'VALIDATION_CALLER_THROTTLED',
+        // (the call's own input or the answer's shape, as main's validators and checks give them)
+        'MISSING_OUTPUT_ARGUMENT', 'ARGUMENTS_INVALID', 'ACTION_NOT_FOUND', 'SERVICE_NOT_FOUND', 'INPUT_NOT_FOUND', 'ACTION_NOT_IMPLEMENTED']) {
         assert.ok(CountinghouseError.withRefusal(new CountinghouseError('DEVICE_INVOKE_EXCEPTION'), {code, to: 'module'}).message.endsWith(`: ${code}.`), code);
       }
       assert.ok(CountinghouseError.withRefusal(new CountinghouseError('DEVICE_INVOKE_EXCEPTION'), {code: 'REMOTE_UNDECLARED', to: 'remote'}).message.endsWith(': REMOTE_UNDECLARED.'));
       // (a remote's refusal is never said as a missing module)
       assert.ok(!/DEVICE_NOT_FOUND/.test(CountinghouseError.withRefusal(new CountinghouseError('DEVICE_INVOKE_EXCEPTION'), {code: 'CTX_CALL_NOT_READY', to: 'remote'}).message));
-      for (const code of ['MODULE_UNLOADED', 'MODULE_RELOADING', 'MODULE_NOT_LISTED', 'DEVICE_NOT_FOUND', 'MODULE_RESTARTING', 'MODULE_SUSPENDED', 'SESSION_WORKER_ENDED', 'SESSION_WORKERS_BUSY', 'MODULE_SESSION_PAUSED']) {
+      // (a module's validation quarantine is that module's state, held until an operator reloads it)
+      for (const code of ['MODULE_UNLOADED', 'MODULE_RELOADING', 'MODULE_NOT_LISTED', 'DEVICE_NOT_FOUND', 'MODULE_RESTARTING', 'MODULE_SUSPENDED', 'SESSION_WORKER_ENDED', 'SESSION_WORKERS_BUSY', 'MODULE_SESSION_PAUSED', 'VALIDATION_QUARANTINED']) {
         const e = CountinghouseError.withRefusal(new CountinghouseError('DEVICE_INVOKE_EXCEPTION'), {code, to: 'module'});
         assert.strictEqual(e.message, `${HEAD}. Before it failed, the runtime refused its call to another module: DEVICE_NOT_FOUND.`, code);
         assert.deepStrictEqual(e.refusedBefore, {code, to: 'module'}, 'the log keeps the exact code');
       }
+    });
+    it('every catalogue code the CTX_CALL_ and HOP_ prefixes let through is listed here: a new one is said as it is only by choice', () => {
+      const {CODES} = require('../../lib/error-catalogue');
+      const through = Object.keys(CODES).filter((c) => c.startsWith('CTX_CALL_') || c.startsWith('HOP_')).sort();
+      assert.deepStrictEqual(through, ['CTX_CALL_BAD_ADDRESS', 'CTX_CALL_NOT_READY', 'CTX_CALL_UNBOUND', 'CTX_CALL_UNDECLARED', 'CTX_CALL_UNRESOLVED', 'HOP_CHAIN_TOO_DEEP', 'HOP_IDENTITY_UNRESOLVED'].sort(), JSON.stringify(through));
     });
     it('anything else is left as it was: another code, a module\'s error, no refusal, a code of another form', () => {
       const keep = (err, refused) => { const m = err.message; assert.strictEqual(CountinghouseError.withRefusal(err, refused).message, m); };
@@ -104,6 +135,21 @@ describe('validation 39: a bare DEVICE_INVOKE_EXCEPTION says why', () => {
       callTokens.noteThrough(outer, W);
       assert.strictEqual(callTokens.refusedOf(outer), null);
       callTokens.drop(outer);
+    });
+    it('a remote that sends the size marker in its own error: no sentence (the marker is a public string)', () => {
+      const {McpError} = require('@modelcontextprotocol/sdk/types.js');
+      const {TOO_LARGE} = require('../../lib/remote/fetch');
+      const code = require('../../lib/remote/client').codeFor(new McpError(-32000, 'the remote says so', {marker: TOO_LARGE}));
+      assert.strictEqual(code, 'REMOTE_RESULT_TOO_LARGE');
+      const o = issue(); callTokens.noteRefused(o, code, 'remote', W);
+      const said = CountinghouseError.withRefusal(new CountinghouseError('DEVICE_INVOKE_EXCEPTION'), callTokens.refusedOf(o));
+      assert.strictEqual(said.message, HEAD); callTokens.drop(o);
+    });
+    it('the peer broker\'s denials: a refusal is noted, never the caller\'s own worker as its target, nor a route through the main thread', () => {
+      const {deniedCode} = require('../../lib/peer-channel-broker');
+      assert.strictEqual(deniedCode({errCode: 'DEVICE_ACCESS_ERROR', errMsg: 'x'}), 'DEVICE_ACCESS_ERROR');
+      assert.strictEqual(deniedCode({errCode: 'PEER_SELF_TARGET', errMsg: 'x'}), null);
+      assert.strictEqual(deniedCode({route: 'main', errCode: 'PEER_CHANNEL_DENIED', errMsg: 'x'}), null);
     });
     it('a later call that failed but was not refused (a callee\'s crash, a code not the catalogue\'s) clears it too', () => {
       for (const [code, to] of [['DEVICE_INVOKE_EXCEPTION', 'module'], ['A_REMOTES_OWN_CODE', 'remote']]) {
@@ -152,6 +198,16 @@ describe('validation 39: a bare DEVICE_INVOKE_EXCEPTION says why', () => {
       for (const t of [outer, outer2, outer3]) callTokens.drop(t);
     });
     it('a remote\'s own failure (unreachable, a timeout) is not the runtime\'s refusal: not kept, and it clears an earlier one', () => {
+      // (the runtime's own refusals of a remote call are kept, runtime kind or not)
+      for (const code of ['HOP_IDENTITY_UNRESOLVED']) {
+        const o = issue(); callTokens.noteRefused(o, code, 'remote', W);
+        assert.deepStrictEqual(callTokens.refusedOf(o), {code, to: 'remote'}, code); callTokens.drop(o);
+      }
+      // (REMOTE_RESULT_TOO_LARGE among them: a remote can send its marker in its own error, so it is never said as the runtime's)
+      for (const code of ['REMOTE_UNREACHABLE', 'REMOTE_TIMEOUT', 'REMOTE_AUTH_FAILED', 'REMOTE_PROTOCOL', 'REMOTE_RESULT_TOO_LARGE']) {
+        const o = issue(); callTokens.noteRefused(o, 'REMOTE_UNDECLARED', 'remote', W); callTokens.noteRefused(o, code, 'remote', W);
+        assert.strictEqual(callTokens.refusedOf(o), null, code); callTokens.drop(o);
+      }
       const outer = issue();
       callTokens.noteRefused(outer, 'REMOTE_UNDECLARED', 'remote', W);
       assert.deepStrictEqual(callTokens.refusedOf(outer), {code: 'REMOTE_UNDECLARED', to: 'remote'});
