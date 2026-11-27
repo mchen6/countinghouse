@@ -134,6 +134,23 @@ describe('validation 39: a bare DEVICE_INVOKE_EXCEPTION says why', () => {
       assert.strictEqual(callTokens.refusedOf(outer), null);
       callTokens.drop(outer);
     });
+    it('a part\'s token dropped: main\'s own note on it passes to its caller\'s call, unless that call holds one of its own', () => {
+      const outer = issue(); const part = issue(outer, 'w-38b');
+      callTokens.noteRefused(part, 'DEVICE_NOT_FOUND', 'module', 'w-38b');
+      callTokens.drop(part);
+      assert.deepStrictEqual(callTokens.refusedOf(outer), {code: 'DEVICE_NOT_FOUND', to: 'module'});
+      const outer2 = issue(); const part2 = issue(outer2, 'w-38b');
+      callTokens.noteRefused(outer2, 'OUTPUT_TOO_LARGE', 'module', W);
+      callTokens.noteRefused(part2, 'DEVICE_NOT_FOUND', 'module', 'w-38b');
+      callTokens.drop(part2);
+      assert.deepStrictEqual(callTokens.refusedOf(outer2), {code: 'OUTPUT_TOO_LARGE', to: 'module'}, 'the call\'s own refusal stays');
+      // (only the token dropped passes its note up, never its descendants dropped with it)
+      const outer3 = issue(); const part3 = issue(outer3, 'w-38b'); const deep = issue(part3, 'w-38c');
+      callTokens.noteRefused(deep, 'CTX_CALL_NOT_READY', 'module', 'w-38c');
+      callTokens.drop(part3);
+      assert.strictEqual(callTokens.refusedOf(outer3), null);
+      for (const t of [outer, outer2, outer3]) callTokens.drop(t);
+    });
     it('a remote\'s own failure (unreachable, a timeout) is not the runtime\'s refusal: not kept, and it clears an earlier one', () => {
       const outer = issue();
       callTokens.noteRefused(outer, 'REMOTE_UNDECLARED', 'remote', W);
