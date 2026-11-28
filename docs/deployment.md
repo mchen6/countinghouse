@@ -291,21 +291,25 @@ second of metering and five seconds of `ctx.redis` data.
 
 A clean stop drains first. SIGINT, SIGTERM, `POST /shutdown` (answered
 `202 {"ok": true, "draining": true}` first) and stdin closing each stop
-taking new calls: one that arrives is answered `RUNTIME_BUSY` (retryable),
-after it is counted against its key's rate limit, and never runs. The stop
+taking new work: a new call, task, job or stored result's read is answered
+`RUNTIME_BUSY` (retryable), after it is counted against its key's rate
+limit, and never runs; a job runner takes no new job (under Redis a job
+fetched as the stop began goes back to waiting, for the next start). The stop
 then waits for the calls and task passes already running to answer, up to
 `--requestTimeout` and a second, and for their charges to be written, up
 to the local store's ten-second wait for its lock and a second. Then the
 process exits. What is still running or pending at a bound is logged (a
-charge by its key's meterId, never the key) and goes unbilled. A second
-signal exits at once. With the default `--requestTimeout`, a stop takes at
+charge by its key's meterId, never the key) and goes unbilled: a task's
+pass longer than that bound (a `--jobTimeout` longer than
+`--requestTimeout`) is cut there, and under Redis BullMQ runs it again
+later. A second signal exits at once; a stop begun without one (stdin's
+end, `/shutdown`) is joined by the first. With the default `--requestTimeout`, a stop takes at
 most about 42 seconds, within systemd's default `TimeoutStopSec` of 90.
 
 A clean stop also ends, in the usage records, every call still running at
 the exit (after the bound, or a second signal): a tools/call not yet
 answered and a task's pass its job runner was running are each recorded as
-a cancelled call (nothing sent, the time it had run). A job runner takes no
-new job while the stop drains.
+a cancelled call (nothing sent, the time it had run).
 A stopped task's job, under Redis, is BullMQ's to run again: its lock runs
 out (30 seconds) and a worker's stall check (every 30 seconds) runs it again
 as a call of its own, charged again if it succeeds. A job stopped twice in
