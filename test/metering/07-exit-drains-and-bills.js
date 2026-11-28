@@ -1,0 +1,310 @@
+'use strict';
+// A runtime that stops bills what it ran (CLAUDE.md: "a cancel never loses
+// billing"): a running runtime ends one way, lib/shutdown.js drainThenExit.
+// It stops taking calls (a new one is refused RUNTIME_BUSY past its rate
+// limit gates, so it still counts), lets the calls in flight end (bounded by
+// --requestTimeout and a margin), waits for the charges still being written
+// (lib/pending-charges.js, bounded by the store's own longest wait), then
+// exits. SIGTERM (143), SIGINT (0) and POST /shutdown (0, answered 202
+// first) take it; a second signal exits at once. Before, SIGTERM was
+// process.exit(143) at once: a call still running was never charged, and a
+// charge still being written was dropped.
+// POSIX signals: not on Windows, where a signal ends a process outright
+// (there the control channel's drain is the way to stop a runtime cleanly).
+const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
+const http = require('http');
+const crypto = require('crypto');
+const {ROOT, startServer, stopServer} = require('../helpers/sandbox-server');
+const {testPort, redisUrlFor} = require('../helpers/test-env');
+const tmp = require('../helpers/test-tmp').forFile(['ch-metering-07-']);
+
+// lib/pending-charges.js and the shutdown's charge wait, in-process: a
+// charge whose store answers late is waited for before the exit; one that
+// never answers is said by its meterId once the bound has passed, never by
+// its key
+describe('metering 07: the exit waits for the charges still being written', () => {
+  const shutdown = () => require('../../lib/shutdown');
+  const pending = () => require('../../lib/pending-charges');
+  let exits;
+  let logged;
+  let keptLog;
+  before(() => {
+    keptLog = require('../../lib/logger').E;
+    require('../../lib/logger').E = (e) => { logged.push(String(e && e.message)); };
+  });
+  after(() => { require('../../lib/logger').E = keptLog; shutdown().resetForTests(); });
+  beforeEach(() => {
+    exits = [];
+    logged = [];
+    shutdown().resetForTests({exit: (code) => exits.push(code), chargesMs: 300});
+  });
+
+  it('a charge recorded through the interface is pending until its store answers; the exit comes after it', async () => {
+    const CdifInterface = require('../../lib/countinghouse-interface');
+    let answer = null;
+    const ci = Object.create(CdifInterface.prototype);
+    ci.emit = () => {};
+    ci.meteringProvider = {recordCall: (k, t, c, cb) => { answer = cb; }};
+    const KEY = `k${crypto.randomBytes(12).toString('hex')}`;
+    let charged = false;
+    ci.recordCall(KEY, 't', 1, () => { charged = true; });
+    assert.strictEqual(pending().count(), 1);
+    const leaving = shutdown().exitAfterCharges(0);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.deepStrictEqual(exits, [], 'not before the charge lands');
+    answer(null, {charged: 1});
+    await leaving;
+    assert.deepStrictEqual([charged, exits, pending().count()], [true, [0], 0]);
+  });
+
+  it('a charge that never answers is said by its meterId once the bound has passed, and the exit goes on', async () => {
+    const CdifInterface = require('../../lib/countinghouse-interface');
+    const ci = Object.create(CdifInterface.prototype);
+    ci.emit = () => {};
+    ci.meteringProvider = {recordCall: () => {}};
+    const KEY = `k${crypto.randomBytes(12).toString('hex')}`;
+    ci.recordCall(KEY, 't', 1, () => {});
+    await shutdown().exitAfterCharges(143);
+    assert.deepStrictEqual(exits, [143]);
+    const {meterId} = require('../../lib/key-fingerprint');
+    assert.ok(logged.some((l) => l.includes(meterId(KEY))), JSON.stringify(logged));
+    assert.ok(!logged.some((l) => l.includes(KEY)), 'never the key');
+    pending().resetForTests();
+  });
+
+  it('drainThenExit runs each transport\'s drain, then the charge wait, once; a second call joins the first', async () => {
+    const order = [];
+    let release = null;
+    shutdown().onDrain(() => { order.push('drain'); return new Promise((resolve) => { release = resolve; }); });
+    const first = shutdown().drainThenExit(143);
+    const second = shutdown().drainThenExit(0);
+    assert.ok(first === second, 'one leaving');
+    assert.strictEqual(shutdown().draining(), true);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepStrictEqual([order, exits], [['drain'], []]);
+    release();
+    await first;
+    assert.deepStrictEqual(exits, [143]);
+  });
+
+  it('a running call is waited for; one past the bound is said, and the exit goes on', async () => {
+    shutdown().resetForTests({exit: (code) => exits.push(code), callsMs: 300, chargesMs: 300});
+    const release = shutdown().holdCall();
+    const leaving = shutdown().drainThenExit(143);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.deepStrictEqual(exits, [], 'not while it runs');
+    release();
+    await leaving;
+    assert.deepStrictEqual(exits, [143]);
+    exits = [];
+    logged = [];
+    shutdown().resetForTests({exit: (code) => exits.push(code), callsMs: 200, chargesMs: 200});
+    shutdown().holdCall();
+    const keptW = require('../../lib/logger').W;
+    const warned = [];
+    require('../../lib/logger').W = (m) => { warned.push(String(m)); };
+    try {
+      await shutdown().drainThenExit(0);
+    } finally {
+      require('../../lib/logger').W = keptW;
+    }
+    assert.deepStrictEqual(exits, [0], 'a hung call never holds the exit past its bound');
+    assert.ok(warned.some((w) => /1 call still running/.test(w)), JSON.stringify(warned));
+  });
+
+  it('a hop\'s charge answered pending (past METER_PENDING_MS) is still waited for before the exit', async () => {
+    const CdifInterface = require('../../lib/countinghouse-interface');
+    const {boundedCharge} = require('../../lib/metering/charge-bound');
+    let answer = null;
+    const ci = Object.create(CdifInterface.prototype);
+    ci.emit = () => {};
+    ci.meteringProvider = {recordCall: (k, t, c, cb) => { answer = cb; }};
+    const KEY = `k${crypto.randomBytes(12).toString('hex')}`;
+    const heard = [];
+    boundedCharge(ci, KEY, 't', 1, (err, result, pendingNow) => heard.push(pendingNow), {boundMs: 10});
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    assert.deepStrictEqual(heard, [true], 'the hop was answered pending');
+    const leaving = shutdown().exitAfterCharges(143);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.deepStrictEqual(exits, [], 'not before its charge lands');
+    answer(null, {charged: 1});
+    await leaving;
+    assert.deepStrictEqual(exits, [143]);
+    require('../../lib/metering/charge-bound').resetForTests();
+  });
+
+  it('while draining, a new call is refused RUNTIME_BUSY after its gates counted it, and never runs', async () => {
+    const CdifInterface = require('../../lib/countinghouse-interface');
+    const ci = Object.create(CdifInterface.prototype);
+    const counted = [];
+    const ran = [];
+    ci.rateLimiter = null;
+    ci.rateLimit = (key, cb) => { counted.push(key); cb(null, {limited: false}); };
+    ci.deviceManager = {emit: (...a) => ran.push(a[0])};
+    const KEY = `k${crypto.randomBytes(12).toString('hex')}`;
+    const answer = (entryCall) => new Promise((resolve) => {
+      const session = {appKey: KEY, entryCall, callbackWithoutTimer: (err) => resolve(err), callback: (err) => resolve(err)};
+      ci.invokeDeviceAction('d', 's', 'a', {}, session);
+      setImmediate(() => resolve('dispatched'));
+    });
+    shutdown().onDrain(() => new Promise(() => {}));
+    shutdown().drainThenExit(143);
+    const err = await answer(true);
+    assert.ok(err != null && err.code === 'RUNTIME_BUSY', String(err && err.code));
+    assert.deepStrictEqual([counted.length, ran], [1, []], 'counted by the per-key gate, never dispatched');
+    // (a hop of a call already running is no new call: it runs)
+    assert.strictEqual(await answer(undefined), 'dispatched');
+    assert.deepStrictEqual(ran, ['invokeaction']);
+  });
+});
+
+// A running server, under both stores: a call still running at SIGTERM is
+// answered and charged; /shutdown answers first and does the same; a second
+// SIGTERM ends the process at once.
+let nextId = 1;
+const rpc = (port, method, params, key) => new Promise((resolve, reject) => {
+  const data = JSON.stringify({jsonrpc: '2.0', id: nextId++, method, params});
+  const rq = http.request({host: '127.0.0.1', port, path: '/mcp', method: 'POST', headers: {'Content-Type': 'application/json',
+    'Accept': 'application/json, text/event-stream', 'Content-Length': Buffer.byteLength(data), 'X-CH-Key': key}}, (r) => {
+    let t = '';
+    r.on('data', (c) => { t += c; });
+    r.on('end', () => { try { resolve(JSON.parse(t)); } catch (e) { resolve({raw: t}); } });
+  });
+  rq.on('error', reject);
+  rq.end(data);
+});
+const post = (port, route, key) => new Promise((resolve, reject) => {
+  const rq = http.request({host: '127.0.0.1', port, path: route, method: 'POST', headers: {'X-CH-Key': key, 'Content-Length': 0}}, (r) => {
+    let t = '';
+    r.on('data', (c) => { t += c; });
+    r.on('end', () => resolve({status: r.statusCode, text: t}));
+  });
+  rq.on('error', reject);
+  rq.end();
+});
+// the m15-tasks fixture's slow action, held 4 s: still running when the
+// signal comes (each case checks it hadn't answered by then)
+const SLOW_MS = 4000;
+const NEVER = 'echo_device_timeouttestservice_testtimeout';   // answers at the device timeout
+const FAST = 'echo_device_echoservice_echo';
+const exitOf = (s) => new Promise((resolve) => (s.exitCode != null || s.signalCode != null ? resolve({code: s.exitCode, signal: s.signalCode})
+  : s.once('exit', (code, signal) => resolve({code, signal}))));
+
+const posix = process.platform === 'win32' ? describe.skip : describe;
+[['the local store', true, testPort(9843)], ['Redis', false, testPort(9844)]].forEach(([label, local, port]) => {
+  posix(`metering 07: a running server drains and bills before it exits, ${label}`, function() {
+    this.timeout(120000);
+    const KEY = `k${crypto.randomBytes(12).toString('hex')}`;
+    const ADMIN = `a${crypto.randomBytes(12).toString('hex')}`;
+    const BALANCE = 100;
+    const {meterId} = require('../../lib/key-fingerprint');
+    let server = null;
+    let redis = null;
+    let dir = null;
+    afterEach(() => { if (server != null) stopServer(server); server = null; });
+    after(() => { if (redis != null) redis.quit(); });
+
+    const seed = async () => {
+      if (local) {
+        fs.mkdirSync(path.join(dir, 'store'), {recursive: true});
+        fs.writeFileSync(path.join(dir, 'store', 'metering.json'), JSON.stringify({[meterId(KEY)]: {balance: BALANCE}}));
+        return;
+      }
+      if (redis == null) {
+        redis = require('redis').createClient(redisUrlFor());
+        redis.on('error', () => {});
+      }
+      await new Promise((resolve) => redis.hmset(meterId(KEY), 'balance', String(BALANCE), 'toolPriceRecord', '{}', resolve));
+    };
+    const balance = async () => {
+      if (local) return JSON.parse(fs.readFileSync(path.join(dir, 'store', 'metering.json'), 'utf8'))[meterId(KEY)].balance;
+      return Number(await new Promise((resolve) => redis.hget(meterId(KEY), 'balance', (e, v) => resolve(v))));
+    };
+    const start = async () => {
+      dir = tmp.mkdtemp('ch-metering-07-');
+      await seed();
+      const auth = path.join(dir, 'auth.json');
+      fs.writeFileSync(auth, JSON.stringify({[KEY]: {userName: 'u', devices: ['*']}, [ADMIN]: {userName: 'admin', admin: true, devices: ['*']}}), {mode: 0o600});
+      server = await startServer(port, ['--workerThread', '--authProvider', 'file', '--authConfigPath', auth, '--mcpToolCallCost', '1',
+        '--moduleDataPath', path.join(dir, 'data'), '--loadModule', path.join(ROOT, 'pre-installed-packages', 'echo-device-module'),
+        '--loadModule', path.join(ROOT, 'test', 'fixtures', 'm15-tasks'),
+        ...(local ? ['--store', 'local', '--storePath', path.join(dir, 'store'), '--meter'] : [])]);
+      return server;
+    };
+    // the call dispatched: a list answered after it was sent. -> {call}: its
+    // answer, wrapped (an async function's returned promise would be waited
+    // for); checked unanswered then, so a case signals only while it runs,
+    // never passing for a call that ended before the signal
+    let slowName = null;
+    const running = async (which) => {
+      if (slowName == null) {
+        const tools = (await rpc(port, 'tools/list', {}, KEY)).result.tools;
+        slowName = tools.map((t) => t.name).find((n) => n.endsWith('taskservice_slow'));
+        assert.ok(slowName != null, JSON.stringify(tools.map((t) => t.name)));
+      }
+      const [name, args] = which === 'never' ? [NEVER, {}] : [slowName, {ms: SLOW_MS}];
+      const state = {answered: false};
+      const call = rpc(port, 'tools/call', {name, arguments: args}, KEY).catch((e) => ({error: String(e)}))
+        .then((a) => { state.answered = true; return a; });
+      await rpc(port, 'tools/list', {}, KEY);
+      assert.strictEqual(state.answered, false, 'the call was still running at the signal');
+      return {call};
+    };
+
+    it('SIGTERM: the call still running is answered and charged, then the exit (143)', async () => {
+      const s = await start();
+      const {call} = await running('slow');
+      process.kill(s.pid, 'SIGTERM');
+      const answered = await call;
+      assert.ok(answered.result != null && answered.result.isError !== true, `${JSON.stringify(answered).slice(0, 400)} ${s.output.slice(-800)}`);
+      assert.deepStrictEqual(await exitOf(s), {code: 143, signal: null}, s.output.slice(-1500));
+      assert.strictEqual(await balance(), BALANCE - 1, 'the call was charged');
+    });
+
+    it('POST /shutdown: answered 202 first, the call still running answered and charged, then the exit (0)', async () => {
+      const s = await start();
+      const {call} = await running('slow');
+      const said = await post(port, '/shutdown', ADMIN);
+      assert.deepStrictEqual([said.status, JSON.parse(said.text)], [202, {ok: true, draining: true}], said.text);
+      const answered = await call;
+      assert.ok(answered.result != null && answered.result.isError !== true, JSON.stringify(answered).slice(0, 400));
+      assert.deepStrictEqual(await exitOf(s), {code: 0, signal: null}, s.output.slice(-1500));
+      assert.strictEqual(await balance(), BALANCE - 1);
+    });
+
+    it('a new call during the drain is refused RUNTIME_BUSY and not charged; the running one is', async () => {
+      const s = await start();
+      const {call} = await running('slow');
+      process.kill(s.pid, 'SIGTERM');
+      const late = await rpc(port, 'tools/call', {name: FAST, arguments: {foo: [], bar: 'x'}}, KEY);
+      assert.ok(JSON.stringify(late).includes('RUNTIME_BUSY'), JSON.stringify(late).slice(0, 400));
+      const answered = await call;
+      assert.ok(answered.result != null && answered.result.isError !== true, JSON.stringify(answered).slice(0, 400));
+      assert.deepStrictEqual(await exitOf(s), {code: 143, signal: null}, s.output.slice(-1500));
+      assert.strictEqual(await balance(), BALANCE - 1, 'only the running call');
+    });
+
+    it('a second SIGTERM ends the process at once, the call still running', async () => {
+      const s = await start();
+      await running('never');
+      process.kill(s.pid, 'SIGTERM');
+      // (the first one drains: it says so, and the server is still there,
+      // its call running -- whichever comes first, its line or its exit)
+      const said = await new Promise((resolve) => {
+        const look = () => (/stopping: draining/.test(s.output) ? resolve(true) : null);
+        s.stdout.on('data', look);
+        s.stderr.on('data', look);
+        s.once('exit', () => resolve(false));
+        look();
+      });
+      assert.ok(said && s.exitCode == null && s.signalCode == null, `the first SIGTERM did not drain: ${s.output.slice(-800)}`);
+      const t0 = Date.now();
+      process.kill(s.pid, 'SIGTERM');
+      assert.deepStrictEqual(await exitOf(s), {code: 143, signal: null}, s.output.slice(-1500));
+      assert.ok(Date.now() - t0 < 5000, `${Date.now() - t0} ms`);
+    });
+    tmp.hooks();
+  });
+});
