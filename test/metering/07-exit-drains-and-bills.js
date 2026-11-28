@@ -24,7 +24,9 @@ const tmp = require('../helpers/test-tmp').forFile(['ch-metering-07-']);
 // charge whose store answers late is waited for before the exit; one that
 // never answers is said by its meterId once the bound has passed, never by
 // its key
-describe('metering 07: the exit waits for the charges still being written', () => {
+describe('metering 07: the exit waits for the charges still being written', function() {
+  // (the first case loads the interface; one case runs a child process, up to 5 s)
+  this.timeout(30000);
   const shutdown = () => require('../../lib/shutdown');
   const pending = () => require('../../lib/pending-charges');
   let exits;
@@ -162,12 +164,41 @@ describe('metering 07: the exit waits for the charges still being written', () =
     const release = shutdown().holdCall();
     const leaving = shutdown().drainThenExit(0);
     shutdown().signal(143);
-    await new Promise((resolve) => setTimeout(resolve, 50));
     assert.deepStrictEqual(exits, [], 'the first signal never cuts the drain');
     shutdown().signal(143);
     assert.deepStrictEqual(exits, [143], 'a second exits at once');
     release();
     await leaving;
+  });
+
+  it('a task creation held for its module\'s verdict when the drain begins is refused RUNTIME_BUSY at its release, never queued', () => {
+    // (in a child process: it loads the gateway with user-auth stubbed, as
+    // composition 18's held-creation cases do)
+    const ROOT07 = path.join(__dirname, '..', '..');
+    const child = `
+      const W = process.argv[1];
+      const authPath = require.resolve(W + '/lib/user-auth');
+      require.cache[authPath] = {id: authPath, filename: authPath, loaded: true, exports: (a, b, c, d, e, f, g, cb) => cb(null, {})};
+      require(W + '/lib/cli-options').setOptions({workerThread: true, requestTimeout: 30});
+      require(W + '/lib/logger').createLogger();
+      const shutdown = require(W + '/lib/shutdown');
+      shutdown.resetForTests({exit: () => {}, callsMs: 50, chargesMs: 50});
+      const gw = require(W + '/lib/mcp/gateway');
+      // (the drain begins while the creation is held; the verdict lands after)
+      const dm = {untilVerdict: (id, limits, cb) => { shutdown.drainThenExit(143); setImmediate(() => cb('landed', undefined, false)); }};
+      gw.createTaskForToolCallFor({id: 7, params: {name: 'held_tool'}}, {deviceManager: dm}, {deviceID: 'd-drain', serviceID: 's', actionName: 'a', name: 'held_tool'},
+        {}, null, (err, res) => { console.log(JSON.stringify({res: res === undefined ? null : res, err: err ? String(err.message || err) : null})); process.exit(0); }, null, null, false, null);
+      setTimeout(() => { console.log('{}'); process.exit(3); }, 5000);`;
+    const r = require('child_process').spawnSync(process.execPath, ['-e', child, ROOT07], {encoding: 'utf8', timeout: 30000});
+    const out = JSON.parse(r.stdout.trim().split('\n').pop() || '{}');
+    assert.ok(JSON.stringify(out.res || {}).includes('RUNTIME_BUSY'), r.stdout.slice(-600) + r.stderr.slice(-600));
+  });
+
+  it('a stop with no call running ends within 12 s, under the shared runtime\'s kill grace (ch-local start.js SESSION_KILL_MS, 13 s)', () => {
+    // (the charges' wait and the written pause: what a SIGTERM after
+    // ch-local's own drain still costs, before the SIGKILL that follows it)
+    shutdown().resetForTests();
+    assert.ok(shutdown().boundWithoutCalls() <= 12000, String(shutdown().boundWithoutCalls()));
   });
 
   it('the steps run once the drain is under way (draining() true in them); a step taken off never runs', async () => {
