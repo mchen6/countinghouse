@@ -164,6 +164,8 @@ describe('metering 07: the exit waits for the charges still being written', func
     const release = shutdown().holdCall();
     const leaving = shutdown().drainThenExit(0);
     shutdown().signal(143);
+    // (a few turns, so an exit scheduled by the first signal would show)
+    for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve));
     assert.deepStrictEqual(exits, [], 'the first signal never cuts the drain');
     shutdown().signal(143);
     assert.deepStrictEqual(exits, [143], 'a second exits at once');
@@ -186,12 +188,38 @@ describe('metering 07: the exit waits for the charges still being written', func
       const gw = require(W + '/lib/mcp/gateway');
       // (the drain begins while the creation is held; the verdict lands after)
       const dm = {untilVerdict: (id, limits, cb) => { shutdown.drainThenExit(143); setImmediate(() => cb('landed', undefined, false)); }};
-      gw.createTaskForToolCallFor({id: 7, params: {name: 'held_tool'}}, {deviceManager: dm}, {deviceID: 'd-drain', serviceID: 's', actionName: 'a', name: 'held_tool'},
+      gw.createTaskForToolCallFor({id: 7, params: {name: 'held_tool'}}, {deviceManager: dm}, {deviceID: require(W + '/lib/call-address').deviceIDForName('held-tool-module'), serviceID: 's', actionName: 'a', name: 'held_tool'},
         {}, null, (err, res) => { console.log(JSON.stringify({res: res === undefined ? null : res, err: err ? String(err.message || err) : null})); process.exit(0); }, null, null, false, null);
       setTimeout(() => { console.log('{}'); process.exit(3); }, 5000);`;
     const r = require('child_process').spawnSync(process.execPath, ['-e', child, ROOT07], {encoding: 'utf8', timeout: 30000});
     const out = JSON.parse(r.stdout.trim().split('\n').pop() || '{}');
     assert.ok(JSON.stringify(out.res || {}).includes('RUNTIME_BUSY'), r.stdout.slice(-600) + r.stderr.slice(-600));
+  });
+
+  it('a stored result\'s read whose gate throws after an asynchronous identity lookup is answered, and its hold released', () => {
+    // (in a child process, as above: user-auth answers on a later turn, as a
+    // real lookup does, and the rate-limit gate then throws)
+    const ROOT07 = path.join(__dirname, '..', '..');
+    const child = `
+      const W = process.argv[1];
+      const authPath = require.resolve(W + '/lib/user-auth');
+      require.cache[authPath] = {id: authPath, filename: authPath, loaded: true, exports: (a, b, c, d, e, f, g, cb) => setImmediate(() => cb(null, {appKey: 'k-read', username: 'u'}))};
+      const gatePath = require.resolve(W + '/lib/rate-limit-gate');
+      const gate = require(gatePath);
+      gate.check = () => { throw new Error('the gate threw'); };
+      require(W + '/lib/cli-options').setOptions({workerThread: true, requestTimeout: 30});
+      require(W + '/lib/logger').createLogger();
+      process.on('uncaughtException', (e) => { console.log(JSON.stringify({uncaught: String(e.message), calls: require(W + '/lib/shutdown').calls()})); process.exit(0); });
+      const gw = require(W + '/lib/mcp/gateway');
+      const uri = 'countinghouse://r/' + 'A'.repeat(43);
+      gw.handle({jsonrpc: '2.0', id: 9, method: 'resources/read', params: {uri}}, {}, 'k-read', (err, res) => {
+        setImmediate(() => { console.log(JSON.stringify({res, calls: require(W + '/lib/shutdown').calls()})); process.exit(0); });
+      });
+      setTimeout(() => { console.log(JSON.stringify({none: true, calls: require(W + '/lib/shutdown').calls()})); process.exit(3); }, 5000);`;
+    const r = require('child_process').spawnSync(process.execPath, ['-e', child, ROOT07], {encoding: 'utf8', timeout: 30000});
+    const out = JSON.parse(r.stdout.trim().split('\n').filter((l) => l.startsWith('{"')).pop() || '{}');
+    assert.ok(out.res != null && out.res.error != null && out.res.error.code === -32603, JSON.stringify(out) + r.stderr.slice(-400));
+    assert.strictEqual(out.calls, 0, 'its hold released');
   });
 
   it('a stop with no call running ends within 12 s, under the shared runtime\'s kill grace (ch-local start.js SESSION_KILL_MS, 13 s)', () => {
