@@ -313,6 +313,21 @@ const posix = process.platform === 'win32' ? describe.skip : describe;
       assert.strictEqual(await balance(), BALANCE - 1, 'the task was charged');
     });
 
+    it('a server whose output reader is gone still drains, bills and exits (its EPIPE never loops)', async () => {
+      const s = await start();
+      const {call} = await running('slow');
+      // (the reader of its stdout and stderr gone, as when the process that
+      // started it ends first: every line it writes from here is an EPIPE)
+      s.stdout.destroy();
+      s.stderr.destroy();
+      process.kill(s.pid, 'SIGTERM');
+      const answered = await call;
+      assert.ok(answered.result != null && answered.result.isError !== true, JSON.stringify(answered).slice(0, 400));
+      const ended = await Promise.race([exitOf(s), new Promise((resolve) => setTimeout(() => resolve('still running'), 20000))]);
+      assert.deepStrictEqual(ended, {code: 143, signal: null}, 'exited after its drain');
+      assert.strictEqual(await balance(), BALANCE - 1);
+    });
+
     it('a second SIGTERM ends the process at once, the call still running', async () => {
       const s = await start();
       await running('never');
