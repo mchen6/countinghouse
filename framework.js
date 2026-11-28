@@ -36,7 +36,6 @@ process.stdout.on('error', (e) => { if (!brokenPipe(e)) throw e; });
 process.stderr.on('error', (e) => { if (!brokenPipe(e)) throw e; });
 
 process.on('uncaughtException', function(e) {
-  if (brokenPipe(e)) return;
   console.error('Error: ' + e.stack);
 });
 
