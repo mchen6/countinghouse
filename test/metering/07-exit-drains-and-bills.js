@@ -29,16 +29,22 @@ describe('metering 07: the exit waits for the charges still being written', () =
   const pending = () => require('../../lib/pending-charges');
   let exits;
   let logged;
+  let warned;
   let keptLog;
   before(() => {
-    keptLog = require('../../lib/logger').E;
-    require('../../lib/logger').E = (e) => { logged.push(String(e && e.message)); };
+    const LOG = require('../../lib/logger');
+    keptLog = {E: LOG.E, W: LOG.W, I: LOG.I};
+    LOG.E = (e) => { logged.push(String(e && e.message)); };
+    LOG.W = (m) => { warned.push(String(m)); };
+    LOG.I = () => {};
   });
-  after(() => { require('../../lib/logger').E = keptLog; shutdown().resetForTests(); });
+  after(() => { Object.assign(require('../../lib/logger'), keptLog); shutdown().resetForTests(); });
   beforeEach(() => {
     exits = [];
     logged = [];
-    shutdown().resetForTests({exit: (code) => exits.push(code), chargesMs: 300});
+    warned = [];
+    // (short bounds: a drain a case leaves pending ends within this file)
+    shutdown().resetForTests({exit: (code) => exits.push(code), callsMs: 300, chargesMs: 300});
   });
 
   it('a charge recorded through the interface is pending until its store answers; the exit comes after it', async () => {
@@ -102,14 +108,7 @@ describe('metering 07: the exit waits for the charges still being written', () =
     logged = [];
     shutdown().resetForTests({exit: (code) => exits.push(code), callsMs: 200, chargesMs: 200});
     shutdown().holdCall();
-    const keptW = require('../../lib/logger').W;
-    const warned = [];
-    require('../../lib/logger').W = (m) => { warned.push(String(m)); };
-    try {
-      await shutdown().drainThenExit(0);
-    } finally {
-      require('../../lib/logger').W = keptW;
-    }
+    await shutdown().drainThenExit(0);
     assert.deepStrictEqual(exits, [0], 'a hung call never holds the exit past its bound');
     assert.ok(warned.some((w) => /1 call still running/.test(w)), JSON.stringify(warned));
   });
@@ -191,6 +190,15 @@ const NEVER = 'echo_device_timeouttestservice_testtimeout';   // answers at the 
 const FAST = 'echo_device_echoservice_echo';
 const exitOf = (s) => new Promise((resolve) => (s.exitCode != null || s.signalCode != null ? resolve({code: s.exitCode, signal: s.signalCode})
   : s.once('exit', (code, signal) => resolve({code, signal}))));
+
+// the server says it drains -> true, or it exits first -> false
+const drainingSaid = (s) => new Promise((resolve) => {
+  const look = () => (/stopping: draining/.test(s.output) ? resolve(true) : null);
+  s.stdout.on('data', look);
+  s.stderr.on('data', look);
+  s.once('exit', () => resolve(false));
+  look();
+});
 
 const posix = process.platform === 'win32' ? describe.skip : describe;
 [['the local store', true, testPort(9843)], ['Redis', false, testPort(9844)]].forEach(([label, local, port]) => {
@@ -278,6 +286,7 @@ const posix = process.platform === 'win32' ? describe.skip : describe;
       const s = await start();
       const {call} = await running('slow');
       process.kill(s.pid, 'SIGTERM');
+      assert.ok(await drainingSaid(s), s.output.slice(-800));
       const late = await rpc(port, 'tools/call', {name: FAST, arguments: {foo: [], bar: 'x'}}, KEY);
       assert.ok(JSON.stringify(late).includes('RUNTIME_BUSY'), JSON.stringify(late).slice(0, 400));
       const answered = await call;
@@ -286,19 +295,31 @@ const posix = process.platform === 'win32' ? describe.skip : describe;
       assert.strictEqual(await balance(), BALANCE - 1, 'only the running call');
     });
 
+    it('SIGTERM: a task working is let finish and charged, then the exit (143)', async () => {
+      const s = await start();
+      // (no direct call running: only the task holds the stop)
+      const name = (await rpc(port, 'tools/list', {}, KEY)).result.tools.map((t) => t.name).find((n) => n.endsWith('taskservice_slow'));
+      const created = await rpc(port, 'tools/call', {name, arguments: {ms: SLOW_MS}, task: {}}, KEY);
+      assert.ok(created.result != null && created.result.task != null, JSON.stringify(created));
+      const taskId = created.result.task.taskId;
+      let status = null;
+      for (let i = 0; i < 400 && status !== 'working'; i++) {
+        status = ((await rpc(port, 'tasks/get', {taskId}, KEY)).result || {}).status;
+        if (status !== 'working') await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      assert.strictEqual(status, 'working', 'the task was working at the signal');
+      process.kill(s.pid, 'SIGTERM');
+      assert.deepStrictEqual(await exitOf(s), {code: 143, signal: null}, s.output.slice(-1500));
+      assert.strictEqual(await balance(), BALANCE - 1, 'the task was charged');
+    });
+
     it('a second SIGTERM ends the process at once, the call still running', async () => {
       const s = await start();
       await running('never');
       process.kill(s.pid, 'SIGTERM');
       // (the first one drains: it says so, and the server is still there,
       // its call running -- whichever comes first, its line or its exit)
-      const said = await new Promise((resolve) => {
-        const look = () => (/stopping: draining/.test(s.output) ? resolve(true) : null);
-        s.stdout.on('data', look);
-        s.stderr.on('data', look);
-        s.once('exit', () => resolve(false));
-        look();
-      });
+      const said = await drainingSaid(s);
       assert.ok(said && s.exitCode == null && s.signalCode == null, `the first SIGTERM did not drain: ${s.output.slice(-800)}`);
       const t0 = Date.now();
       process.kill(s.pid, 'SIGTERM');
