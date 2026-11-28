@@ -2290,11 +2290,14 @@ HTTP request's disconnect changes nothing.
   The outer call is billed only if its handler returned a success, as
   always: a handler that ran to its end after the cancel is billed, and one
   stopped by a refused hop is not. Its usage record is written once, with
-  outcome `cancelled`. The client's slot is freed at the cancel. A stdio
-  server's exit at the end of its input, and a session's drain, wait for a
-  cancelled call still running, up to the request timeout, so they never
-  lose that bill; `SIGTERM` and `/shutdown` exit at once, and may lose
-  the bill of a cancelled call still running then. A task-augmented call cancelled before its task's id
+  outcome `cancelled`. The client's slot is freed at the cancel. Every stop
+  of the runtime (SIGINT, SIGTERM, `/shutdown`, stdin closing, the ch-local
+  daemon gone) and a session's drain wait for the calls still running,
+  cancelled ones included, up to the request timeout, and then for their
+  charges to be written, up to the store's own wait (lib/shutdown.js), so
+  they never lose that bill; a new call meanwhile is refused `RUNTIME_BUSY`
+  past its rate limit gates. Only what is still running or pending at a
+  bound, or at a second signal, is lost, and it is logged. A task-augmented call cancelled before its task's id
   was sent has its job removed if it hasn't started; one a worker has
   already started runs to its end and is billed, its result unread.
 

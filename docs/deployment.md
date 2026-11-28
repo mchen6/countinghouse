@@ -289,20 +289,32 @@ it), SIGINT (Ctrl-C), or SIGTERM on Linux and macOS. On Windows a kill
 the writes since the last scheduled one are lost there: up to about half a
 second of metering and five seconds of `ctx.redis` data.
 
-A clean stop also ends, in the usage records, every call still running: a
-tools/call not yet answered and a task's pass its job runner was running
-are each recorded as a cancelled call (nothing sent, the time it had run).
+A clean stop drains first. SIGINT, SIGTERM, `POST /shutdown` (answered
+`202 {"ok": true, "draining": true}` first) and stdin closing each stop
+taking new calls: one that arrives is answered `RUNTIME_BUSY` (retryable),
+after it is counted against its key's rate limit, and never runs. The stop
+then waits for the calls and task passes already running to answer, up to
+`--requestTimeout` and a second, and for their charges to be written, up
+to the local store's ten-second wait for its lock and a second. Then the
+process exits. What is still running or pending at a bound is logged (a
+charge by its key's meterId, never the key) and goes unbilled. A second
+signal exits at once. With the default `--requestTimeout`, a stop takes at
+most about 42 seconds, within systemd's default `TimeoutStopSec` of 90.
+
+A clean stop also ends, in the usage records, every call still running at
+the exit (after the bound, or a second signal): a tools/call not yet
+answered and a task's pass its job runner was running are each recorded as
+a cancelled call (nothing sent, the time it had run). A job runner takes no
+new job while the stop drains.
 A stopped task's job, under Redis, is BullMQ's to run again: its lock runs
 out (30 seconds) and a worker's stall check (every 30 seconds) runs it again
 as a call of its own, charged again if it succeeds. A job stopped twice in
 its life is failed (BullMQ's `maxStalledCount` of 1, kept so a job is not
 charged again and again). Under `--store local` the queue is in memory and
-ends with the process. SIGTERM ends the process with status
-143 (SIGINT with 0, as before; under systemd, `SuccessExitStatus=143` makes
-it a clean stop, as the unit in the security model has it); work that was waiting on something
-asynchronous when the signal came (a charge still waiting for the store's
-lock, a result not yet written back to Redis) is lost, as it was when the
-signal ended the process outright.
+ends with the process: a job waiting when it stops is lost. SIGTERM ends
+the process with status 143 (SIGINT with 0, as before; under systemd,
+`SuccessExitStatus=143` makes it a clean stop, as the unit in the security
+model has it).
 
 ## Without a container
 
