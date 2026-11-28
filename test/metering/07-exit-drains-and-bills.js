@@ -157,6 +157,37 @@ describe('metering 07: the exit waits for the charges still being written', () =
     assert.strictEqual(await answer(undefined), 'dispatched');
     assert.deepStrictEqual(ran, ['invokeaction']);
   });
+
+  it('a drain begun without a signal (stdin\'s end, /shutdown, the daemon gone): the first signal joins it, only a second exits at once', async () => {
+    const release = shutdown().holdCall();
+    const leaving = shutdown().drainThenExit(0);
+    shutdown().signal(143);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.deepStrictEqual(exits, [], 'the first signal never cuts the drain');
+    shutdown().signal(143);
+    assert.deepStrictEqual(exits, [143], 'a second exits at once');
+    release();
+    await leaving;
+  });
+
+  it('the steps run once the drain is under way (draining() true in them); a step taken off never runs', async () => {
+    const seen = [];
+    const off = shutdown().onDrain(() => { seen.push('gone'); });
+    shutdown().onDrain(() => { seen.push(shutdown().draining()); });
+    assert.strictEqual(typeof off, 'function');
+    off();
+    await shutdown().drainThenExit(0);
+    assert.deepStrictEqual(seen, [true]);
+  });
+
+  it('a step after the calls runs once they have settled, or at their bound, before the charges and the exit', async () => {
+    const order = [];
+    shutdown().resetForTests({exit: (code) => { order.push(`exit ${code}`); }, callsMs: 150, chargesMs: 150});
+    shutdown().holdCall();   // (hung: the bound passes)
+    shutdown().afterCalls(() => { order.push('after the calls'); return new Promise((resolve) => setTimeout(resolve, 20)); });
+    await shutdown().drainThenExit(143);
+    assert.deepStrictEqual(order, ['after the calls', 'exit 143']);
+  });
 });
 
 // A running server, under both stores: a call still running at SIGTERM is
@@ -326,6 +357,38 @@ const posix = process.platform === 'win32' ? describe.skip : describe;
       const ended = await Promise.race([exitOf(s), new Promise((resolve) => setTimeout(() => resolve('still running'), 20000))]);
       assert.deepStrictEqual(ended, {code: 143, signal: null}, 'exited after its drain');
       assert.strictEqual(await balance(), BALANCE - 1);
+    });
+
+    it('during the drain, a task-augmented call and a stored result\'s read are refused RUNTIME_BUSY, and nothing runs or is charged', async () => {
+      const s = await start();
+      const {call} = await running('slow');
+      process.kill(s.pid, 'SIGTERM');
+      assert.ok(await drainingSaid(s), s.output.slice(-800));
+      const task = await rpc(port, 'tools/call', {name: FAST, arguments: {foo: [], bar: 'x'}, task: {}}, KEY);
+      assert.ok(JSON.stringify(task).includes('RUNTIME_BUSY') && !(task.result != null && task.result.task != null), JSON.stringify(task).slice(0, 400));
+      const read = await rpc(port, 'resources/read', {uri: `countinghouse://r/${crypto.randomBytes(32).toString('base64url')}`}, KEY);
+      assert.ok(read.error != null && JSON.stringify(read.error).includes('RUNTIME_BUSY'), JSON.stringify(read).slice(0, 400));
+      await call;
+      assert.deepStrictEqual(await exitOf(s), {code: 143, signal: null}, s.output.slice(-1500));
+      assert.strictEqual(await balance(), BALANCE - 1, 'only the running call');
+    });
+
+    (local ? it.skip : it)('a task finished in the drain is written completed before the exit (BullMQ: never left active, to run again)', async () => {
+      const s = await start();
+      const name = (await rpc(port, 'tools/list', {}, KEY)).result.tools.map((t) => t.name).find((n) => n.endsWith('taskservice_slow'));
+      const created = await rpc(port, 'tools/call', {name, arguments: {ms: 1500}, task: {}}, KEY);
+      const taskId = created.result.task.taskId;
+      let status = null;
+      for (let i = 0; i < 400 && status !== 'working'; i++) {
+        status = ((await rpc(port, 'tasks/get', {taskId}, KEY)).result || {}).status;
+        if (status !== 'working') await new Promise((resolve) => setTimeout(resolve, 25));
+      }
+      assert.strictEqual(status, 'working');
+      process.kill(s.pid, 'SIGTERM');
+      assert.deepStrictEqual(await exitOf(s), {code: 143, signal: null}, s.output.slice(-1500));
+      const keys = await new Promise((resolve) => redis.keys('*job-queue:active', (e, k) => resolve(k || [])));
+      const active = await Promise.all(keys.map((k) => new Promise((resolve) => redis.llen(k, (e, n) => resolve(n)))));
+      assert.deepStrictEqual(active.filter((n) => n > 0), [], `jobs still active after the exit: ${JSON.stringify(keys)}`);
     });
 
     it('a second SIGTERM ends the process at once, the call still running', async () => {
