@@ -20,6 +20,128 @@ function tmpStore() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'ch-store-04-'));
 }
 
+// A holder whose lock was taken over while it held it (a stall past LIVE_STALE_MS, or the wall clock jumping during the hold)
+// never puts its copy down over the taker's committed write: its write fails ELOCKLOST, its dirty keys kept, and update() and
+// flush() try it again once with a fresh wait (the stall was past any wait), the file read again
+describe('store 04: a write whose lock was taken over before it was put down', function() {
+  this.timeout(60000);
+  const lostTmp = require('../helpers/test-tmp').forFile(['ch-store04-lost-']);
+  const {forTests} = require(MOD);
+  afterEach(() => { forTests.clock(); forTests.beforePutDown(null); });
+  const sleeper = () => spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], {stdio: 'ignore'});
+  const takerLock = (pid) => JSON.stringify({pid, startId: 't1', instance: 'taker', n: 1, at: Date.now()});
+  const waiting = (dir) => fs.readdirSync(dir).some((n) => n.startsWith('.lock.waiting.'));
+  async function until(check, ms = 15000) {
+    const end = Date.now() + ms;
+    while (Date.now() < end) { if (check()) return true; await new Promise((resolve) => setTimeout(resolve, 20)); }
+    return false;
+  }
+
+  it('update(): lost past its deadline, it waits again for the taker, then writes on the taker\'s file: both kept', async () => {
+    const dir = lostTmp.mkdtemp('ch-store04-lost-'); const file = path.join(dir, 'm.json'); const lock = path.join(dir, '.lock');
+    let live = null; let f = null;
+    try {
+      live = sleeper(); f = openJsonFile(file);
+      let runs = 0;
+      const done = new Promise((resolve) => f.update('a', () => {
+        runs++;
+        if (runs === 1) {
+          // (inside this hold: it stalled past the update's whole wait, and another process took the lock over and wrote)
+          forTests.clock({mono: 30000});
+          fs.writeFileSync(lock, takerLock(live.pid)); fs.writeFileSync(file, JSON.stringify({b: 'B'}));
+        }
+        return 'A';
+      }, (err, value) => resolve({err, value})));
+      // (the taker lets go once this process is seen waiting for it again)
+      assert.ok(await until(() => waiting(dir)), 'it waits for the lock again');
+      fs.unlinkSync(lock);
+      const got = await done;
+      assert.strictEqual(got.err, null, got.err && got.err.message);
+      assert.deepStrictEqual([got.value, runs], ['A', 2]);
+      assert.deepStrictEqual(JSON.parse(fs.readFileSync(file, 'utf8')), {b: 'B', a: 'A'}, 'the taker\'s write kept, this one made again on it');
+    } finally { if (f != null) f.close(); if (live != null) live.kill('SIGKILL'); }
+  });
+
+  it('update(): lost twice, it answers ELOCKLOST, never a throw', async () => {
+    const dir = lostTmp.mkdtemp('ch-store04-lost-'); const file = path.join(dir, 'm.json'); const lock = path.join(dir, '.lock');
+    const f = openJsonFile(file);
+    try {
+      let runs = 0;
+      // (each time: the lock taken over and let go before this write is put down)
+      const got = await new Promise((resolve) => f.update('a', () => { runs++; fs.unlinkSync(lock); fs.writeFileSync(file, JSON.stringify({b: runs})); return 'A'; }, (err, value) => resolve({err, value})));
+      assert.strictEqual(got.err && got.err.code, 'ELOCKLOST', got.err && got.err.message);
+      assert.strictEqual(got.err.message, `the store lock ${lock} was taken over before this write was put down`);
+      assert.strictEqual(runs, 2);
+      assert.deepStrictEqual(JSON.parse(fs.readFileSync(file, 'utf8')), {b: 2}, 'never put down over the taker\'s');
+    } finally { f.close(); }
+  });
+
+  it('flush(): lost past its wait, it takes the lock again and writes on the taker\'s file: both kept', () => {
+    const dir = lostTmp.mkdtemp('ch-store04-lost-'); const file = path.join(dir, 'm.json'); const lock = path.join(dir, '.lock');
+    const f = openJsonFile(file);
+    try {
+      let once = false;
+      forTests.beforePutDown(() => {
+        if (once) return; once = true;
+        // (the hold stalled past flush()'s whole wait; another process took the lock, wrote, and let go)
+        forTests.clock({mono: 30000}); fs.unlinkSync(lock); fs.writeFileSync(file, JSON.stringify({b: 'B'}));
+      });
+      f.set('a', 'A'); f.flush();
+      assert.deepStrictEqual(JSON.parse(fs.readFileSync(file, 'utf8')), {b: 'B', a: 'A'});
+    } finally { f.close(); }
+  });
+
+  it('a lock that can\'t be read is not a lost one: the write fails as itself', async function() {
+    if (process.platform === 'win32' || (process.getuid && process.getuid() === 0)) this.skip();
+    const dir = lostTmp.mkdtemp('ch-store04-lost-'); const file = path.join(dir, 'm.json'); const lock = path.join(dir, '.lock');
+    const f = openJsonFile(file);
+    try {
+      forTests.beforePutDown(() => fs.chmodSync(lock, 0));
+      const got = await new Promise((resolve) => f.update('a', () => 'A', (err) => resolve(err)));
+      assert.strictEqual(got && got.code, 'EACCES', got && got.message);
+      assert.ok(!fs.existsSync(file), 'nothing put down');
+    } finally { forTests.beforePutDown(null); try { fs.chmodSync(lock, 0o600); } catch (e) { /* gone */ } f.close(); }
+  });
+
+  it('writeNow(): lost once, it takes the lock again at once and writes on the taker\'s file: both kept', async () => {
+    const dir = lostTmp.mkdtemp('ch-store04-lost-'); const file = path.join(dir, 'm.json'); const lock = path.join(dir, '.lock');
+    const f = openJsonFile(file);
+    try {
+      let once = false;
+      forTests.beforePutDown(() => { if (once) return; once = true; fs.unlinkSync(lock); fs.writeFileSync(file, JSON.stringify({b: 'B'})); });
+      f.set('a', 'A');
+      const err = await new Promise((resolve) => f.writeNow(resolve));
+      assert.strictEqual(err, null, err && err.message);
+      assert.deepStrictEqual(JSON.parse(fs.readFileSync(file, 'utf8')), {b: 'B', a: 'A'});
+    } finally { f.close(); }
+  });
+
+  it('Windows: a read of the lock refused while a taker\'s release is pending is read again, and the loss is seen', async () => {
+    const dir = lostTmp.mkdtemp('ch-store04-lost-'); const file = path.join(dir, 'm.json'); const lock = path.join(dir, '.lock');
+    const f = openJsonFile(file);
+    const real = fs.readFileSync;
+    let refusals = 0;
+    forTests.refuseAsWindows(true);
+    try {
+      let once = false;
+      forTests.beforePutDown(() => {
+        if (once) return; once = true;
+        // (taken over, written and let go; the taker's delete still pending: the next reads of the lock are refused)
+        fs.unlinkSync(lock); fs.writeFileSync(file, JSON.stringify({b: 'B'})); refusals = 3;
+      });
+      fs.readFileSync = function(p, ...rest) {
+        if (refusals > 0 && String(p) === lock) { refusals--; throw Object.assign(new Error(`EPERM: operation not permitted, open '${p}'`), {code: 'EPERM', syscall: 'open', path: String(p)}); }
+        return real.call(this, p, ...rest);
+      };
+      const got = await new Promise((resolve) => f.update('a', () => 'A', (err, value) => resolve({err, value})));
+      assert.strictEqual(got.err, null, got.err && got.err.message);
+      assert.deepStrictEqual(JSON.parse(real.call(fs, file, 'utf8')), {b: 'B', a: 'A'}, 'never put down over the taker\'s');
+    } finally { fs.readFileSync = real; forTests.refuseAsWindows(false); f.close(); }
+  });
+
+  lostTmp.hooks();
+});
+
 // The announcements in a store (#150): each process's own file, all in its
 // name, .lock.waiting.<pid>-<startId>-<since>; its freshness, `at`, the
 // file's mtime.
