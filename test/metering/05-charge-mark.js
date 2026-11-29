@@ -79,6 +79,22 @@ describe('metering 05: a billed call runs only while its charge can be recorded'
       provider.file.update = update;
     });
 
+    // (a charge whose hold of the store lock was taken over, twice: never retried -- a charge is issued once -- so
+    // its call is refused, as later charged calls are until a write succeeds; the disk is not the cause)
+    it('a charge lost to another holder of the store lock says so, not the disk', async () => {
+      const {storePath, provider} = open();
+      const update = provider.file.update;
+      provider.file.update = (key, fn, cb) => cb(Object.assign(new Error('the store lock x was taken over by another holder before this write completed'), {code: 'ELOCKLOST'}));
+      try {
+        assert.strictEqual((await charge(provider)).err.code, 'ELOCKLOST');
+        assert.strictEqual(provider._chargeMark.marked(), true);
+        const ledger = path.join(storePath, 'metering.json');
+        assert.deepStrictEqual(logged.filter(([, l]) => l.includes('could not be written')), [['E', `the usage ledger at ${ledger} could not be written (ELOCKLOST): another holder took over the store lock; the charge was not recorded and the call is refused; retry shortly`]]);
+      } finally {
+        provider.file.update = update;
+      }
+    });
+
     it('a charge of 0 while the ledger\'s write is failing (marked) is skipped: no write tried, no lost charge said', async () => {
       const {provider} = open();
       const update = provider.file.update;
