@@ -12,13 +12,13 @@ three runs per cell. A cell is the median of its runs, and the range in
 brackets is the lowest and highest of them. **A difference counts only when
 the two ranges don't overlap**, and "within noise" otherwise. The script
 prints every comparison word from those numbers. The full write-up is
-[docs/benchmarks/token-cost.md](https://github.com/mchen6/countinghouse/blob/master/docs/benchmarks/token-cost.md),
+[docs/benchmarks/token-cost.md](https://github.com/mchen6/countinghouse/blob/v8.0.0/docs/benchmarks/token-cost.md),
 and all 46 transcripts are in the repo
-([report](https://github.com/mchen6/countinghouse/blob/master/perf/results/2026-11-05/token/report.md)).
+([report](https://github.com/mchen6/countinghouse/blob/v8.0.0/perf/results/2026-11-05/token/report.md)).
 
 ## The task, four ways
 
-[`examples/log-triage`](https://github.com/mchen6/countinghouse/tree/master/examples/log-triage)
+[`examples/log-triage`](https://github.com/mchen6/countinghouse/tree/v8.0.0/examples/log-triage)
 triages a directory of logs: count the warnings and errors, cluster similar
 messages, and redact personal data before clustering. The model got the same
 prompt every time, and one of four setups:
@@ -127,4 +127,4 @@ generated from the live `tools/list`), and the container setup used,
 under `perf/results/2026-11-05/token/setup/`. You need Docker, Claude Code,
 and about $10 for the full matrix. The method, the isolation and every
 caveat are in
-[docs/benchmarks/token-cost.md](https://github.com/mchen6/countinghouse/blob/master/docs/benchmarks/token-cost.md).
+[docs/benchmarks/token-cost.md](https://github.com/mchen6/countinghouse/blob/v8.0.0/docs/benchmarks/token-cost.md).

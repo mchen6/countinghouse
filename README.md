@@ -23,7 +23,7 @@ a fixed shape.
   script the model writes fresh on each run. Every inner call is
   authenticated, schema-checked and metered like an outer one.
 - **Cost that doesn't grow with the data.** In [our
-  benchmark](https://github.com/mchen6/countinghouse/blob/master/docs/benchmarks/token-cost.md),
+  benchmark](https://github.com/mchen6/countinghouse/blob/v8.0.0/docs/benchmarks/token-cost.md),
   one composite call cost about the same for 200 lines as for 3,200, while calling the tools one by
   one cost about 15 times as much at 3,200 lines as at 200, and about 80
   times the composite.
@@ -96,7 +96,7 @@ npm run demo:repo-review
 ```
 
 Working on countinghouse itself rather than trying it out?
-[`docs/development-setup.md`](https://github.com/mchen6/countinghouse/blob/master/docs/development-setup.md)
+[`docs/development-setup.md`](https://github.com/mchen6/countinghouse/blob/v8.0.0/docs/development-setup.md)
 covers running the test suite, enabling the tracked git hooks (they need one
 config line after cloning), and the two guards that are designed to fail on you.
 
@@ -114,7 +114,7 @@ what does and doesn't come back. Measured on this repo: **6.08 MB of response
 composed client-side versus 10.7 KB through the composite tool — 579× fewer
 bytes**, all of the difference being source code that stayed inside the
 process. (This repository grows over time, so the absolute figures drift from
-run to run; see [`examples/repo-review/README.md`](https://github.com/mchen6/countinghouse/blob/master/examples/repo-review/README.md#token-comparison)
+run to run; see [`examples/repo-review/README.md`](https://github.com/mchen6/countinghouse/blob/v8.0.0/examples/repo-review/README.md#token-comparison)
 for how to reproduce them and the reduction factor they carry.)
 
 The demo reads `examples/repo-review/auth.json`, a file committed on purpose.
@@ -127,10 +127,10 @@ started yourself on `127.0.0.1`; replace it before this is reachable from
 anywhere else.
 
 Full walkthrough, the honest comparison against code execution, and a recorded
-round trip from Claude Code: [`examples/repo-review/`](https://github.com/mchen6/countinghouse/blob/master/examples/repo-review/README.md).
-For the mechanism on a toy payload, [`docs/composite-tools.md`](https://github.com/mchen6/countinghouse/blob/master/docs/composite-tools.md).
+round trip from Claude Code: [`examples/repo-review/`](https://github.com/mchen6/countinghouse/blob/v8.0.0/examples/repo-review/README.md).
+For the mechanism on a toy payload, [`docs/composite-tools.md`](https://github.com/mchen6/countinghouse/blob/v8.0.0/docs/composite-tools.md).
 
-A second worked example, [`examples/log-triage/`](https://github.com/mchen6/countinghouse/blob/master/examples/log-triage/README.md),
+A second worked example, [`examples/log-triage/`](https://github.com/mchen6/countinghouse/blob/v8.0.0/examples/log-triage/README.md),
 shows the other shape: a composite whose metered hop count grows with its
 input — two hops per log file — and is capped by the caller. Start it with
 `npm run demo:log-triage`.
@@ -147,7 +147,7 @@ npx countinghouse --workerThread --bindAddr 127.0.0.1 \
 The first run generates `auth.json` with a demo API key, owner-only, and prints
 where it is (never the key). It grants wildcard access to every device with no
 expiry — replace it before any real deployment. The runtime reads `auth.json`
-only when it is yours alone (mode `0600`): it holds keys in the clear. See [`docs/authentication.md`](https://github.com/mchen6/countinghouse/blob/master/docs/authentication.md).
+only when it is yours alone (mode `0600`): it holds keys in the clear. See [`docs/authentication.md`](https://github.com/mchen6/countinghouse/blob/v8.0.0/docs/authentication.md).
 
 ## Writing one
 
@@ -183,10 +183,10 @@ module.exports = async (input, ctx) => {
 Each inner hop is *authorized* as a fixed internal identity (via `as`) and
 *billed* to the outer caller — the split that lets a composite expose one
 tool while the tools underneath it stay private. Full reference:
-[`docs/module-development.md`](https://github.com/mchen6/countinghouse/blob/master/docs/module-development.md).
+[`docs/module-development.md`](https://github.com/mchen6/countinghouse/blob/v8.0.0/docs/module-development.md).
 Migrating a 5.x module is one command: `npx countinghouse-migrate-module ./my-module`
 (4.x specs need `npx countinghouse-migrate-spec` first — see
-[`MIGRATION.md`](https://github.com/mchen6/countinghouse/blob/master/MIGRATION.md)).
+[`MIGRATION.md`](https://github.com/mchen6/countinghouse/blob/v8.0.0/MIGRATION.md)).
 
 Developing on countinghouse itself: run `git config core.hooksPath .githooks`
 after cloning, since git does not clone hooks. The pre-commit hook runs lint
@@ -197,16 +197,16 @@ without saying so. CI enforces the same thing.
 
 | | |
 |---|---|
-| **Per-module isolation** | Each module runs in its own `worker_threads.Worker` — independent V8 heap, message-passing boundary. Read the [threat model](https://github.com/mchen6/countinghouse/blob/master/docs/security-model.md) before assuming more than that. |
+| **Per-module isolation** | Each module runs in its own `worker_threads.Worker` — independent V8 heap, message-passing boundary. Read the [threat model](https://github.com/mchen6/countinghouse/blob/v8.0.0/docs/security-model.md) before assuming more than that. |
 | **Multi-tenant auth** | Every request carries an API key; `AuthProvider` decides which devices it can see and call, and `tools/list` is filtered per key. Backends: `file` (default, zero-config), `sqlite`, `couchdb`. |
 | **Optional metering** | `MeteringProvider` records every call and every inner hop, with platform metering as the sole billing authority so composed calls cannot double-charge. Off by default — `--mcpToolCallCost` is `0` until you set it. |
 | **Tasks** | A long-running action (`longRunning`) runs as a task: the MCP 2026-07-28 `io.modelcontextprotocol/tasks` extension (`tasks/get`/`update`/`cancel`) for a client that declares it, and the legacy era's tasks (`tasks/get`/`result`/`list`/`cancel`), over a job engine that predates both. |
 | **Rate limiting** | Per-API-key and global calls/second caps. |
 | **Stateless transport** | Streamable HTTP only. Legacy HTTP+SSE is deliberately not implemented. |
-| **Local mode** | `--store local` runs with no Redis: metering, a module's `ctx.redis` data and jobs in files under `--storePath` and in memory, for a client machine. Over `--stdio` (being built) without an auth file it runs as one user: one key, made at start and written nowhere, every call recorded and none refused for balance or rate. See [`docs/deployment.md`](https://github.com/mchen6/countinghouse/blob/master/docs/deployment.md). |
+| **Local mode** | `--store local` runs with no Redis: metering, a module's `ctx.redis` data and jobs in files under `--storePath` and in memory, for a client machine. Over `--stdio` (being built) without an auth file it runs as one user: one key, made at start and written nowhere, every call recorded and none refused for balance or rate. See [`docs/deployment.md`](https://github.com/mchen6/countinghouse/blob/v8.0.0/docs/deployment.md). |
 
-Flags and endpoints: [`docs/cli-and-api-reference.md`](https://github.com/mchen6/countinghouse/blob/master/docs/cli-and-api-reference.md).
-Which guarantee applies on which entry path: [`docs/cross-cutting-matrix.md`](https://github.com/mchen6/countinghouse/blob/master/docs/cross-cutting-matrix.md).
+Flags and endpoints: [`docs/cli-and-api-reference.md`](https://github.com/mchen6/countinghouse/blob/v8.0.0/docs/cli-and-api-reference.md).
+Which guarantee applies on which entry path: [`docs/cross-cutting-matrix.md`](https://github.com/mchen6/countinghouse/blob/v8.0.0/docs/cross-cutting-matrix.md).
 
 ## Architecture
 
@@ -240,9 +240,9 @@ Modules call each other over the same message channel the runtime already uses
 to route every action call, so one `tools/call` fans out into several metered
 inner hops without intermediate data leaving the process. Those hops go
 worker-to-worker directly by default, skipping the main thread
-(`--no-directPeerChannels` routes them through it instead) — see [`docs/direct-peer-channels.md`](https://github.com/mchen6/countinghouse/blob/master/docs/direct-peer-channels.md).
+(`--no-directPeerChannels` routes them through it instead) — see [`docs/direct-peer-channels.md`](https://github.com/mchen6/countinghouse/blob/v8.0.0/docs/direct-peer-channels.md).
 The rationale behind this and other architecture decisions is collected in
-[`docs/design-decisions.md`](https://github.com/mchen6/countinghouse/blob/master/docs/design-decisions.md).
+[`docs/design-decisions.md`](https://github.com/mchen6/countinghouse/blob/v8.0.0/docs/design-decisions.md).
 
 **On performance, honestly.** In-process hops are cheaper than crossing a
 process boundary — at 1MB payloads, one hop costs 3.30 ms in-process against
@@ -252,7 +252,7 @@ even that as under 10% of the call. Per call, transport rounds to nothing.
 What does not round away is the CPU across a session: a hundred such hops cost
 7.72 seconds of CPU in-process against 91.5 over stdio. That is capacity, not
 latency. (Medians of three runs, 2-vCPU VMware guest, Intel i7-6600U, Node
-v24.21.0, commit `3d9599d`.) [Tables, methodology and caveats](https://github.com/mchen6/countinghouse/blob/master/docs/direct-peer-channels.md#benchmark-transport-overhead-vs-other-tool-to-tool-mechanisms).
+v24.21.0, commit `3d9599d`.) [Tables, methodology and caveats](https://github.com/mchen6/countinghouse/blob/v8.0.0/docs/direct-peer-channels.md#benchmark-transport-overhead-vs-other-tool-to-tool-mechanisms).
 
 **On token cost, honestly.** With a model as the client, one composite call
 cost $0.024–0.026 per run at every size measured. The same model chaining the
@@ -273,7 +273,7 @@ must be written to this runtime's format — though not by hand: start with
 `--authoringTools` and a coding agent can design, validate, load and call a
 module for you, using the four authoring tools and the skill this repo ships at
 `.claude/skills/countinghouse-module/`. `npx countinghouse-validate ./my-module`
-is the same check from a shell — see [`docs/module-authoring.md`](https://github.com/mchen6/countinghouse/blob/master/docs/module-authoring.md). An importer for servers built on the official
+is the same check from a shell — see [`docs/module-authoring.md`](https://github.com/mchen6/countinghouse/blob/v8.0.0/docs/module-authoring.md). An importer for servers built on the official
 MCP TypeScript SDK is planned and does not exist yet.
 
 Module isolation is `worker_threads` plus an in-process sandbox: separate V8
@@ -283,8 +283,8 @@ boundary for modules from developers you have a relationship with, and it is
 **not** comparable to containers, gVisor or micro-VMs. `docs/security-model.md`
 states plainly what it does and does not provide, and what would be required
 to go further. It is a layer on top of a container, not a replacement for one:
-[`docs/deployment.md`](https://github.com/mchen6/countinghouse/blob/master/docs/deployment.md)
-gives the deployment posture and a reference setup. Upgrading from 7.x: [`docs/upgrading-to-8.md`](https://github.com/mchen6/countinghouse/blob/master/docs/upgrading-to-8.md).
+[`docs/deployment.md`](https://github.com/mchen6/countinghouse/blob/v8.0.0/docs/deployment.md)
+gives the deployment posture and a reference setup. Upgrading from 7.x: [`docs/upgrading-to-8.md`](https://github.com/mchen6/countinghouse/blob/v8.0.0/docs/upgrading-to-8.md).
 
 ## Origin
 
@@ -295,7 +295,7 @@ and invoking heterogeneous devices, and describing and invoking heterogeneous
 agent tools — converged on nearly the same shape: a discovery document, a
 JSON-Schema-typed call contract, a uniform invocation endpoint. The story, and
 what a decade of production actually bought, is in
-[`docs/index.md`](https://github.com/mchen6/countinghouse/blob/master/docs/index.md).
+[`docs/index.md`](https://github.com/mchen6/countinghouse/blob/v8.0.0/docs/index.md).
 The original repo is archived at [mchen6/cdif](https://github.com/mchen6/cdif)
 with history intact.
 
