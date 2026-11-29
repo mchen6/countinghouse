@@ -10,7 +10,7 @@ const overview = require('../../lib/overview');
 const heldBack = require('../../lib/held-back');
 const tmp = require('../helpers/test-tmp').forFile(['ch-mcp-42-']);
 
-const GUIDE = 'https://github.com/mchen6/countinghouse/blob/master/docs/module-development.md';
+const GUIDE = 'https://github.com/mchen6/countinghouse/blob/v8.0.0/docs/module-development.md';
 const pack = (over = {}) => Object.assign({name: 'ch-pack-demo', module: 'ch-demo', loaded: true, description: 'Does a thing.', tools: ['demo_run'], examples: [], held: null}, over);
 
 describe('mcp-contract 42: countinghouse_overview (B-firstrun)', () => {

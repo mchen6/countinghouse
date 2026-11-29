@@ -114,19 +114,24 @@ modules see their own code at. Install it elsewhere (e.g.
 **MCP error answers.** A tool error result (`isError: true`) carries in its
 `_meta` the error's `countinghouse/code` (the catalogue code, or a module's
 own) and `countinghouse/kind`: who should act, `caller`, `module`,
-`runtime` or `operator`, as a REST error body's `kind` says it. A
-rate-limit refusal adds `countinghouse/retryAfter`: when to retry, in whole
-seconds, the limiter's own, within its window (a REST 429 or 503 says the
-same in `Retry-After`). It appears only where a limiter wrote it: an error
-a module passes on from a part's call is the module's answer (kind
-`module`) and carries none. Every limit's refusal on `/mcp` outside
-`tools/call` -- a key over its budget (`tools/list`, `prompts/list`,
+`runtime` or `operator`, as a REST error body's `kind` says it.
+Retryable refusals from the rate limits (`RATE_LIMIT_EXCEEDED`,
+`UNAUTH_RATE_LIMITED`, and `RUNTIME_BUSY` when the server-wide limit is
+reached) and from the usage ledger (`LEDGER_UNREACHABLE`,
+`LEDGER_UNWRITABLE`) carry `countinghouse/retryAfter`, the seconds to wait
+before retrying (whole seconds, and for a rate limit at most its window; a
+REST 429 or 503 says the same in `Retry-After`); no other refusal carries
+it. It appears only where the runtime wrote it: an error a module passes on
+from a part's call is the module's answer (kind `module`) and carries none.
+Every limit's refusal on `/mcp` outside `tools/call` -- a key over its
+budget (`tools/list`, `prompts/list`,
 `prompts/get`, `completion/complete`, `tasks/*`, a resource read), an
 address over `--unauthRateLimit`, a key or session with as many
 subscriptions open as it may have (`TOO_MANY_SUBSCRIPTIONS`), the
 runtime at its limit (`RUNTIME_BUSY`) or with as many subscriptions open as
-it allows (`SUBSCRIPTIONS_FULL`), and a usage ledger that can't record a
-charge (`LEDGER_UNREADABLE`, retryable: the local ledger can't be read right
+it allows (`SUBSCRIPTIONS_FULL`), and, for a call or read that is charged
+(`--mcpToolCallCost` above 0) or a balance request, a usage ledger that
+can't record a charge (`LEDGER_UNREADABLE`, retryable: the local ledger can't be read right
 now; `LEDGER_CORRUPT`, not retryable: it is corrupt and this runtime holds
 no copy of it, so it must be repaired as the runtime's log says;
 `LEDGER_UNREACHABLE`, retryable: Redis can't be reached, or just failed a
@@ -140,7 +145,8 @@ status, 429 (503 for `RUNTIME_BUSY`, `SUBSCRIPTIONS_FULL`,
 `LEDGER_CORRUPT` and `LEDGER_RECORD_INVALID`), and `Retry-After` when a
 hint was written (5 s for `LEDGER_UNREACHABLE` and `LEDGER_UNWRITABLE`,
 whose texts also end "retry shortly"; none for the other ledger codes). A
-billed `tools/call` refused for the ledger is a tool error result with the
+call that costs nothing is never refused for the ledger. A billed
+`tools/call` refused for the ledger is a tool error result with the
 same code, and a billed HTTP invoke-action is answered with the code's HTTP
 status and `{code}`, each refused before it runs; a balance asked for
 answers the same codes. A billed call refused for the ledger is not counted
