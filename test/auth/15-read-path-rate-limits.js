@@ -30,6 +30,8 @@ const openUrl           = `http://127.0.0.1:${OPEN_PORT}`;
 const OPEN_CONFIG_PATH  = `/tmp/countinghouse-test-auth-15-open-${process.pid}.json`;
 
 const ALICE = `alice-key-15-${process.pid}`;
+// (a key granted only a device no module serves: every module tool is outside its grants)
+const BOB = `bob-key-15-${process.pid}`;
 
 // Small on purpose: the limiter's interval is fixed at 1000ms
 // (lib/countinghouse-interface.js), so a burst has to overrun the budget
@@ -44,6 +46,7 @@ const DEVICE_ID = deviceIDForName('echo-device');
 function authConfig() {
   const config = {};
   config[ALICE] = {userName: 'alice', devices: ['*']};
+  config[BOB] = {userName: 'bob', devices: [deviceIDForName('no-such-device-15')]};
   return config;
 }
 
@@ -193,23 +196,24 @@ describe('auth 15: the authenticated read paths are rate limited', function() {
           assert.deepStrictEqual(shapeOf(denied[0]), shapeOf(seenDenied[0]), 'the same limited answer for a name it can\'t use as for one it can');
           assert.strictEqual(denied[0].res.status, seenDenied[0].res.status);
         } catch (e) { return done(e); }
-        return done();
+        // (a registered tool outside a key's grants: the unknown tool's within the budget, the same limited answer over it)
+        return drain(() => burst(BURST, (cb) => mcpReq(url, BOB, SEEN, cb), (outside) => {
+          const outsideDenied = outside.filter(toolLimited);
+          if (outsideDenied.length === 0 || !outside.every((r) => toolLimited(r) || unknownTool(r))) {
+            return done(new Error(`a tool outside the key's grants, in a burst: ${JSON.stringify(outside.map((r) => r.res && r.res.body))}`));
+          }
+          try { assert.deepStrictEqual(shapeOf(outsideDenied[0]), shapeOf(seenDenied[0])); } catch (e) { return done(e); }
+          return done();
+        }));
       }));
     }));
   });
-  it('the budget is shared: unseen names exhaust a usable tool\'s allowance too', (done) => {
-    drain(() => {
-      let left = LIMIT;
-      const next = () => mcpReq(url, ALICE, UNSEEN, (err, res) => {
-        if (err) return done(err);
-        if (--left > 0) return next();
-        return mcpReq(url, ALICE, SEEN, (err2, res2) => {
-          if (err2) return done(err2);
-          return toolLimited({res: res2}) ? done() : done(new Error(`a usable tool's call after ${LIMIT} unseen names was not limited: ${JSON.stringify(res2.body)}`));
-        });
-      });
-      next();
-    });
+  // (a burst, as the other cases: every call of it counted, refused ones too, so the window right after it is full)
+  it('the budget is shared: a burst of unseen names exhausts a usable tool\'s allowance too', (done) => {
+    drain(() => burst(BURST, (cb) => mcpReq(url, ALICE, UNSEEN, cb), () => mcpReq(url, ALICE, SEEN, (err, res) => {
+      if (err) return done(err);
+      return toolLimited({res}) ? done() : done(new Error(`a usable tool's call right after a burst of ${BURST} unseen names was not limited: ${JSON.stringify(res.body)}`));
+    })));
   });
 
   // #482's high, round 3, 2: the task-creation limiter's refusal is the

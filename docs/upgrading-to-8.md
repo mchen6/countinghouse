@@ -439,6 +439,8 @@ says how to write a module for this.
   for a key that is no admin's (it answered `ADMIN_REQUIRED`), and in the
   single-identity profile the built-ins it hides (they answered
   `MODULE_NOT_LISTED`). No key and an unknown key keep their auth refusal.
+  Each such call counts against `--apiKeyRateLimit` as any `tools/call`
+  does: over the limit it answers `RATE_LIMIT_EXCEEDED`, whatever the name.
 - **A call can be cancelled while it runs.** For a 2026-07-28 request over
   HTTP, closing the POST before its answer cancels it; on stdio and the
   shared runtime, `notifications/cancelled` with the request's id does,
