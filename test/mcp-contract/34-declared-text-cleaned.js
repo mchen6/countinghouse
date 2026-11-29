@@ -362,10 +362,16 @@ describe('mcp-contract 34: declared text reaches the client cleaned (M18)', func
     verdict.markAt('d-late', 'urn:t:serviceID:s', 'late', verdict.tokenOf('d-late'));
     assert.strictEqual(verdict.unusableAt('d-late', 'urn:t:serviceID:s', 'late'), true);
     verdict.forget('d-late');
-    // (two devices under one ID, as owners of a decision: the serving one's and another's)
+    // a spec's decision, by the declarations check, held with the spec and adopted when it serves: an action it adds with
+    // hidden text in its schema is unusable, the clean one is not (two devices under one ID: owners, for forget below)
     const device = {};
     const other = {};
-    verdict.set('d-update', [['urn:t:serviceID:s', 'added']], device);
+    const schemaDoc = {$schema: 'https://json-schema.org/draft/2020-12/schema', $id: '#/', type: 'object',
+      s: {fine: {input: {type: 'object'}}, added: {input: {type: 'object', properties: {c: {enum: [`x${ZWSP}`]}}}}}};
+    const served = {device: {friendlyName: 'u', manufacturer: 't', modelDescription: 'u', serviceList: {'urn:t:serviceID:s': {actionList: [
+      {name: 'fine', description: 'Fine.', input: {schema: '/s/fine/input'}}, {name: 'added', description: 'Added.', input: {schema: '/s/added/input'}}]}}}};
+    verdict.pend(served, require('../../lib/declarations').check(served, schemaDoc).hiddenUnlisted);
+    verdict.adopt('d-update', served, undefined, device);
     assert.deepStrictEqual(['fine', 'added'].map((a) => verdict.unusableAt('d-update', 'urn:t:serviceID:s', a)), [false, true]);
     // a load's decision is taken when its spec serves: one refused on the way
     // (pended, never adopted) leaves the serving version's as it was

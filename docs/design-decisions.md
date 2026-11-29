@@ -488,10 +488,10 @@ class style,     for..in over the prototype:  18 keys  (only the inherited membe
 The failure mode is what makes this a blocker rather than a chore. The loop
 would not throw and would not iterate zero times — it would keep finding the 18
 EventEmitter members and silently stop covering exactly the 11 methods that
-matter: `setAction`, `initServices`, `getDeviceSpec`, `connect`, `disconnect`,
-`getHWAddress`, `deviceControl`, `updateDeviceSpec` (since removed: nothing
-called it, and it changed what tools/list shows without saying so),
-`getDeviceRootSchema`, `destroyCdifDevice`,
+matter (11 when this was written; 10 since `updateDeviceSpec` was removed,
+which nothing called and which changed what tools/list shows without saying
+so): `setAction`, `initServices`, `getDeviceSpec`, `connect`, `disconnect`,
+`getHWAddress`, `deviceControl`, `getDeviceRootSchema`, `destroyCdifDevice`,
 `resolveSchemaFromPath`. A module
 could then override `setAction` or `deviceControl`, which it cannot today, and
 no test would notice. All five bundled modules go through this helper.

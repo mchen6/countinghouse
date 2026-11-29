@@ -105,8 +105,9 @@ describe('module-loading 30: the tools/call path builds and fetches once per cha
       assert.ok(toolGeneration.current() > g0, 'toolsetChanged did not bump the generation');
     });
 
-    // A device never replaces its own spec: CHDevice.updateDeviceSpec, which nothing called, changed what tools/list shows
-    // without a toolschanged, and in a worker never reached the main thread's table at all. Gone, with its error code.
+    // CHDevice.updateDeviceSpec, which nothing called, changed what tools/list shows without a toolschanged, and in a worker
+    // never reached the main thread's table at all: gone, with its error code. A guard against bringing it back (not a test
+    // of spec immutability: a module may still define a method of that name, which nothing in the runtime calls).
     it('a device offers no way to replace its own spec, and the catalogue no code for one', () => {
       const CHDevice = require('../../lib/countinghouse-device');
       assert.strictEqual(CHDevice.prototype.updateDeviceSpec, undefined);
