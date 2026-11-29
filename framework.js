@@ -132,9 +132,9 @@ if (options.remoteLimitInvalid != null) {
     JSON.stringify(String(options.remoteLimitInvalid.value)) + ')');
   process.exit(2);
 }
-// --allowPrivateHosts: host names only.
+// --allowPrivateHosts: host or host:port entries; names only, never an IP.
 if (options.allowPrivateHostsInvalid != null) {
-  console.error('--allowPrivateHosts takes host names, comma separated; ' + JSON.stringify(String(options.allowPrivateHostsInvalid)) +
+  console.error('--allowPrivateHosts takes hosts, comma separated, each a name or name:port; ' + JSON.stringify(String(options.allowPrivateHostsInvalid)) +
     ' is not one (an IP address, a loopback name or a pattern is never allowed). To reach a server at a private IP, give it a DNS or hosts-file name.');
   process.exit(2);
 }

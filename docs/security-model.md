@@ -2222,7 +2222,7 @@ the main thread's, not the module's (spec:
     (`REMOTE_ADDRESS_REFUSED`);
   - A remote on a private network (a GitHub Enterprise Server, say) is
     refused unless the runtime is started with `--allowPrivateHosts`
-    naming its host. Only private-network addresses (10/8, 172.16/12,
+    naming its host (with its port, when it isn't 443). Only private-network addresses (10/8, 172.16/12,
     192.168/16, fc00::/7) are allowed that way: a loopback, link-local or
     cloud-metadata address, and the Redis endpoint, never are. It is
     allowed by name only, so a server reached at a bare private IP needs a
