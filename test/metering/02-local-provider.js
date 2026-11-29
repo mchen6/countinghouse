@@ -130,6 +130,9 @@ describe('metering 02: a key record the ledger can\'t use (LEDGER_RECORD_INVALID
     ['a free-call record that is JSON null', {balance: 10, toolPriceRecord: 'null'}, {balanceRead: 10}],
     ['a balance that is not a number', {balance: 'x'}, {}],
     ['a padded balance', {balance: ' 10'}, {}],
+    ['a binary balance (Number reads it, Lua does not)', {balance: '0b101'}, {}],
+    ['an octal balance', {balance: '0o17'}, {}],
+    ['a free-call record no JSON encoder writes back (1e999)', {balance: 10, toolPriceRecord: '{"t":{"count":1e999}}'}, {balanceRead: 10}],
     ['a balance of another type', {balance: true}, {}],
     ['a record that is a list', [1, 2], {}],
     ['a record that is a string', 'ten', {}]
@@ -139,7 +142,6 @@ describe('metering 02: a key record the ledger can\'t use (LEDGER_RECORD_INVALID
       const storePath = tmp.mkdtemp('ch-metering-02r-');
       const file = path.join(storePath, 'metering.json');
       fs.writeFileSync(file, JSON.stringify({[meterId('bad')]: record, [meterId('good')]: {balance: '10'}}));
-      const before = fs.readFileSync(file, 'utf8');
       const p = new LocalMeteringProvider({storePath, meter: true});
       try {
         const refused = (r) => r.err != null && r.err.code === 'LEDGER_RECORD_INVALID';
@@ -151,18 +153,49 @@ describe('metering 02: a key record the ledger can\'t use (LEDGER_RECORD_INVALID
         const balance = await call(p, 'checkBalance', 'bad');
         if (balanceRead != null) assert.strictEqual(balance.result.balance, balanceRead);
         else assert.ok(refused(balance), 'its balance');
+        // (this provider is not marked by the refused charge: another key is served by it)
+        assert.strictEqual((await call(p, 'chargeable', 'good')).err, null);
+        assert.strictEqual((await call(p, 'recordCall', 'good', 't', 1)).result.balance, 9);
         p.close();
-        assert.strictEqual(fs.readFileSync(file, 'utf8'), before, 'nothing was written');
+        assert.strictEqual(JSON.parse(fs.readFileSync(file, 'utf8'))[meterId('bad')] !== undefined, true);
+        assert.deepStrictEqual(JSON.parse(fs.readFileSync(file, 'utf8'))[meterId('bad')], record, 'the bad record was not written');
         // (and nothing else is marked: another key is charged as before)
         const q = new LocalMeteringProvider({storePath, meter: true});
         try {
           assert.strictEqual((await call(q, 'recordCall', 'bad', 't', 3)).err.code, 'LEDGER_RECORD_INVALID');
           assert.strictEqual((await call(q, 'chargeable', 'good')).err, null);
-          assert.strictEqual((await call(q, 'recordCall', 'good', 't', 3)).result.balance, 7);
+          assert.strictEqual((await call(q, 'recordCall', 'good', 't', 3)).result.balance, 6);
         } finally { q.close(); }
       } finally { p.close(); }
     });
   }
+  it('a record repaired meanwhile is served again, read again at most once a second; the log names it by fingerprint, then says it can be used', async () => {
+    const storePath = tmp.mkdtemp('ch-metering-02r-');
+    const file = path.join(storePath, 'metering.json');
+    fs.writeFileSync(file, JSON.stringify({[meterId('k')]: {balance: 'x'}}));
+    let clock = 1000;
+    const LOG = require('../../lib/logger');
+    const said = [];
+    const was = {W: LOG.W, I: LOG.I};
+    LOG.W = (line) => said.push(['W', line]); LOG.I = (line) => said.push(['I', line]);
+    const p = new LocalMeteringProvider({storePath, meter: true, now: () => clock});
+    try {
+      assert.strictEqual((await call(p, 'chargeable', 'k')).err.code, 'LEDGER_RECORD_INVALID');
+      assert.strictEqual((await call(p, 'chargeable', 'k')).err.code, 'LEDGER_RECORD_INVALID');
+      // (repaired by another process; within the second it is not read again)
+      fs.writeFileSync(file, JSON.stringify({[meterId('k')]: {balance: 10}}));
+      clock += 500;
+      assert.strictEqual((await call(p, 'chargeable', 'k')).err.code, 'LEDGER_RECORD_INVALID');
+      clock += 600;
+      assert.strictEqual((await call(p, 'chargeable', 'k')).err, null);
+      assert.strictEqual((await call(p, 'recordCall', 'k', 't', 1)).result.balance, 9);
+      const fp = require('../../lib/key-fingerprint').keyFingerprint('k');
+      const lines = said.filter(([, l]) => l.includes('usage record'));
+      assert.deepStrictEqual(lines, [['W', `the usage record of ${fp} can't be used (the balance is not a number); its charged calls are refused until it is repaired`],
+        ['I', `the usage record of ${fp} can be used again; its charged calls are served`]]);
+      // (the exact lines: by the key's fingerprint, never the key)
+    } finally { LOG.W = was.W; LOG.I = was.I; p.close(); }
+  });
   it('a key with no record yet is a new one, at 0', async () => {
     const storePath = tmp.mkdtemp('ch-metering-02r-');
     const p = new LocalMeteringProvider({storePath, meter: true});
