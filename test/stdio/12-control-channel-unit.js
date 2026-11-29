@@ -38,9 +38,14 @@ describe('stdio 12: the control channel, server-free', () => {
     assert.strictEqual(cc.tell({type: 'session-gone', session: 'x'}), false, 'no channel: nothing sent');
   });
 
-  it('says ready, unasked and once, as soon as it listens', () => {
+  // (with the codes it speaks, from its own table at the moment it starts:
+  // what start reads to know this runtime's answers -- never what is on disk,
+  // which an upgrade may have changed under a runtime still running)
+  it('says ready, unasked and once, as soon as it listens, naming the codes it speaks', () => {
     const {all} = channel({});
-    assert.deepStrictEqual(all, [{type: 'ready'}]);
+    const {CONTROL_CODES} = require('../../lib/control-channel');
+    assert.deepStrictEqual(all, [{type: 'ready', codes: Object.keys(CONTROL_CODES).sort()}]);
+    assert.ok(all[0].codes.includes('CONTROL_LOADED_ALREADY') && all[0].codes.every((c) => /^CONTROL_[A-Z0-9_]+$/.test(c)) && all[0].codes.length <= 64);
   });
 
   it('answers each request by its id; unknown, not served and failing requests answer ok: false with their codes', async () => {
