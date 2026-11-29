@@ -491,6 +491,9 @@ describe('auth 59: --trustProxy refuses a range wider than a /8 (IPv4) or a /32 
 // 429, Retry-After, the code; on /mcp the JSON-RPC error -32000 with the code
 // in data (a single request 429, a batch's message in its 200).
 describe('auth 59: a refusal met under way answers one shape on every route', function() {
+  // (the job snippet's own working folder: the file auth provider it loads writes its auth.json into the cwd when there is
+  // none, which in the repository's root would print a banner ahead of the answer on a fresh checkout)
+  const trees = require('../helpers/test-tmp').forFile(['ch-auth-59-']);
   this.timeout(30000);
   it('REST routes: 429, Retry-After, {code}; /mcp: -32000 with data.code, 429 for a single request', () => {
     const {spawnSync} = require('child_process');
@@ -522,7 +525,7 @@ describe('auth 59: a refusal met under way answers one shape on every route', fu
       const ownerId = require(path.join(ROOT, 'lib/identity')).idForKey('k');
       require(path.join(ROOT, 'lib/job-control-common')).authorizeOwner({ownerId, deviceID: 'd', serviceID: 's', actionName: 'a'}, 'j', 5000)
         .then(() => console.log('resolved'), (e) => console.log(JSON.stringify({final: e.final})));
-    `], {encoding: 'utf8', timeout: 20000});
+    `], {encoding: 'utf8', timeout: 20000, cwd: trees.mkdtemp('ch-auth-59-')});
     assert.strictEqual(job.stdout.trim(), '{"final":false}', job.stderr);
     const batched = answers[5];
     assert.strictEqual(batched.status, 200, batched.body);
@@ -539,6 +542,7 @@ describe('auth 59: a refusal met under way answers one shape on every route', fu
     const list = JSON.parse(JSON.parse(down.stdout)[6].body);
     assert.ok(list.error != null && list.result == null, JSON.stringify(list));
   });
+  trees.hooks();
 });
 
 // (the high review of #483, round 2, 7) every error the gateway answers by
