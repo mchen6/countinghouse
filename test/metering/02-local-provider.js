@@ -114,3 +114,62 @@ describe('metering 02: the local provider (LM1 B2)', function() {
     assert.strictEqual(r.balance, 7);
   });
 });
+
+// A key's own record that the ledger can't use answers LEDGER_RECORD_INVALID, as the Redis provider's does (its record checks: a
+// record that is not one, a free-call record that is not JSON or not an object, a balance that is not a number), never balance 0 and
+// no free calls. Its billed calls are refused before they run, its charge writes nothing, and nothing else is marked: every other key
+// is served.
+describe('metering 02: a key record the ledger can\'t use (LEDGER_RECORD_INVALID, as Redis)', function() {
+  this.timeout(20000);
+  const tmp = require('../helpers/test-tmp').forFile(['ch-metering-02r-']);
+  const {meterId} = require('../../lib/key-fingerprint');
+  const BAD = [
+    ['a free-call record that is not JSON', {balance: 10, toolPriceRecord: '{not json'}, {balanceRead: 10}],
+    ['a free-call record that is not an object', {balance: 10, toolPriceRecord: 5}, {balanceRead: 10}],
+    ['a free-call record that is JSON but no object', {balance: 10, toolPriceRecord: '5'}, {balanceRead: 10}],
+    ['a free-call record that is JSON null', {balance: 10, toolPriceRecord: 'null'}, {balanceRead: 10}],
+    ['a balance that is not a number', {balance: 'x'}, {}],
+    ['a padded balance', {balance: ' 10'}, {}],
+    ['a balance of another type', {balance: true}, {}],
+    ['a record that is a list', [1, 2], {}],
+    ['a record that is a string', 'ten', {}]
+  ];
+  for (const [what, record, {balanceRead}] of BAD) {
+    it(`${what}: its billed calls are refused, its charge writes nothing, other keys are served`, async () => {
+      const storePath = tmp.mkdtemp('ch-metering-02r-');
+      const file = path.join(storePath, 'metering.json');
+      fs.writeFileSync(file, JSON.stringify({[meterId('bad')]: record, [meterId('good')]: {balance: '10'}}));
+      const before = fs.readFileSync(file, 'utf8');
+      const p = new LocalMeteringProvider({storePath, meter: true});
+      try {
+        const refused = (r) => r.err != null && r.err.code === 'LEDGER_RECORD_INVALID';
+        assert.ok(refused(await call(p, 'chargeable', 'bad')), 'chargeable');
+        // (rateLimit takes its options after its callback)
+        assert.ok(refused(await new Promise((resolve) => p.rateLimit('bad', (err, result) => resolve({err, result}), {billed: true}))), 'a billed call\'s gate');
+        assert.ok(refused(await call(p, 'recordCall', 'bad', 't', 3)), 'its charge');
+        // (the balance read as Redis's checkBalance reads it: the record and its balance, never its free-call record)
+        const balance = await call(p, 'checkBalance', 'bad');
+        if (balanceRead != null) assert.strictEqual(balance.result.balance, balanceRead);
+        else assert.ok(refused(balance), 'its balance');
+        p.close();
+        assert.strictEqual(fs.readFileSync(file, 'utf8'), before, 'nothing was written');
+        // (and nothing else is marked: another key is charged as before)
+        const q = new LocalMeteringProvider({storePath, meter: true});
+        try {
+          assert.strictEqual((await call(q, 'recordCall', 'bad', 't', 3)).err.code, 'LEDGER_RECORD_INVALID');
+          assert.strictEqual((await call(q, 'chargeable', 'good')).err, null);
+          assert.strictEqual((await call(q, 'recordCall', 'good', 't', 3)).result.balance, 7);
+        } finally { q.close(); }
+      } finally { p.close(); }
+    });
+  }
+  it('a key with no record yet is a new one, at 0', async () => {
+    const storePath = tmp.mkdtemp('ch-metering-02r-');
+    const p = new LocalMeteringProvider({storePath, meter: true});
+    try {
+      assert.strictEqual((await call(p, 'chargeable', 'new')).err, null);
+      assert.strictEqual((await call(p, 'recordCall', 'new', 't', 2)).result.balance, -2);
+    } finally { p.close(); }
+  });
+  tmp.hooks();
+});
