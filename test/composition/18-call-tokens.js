@@ -3531,6 +3531,26 @@ describe('composition 18: the token store and the peer path\'s checks (unit)', f
           const failed = saidOf(token);
           assert.match(failed.message, /the runtime refused its call to another module: DEVICE_NOT_FOUND\.$/);
           assert.strictEqual(failed.refusedBefore.code, 'CTX_CALL_NOT_READY');
+          assert.strictEqual(tokens().refusedOf(token).state, true);
+        } finally { tokens().drop(token); }
+      }
+      {
+        // (its final pass as a hold's bound gives it: {final: true})
+        const {dm, caller, replies, token} = setup(() => {});
+        try {
+          dm.sendInvokeActionMessageToWorker(null, null, CALLEE, 'svc', 'act', {}, 'm18-bound', caller, token, undefined, {until: Date.now() + 60000, final: true});
+          await until(() => replies.length === 1, 2000, 'the bound\'s final pass answered');
+          assert.strictEqual(replies[0].errCode, 'CTX_CALL_NOT_READY');
+          assert.match(saidOf(token).message, /another module: DEVICE_NOT_FOUND\.$/);
+          assert.strictEqual(tokens().refusedOf(token).state, true);
+        } finally { tokens().drop(token); }
+      }
+      {
+        // (a remote's refusal is never marked a module's state: said as it is)
+        const {caller, token} = setup(() => {});
+        try {
+          tokens().noteRefused(token, 'REMOTE_UNDECLARED', 'remote', caller.workerId, {state: true});
+          assert.deepStrictEqual(tokens().refusedOf(token), {code: 'REMOTE_UNDECLARED', to: 'remote'});
         } finally { tokens().drop(token); }
       }
       {
