@@ -592,12 +592,26 @@ describe('sessions 19: ch-local\'s pack and module messages: every session is to
           const first = await load(h);
           // (what runs of it, and by whom: here no unit, so null)
           assert.deepStrictEqual(first.kept, [{name: PART, version: '0.9.0', heldBy: null}], JSON.stringify(first));
+          // (and the unit's record says it at what runs, never what was asked:
+          // a reload compares what runs with what it asks, so it can switch it)
+          assert.strictEqual(h.mm.packsInPlace.get(TWO).modules.get(PART).version, '0.9.0');
           await assert.rejects(load(h), (e) => e.code === 'CONTROL_LOADED_ALREADY' && e.controlFields != null
             && JSON.stringify(e.controlFields.modules) === JSON.stringify({[TWO]: '1.0.0', [PART]: '0.9.0'}));
         } finally {
           await packsInPlace.unloadPack(h.mm, {type: 'unload', name: TWO}).catch(() => {});
           delete h.mm.modules[PART];
         }
+      });
+
+      // (a present module whose version nothing here can read: refused before
+      // anything loads, never a load done and answered as not known)
+      it('a load that would keep a module whose version can\'t be read is refused before anything loads', async() => {
+        const h = crashedPartRuntime();
+        h.mm.modules[PART] = {packageInfo: null};
+        try {
+          await assert.rejects(load(h), (e) => e.code === 'CONTROL_FAILED' && /the version of @countinghouse\/ch-step-x, which it would keep, can't be read$/.test(e.message));
+          assert.deepStrictEqual(unitsOf(h.mm), []);
+        } finally { delete h.mm.modules[PART]; }
       });
 
       // (a closure past what an answer may name is refused before anything loads, never after)

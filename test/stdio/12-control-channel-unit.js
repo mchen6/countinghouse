@@ -44,7 +44,8 @@ describe('stdio 12: the control channel, server-free', () => {
   it('says ready, unasked and once, as soon as it listens, naming the codes it speaks', () => {
     const {all} = channel({});
     const {CONTROL_CODES} = require('../../lib/control-channel');
-    assert.deepStrictEqual(all, [{type: 'ready', codes: Object.keys(CONTROL_CODES).sort()}]);
+    // (never the runtime's own ask results, which no answer to start carries)
+    assert.deepStrictEqual(all, [{type: 'ready', codes: Object.keys(CONTROL_CODES).filter((c) => !['CONTROL_NO_ANSWER', 'CONTROL_NONE'].includes(c)).sort()}]);
     assert.ok(all[0].codes.includes('CONTROL_LOADED_ALREADY') && all[0].codes.every((c) => /^CONTROL_[A-Z0-9_]+$/.test(c)) && all[0].codes.length <= 64);
   });
 
