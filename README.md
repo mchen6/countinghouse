@@ -27,6 +27,9 @@ a fixed shape.
   one composite call cost about the same for 200 lines as for 3,200, while calling the tools one by
   one cost about 15 times as much at 3,200 lines as at 200, and about 80
   times the composite.
+  On 9 recently failed CI runs in public Python projects, Claude Code using the CI triage pack through
+  ch-local was fully correct at least as often as with GitHub's MCP server, the `gh` CLI or Code Mode,
+  at a fifth to a third of their token cost ([results](https://github.com/mchen6/ch-pack-ci-failure-triage#how-it-compares)).
 - **A plain MCP tool.** Nothing depends on a platform feature or beta, so it
   works in any MCP client, whichever backend that client's model runs on.
 
