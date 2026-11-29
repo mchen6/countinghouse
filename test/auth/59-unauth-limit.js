@@ -494,10 +494,11 @@ describe('auth 59: a refusal met under way answers one shape on every route', fu
   // (the job snippet's own working folder, with an auth file in it: the file auth provider it loads, finding none in its
   // cwd, writes one and prints a banner ahead of the answer -- in the repository's root, on a fresh checkout)
   const trees = require('../helpers/test-tmp').forFile(['ch-auth-59-']);
-  // (an auth file of no one, owner-only, so the provider writes and prints nothing: the snippet stubs user-auth)
+  // (an auth file of no one, the owner's only -- writePrivate: on Windows too, by its ACL -- so the provider writes and prints
+  // nothing: the snippet stubs user-auth)
   const jobCwd = () => {
     const dir = trees.mkdtemp('ch-auth-59-');
-    fs.writeFileSync(path.join(dir, 'auth.json'), '{}', {mode: 0o600});
+    require('../helpers/private-auth').writePrivate(path.join(dir, 'auth.json'), '{}');
     return dir;
   };
   this.timeout(30000);
