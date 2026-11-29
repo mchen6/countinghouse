@@ -92,28 +92,25 @@ describe('module-loading 30: the tools/call path builds and fetches once per cha
       const s1 = spec('one', ['a']);
       f.deviceMap.d1 = {spec: s1, packageInfo: {name: 'one'}};
       assert.ok(registry.buildToolTargets(f.cdif).one_s_a != null);
-      // CHDevice.updateDeviceSpec accepts the same object changed in place
+      // (the same spec object, changed in place)
       s1.device.serviceList[SERVICE].actionList.push({name: 'b', description: 'b it'});
       toolGeneration.bump();
       assert.ok(registry.buildToolTargets(f.cdif).one_s_b != null, 'an in-place update was missed');
     });
 
-    it('is told of a change by updateDeviceSpec and by toolsetChanged', () => {
-      const {CHDevice} = {CHDevice: require('../../lib/countinghouse-device')};
+    it('is told of a change by toolsetChanged', () => {
       const DeviceManager = require('../../lib/device-manager');
       const g0 = toolGeneration.current();
       DeviceManager.prototype.toolsetChanged.call({emit: () => {}});
       assert.ok(toolGeneration.current() > g0, 'toolsetChanged did not bump the generation');
-      const g1 = toolGeneration.current();
-      const api = require('../fixtures/input-required-probe/api.json');
-      const fake = {initServices: () => {}};
-      return new Promise((resolve) => {
-        (CHDevice.prototype || CHDevice).updateDeviceSpec.call(fake, JSON.parse(JSON.stringify(api)));
-        setImmediate(() => {
-          assert.ok(toolGeneration.current() > g1, 'updateDeviceSpec did not bump the generation');
-          resolve();
-        });
-      });
+    });
+
+    // A device never replaces its own spec: CHDevice.updateDeviceSpec, which nothing called, changed what tools/list shows
+    // without a toolschanged, and in a worker never reached the main thread's table at all. Gone, with its error code.
+    it('a device offers no way to replace its own spec, and the catalogue no code for one', () => {
+      const CHDevice = require('../../lib/countinghouse-device');
+      assert.strictEqual(CHDevice.prototype.updateDeviceSpec, undefined);
+      assert.strictEqual(Object.prototype.hasOwnProperty.call(require('../../lib/error-catalogue').CODES, 'DEVICE_SPEC_UPDATE_FAIL'), false);
     });
 
     it('holds only global state: a per-key or per-session filter runs after it, on a copy', () => {

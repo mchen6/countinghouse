@@ -353,33 +353,20 @@ describe('mcp-contract 34: declared text reaches the client cleaned (M18)', func
     assert.strictEqual(spec.device.serviceList['urn:a:serviceID:s'].actionList.length, 2);
   });
 
-  // #400: tools/list's own finding is recorded by address; a spec a device
-  // replaces is decided again before it serves (an action it adds with
-  // hidden text included); a load refused on the way leaves the serving
-  // decision; single-thread mode assembles the spec it decided on
-  it('tools/list\'s finding is recorded; updateDeviceSpec decides again; a decision is taken when its spec serves; one read of api.json', () => {
+  // #400: tools/list's own finding is recorded by address; a load refused on
+  // the way leaves the serving decision; single-thread mode assembles the
+  // spec it decided on (a device never replaces its own spec: nothing does)
+  it('tools/list\'s finding is recorded; a decision is taken when its spec serves; one read of api.json', () => {
     const verdict = require('../../lib/hidden-text-verdict');
     verdict.set('d-late', []);
     verdict.markAt('d-late', 'urn:t:serviceID:s', 'late', verdict.tokenOf('d-late'));
     assert.strictEqual(verdict.unusableAt('d-late', 'urn:t:serviceID:s', 'late'), true);
     verdict.forget('d-late');
-    const CHDevice = require('../../lib/countinghouse-device');
-    const schemaDoc = {$schema: 'https://json-schema.org/draft/2020-12/schema', $id: '#/', type: 'object',
-      s: {fine: {input: {type: 'object'}}, added: {input: {type: 'object', properties: {c: {enum: [`x${ZWSP}`]}}}}}};
-    const device = Object.create(CHDevice.prototype);
-    Object.assign(device, {deviceID: 'd-update', schemaDoc, spec: {device: {friendlyName: 'u', serviceList: {}}}, initServices: () => {}});
-    const next = {device: {friendlyName: 'u', manufacturer: 't', modelDescription: 'u', serviceList: {'urn:t:serviceID:s': {actionList: [
-      {name: 'fine', description: 'Fine.', input: {schema: '/s/fine/input'}}, {name: 'added', description: 'Added.', input: {schema: '/s/added/input'}}]}}}};
-    device.updateDeviceSpec(next);
+    // (two devices under one ID, as owners of a decision: the serving one's and another's)
+    const device = {};
+    const other = {};
+    verdict.set('d-update', [['urn:t:serviceID:s', 'added']], device);
     assert.deepStrictEqual(['fine', 'added'].map((a) => verdict.unusableAt('d-update', 'urn:t:serviceID:s', a)), [false, true]);
-    // (#400's high review, 2) another device under the ID that doesn't own its
-    // decision (a refused DEVICE_OBJECT_CONFLICT, a reload's later refused)
-    // replacing its spec with a clean one never touches the owner's
-    const other = Object.create(CHDevice.prototype);
-    Object.assign(other, {deviceID: 'd-update', schemaDoc, spec: {device: {friendlyName: 'u', serviceList: {}}}, initServices: () => {}});
-    other.updateDeviceSpec({device: {friendlyName: 'u', manufacturer: 't', modelDescription: 'u', serviceList: {'urn:t:serviceID:s': {actionList: [
-      {name: 'fine', description: 'Fine.', input: {schema: '/s/fine/input'}}]}}}});
-    assert.strictEqual(verdict.unusableAt('d-update', 'urn:t:serviceID:s', 'added'), true, 'the owner\'s decision stands');
     // a load's decision is taken when its spec serves: one refused on the way
     // (pended, never adopted) leaves the serving version's as it was
     const refusedSpec = {device: {friendlyName: 'u'}};

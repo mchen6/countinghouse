@@ -489,7 +489,8 @@ The failure mode is what makes this a blocker rather than a chore. The loop
 would not throw and would not iterate zero times — it would keep finding the 18
 EventEmitter members and silently stop covering exactly the 11 methods that
 matter: `setAction`, `initServices`, `getDeviceSpec`, `connect`, `disconnect`,
-`getHWAddress`, `deviceControl`, `updateDeviceSpec`,
+`getHWAddress`, `deviceControl`, `updateDeviceSpec` (since removed: nothing
+called it, and it changed what tools/list shows without saying so),
 `getDeviceRootSchema`, `destroyCdifDevice`,
 `resolveSchemaFromPath`. A module
 could then override `setAction` or `deviceControl`, which it cannot today, and
