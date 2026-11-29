@@ -79,13 +79,13 @@ describe('stdio 12: the control channel, server-free', () => {
   });
 
   // The fields an answer may carry beside {id, ok, code, message}, by name
-  // and type (lib/control-channel.js REPLY_FIELDS): a refusal's only its
+  // and type (lib/control-channel.js REFUSAL_FIELDS and OK_FIELDS): a refusal's only its
   // code's own, each checked; a load's `kept`, checked. ch-local reads them
   // to tell what the runtime holds (the readd leftovers, M1 and M2).
   it('a refusal carries only its code\'s own fields, each of its type; anything else on the error is dropped', async () => {
     const {ask, sent, settled} = channel({load: async (m) => {
       const e = Object.assign(new Error(`${m.name} is loaded already; reload it`), {code: m.code, secret: 'never sent'});
-      e.replyFields = m.fields;
+      e.controlFields = m.fields;
       throw e;
     }});
     const held = {'@t/one': '1.0.0', '@t/part': 'a'.repeat(64)};
@@ -97,8 +97,10 @@ describe('stdio 12: the control channel, server-free', () => {
     await settled();
     assert.deepStrictEqual(Object.keys(sent[0]).sort(), ['code', 'id', 'message', 'modules', 'ok']);
     assert.deepStrictEqual(sent[0].modules, held);
-    for (const [i, why] of [[1, 'another code'], [2, 'a version not a string'], [3, 'past the bound'], [4, 'not a map']]) {
-      assert.deepStrictEqual(Object.keys(sent[i]).sort(), ['code', 'id', 'message', 'ok'], why);
+    assert.deepStrictEqual(Object.keys(sent[1]).sort(), ['code', 'id', 'message', 'ok'], 'another code: no field of the loaded-already one');
+    // (its own field failing its check: never sent without it, as if not given -- the refusal says it)
+    for (const [i, why] of [[2, 'a version not a string'], [3, 'past the bound'], [4, 'not a map']]) {
+      assert.deepStrictEqual([sent[i].ok, sent[i].code, sent[i].message, sent[i].modules], [false, 'CONTROL_FAILED', 'CONTROL_LOADED_ALREADY: its modules could not be vouched for', undefined], why);
     }
   });
 
@@ -132,9 +134,11 @@ describe('stdio 12: the control channel, server-free', () => {
     for (const [c, e] of Object.entries(CONTROL_CODES)) assert.ok(typeof(e.means) === 'string' && e.means !== '' && typeof(e.fix) === 'string' && e.fix !== '', c);
   });
 
-  // ... and never reaches a client: no client error is made with one, and the
-  // client catalogue holds none (the codes are internal to start and the runtime).
-  it('a CONTROL_* code never reaches a client answer', () => {
+  // ... and no client error is made with one, and the client catalogue holds
+  // none (the codes are internal to start and the runtime). This checks the
+  // client error paths only: a control refusal is a plain Error from
+  // modules-in-place's refusal(), reached through lib/module-control.js.
+  it('no client error is made with a CONTROL_* code, and the client catalogue holds none', () => {
     const fs = require('fs');
     const path = require('path');
     const {CODES} = require('../../lib/error-catalogue');

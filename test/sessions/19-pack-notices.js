@@ -580,15 +580,49 @@ describe('sessions 19: ch-local\'s pack and module messages: every session is to
         assert.deepStrictEqual(unitsOf(h.mm), []);
       });
 
+      // (what a load found running and did not load, and what runs as a
+      // loaded-already refusal says it: the live module map's version, never
+      // the unit's record of what a load asked -- the medium on the codes)
+      it('a part present already at another version is kept, said so; loaded already says the version that runs', async() => {
+        const packsInPlace = require('../../lib/modules-in-place');
+        const h = crashedPartRuntime();
+        // (running outside any unit, as a start whose scenario expansion failed leaves it)
+        h.mm.modules[PART] = {packageInfo: {name: PART, version: '0.9.0'}};
+        try {
+          const first = await load(h);
+          assert.deepStrictEqual(first.kept, [PART], JSON.stringify(first));
+          await assert.rejects(load(h), (e) => e.code === 'CONTROL_LOADED_ALREADY' && e.controlFields != null
+            && JSON.stringify(e.controlFields.modules) === JSON.stringify({[TWO]: '1.0.0', [PART]: '0.9.0'}));
+        } finally {
+          await packsInPlace.unloadPack(h.mm, {type: 'unload', name: TWO}).catch(() => {});
+          delete h.mm.modules[PART];
+        }
+      });
+
+      // (a closure past what an answer may name is refused before anything loads, never after)
+      it('a closure past the channel\'s bound is refused before anything loads', async() => {
+        const cc = require('../../lib/control-channel');
+        const h = crashedPartRuntime();
+        const was = cc.MAX_NAMES;
+        cc.MAX_NAMES = 1;
+        try {
+          await assert.rejects(load(h), (e) => e.code === 'CONTROL_FAILED' && /its closure holds 2 modules; a load holds at most 1$/.test(e.message));
+        } finally { cc.MAX_NAMES = was; }
+        assert.deepStrictEqual(unitsOf(h.mm), []);
+        assert.deepStrictEqual(Object.keys(h.mm.modules), [], 'nothing loaded');
+      });
+
       // (a closure holding a module an unload left hidden: refused by its own
       // code, which ch-local tells apart from a refusal a restart won't fix)
       it('a load whose closure holds a module still being unloaded is refused CONTROL_STILL_UNLOADING, and loads nothing', async() => {
         const visibility = require('../../lib/module-visibility');
         const h = crashedPartRuntime();
+        // (process-wide state: put back exactly as it was)
+        const wasHidden = visibility.isHidden(PART);
         visibility.hide([PART]);
         try {
           await assert.rejects(load(h), (e) => e.code === 'CONTROL_STILL_UNLOADING' && /is still being unloaded/.test(e.message));
-        } finally { visibility.show([PART]); }
+        } finally { if (!wasHidden) visibility.show([PART]); }
         assert.deepStrictEqual(unitsOf(h.mm), []);
       });
     });
