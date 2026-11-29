@@ -70,7 +70,7 @@ describe('store 04: a write whose lock was taken over before it was put down', f
       // (each time: the lock taken over and let go before this write is put down)
       const got = await new Promise((resolve) => f.update('a', () => { runs++; fs.unlinkSync(lock); fs.writeFileSync(file, JSON.stringify({b: runs})); return 'A'; }, (err, value) => resolve({err, value})));
       assert.strictEqual(got.err && got.err.code, 'ELOCKLOST', got.err && got.err.message);
-      assert.strictEqual(got.err.message, `the store lock ${lock} was taken over before this write was put down`);
+      assert.strictEqual(got.err.message, `the store lock ${lock} was taken over by another holder before this write completed`);
       assert.strictEqual(runs, 2);
       assert.deepStrictEqual(JSON.parse(fs.readFileSync(file, 'utf8')), {b: 2}, 'never put down over the taker\'s');
     } finally { f.close(); }
