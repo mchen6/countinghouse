@@ -462,9 +462,10 @@ one, as your words: say the form there. It shows the pattern itself
 instead when there is no description, when it is blank once its hidden
 characters are spaces, or when it is too long to quote whole (more than 512
 characters, or past the refusal's bound beside the argument's name).
-Validating the module warns of each argument with a pattern, its own or in
-its `anyOf`, `oneOf`, `allOf`, `then` or `else`, and says which a refusal
-will show.
+Validating the module warns of each argument whose refusal would show the
+pattern (one of its own, or in its `anyOf`, `oneOf`, `allOf`, `then` or
+`else`). It can't tell whether a description says the form, so a quoted
+description draws no warning: making it say the form is yours.
 
 `completion/complete` offers values for a prompt's argument, or for a
 resource template's variable (`ref/resource`, the template as listed): the
