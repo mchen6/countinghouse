@@ -101,6 +101,31 @@ describe('stdio 45: a unit the runtime gives up on, and the start plan (M4b medi
       (e) => e.code === 'CONTROL_MODULE_UNCERTAIN');
   });
 
+  // An unload is a tightening, never refused, and an environment variable may only add refusals (CLAUDE.md): no variable,
+  // the test marker's included, keeps a module through its unload. The test hook that does is a seam code sets (lib/test-seams.js).
+  it('no environment variable keeps a module through its unload, the test marker\'s included; the code-set seam does', async () => {
+    const VARS = ['COUNTINGHOUSE_TEST_REQUIRE_THREAD_FLAG', 'COUNTINGHOUSE_TEST_UNLOAD_KEEPS'];
+    const saved = VARS.map((v) => [v, process.env[v]]);
+    const seams = require('../../lib/test-seams');
+    try {
+      process.env.COUNTINGHOUSE_TEST_REQUIRE_THREAD_FLAG = '1';
+      process.env.COUNTINGHOUSE_TEST_UNLOAD_KEEPS = 'ch-step-x';
+      let mm = runtime();
+      await loadPf(mm);
+      await mip.unloadPack(mm, {type: 'unload', name: 'ch-pack-pf'}, {});
+      assert.deepStrictEqual(Object.keys(mm.modules), [], 'the unload took every module of the pack out of the map');
+      // (the seam, set by code: the hook stdio 42 needs, through its preload)
+      seams.unloadKeeps = 'ch-step-x';
+      mm = runtime();
+      await loadPf(mm);
+      await mip.unloadPack(mm, {type: 'unload', name: 'ch-pack-pf'}, {});
+      assert.deepStrictEqual(Object.keys(mm.modules), ['ch-step-x'], 'the seam keeps its module in the map');
+    } finally {
+      seams.unloadKeeps = null;
+      for (const [v, was] of saved) { if (was === undefined) delete process.env[v]; else process.env[v] = was; }
+    }
+  });
+
   it('7: a refused start-plan module is told by its package name; one with none to tell by is only logged', () => {
     const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-stdio-45o-'));
     const named = writeModule(path.join(outside, 'named'), {name: '@t/named', role: 'scenario'});
