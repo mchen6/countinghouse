@@ -491,6 +491,30 @@ describe('module-authoring 06: the declarations a module may make (MCP completen
         assert.match(odd.warnings[0].message, /argument "run name" can never be named in a message/);
       });
 
+      // A value not in an argument's pattern is refused with the argument's
+      // description in place of the pattern (lib/mcp/prompts.js refusalOf):
+      // one that doesn't say the form hides it, so each pattern is a warning
+      // that says what a refusal will show.
+      it('an argument with a pattern is a warning that says what its refusal shows: the description, or the pattern itself', () => {
+        const PATTERN = '^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$';
+        const withPattern = (repo) => prompts([PROMPT], obj({run: STR, repo: Object.assign({type: 'string'}, repo)}, {required: ['run']}));
+        const only = (r, pattern, what) => {
+          clean(r, what);
+          assert.strictEqual(r.warnings.length, 1, `${what}: ${JSON.stringify(r.warnings)}`);
+          assert.match(r.warnings[0].message, pattern, what);
+        };
+        only(withPattern({pattern: PATTERN, description: 'the repository, owner/name'}),
+          /prompt triage: its argument "repo" has a pattern: a value not in its form is refused with its description, "the repository, owner\/name", in place of the pattern, so the description must say the form$/, 'a description, quoted');
+        only(withPattern({pattern: PATTERN, description: 'r'.repeat(200)}), new RegExp(`its description, "${'r'.repeat(120)}"\\.\\.\\., in place of the pattern`), 'a long one, quoted in part');
+        only(withPattern({pattern: PATTERN}), /its argument "repo" has a pattern and no description: a value not in its form is refused with the pattern itself/, 'none');
+        only(withPattern({pattern: PATTERN, description: '   '}), /has a pattern and no description/, 'a blank one is none');
+        only(withPattern({pattern: PATTERN, description: 'o'.repeat(513)}), /has a pattern and a description longer than 512 characters, which a refusal can't quote: a value not in its form is refused with the pattern itself/, 'too long to quote');
+        // (read along a $ref, as the refusal's own schema is)
+        only(withActions({device: {promptList: [PROMPT]}, schema: {shared: {repo: {type: 'string', pattern: PATTERN}},
+          prompts: {triage: {arguments: obj({run: STR, repo: {$ref: '#/shared/repo'}}, {required: ['run']})}}}}), /its argument "repo" has a pattern and no description/, 'through a $ref');
+        assert.deepStrictEqual(prompts([PROMPT]).warnings, [], 'no pattern, no warning');
+      });
+
       it('names are not used twice; a completion is for one of its arguments, by an action of this module', () => {
         one(prompts([PROMPT, Object.assign({}, PROMPT)]), /promptList names "triage" twice/, 'a name twice');
         clean(prompts([Object.assign({completion: {repo: 'notesService.completeId'}}, PROMPT)]));

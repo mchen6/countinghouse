@@ -458,7 +458,9 @@ against that schema, replaces each `{{name}}` once with the argument's value
 (an absent optional one is the empty string; substituted text is never
 scanned again) and returns your messages, at most 64 KiB in all. When an
 argument fails its `pattern`, the refusal quotes its `description`, if it has
-one, as your words: say the form there.
+one, as your words: say the form there. Without one, or with one longer than
+512 characters, the refusal shows the pattern itself. Validating the module
+warns of each argument with a pattern and says which a refusal will show.
 
 `completion/complete` offers values for a prompt's argument, or for a
 resource template's variable (`ref/resource`, the template as listed): the
