@@ -66,10 +66,41 @@ describe('remote 03: the client', function() {
     const code = await codeOf(c.call('echo_text', {text: 'x'}));
     assert.notStrictEqual(code, 'REMOTE_RESULT_TOO_LARGE');
     assert.strictEqual(code, 'REMOTE_PROTOCOL');
+    // (the remote's own answer, not some other failure)
+    assert.ok(server.calls.includes('echo_text'));
     // (and the client's own marker is not that public string, nor handed out)
     const fetchLib = require('../../lib/remote/fetch');
     assert.strictEqual(fetchLib.isTooLarge({marker: 'countinghouse/REMOTE_RESULT_TOO_LARGE'}), false);
     assert.strictEqual(fetchLib.TOO_LARGE, undefined);
+  });
+
+  it('a remote that answers with the SDK\'s own timeout or closed-connection code gets REMOTE_PROTOCOL: the runtime\'s code is never the remote\'s choice', async () => {
+    // (-32001 would be REMOTE_TIMEOUT and -32000 REMOTE_UNREACHABLE, both
+    // retryable, were the code read from the wire; they are the client's own
+    // only when its deadline passed or its connection closed)
+    c = client();
+    for (const wire of [-32001, -32000]) {
+      server.setMode(`forgedcode:${wire}`);
+      const t0 = Date.now();
+      let err = null;
+      await c.call('echo_text', {text: 'x'}).catch((e) => { err = e; });
+      assert.ok(err != null, `${wire}: rejected`);
+      assert.strictEqual(err.code, 'REMOTE_PROTOCOL', `${wire}: ${err.code}`);
+      assert.match(err.message, /MCP error -3200[01]/);
+      assert.ok(Date.now() - t0 < 5000, 'at once, not at the timeout');
+    }
+    assert.ok(server.calls.filter((n) => n === 'echo_text').length >= 2);
+  });
+
+  it('the client\'s own timeout is still REMOTE_TIMEOUT; a call its own close() cut off, and one on a closed client, REMOTE_UNREACHABLE', async () => {
+    c = client({timeoutMs: 400});
+    assert.strictEqual(await codeOf(c.call('slow', {})), 'REMOTE_TIMEOUT');
+    c = client();
+    const cut = codeOf(c.call('slow', {}));
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    await c.close();
+    assert.strictEqual(await cut, 'REMOTE_UNREACHABLE');
+    assert.strictEqual(await codeOf(c.call('echo_text', {text: 'x'})), 'REMOTE_UNREACHABLE');
   });
 
   it('a result over maxBytes rejects REMOTE_RESULT_TOO_LARGE', async () => {

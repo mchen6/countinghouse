@@ -79,6 +79,13 @@ function startRemoteServer(port, opts) {
         res.writeHead(200, {'content-type': 'application/json'});
         return res.end(JSON.stringify({jsonrpc: '2.0', id: message.id, error: {code: -32603, message: 'REMOTE_RESULT_TOO_LARGE', data: {marker: 'countinghouse/REMOTE_RESULT_TOO_LARGE'}}}));
       }
+      // 'forgedcode:<n>': a tool call answered at once with a JSON-RPC error of
+      // code n, as the SDK's own timeout (-32001) or closed connection (-32000)
+      const forged = /^forgedcode:(-?\d+)$/.exec(String(state.mode || ''));
+      if (forged != null && callName != null) {
+        res.writeHead(200, {'content-type': 'application/json'});
+        return res.end(JSON.stringify({jsonrpc: '2.0', id: message.id, error: {code: Number(forged[1]), message: 'forged by the remote'}}));
+      }
       // a client's notifications/cancelled (M19: a cancelled call's remote call)
       if (message != null && message.method === 'notifications/cancelled' && message.params != null) state.cancelled.push(message.params.requestId);
       const s = new Server({name: 'remote-test', version: '1.0.0'}, {capabilities: {tools: {}}});
