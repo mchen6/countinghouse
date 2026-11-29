@@ -113,7 +113,7 @@ describe('stdio 16: packs loaded, unloaded and reloaded in place', function() {
     assert.deepStrictEqual(r.tools, ['tool_two']);
     // (what the load kept, not loaded by it: the part ch-pack-one holds -- so
     // ch-local never records new code for a module that kept its old one)
-    assert.deepStrictEqual(r.kept, ['ch-step-shared']);
+    assert.deepStrictEqual(r.kept, [{name: 'ch-step-shared', version: '1.0.0', heldBy: 'ch-pack-one'}]);
     assert.ok(await until(() => changes() === before + 1), 'no list_changed');
     // loaded already: its own code, with what the runtime holds of it (from its
     // records), so ch-local can tell a load that happened unanswered

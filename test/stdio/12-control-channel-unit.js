@@ -109,15 +109,18 @@ describe('stdio 12: the control channel, server-free', () => {
     }
   });
 
-  it('a load\'s kept goes when it is a bounded list of names; otherwise the load is not confirmed', async () => {
+  it('a load\'s kept goes when it is a bounded list of {name, version, heldBy}; otherwise the load is not confirmed', async () => {
     const {ask, sent, settled} = channel({load: async (m) => ({modules: ['@t/one', '@t/part'], kept: m.kept})});
-    ask({id: 1, type: 'load', name: 'one', kept: ['@t/part']});
+    const k = {name: '@t/part', version: '1.0.0', heldBy: '@t/other'};
+    ask({id: 1, type: 'load', name: 'one', kept: [k, {name: '@t/lone', version: 'a'.repeat(64), heldBy: null}]});
     ask({id: 2, type: 'load', name: 'one', kept: []});
-    ask({id: 3, type: 'load', name: 'one', kept: [7]});
-    ask({id: 4, type: 'load', name: 'one', kept: '@t/part'});
-    ask({id: 5, type: 'load', name: 'one', kept: Array.from({length: 300}, (x, i) => `m${i}`)});
+    ask({id: 3, type: 'load', name: 'one', kept: ['@t/part']});
+    ask({id: 4, type: 'load', name: 'one', kept: [{...k, version: 7}]});
+    ask({id: 5, type: 'load', name: 'one', kept: Array.from({length: 300}, (x, i) => ({...k, name: `m${i}`}))});
+    ask({id: 6, type: 'load', name: 'one', kept: [{...k, extra: 'x'}]});
+    ask({id: 7, type: 'load', name: 'one', kept: [{...k, heldBy: 7}]});
     await settled();
-    assert.deepStrictEqual(sent.slice(0, 2).map((m) => [m.ok, m.kept]), [[true, ['@t/part']], [true, []]]);
+    assert.deepStrictEqual(sent.slice(0, 2).map((m) => [m.ok, m.kept]), [[true, [k, {name: '@t/lone', version: 'a'.repeat(64), heldBy: null}]], [true, []]]);
     // (an answer the runtime can't vouch for: ch-local never takes it as loaded)
     for (const m of sent.slice(2)) assert.deepStrictEqual([m.ok, m.code], [false, 'CONTROL_FAILED'], JSON.stringify(m));
   });

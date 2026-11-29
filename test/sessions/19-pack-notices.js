@@ -590,7 +590,8 @@ describe('sessions 19: ch-local\'s pack and module messages: every session is to
         h.mm.modules[PART] = {packageInfo: {name: PART, version: '0.9.0'}};
         try {
           const first = await load(h);
-          assert.deepStrictEqual(first.kept, [PART], JSON.stringify(first));
+          // (what runs of it, and by whom: here no unit, so null)
+          assert.deepStrictEqual(first.kept, [{name: PART, version: '0.9.0', heldBy: null}], JSON.stringify(first));
           await assert.rejects(load(h), (e) => e.code === 'CONTROL_LOADED_ALREADY' && e.controlFields != null
             && JSON.stringify(e.controlFields.modules) === JSON.stringify({[TWO]: '1.0.0', [PART]: '0.9.0'}));
         } finally {
