@@ -116,6 +116,15 @@ describe(`composition 25 (${label}): a crash after the runtime refused one of it
     assert.ok(!/compose-callee|compose-crasher|the relay failed/.test(textOf(result)), textOf(result));
   });
 
+  it('a part that was refused, took it in its stride and answered: its note stays its own, so its caller\'s own failure says no refusal', async () => {
+    // (compose-callee was unloaded above: compose-crasher's refusedThenOk is refused by the main thread,
+    // catches it and answers ok; compose-relay then throws on its own. The part's token goes when the part
+    // answered, which passes nothing up: only a hop that failed passes its part's note.)
+    const result = await call('compose_relay_relayservice_relayafterok');
+    assert.strictEqual(toolErrorCode(result), 'DEVICE_INVOKE_EXCEPTION', JSON.stringify(result));
+    assert.ok(!/Before it failed, the runtime refused/.test(textOf(result)), textOf(result));
+  });
+
   it('a task run (a task-augmented tools/call) adds the sentence to its failure, and is logged', async () => {
     const started = await modern('tools/call', {name: 'compose_crasher_crasherservice_refusedthenthrowtask', arguments: {}});
     assert.strictEqual((started.result || {}).resultType, 'task', JSON.stringify(started));
