@@ -77,6 +77,75 @@ describe('stdio 12: the control channel, server-free', () => {
     await settled();
     assert.deepStrictEqual(sent, [{value: 1, id: 7, ok: true}]);
   });
+
+  // The fields an answer may carry beside {id, ok, code, message}, by name
+  // and type (lib/control-channel.js REPLY_FIELDS): a refusal's only its
+  // code's own, each checked; a load's `kept`, checked. ch-local reads them
+  // to tell what the runtime holds (the readd leftovers, M1 and M2).
+  it('a refusal carries only its code\'s own fields, each of its type; anything else on the error is dropped', async () => {
+    const {ask, sent, settled} = channel({load: async (m) => {
+      const e = Object.assign(new Error(`${m.name} is loaded already; reload it`), {code: m.code, secret: 'never sent'});
+      e.replyFields = m.fields;
+      throw e;
+    }});
+    const held = {'@t/one': '1.0.0', '@t/part': 'a'.repeat(64)};
+    ask({id: 1, type: 'load', name: 'one', code: 'CONTROL_LOADED_ALREADY', fields: {modules: held, other: 'x'}});
+    ask({id: 2, type: 'load', name: 'one', code: 'CONTROL_FAILED', fields: {modules: held}});
+    ask({id: 3, type: 'load', name: 'one', code: 'CONTROL_LOADED_ALREADY', fields: {modules: {'@t/one': 7}}});
+    ask({id: 4, type: 'load', name: 'one', code: 'CONTROL_LOADED_ALREADY', fields: {modules: Object.fromEntries(Array.from({length: 300}, (x, i) => [`m${i}`, '1.0.0']))}});
+    ask({id: 5, type: 'load', name: 'one', code: 'CONTROL_LOADED_ALREADY', fields: {modules: ['@t/one']}});
+    await settled();
+    assert.deepStrictEqual(Object.keys(sent[0]).sort(), ['code', 'id', 'message', 'modules', 'ok']);
+    assert.deepStrictEqual(sent[0].modules, held);
+    for (const [i, why] of [[1, 'another code'], [2, 'a version not a string'], [3, 'past the bound'], [4, 'not a map']]) {
+      assert.deepStrictEqual(Object.keys(sent[i]).sort(), ['code', 'id', 'message', 'ok'], why);
+    }
+  });
+
+  it('a load\'s kept goes when it is a bounded list of names; otherwise the load is not confirmed', async () => {
+    const {ask, sent, settled} = channel({load: async (m) => ({modules: ['@t/one', '@t/part'], kept: m.kept})});
+    ask({id: 1, type: 'load', name: 'one', kept: ['@t/part']});
+    ask({id: 2, type: 'load', name: 'one', kept: []});
+    ask({id: 3, type: 'load', name: 'one', kept: [7]});
+    ask({id: 4, type: 'load', name: 'one', kept: '@t/part'});
+    ask({id: 5, type: 'load', name: 'one', kept: Array.from({length: 300}, (x, i) => `m${i}`)});
+    await settled();
+    assert.deepStrictEqual(sent.slice(0, 2).map((m) => [m.ok, m.kept]), [[true, ['@t/part']], [true, []]]);
+    // (an answer the runtime can't vouch for: ch-local never takes it as loaded)
+    for (const m of sent.slice(2)) assert.deepStrictEqual([m.ok, m.code], [false, 'CONTROL_FAILED'], JSON.stringify(m));
+  });
+
+  // Every CONTROL_* code lib/ names is in the channel's own table, with its
+  // meaning and fix; every entry is named (validation 04 does this for the
+  // client catalogue, which these never enter).
+  it('every CONTROL_* code is in the channel\'s own table, and every entry is one lib/ names', () => {
+    const fs = require('fs');
+    const path = require('path');
+    const {CONTROL_CODES} = require('../../lib/control-channel');
+    const files = [];
+    (function walk(d) { for (const e of fs.readdirSync(d, {withFileTypes: true})) { const p = path.join(d, e.name); if (e.isDirectory()) walk(p); else if (e.name.endsWith('.js')) files.push(p); } })(path.join(__dirname, '..', '..', 'lib'));
+    const text = files.map((f) => fs.readFileSync(f, 'utf8')).join('\n');
+    const named = new Set([...text.matchAll(/['"`](CONTROL_[A-Z0-9_]+)['"`]/g)].map((m) => m[1]));
+    assert.ok(named.size >= 10, `premise: ${named.size} codes`);
+    assert.deepStrictEqual([...named].filter((c) => !Object.prototype.hasOwnProperty.call(CONTROL_CODES, c)).sort(), [], 'each in the table');
+    assert.deepStrictEqual(Object.keys(CONTROL_CODES).filter((c) => !named.has(c)).sort(), [], 'each named in lib/');
+    for (const [c, e] of Object.entries(CONTROL_CODES)) assert.ok(typeof(e.means) === 'string' && e.means !== '' && typeof(e.fix) === 'string' && e.fix !== '', c);
+  });
+
+  // ... and never reaches a client: no client error is made with one, and the
+  // client catalogue holds none (the codes are internal to start and the runtime).
+  it('a CONTROL_* code never reaches a client answer', () => {
+    const fs = require('fs');
+    const path = require('path');
+    const {CODES} = require('../../lib/error-catalogue');
+    assert.deepStrictEqual(Object.keys(CODES).filter((c) => c.startsWith('CONTROL_')), []);
+    const files = [];
+    (function walk(d) { for (const e of fs.readdirSync(d, {withFileTypes: true})) { const p = path.join(d, e.name); if (e.isDirectory()) walk(p); else if (e.name.endsWith('.js')) files.push(p); } })(path.join(__dirname, '..', '..', 'lib'));
+    for (const f of files) {
+      const src = fs.readFileSync(f, 'utf8');
+      assert.ok(!/(?:new CountinghouseError|CountinghouseError\.(?:create|withFields))\(\s*['"`]CONTROL_/.test(src), `${path.relative(path.join(__dirname, '..', '..'), f)} makes a client error with a CONTROL_ code`);
+    }
+  });
 });
 
 describe('stdio 12b: the runtime asks ch-local (part 3 P2, Task 4)', () => {

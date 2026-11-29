@@ -572,11 +572,23 @@ describe('sessions 19: ch-local\'s pack and module messages: every session is to
         h.mm.packsLoading.set('@countinghouse/ch-pack-ci', {modules: ['@countinghouse/ch-pack-ci']});
         try {
           await assert.rejects(packsInPlace.unloadPack(h.mm, {type: 'unload', name: TWO}),
-            (e) => e.code === 'CONTROL_FAILED' && /serialised/.test(e.message));
+            (e) => e.code === 'CONTROL_OPERATION_UNDER_WAY' && /serialised/.test(e.message));
         } finally { h.mm.packsLoading.delete('@countinghouse/ch-pack-ci'); }
         assert.deepStrictEqual(unitsOf(h.mm), [{name: TWO, modules: [TWO, PART]}]);
         // and nothing left for the next test
         await packsInPlace.unloadPack(h.mm, {type: 'unload', name: TWO});
+        assert.deepStrictEqual(unitsOf(h.mm), []);
+      });
+
+      // (a closure holding a module an unload left hidden: refused by its own
+      // code, which ch-local tells apart from a refusal a restart won't fix)
+      it('a load whose closure holds a module still being unloaded is refused CONTROL_STILL_UNLOADING, and loads nothing', async() => {
+        const visibility = require('../../lib/module-visibility');
+        const h = crashedPartRuntime();
+        visibility.hide([PART]);
+        try {
+          await assert.rejects(load(h), (e) => e.code === 'CONTROL_STILL_UNLOADING' && /is still being unloaded/.test(e.message));
+        } finally { visibility.show([PART]); }
         assert.deepStrictEqual(unitsOf(h.mm), []);
       });
     });
