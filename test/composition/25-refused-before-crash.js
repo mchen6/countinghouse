@@ -121,7 +121,8 @@ describe(`composition 25 (${label}): a crash after the runtime refused one of it
     // catches it and answers ok; compose-relay then throws on its own. The part's token goes when the part
     // answered, which passes nothing up: only a hop that failed passes its part's note.)
     const result = await call('compose_relay_relayservice_relayafterok');
-    assert.strictEqual(toolErrorCode(result), 'DEVICE_INVOKE_EXCEPTION', JSON.stringify(result));
+    // (the relay throws only when its part was refused: answered ok, the premise did not hold)
+    assert.strictEqual(toolErrorCode(result), 'DEVICE_INVOKE_EXCEPTION', `the part was not refused: ${JSON.stringify(result)}`);
     assert.ok(!/Before it failed, the runtime refused/.test(textOf(result)), textOf(result));
   });
 

@@ -553,6 +553,34 @@ describe('composition 18: the token store and the peer path\'s checks (unit)', f
       assert.deepStrictEqual(caller.refusals.map((r) => [r.invokeId, r.errCode]), [[84, 'RATE_LIMITED']]);
       assert.deepStrictEqual(tokens().refusedOf(t), {code: 'DEVICE_NOT_FOUND', to: 'module'});
     });
+    // A part's note passes to its caller only on a drop for a failed call (drop's failed): the hop's error, its timer, a
+    // worker ended (dropFor), a peer invoke failed; never when the part answered. dropFor passes a token's note only when
+    // its parent is another worker's, so the answer never depends on the order the worker's tokens are held in.
+    it('a part\'s note passes up only on a failed drop; dropFor, whatever the order of a worker\'s tokens', () => {
+      const parentOf = () => tokens().issue(ENTRY(caller.workerId));
+      const childOf = (parent, wid) => tokens().issue(Object.assign(ENTRY(wid), {parent: parent}));
+      for (const [failed, passes] of [[false, false], [true, true]]) {
+        const p = parentOf();
+        const c = childOf(p, callee.workerId);
+        tokens().noteRefused(c, 'DEVICE_NOT_FOUND', 'module', callee.workerId);
+        tokens().drop(c, {failed});
+        assert.deepStrictEqual(tokens().refusedOf(p), passes ? {code: 'DEVICE_NOT_FOUND', to: 'module', further: true} : null, `failed: ${failed}`);
+        tokens().drop(p);
+      }
+      // (a worker ended, dropFor: its token's note passes to a parent of another worker's; one whose parent is the same
+      // worker's goes with that parent and passes nothing itself, whatever order the worker's tokens are held in)
+      for (const noted of ['the part', 'its inner part']) {
+        const o = parentOf();
+        const w = 920000 + crypto.randomInt(1e4);
+        const a = childOf(o, w);
+        const b = childOf(a, w);
+        tokens().noteRefused(noted === 'the part' ? a : b, 'DEVICE_NOT_FOUND', 'module', w);
+        tokens().dropFor(w);
+        assert.deepStrictEqual(tokens().refusedOf(o), noted === 'the part' ? {code: 'DEVICE_NOT_FOUND', to: 'module', further: true} : null, noted);
+        assert.ok(tokens().resolve(a, {workerId: w}) == null && tokens().resolve(b, {workerId: w}) == null);
+        tokens().drop(o);
+      }
+    });
     it('an announced hop counts as a call that went through: the caller\'s kept refusal clears', () => {
       const t = tokens().issue(ENTRY(caller.workerId));
       tokens().noteRefused(t, 'DEVICE_NOT_FOUND', 'module', caller.workerId);
