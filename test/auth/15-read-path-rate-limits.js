@@ -1,3 +1,4 @@
+const assert  = require('assert');
 const fs      = require('fs');
 const {deviceIDForName} = require('../../lib/call-address');
 const waitForReady = require('../helpers/wait-for-ready');
@@ -166,6 +167,48 @@ describe('auth 15: the authenticated read paths are rate limited', function() {
         }
         return done();
       });
+    });
+  });
+
+  // A name the key can't use spends its unit as any tools/call does (REST counts it too), and over the budget it gets the
+  // limit's answer, the same as a tool it can use: so a key can't send unseen names without limit, and a limited key learns
+  // nothing of which names exist (under the budget an unseen name is the unknown tool's, as before).
+  const UNSEEN = {jsonrpc: '2.0', id: 1, method: 'tools/call', params: {name: 'no_such_tool_15', arguments: {}}};
+  const SEEN = {jsonrpc: '2.0', id: 1, method: 'tools/call', params: {name: 'echo_device_echoservice_echo', arguments: {foo: [{item1: 'x'}], bar: 'y'}}};
+  const toolLimited = (r) => r.res != null && r.res.body != null && r.res.body.result != null && r.res.body.result.isError === true &&
+    toolErrorCode(r.res.body.result) === 'RATE_LIMIT_EXCEEDED';
+  const unknownTool = (r) => r.res != null && r.res.body != null && r.res.body.error != null && r.res.body.error.code === -32602;
+  // (the answer with its numbers and its id taken out: when to retry differs by the window's moment, never by the name)
+  const shapeOf = (r) => JSON.parse(JSON.stringify(r.res.body, (k, v) => (k === 'id' ? undefined : typeof(v) === 'number' ? 0 : v)));
+  it('tools/call on a name the key can\'t use spends its unit: a burst of them is denied, with a usable tool\'s limited answer', (done) => {
+    drain(() => burst(BURST, (cb) => mcpReq(url, ALICE, UNSEEN, cb), (unseen) => {
+      const denied = unseen.filter(toolLimited);
+      if (denied.length === 0) return done(new Error(`no unseen-name call in a burst of ${BURST} was limited: ${JSON.stringify(unseen.map((r) => r.res && r.res.body))}`));
+      // (the rest, within the budget, are the unknown tool's, as before)
+      if (!unseen.every((r) => toolLimited(r) || unknownTool(r))) return done(new Error(`an unseen-name answer of another kind: ${JSON.stringify(unseen.map((r) => r.res && r.res.body))}`));
+      return drain(() => burst(BURST, (cb) => mcpReq(url, ALICE, SEEN, cb), (seen) => {
+        const seenDenied = seen.filter(toolLimited);
+        if (seenDenied.length === 0) return done(new Error('no call of a usable tool was limited'));
+        try {
+          assert.deepStrictEqual(shapeOf(denied[0]), shapeOf(seenDenied[0]), 'the same limited answer for a name it can\'t use as for one it can');
+          assert.strictEqual(denied[0].res.status, seenDenied[0].res.status);
+        } catch (e) { return done(e); }
+        return done();
+      }));
+    }));
+  });
+  it('the budget is shared: unseen names exhaust a usable tool\'s allowance too', (done) => {
+    drain(() => {
+      let left = LIMIT;
+      const next = () => mcpReq(url, ALICE, UNSEEN, (err, res) => {
+        if (err) return done(err);
+        if (--left > 0) return next();
+        return mcpReq(url, ALICE, SEEN, (err2, res2) => {
+          if (err2) return done(err2);
+          return toolLimited({res: res2}) ? done() : done(new Error(`a usable tool's call after ${LIMIT} unseen names was not limited: ${JSON.stringify(res2.body)}`));
+        });
+      });
+      next();
     });
   });
 
