@@ -49,6 +49,32 @@ describe('metering 06: a key\'s own record fault, on a real Redis', function() {
     await cmd('hset', meterId(KEYS.json), 'balance', '10', 'toolPriceRecord', '{not json');
   });
 
+  // A billed call refused for its record is still counted by the per-key limiter, and over the budget a billed call gets the
+  // limit's answer before its charge is asked about (the owner's ruling on the final review, 11-29: the limit first).
+  it('a billed call refused LEDGER_RECORD_INVALID is counted; over the budget the limit answers before the charge is asked about', async () => {
+    const limited = new RedisMeteringProvider({redisClient: client, now: () => clock, rateLimitMaxPerInterval: 2, rateLimitIntervalMs: 60000});
+    const key = `${tag}-limit-${Date.now()}`;
+    await cmd('set', meterId(key), 'not a hash');
+    try {
+      const billed = () => new Promise((resolve) => limited.rateLimit(key, (err, result) => resolve({err, result}), {billed: true}));
+      await new Promise((resolve) => limited.recordCall(key, 'tool-a', 1, () => resolve()));   // (its record marked: WRONGTYPE)
+      for (let i = 0; i < 2; i++) assert.strictEqual((await billed()).err.code, 'LEDGER_RECORD_INVALID', `billed call ${i + 1}`);
+      let asked = 0;
+      const chargeable = limited.chargeable.bind(limited);
+      limited.chargeable = (k, cb) => { asked += 1; return chargeable(k, cb); };
+      const third = await billed();
+      assert.strictEqual(third.err, null);
+      assert.strictEqual(third.result.limited, true, 'the third billed call is over the budget');
+      assert.strictEqual(asked, 0, 'the charge is not asked about for a call over the budget');
+      const unbilled = await new Promise((resolve) => limited.rateLimit(key, (err, result) => resolve({err, result})));
+      assert.strictEqual(unbilled.result.limited, true, 'the refused billed calls counted against the budget');
+    } finally {
+      // (its record, and the limiter's own window for it)
+      const windows = await cmd('keys', `meteringRateLimiter*${meterId(key)}*`).catch(() => []);
+      await cmd('del', meterId(key), ...windows).catch(() => {});
+    }
+  });
+
   for (const [which, code] of [['string', 'WRONGTYPE'], ['balance', 'BADRECORD'], ['json', 'BADRECORD']]) {
     it(`a ${which === 'string' ? 'key that isn\'t a hash' : (which === 'balance' ? 'balance that isn\'t a number' : 'free-call record that isn\'t JSON')}: ${code}, that key refused LEDGER_RECORD_INVALID, the provider unmarked, another key served`, async () => {
       const failed = await charge(KEYS[which]);
