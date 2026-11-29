@@ -17,8 +17,11 @@ no manual first publish is needed. On npmjs.com: **countinghouse → Settings
 | Organization or user | `mchen6` |
 | Repository | `countinghouse` |
 | Workflow filename | `publish.yml` |
-| Environment name | leave empty |
+| Environment name | `npm-release` |
 | Allowed actions | `npm stage publish` **and** `npm publish` |
+
+The publish job runs in the repository's `npm-release` environment and waits
+there for the maintainer's approval before it publishes.
 
 Allowing `npm publish` is what makes a release automatic; configurations
 created after September 2026 default to staged publishing, which asks the
