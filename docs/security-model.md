@@ -2220,6 +2220,16 @@ the main thread's, not the module's (spec:
   - the same rule is applied by the client's own lookup to every address
     a name resolves to, before the socket opens
     (`REMOTE_ADDRESS_REFUSED`);
+  - A remote on a private network (a GitHub Enterprise Server, say) is
+    refused unless the runtime is started with `--allowPrivateHosts`
+    naming its host. Only private-network addresses (10/8, 172.16/12,
+    192.168/16, fc00::/7) are allowed that way: a loopback, link-local or
+    cloud-metadata address, and the Redis endpoint, never are. It is
+    allowed by name only, so a server reached at a bare private IP needs a
+    DNS or hosts-file name. The option grants nothing else: a module still
+    reaches only the hosts its own declaration names, and a redirect is
+    still followed only within the same origin. The names are the main
+    thread's, from the runtime's own options: no worker sees or sets them;
   - the Redis endpoint is refused always, by host, by the addresses its
     host resolves to, and as loopback on its port;
   - an answer is cut off at `--remoteMaxBytes` as it streams, and one

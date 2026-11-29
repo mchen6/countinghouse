@@ -132,6 +132,12 @@ if (options.remoteLimitInvalid != null) {
     JSON.stringify(String(options.remoteLimitInvalid.value)) + ')');
   process.exit(2);
 }
+// --allowPrivateHosts: host names only.
+if (options.allowPrivateHostsInvalid != null) {
+  console.error('--allowPrivateHosts takes host names, comma separated; ' + JSON.stringify(String(options.allowPrivateHostsInvalid)) +
+    ' is not one (an IP address, a loopback name or a pattern is never allowed). To reach a server at a private IP, give it a DNS or hosts-file name.');
+  process.exit(2);
+}
 // Lean worker step 1(b): the validator pool's size and deadline.
 if (options.validatorLimitInvalid != null) {
   console.error('--' + options.validatorLimitInvalid.name + ' must be ' + options.validatorLimitInvalid.what + ' (got ' +

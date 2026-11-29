@@ -162,6 +162,10 @@ describe('stdio 14: countinghouse_settings', () => {
     const err = await refused(tool.set('apiKey', 'x'), 'SETTING_UNKNOWN');
     assert.match(err.message, /There is no setting named apiKey/);
     await refused(tool.set('pack.../x', 'off'), 'SETTING_UNKNOWN');
+    // (--allowPrivateHosts is the operator's start option, never a setting conversation reaches;
+    // ch-local's terminal setting, when it comes, is refused here with its command named)
+    await refused(tool.set('allowPrivateHosts', 'ghe.example.invalid'), 'SETTING_UNKNOWN');
+    assert.ok(!fs.existsSync(file), 'the file was written');
   });
 
   // Part 3, section 1: what conversation may ask for, and what it may not
