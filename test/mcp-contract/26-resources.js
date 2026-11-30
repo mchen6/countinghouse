@@ -678,8 +678,8 @@ describe('mcp-contract 26: module resources (M7)', function() {
     assert.match(about[0], /neither's resources are served; rename one of them/);
   });
 
-  // the review of #327: updateDeviceSpec mutates a spec in place, so a
-  // template compiled once per declaration object went stale: the list showed
+  // the review of #327: a spec mutated in place left a template compiled once
+  // per declaration object stale: the list showed
   // the new template while reads matched the old one
   it('a declaration whose template changed in place is read by its new template, never its old one', async () => {
     const csv = DEVICES.notes.actions.find((a) => a.name === 'readCsv').resource;

@@ -138,6 +138,8 @@ const out = {
     record: C({op: 'record', entry: {kind: 'value', name: 'maxOutputBytes', value: 1048576}}),
     forget: C({op: 'forget'}),
     replay: C({op: 'replay', entries: [{kind: 'value', name: 'maxOutputBytes', value: 1048576}]}),
+    // a session's record as the runtime sends it, with its decline state beside the caps
+    recordDeclines: Object.assign(C({op: 'record', entry: {requestTimeout: 20000, declines: {locks: ['enabled'], formsLeft: 2, unanswered: []}}}), {rule: 'opaque to the shim: kept and replayed as sent, byte for byte, within its record bounds; the runtime alone reads declines'}),
     // the runtime's answer to a replay, or after a restore: kept, every
     // tightening given back (or already at least as tight); not kept, one
     // that can't be: the shim refuses the session, and the runtime refuses
@@ -203,6 +205,17 @@ const out = {
     rule: 'exact apart from the id: a mid-session fallback refused because the shim holds a record (its session\'s tightenings would be lost); each held and later request gets it, then the shim exits non-zero',
     json: '{"jsonrpc":"2.0","id":7,"error":{"code":-32603,"message":"countinghouse\'s shared runtime failed, and this session\'s tightened settings can\'t move to a runtime of its own: restart the session","data":{"countinghouse/code":"SESSION_CANT_FALL_BACK","retryable":false}}}',
     stderr: 'the shared runtime failed (<reason>), and this session\'s tightened settings can\'t move to a runtime of its own: restart the session'
+  },
+  sessionTighteningsLostAnswer: {
+    // (countinghouse's error catalogue row, word for word: the runtime's own
+    // refusal of such a session, lib/sessions.js refusedAnswer, gives these
+    // bytes too, one cause one answer; test/session-transport/01 and
+    // test/sessions/09 pin both)
+    rule: 'exact apart from the id, from either side: the shim gives it to a session it refuses because it lost one of its tightenings (a record it could not keep, so a new session cannot be given it back), each held and later request, then exits non-zero; the runtime gives it to every request of a session whose replay or restore it answered not kept. A mid-session failure, and a session told to run its own runtime, keep sessionCantFallBackAnswer (its words, the shared runtime failed, reused knowingly for the second: the action is the same)',
+    json: JSON.stringify({jsonrpc: '2.0', id: 7, error: {code: -32603,
+      message: 'this session\'s own limits (a lower output cap or timeout it set) can no longer be kept, so its requests are refused rather than run with looser limits; start a new session (restart your client, or open a new conversation)',
+      data: {'countinghouse/code': 'SESSION_TIGHTENINGS_LOST', 'countinghouse/kind': 'runtime'}}}),
+    stderr: 'ch-shim: a setting this session tightened can no longer be kept, so its requests are refused: start a new session'
   },
   secretFiles: {
     accepted: [`${hex(secret)}`, `${hex(secret)}\n`],
@@ -556,6 +569,8 @@ const out = {
   cases: [
     {name: 'a replay answered not kept', given: 'the shim replays its record after a runtime restart; the runtime answers tighteningsLostReplay, then forget and record', expect: 'the shim keeps the record it is sent (the lost entry is in it), answers every held and later request with SESSION_TIGHTENINGS_LOST, attaches no more, and exits non-zero when stdin ends; the runtime answers that session\'s requests SESSION_TIGHTENINGS_LOST too, and sends tighteningsLostReplay again at each attach and to a second shim for the same session id'},
     {name: 'a shim that ignores the tightenings answer, across two runtime restarts', given: 'a shim from before the tightenings op replays its record at each restart; an entry in it is one the runtime\'s bounds refuse now', expect: 'each runtime answers not kept and refuses the session\'s requests; its snapshot keeps the lost entry in the shim\'s record, so the second restart judges it again and refuses again'},
+    {name: 'a replayed record holding declines', given: 'a session misses its reconnect window; its shim opens a new session and replays the record it holds, {requestTimeout, declines: {locks, formsLeft, unanswered}}', expect: 'the runtime answers tighteningsKept; the new session holds every lock and unanswered kind the record names, with its own beside them, and the fewer forms left of the two; a higher formsLeft gives no form back'},
+    {name: 'a replayed record whose declines is malformed', given: 'a replayed entry whose declines is not an object, has a key other than locks, formsLeft and unanswered, names an unknown kind, repeats a kind or names one in both lists, has a list that is not an array, or a formsLeft that is not a whole number from 0 to the forms a start has', expect: 'the runtime answers tighteningsLostReplay and refuses the session SESSION_TIGHTENINGS_LOST, its calls stopped, as for a malformed cap'},
     {name: 'a PROVE whose ms is wrong', given: 'HELLO sent; PROVE arrives with ms = msHex with its first byte xor 0x01', expect: 'the shim closes the connection, sends no AUTH and relays no client byte'},
     {name: 'a frame over its kind\'s cap', given: 'any frame whose length field exceeds the cap (handshake 4096, C 65536, M as WELCOME says)', expect: 'the receiver closes without reading the payload'},
     {name: 'an unknown kind byte', given: 'a frame of kind "Z"', expect: 'the receiver closes the connection'},
@@ -568,6 +583,7 @@ const out = {
     {name: 'a wrong ms after a restart', given: 'PROVE fails, then daemon.json and the secret are rewritten', expect: 'the shim re-reads both and attaches within its 20 s'},
     {name: 'a mid-session fallback holding a record', given: 'a live session with one record loses the daemon, reattaches and finds a fresh failed.json', expect: 'no per-session runtime is started; each held request is answered sessionCantFallBackAnswer, the stderr line is said, and the shim exits non-zero'},
     {name: 'a mid-session fallback with no record', given: 'a live legacy session with no record loses the daemon and finds a fresh failed.json', expect: 'the shim starts own-runtime, replays its initialize and notifications/initialized first, drops that answer, then sends the held lines'},
+    {name: 'a new session after a lost record', given: 'a session whose record could not be kept loses the daemon and its resume is refused', expect: 'the shim attaches no new session; each held and later request gets sessionTighteningsLostAnswer, it says sessionTighteningsLostAnswer.stderr, and it exits non-zero'},
     {name: 'conditions? unanswered', given: 'the shim sends no client frame for 12 s after conditions? (it gives the child 10 s)', expect: 'the runtime counts it as no for that form: no form'}
   ]
 };
