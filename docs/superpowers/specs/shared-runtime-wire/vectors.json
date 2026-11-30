@@ -315,7 +315,13 @@
     },
     "replay": {
       "json": "{\"op\":\"replay\",\"entries\":[{\"kind\":\"value\",\"name\":\"maxOutputBytes\",\"value\":1048576}]}",
-      "hex": "43000000547b226f70223a227265706c6179222c22656e7472696573223a5b7b226b696e64223a2276616c7565222c226e616d65223a226d61784f75747075744279746573222c2276616c7565223a313034383537367d5d7d"
+      "hex": "43000000547b226f70223a227265706c6179222c22656e7472696573223a5b7b226b696e64223a2276616c7565222c226e616d65223a226d61784f75747075744279746573222c2276616c7565223a313034383537367d5d7d",
+      "rule": "sent after every settle (protocol 2): the records the shim holds"
+    },
+    "replayNone": {
+      "json": "{\"op\":\"replay\",\"entries\":[]}",
+      "hex": "430000001c7b226f70223a227265706c6179222c22656e7472696573223a5b5d7d",
+      "rule": "sent after every settle when the shim holds no record: answered tighteningsKept, then a replace"
     },
     "recordDeclines": {
       "json": "{\"op\":\"record\",\"entry\":{\"requestTimeout\":20000,\"declines\":{\"locks\":[\"enabled\"],\"formsLeft\":2,\"unanswered\":[]}}}",

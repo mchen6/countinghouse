@@ -440,7 +440,8 @@ describe('sessions 11: a session\'s state across a runtime restart (shared runti
       await new Promise((r) => setImmediate(r));
       frames.length = 0;
       settings.set(C, 'requestTimeout', 20000);
-      assert.deepStrictEqual(frames, [['replace', [{requestTimeout: 20000}]]], 'sent while the ask is still open');
+      // (its replay not judged yet: the runtime only adds -- the review's 1 on the atomic replace)
+      assert.deepStrictEqual(frames, [['record', {requestTimeout: 20000}]], 'sent while the ask is still open, only adding');
       answer(Object.assign({}, s.client));
       await sessionState.whenApplied(C);
     });

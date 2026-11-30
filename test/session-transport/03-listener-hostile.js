@@ -305,9 +305,17 @@ describe('session-transport 03: the listener against hostile peers (#245 review)
       assert.strictEqual(JSON.stringify(await raw({wrongSecret: handshake.newSecret()})), V.handshake.refusedCodes.BAD_PROOF.json);
       // (a shim of protocol 1, from before replace: refused before any session, and counted beside the socket for
       // ch-local's status to say how many client sessions need a restart)
+      const refusals = require('../../lib/session-transport/protocol-refusals');
+      const dir = require('path').dirname(sock);
+      await refusals.flush();
+      const before = refusals.read(dir);
       assert.strictEqual(JSON.stringify(await raw({protocol: 1})), V.handshake.refusedCodes.PROTOCOL.json);
-      const counted = require('../../lib/session-transport/protocol-refusals').read(require('path').dirname(sock));
-      assert.ok(counted != null && counted.count >= 1 && !JSON.stringify(counted).includes(secret.toString('hex')), JSON.stringify(counted));
+      // (a protocol not older than ours -- a newer one, a missing one -- is refused too, and never counted)
+      assert.strictEqual(JSON.parse(JSON.stringify(await raw({protocol: 3}))).code, 'PROTOCOL');
+      await refusals.flush();
+      const counted = refusals.read(dir);
+      assert.ok(counted != null && counted.count === (before != null ? before.count : 0) + 1, JSON.stringify([before, counted]));
+      assert.ok(!JSON.stringify(counted).includes(secret.toString('hex')), 'no secret in it');
       assert.strictEqual(JSON.stringify(await raw({resume: 'rt_unknown'})), V.handshake.refusedCodes.RESUME_REFUSED.json);
     });
 

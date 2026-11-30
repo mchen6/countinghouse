@@ -49,7 +49,9 @@ describe('sessions 09: tightenings in conversation (shared runtime B2, Task 4)',
   let file;
   let tool;
   let saved;
-  const openSession = (id) => {
+  // (A and B, every case's own sessions, replay at open as a protocol-2 shim holding nothing does; C is the cases' replaying
+  // session, which sends its own replay)
+  const openSession = (id, {replayAtOpen = id !== C} = {}) => {
     const s = new EventEmitter();
     s.id = id;
     s.client = {status: 'ok', conditions: 'no', repo: null};
@@ -72,6 +74,12 @@ describe('sessions 09: tightenings in conversation (shared runtime B2, Task 4)',
     // is sent its verdict and no snapshot: its case reads that itself)
     if (!(frames[id].length > 0 && frames[id][0][0] === 'tightenings')) {
       assert.deepStrictEqual(frames[id], [['record', {}]], 'a latched session records its latch at open, only adding');
+      // (a protocol-2 shim replays after its settle, an empty list when it holds nothing: the runtime then stops only
+      // adding, and replaces what the shim holds with its snapshot, whole)
+      if (replayAtOpen) {
+        s.emit('replay', []);
+        assert.deepStrictEqual(frames[id].slice(1), [['tightenings', true, 'replay'], ['replace', [{}]]], 'an empty replay: kept, then the snapshot replaces');
+      }
       opening[id] = frames[id];
       frames[id] = [];
     }

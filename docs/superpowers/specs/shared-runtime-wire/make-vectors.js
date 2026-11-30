@@ -140,7 +140,9 @@ const out = {
     // replace the shim can't read keeps what it held and marks it lost (never looser)
     replace: Object.assign(C({op: 'replace', entries: [{kind: 'value', name: 'maxOutputBytes', value: 1048576}]}), {rule: 'the shim\'s records become exactly these entries, at once; an unreadable replace keeps what it held, marked lost'}),
     replaceNone: C({op: 'replace', entries: []}),
-    replay: C({op: 'replay', entries: [{kind: 'value', name: 'maxOutputBytes', value: 1048576}]}),
+    replay: Object.assign(C({op: 'replay', entries: [{kind: 'value', name: 'maxOutputBytes', value: 1048576}]}), {rule: 'sent after every settle (protocol 2): the records the shim holds'}),
+    // (and when it holds none: the runtime only adds until a replay is judged, so this is how it learns it may replace)
+    replayNone: Object.assign(C({op: 'replay', entries: []}), {rule: 'sent after every settle when the shim holds no record: answered tighteningsKept, then a replace'}),
     // a session's record as the runtime sends it, with its decline state beside the caps
     recordDeclines: Object.assign(C({op: 'record', entry: {requestTimeout: 20000, declines: {locks: ['enabled'], formsLeft: 2, unanswered: []}}}), {rule: 'opaque to the shim: kept and replayed as sent, byte for byte, within its record bounds; the runtime alone reads declines'}),
     // the runtime's answer to a replay, or after a restore: kept, every
