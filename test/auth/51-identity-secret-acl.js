@@ -24,7 +24,8 @@ describe('auth 51: the identity secret on Windows: owner and ACL, not mode bits'
   this.timeout(120000);
 
   it('the rules: this user, SYSTEM and Administrators only; anything unrecognised fails closed', () => {
-    const acl = (owner, rules) => ({user: ME, owner: owner, otherAces: false, rules: rules});
+    // (read by the file reader, as the secret is a file)
+    const acl = (owner, rules) => ({user: ME, owner: owner, otherAces: false, reader: 'file', rules: rules});
     const own = [{sid: ME, rights: FULL, type: 'Allow'}, {sid: 'S-1-5-18', rights: FULL, type: 'Allow'}, {sid: 'S-1-5-32-544', rights: FULL, type: 'Allow'}];
     assert.strictEqual(privateProblem('s', acl(ME, own)), null, 'a profile directory\'s inherited rules');
     assert.strictEqual(privateProblem('s', acl('S-1-5-32-544', own)), null);
@@ -42,7 +43,7 @@ describe('auth 51: the identity secret on Windows: owner and ACL, not mode bits'
     assert.match(privateProblem('s', {owner: ME, rules: own}), /could not be read/, 'no current user');
     // a conditional rule (XA, ZA, XU), which GetAccessRules does not list, or no word on it
     assert.match(privateProblem('s', Object.assign(acl(ME, own), {otherAces: true})), /s has an access rule other than a plain allow or deny/);
-    assert.match(privateProblem('s', {user: ME, owner: ME, rules: own}), /s has an access rule other than a plain allow or deny, or its rules could not all be read/);
+    assert.match(privateProblem('s', {user: ME, owner: ME, reader: 'file', rules: own}), /s has an access rule other than a plain allow or deny, or its rules could not all be read/);
     // the fix, by SID: nothing inherited, this user and SYSTEM, the others removed, the user the owner
     assert.strictEqual(fixHint('C:\\d\\.identity-secret', acl(OTHER, own.concat({sid: EVERYONE, rights: READ, type: 'Allow'}))),
       `icacls "C:\\d\\.identity-secret" /inheritance:r /grant:r *${ME}:F *S-1-5-18:F /remove *S-1-5-32-544 /remove *S-1-1-0\n  icacls "C:\\d\\.identity-secret" /setowner *${ME}`);
