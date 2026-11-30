@@ -211,9 +211,9 @@ const out = {
     // test/sessions/09 pin both)
     rule: 'exact apart from the id, from either side: the shim gives it to a session it refuses because it lost one of its tightenings (a record it could not keep, so a new session cannot be given it back), each held and later request, then exits non-zero; the runtime gives it to every request of a session whose replay or restore it answered not kept. A mid-session failure, and a session told to run its own runtime, keep sessionCantFallBackAnswer (its words, the shared runtime failed, reused knowingly for the second: the action is the same)',
     json: JSON.stringify({jsonrpc: '2.0', id: 7, error: {code: -32603,
-      message: 'this session\'s own limits (a lower output cap or timeout it set) could not be confirmed after the runtime restarted, so its requests are refused rather than run with looser limits; start a new session (restart your client, or open a new conversation)',
+      message: 'this session\'s own limits (a lower output cap or timeout it set) can no longer be kept, so its requests are refused rather than run with looser limits; start a new session (restart your client, or open a new conversation)',
       data: {'countinghouse/code': 'SESSION_TIGHTENINGS_LOST', 'countinghouse/kind': 'runtime'}}}),
-    stderr: 'ch-shim: the runtime couldn\'t resume this session, and a setting this session tightened couldn\'t be kept, so the session stops: restart it'
+    stderr: 'ch-shim: a setting this session tightened can no longer be kept, so its requests are refused: start a new session'
   },
   secretFiles: {
     accepted: [`${hex(secret)}`, `${hex(secret)}\n`],
