@@ -359,6 +359,15 @@ describe('metering 08: the billing journal', function() {
       assert.deepStrictEqual(journal.openEntries().map((e) => e.id), ['srv.other:1']);
     });
 
+    it('an unsure entry another process closed (the meter command) is seen at compaction: the file compacted', () => {
+      const dir = fresh();
+      const a = owe(1, 'unsure');
+      fs.appendFileSync(fileOf(dir), `${JSON.stringify({v: 1, op: 'dismissed', id: a, at: 9})}\n`);
+      assert.strictEqual(journal.compact(), true);
+      assert.strictEqual(fs.readFileSync(fileOf(dir), 'utf8'), '');
+      assert.strictEqual(journal.openEntries().length, 0);
+    });
+
     it('an empty journal is left as it is; a journal never written is not made', () => {
       const dir = fresh();
       assert.strictEqual(journal.compact(), false);
@@ -481,6 +490,108 @@ describe('metering 08: the billing journal', function() {
       await round();
       assert.strictEqual(ledger(storePath).balance, 10);
       assert.strictEqual(journal.openEntries().length, 1);
+    });
+
+    describe('the meter command\'s journal', () => {
+      const {spawnSync} = require('child_process');
+      const BIN = path.join(__dirname, '..', '..', 'bin', 'countinghouse-meter.js');
+      const meter = (...args) => spawnSync(process.execPath, [BIN, ...args], {encoding: 'utf8', timeout: 30000, env: Object.assign({}, process.env, {COUNTINGHOUSE_SEED_KEY: ''})});
+
+      it('lists the open entries and the refused ones, by id and fingerprint, never a meter id or a key', async () => {
+        const {storePath} = setup({balance: 10});
+        const owed = oweKey(1);
+        const unsure = oweKey(2, 'unsure');
+        const bad = oweKey(3);
+        journal.close(bad, 'refused', 'LEDGER_RECORD_INVALID');
+        journal.close(oweKey(4), 'settled');
+        const r = meter('journal', '--dataDir', storePath);
+        assert.strictEqual(r.status, 0, r.stderr);
+        const lines = r.stdout.trim().split('\n');
+        assert.match(lines[0], /: 2 open \(1 owed, 1 unsure\), 1 refused$/);
+        assert.ok(lines.some((l) => l.startsWith('owed ') && l.includes(owed) && l.includes(keyFingerprint(KEY)) && /amount 1 /.test(l)), r.stdout);
+        assert.ok(lines.some((l) => l.startsWith('unsure ') && l.includes(unsure) && /settle or dismiss/.test(l)), r.stdout);
+        assert.ok(lines.some((l) => l.startsWith('refused ') && l.includes(bad) && /LEDGER_RECORD_INVALID/.test(l)), r.stdout);
+        assert.strictEqual(lines.length, 4, 'the settled one not listed');
+        assert.ok(!r.stdout.includes(meterId(KEY)) && !r.stdout.includes(KEY), 'never the meter id or the key');
+      });
+
+      it('nothing open: said; a journal never written: said, not made', () => {
+        const storePath = trees.mkdtemp('ch-metering-08-');
+        const r = meter('journal', '--dataDir', storePath);
+        assert.strictEqual(r.status, 0, r.stderr);
+        assert.match(r.stdout, /: nothing open\n$/);
+        assert.ok(!fs.existsSync(path.join(storePath, 'billing-journal')));
+      });
+
+      it('settle: an unsure entry charged once and closed; again, refused as closed', () => {
+        const {storePath} = setup({balance: 10});
+        const id = oweKey(3, 'unsure');
+        const r = meter('journal', 'settle', id, '--dataDir', storePath, '--storePath', storePath);
+        assert.strictEqual(r.status, 0, r.stderr);
+        assert.match(r.stdout, new RegExp(`^settled ${id.replace('.', '\\.')} \\(.*charged 3\\)`));
+        assert.deepStrictEqual([ledger(storePath).balance, ledger(storePath)[`settled:${id}`]], [7, Number(id.split(':')[1])]);
+        const again = meter('journal', 'settle', id, '--dataDir', storePath, '--storePath', storePath);
+        assert.strictEqual(again.status, 2);
+        assert.match(again.stderr, /is closed already \(settled\)/);
+        assert.strictEqual(ledger(storePath).balance, 7);
+      });
+
+      it('settle after an earlier owed entry of its source settled (out of seq order): still charged, by its own mark', async () => {
+        const {storePath} = setup({balance: 10});
+        const id = oweKey(2, 'unsure');
+        oweKey(1);
+        await round();
+        assert.strictEqual(ledger(storePath).balance, 9);
+        const r = meter('journal', 'settle', id, '--dataDir', storePath, '--storePath', storePath);
+        assert.strictEqual(r.status, 0, r.stderr);
+        assert.strictEqual(ledger(storePath).balance, 7);
+      });
+
+      it('settle where the ledger has it already (a stop before the close was written): nothing more charged, closed', () => {
+        const {storePath} = setup({balance: 10});
+        const id = oweKey(3, 'unsure');
+        const record = JSON.parse(fs.readFileSync(path.join(storePath, 'metering.json'), 'utf8'));
+        record[meterId(KEY)][`settled:${id}`] = Number(id.split(':')[1]);
+        fs.writeFileSync(path.join(storePath, 'metering.json'), JSON.stringify(record));
+        const r = meter('journal', 'settle', id, '--dataDir', storePath, '--storePath', storePath);
+        assert.strictEqual(r.status, 0, r.stderr);
+        assert.match(r.stdout, /charged already, so nothing more was charged; closed/);
+        assert.strictEqual(ledger(storePath).balance, 10);
+      });
+
+      it('dismiss: an unsure entry closed, nothing charged; an owed one is the runtime\'s, refused', () => {
+        const {storePath, dir} = setup({balance: 10});
+        const unsure = oweKey(3, 'unsure');
+        const owed = oweKey(4);
+        const d = meter('journal', 'dismiss', unsure, '--dataDir', storePath);
+        assert.strictEqual(d.status, 0, d.stderr);
+        assert.strictEqual(ledger(storePath).balance, 10);
+        assert.deepStrictEqual(journal.listAt(dir).entries.find((e) => e.id === unsure).closed, {how: 'dismissed', code: undefined});
+        for (const op of ['dismiss', 'settle']) {
+          const r = meter('journal', op, owed, '--dataDir', storePath, ...(op === 'settle' ? ['--storePath', storePath] : []));
+          assert.strictEqual(r.status, 2);
+          assert.match(r.stderr, /is owed: the runtime settles it/);
+        }
+        const none = meter('journal', 'dismiss', 'srv.x:9', '--dataDir', storePath);
+        assert.match(none.stderr, /no entry srv\.x:9/);
+      });
+
+      it('a journal that holds a line that is not one: said, exit 2, its content never printed', () => {
+        const storePath = trees.mkdtemp('ch-metering-08-');
+        fs.mkdirSync(path.join(storePath, 'billing-journal'));
+        fs.writeFileSync(path.join(storePath, 'billing-journal', journal.FILE), 'secret-looking text\n');
+        const r = meter('journal', '--dataDir', storePath);
+        assert.strictEqual(r.status, 2);
+        assert.match(r.stderr, /holds a line that is not one/);
+        assert.ok(!r.stderr.includes('secret-looking'));
+      });
+
+      it('no --dataDir, an unknown option, or a ledger option without settle: refused', () => {
+        assert.match(meter('journal').stderr, /--dataDir <dir> is required/);
+        assert.match(meter('journal', '--dataDir', 'x', '--balance', '1').stderr, /unknown option --balance/);
+        assert.match(meter('journal', '--dataDir', 'x', '--storePath', 'y').stderr, /are for journal settle/);
+        assert.match(meter('journal', 'pay', 'a:1', '--dataDir', 'x').stderr, /usage: countinghouse-meter journal/);
+      });
     });
 
     it('the meter command\'s set keeps a record\'s settled marks', () => {

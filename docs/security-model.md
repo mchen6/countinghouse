@@ -935,6 +935,44 @@ command, `countinghouse-meter` (`--storePath <dir>` for the local store,
 never from its arguments, and prints only the fingerprint. No metering
 answer carries the key: `GET /balance` answers the balance alone.
 
+A charge lost after its call ran is kept, not only logged. When a charge's
+store fails it (a full disk, Redis down), or the charge is still unanswered
+when the runtime stops, it goes in the billing journal:
+`<own dir>/billing-journal/journal.jsonl`, where the own dir is
+`--moduleDataPath`, or `--storePath` in the single-identity profile. The
+journal is local even under Redis, owner-only, and appended synced. Each
+entry names the ledger record by its fingerprint, as `metering.json` does,
+never the key.
+- **Owed:** a charge the store surely didn't take. The local ledger's
+  failures are all of this kind; on Redis, it's a reply Redis gave, or a
+  command never sent. The runtime settles it once the ledger takes writes
+  again, exactly once: the record keeps the highest entry it settled for
+  each runtime process, compared and set in the same atomic step as the
+  charge.
+- **Unsure:** a charge that may have landed, such as a Redis command sent
+  whose reply was lost. It's never settled automatically, since that could
+  charge twice. `countinghouse-meter journal --dataDir <own dir>` lists it,
+  and `journal settle <id>` or `journal dismiss <id>` decides it.
+- **Refused:** an entry whose record can't take it. It's kept and listed for
+  the operator.
+
+The journal fails closed:
+- A journal that can't be written refuses billed calls (`LEDGER_UNWRITABLE`)
+  until its directory takes a write again.
+- A journal that can't be read refuses billed calls and balance checks:
+  `LEDGER_UNREADABLE` when the read fails now (read again within a
+  second), `LEDGER_CORRUPT` when a line in it is not one. A corrupt file is
+  copied aside into a directory the runtime made, and never removed.
+
+Two limits remain:
+- A hard crash (SIGKILL, out of memory, a power loss) inside one store
+  round trip undercharges at most the calls in flight at the crash. A clean
+  stop drains first, and journals what is still pending.
+- On Redis, a charge whose reply was lost is listed for the operator rather
+  than charged: at most the calls in flight when the connection dropped.
+
+A charge owed by a runtime whose data directory is gone is lost with it.
+
 The store's files are written back every 5 seconds, and at a clean stop. So
 a runtime killed without one (SIGKILL, a power loss) can lose up to the
 last 5 seconds of `ctx.redis` writes, per-session or not. Redis has its own

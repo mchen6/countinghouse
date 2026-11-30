@@ -138,6 +138,31 @@ describe('metering 09: the billing journal on Redis', function() {
       assert.deepStrictEqual([r.balance, r['settled:srv.ab12cd34']], ['10', 'x']);
     });
 
+    it('the meter command settles an unsure entry on Redis, once, by a mark of its own', async () => {
+      const path = require('path');
+      const {spawnSync} = require('child_process');
+      const journal = require('../../lib/metering/journal');
+      const tmp = require('../helpers/test-tmp');
+      const base = tmp.mkdtemp('ch-metering-09-');
+      try {
+        const dir = path.join(base, 'billing-journal');
+        journal.configure({dir, serverId: 'srv'});
+        const id = journal.owe({meter: meterId(KEY), fp: 'fp', tool: 'tool-a', cost: 4, kind: 'unsure'});
+        journal.resetForTests();
+        const BIN = path.join(__dirname, '..', '..', 'bin', 'countinghouse-meter.js');
+        const run = () => spawnSync(process.execPath, [BIN, 'journal', 'settle', id, '--dataDir', base, '--redisUrl', redisUrlFor()], {encoding: 'utf8', timeout: 30000});
+        const r = run();
+        assert.strictEqual(r.status, 0, r.stderr);
+        assert.match(r.stdout, /charged 4\)/);
+        const rec = await record();
+        assert.deepStrictEqual([Number(rec.balance), rec[`settled:${id}`]], [6, id.split(':')[1]]);
+        assert.match(run().stderr, /closed already/);
+        assert.strictEqual(Number((await record()).balance), 6);
+      } finally {
+        tmp.remove(base);
+      }
+    });
+
     it('an id that is not <source>:<seq> is refused before Redis is asked', async () => {
       for (const id of ['no-seq', ':1', 'srv:0', 'srv:1.5']) {
         const s = await settle(Object.assign(entry(1), {id}));
