@@ -144,6 +144,19 @@ if (options.moduleQuestionsInvalid != null) {
     JSON.stringify(String(options.moduleQuestionsInvalid.value)) + ')');
   process.exit(2);
 }
+// --autoUpgrade (what ch-local runs; the settings tool shows it): on or off, and nothing else; its raw tokens judged
+// too, since minimist lets a later value overwrite a bare one (lib/cli-options.js autoUpgradeTokensProblem)
+const autoUpgradeTokens = require('./lib/cli-options').autoUpgradeTokensProblem(process.argv.slice(1), argv.autoUpgrade);
+if (autoUpgradeTokens != null) {
+  console.error('--autoUpgrade must be on or off, with a value each time it is given (' + autoUpgradeTokens + ')');
+  process.exit(2);
+}
+if (options.autoUpgradeInvalid != null) {
+  // (a bare flag, which minimist gives as true: said as no value)
+  console.error('--' + options.autoUpgradeInvalid.name + ' must be ' + options.autoUpgradeInvalid.what + ' (got ' +
+    (options.autoUpgradeInvalid.value === true ? 'no value' : JSON.stringify(String(options.autoUpgradeInvalid.value))) + ')');
+  process.exit(2);
+}
 // MCP completeness M5: the result store's limits.
 if (options.resourceLimitInvalid != null) {
   console.error('--' + options.resourceLimitInvalid.name + ' must be ' + options.resourceLimitInvalid.what + ' (got ' +

@@ -10,10 +10,10 @@ Every number and every comparison here comes from one invocation of
 `perf/log-triage-perf.js` on 2026-10-27, at commit `0ec55b8`, with the module
 sandbox in its default mode (`audit`), and is pasted from its output
 unchanged. Raw output:
-[`perf/results/2026-10-27/log-triage.md`](https://github.com/mchen6/countinghouse/blob/master/perf/results/2026-10-27/log-triage.md);
+[`perf/results/2026-10-27/log-triage.md`](https://github.com/mchen6/countinghouse/blob/v8.0.0/perf/results/2026-10-27/log-triage.md);
 the tables here are that run rendered again from its saved results at three
 significant figures
-([`rendered/log-triage.md`](https://github.com/mchen6/countinghouse/blob/master/perf/results/2026-10-27/rendered/log-triage.md)),
+([`rendered/log-triage.md`](https://github.com/mchen6/countinghouse/blob/v8.0.0/perf/results/2026-10-27/rendered/log-triage.md)),
 with every verdict unchanged.
 
 *A 2026-10-26 version of this document reported that the handlers' own work
@@ -23,7 +23,7 @@ concurrently; on two CPUs that baseline ran high. The baseline is now
 scheduled like the composite, and that conclusion is withdrawn: the runtime is
 most of the call for small inputs, as it was on one vCPU. The check that found
 it is in
-[`perf/results/2026-10-27/`](https://github.com/mchen6/countinghouse/blob/master/perf/results/2026-10-27/README.md).*
+[`perf/results/2026-10-27/`](https://github.com/mchen6/countinghouse/blob/v8.0.0/perf/results/2026-10-27/README.md).*
 Reproduce it with:
 
 ```sh
