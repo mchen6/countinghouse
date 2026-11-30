@@ -285,6 +285,35 @@ describe('sessions 19: ch-local\'s pack and module messages: every session is to
   });
 
   describe('a notice about a module goes to every open session', () => {
+    // what a session that joins later is given (lib/notices.js standing notices), through module-control's own calls
+    describe('a session that joins later', () => {
+      const D = 'd'.repeat(32);
+      const MOD = '@countinghouse/ch-pack-late';
+      const dirs = {[MOD]: `/store/${MOD}/1.0.0`};
+
+      for (const notice of [undefined, 'loaded again']) {
+        it(`a load ${notice == null ? 'with no notice' : 'with its notice'} clears what was kept about the module: a later session is not told the unload`, async() => {
+          await control.unload({type: 'unload', name: MOD, notice: 'the late tools were turned off'});
+          await control.load(Object.assign({type: 'load', name: MOD, dirs}, notice != null ? {notice} : {}));
+          openSession(D);
+          const got = notices.take(null, D).concat(notices.take(MOD, D));
+          assert.ok(!got.some((l) => l.includes('turned off')), got.join(' | '));
+          if (notice != null) assert.ok(got.some((l) => l.endsWith('loaded again')), got.join(' | '));
+        });
+      }
+
+      it('an unload\'s notice and a notice message name their module: one hidden at a session\'s open waits for it', async() => {
+        await control.unload({type: 'unload', name: MOD, notice: 'the late tools were turned off'});
+        await control.notice({type: 'notice', module: MOD, text: 'a line about the late module'});
+        visibility.hide([MOD]);
+        openSession(D);
+        assert.deepStrictEqual(notices.take(null, D).concat(notices.take(MOD, D)), []);
+        visibility.show([MOD]);
+        const got = notices.take(null, D).concat(notices.take(MOD, D));
+        assert.ok(got.some((l) => l.endsWith('the late tools were turned off')) && got.some((l) => l.endsWith('a line about the late module')), got.join(' | '));
+      });
+    });
+
     it('load\'s, reload\'s and a notice message\'s: each session gets each once', async() => {
       await load('ci', {notice: 'ci added 1.0.0'});
       await control.reload({type: 'reload', names: [SCENARIO('ci')], dirs: {[SCENARIO('ci')]: '/x/ci'}, notice: 'ci upgraded'});
@@ -536,6 +565,20 @@ describe('sessions 19: ch-local\'s pack and module messages: every session is to
         }
       });
 
+      // (a unit with no record whose modules run -- a start whose expansion threw leaves it so: its unload is a
+      // turn-off, and a tightening is never refused, so what runs under that name is unloaded and the answer is ok;
+      // the Reviewer's re-check of #627, a)
+      it('an unload of a unit with no record whose module runs: what runs is unloaded, answered ok', async() => {
+        const packsInPlace = require('../../lib/modules-in-place');
+        const h = crashedPartRuntime();
+        await load(h);
+        assert.ok(h.mm.modules[TWO] != null, 'premise: it runs');
+        h.mm.packsInPlace.delete(TWO);
+        const r = await packsInPlace.unloadPack(h.mm, {type: 'unload', name: TWO});
+        assert.ok(Array.isArray(r.modules) && r.modules.includes(TWO), JSON.stringify(r));
+        assert.strictEqual(h.mm.modules[TWO], undefined, 'no longer runs');
+      });
+
       it('module operations run one at a time: one arriving while another is under way is refused, and changes nothing', async() => {
         const packsInPlace = require('../../lib/modules-in-place');
         const h = crashedPartRuntime();
@@ -543,11 +586,73 @@ describe('sessions 19: ch-local\'s pack and module messages: every session is to
         h.mm.packsLoading.set('@countinghouse/ch-pack-ci', {modules: ['@countinghouse/ch-pack-ci']});
         try {
           await assert.rejects(packsInPlace.unloadPack(h.mm, {type: 'unload', name: TWO}),
-            (e) => e.code === 'CONTROL_FAILED' && /serialised/.test(e.message));
+            (e) => e.code === 'CONTROL_OPERATION_UNDER_WAY' && /serialised/.test(e.message));
         } finally { h.mm.packsLoading.delete('@countinghouse/ch-pack-ci'); }
         assert.deepStrictEqual(unitsOf(h.mm), [{name: TWO, modules: [TWO, PART]}]);
         // and nothing left for the next test
         await packsInPlace.unloadPack(h.mm, {type: 'unload', name: TWO});
+        assert.deepStrictEqual(unitsOf(h.mm), []);
+      });
+
+      // (what a load found running and did not load, and what runs as a
+      // loaded-already refusal says it: the directory it runs from, main's own
+      // record, never a version a package.json says -- the Reviewer's high
+      // review of #627, 3)
+      it('a part present already at another version is kept, said so by its directory; loaded already says the directories that run', async() => {
+        const packsInPlace = require('../../lib/modules-in-place');
+        const h = crashedPartRuntime();
+        // (running outside any unit, as a start whose scenario expansion failed leaves it)
+        h.mm.modules[PART] = {packageInfo: {name: PART, version: '0.9.0'}, modulePath: '/m/old/node_modules/ch-step-x'};
+        try {
+          const first = await load(h);
+          // (what runs of it, and by whom: here no unit, so null)
+          assert.deepStrictEqual(first.kept, [{name: PART, dir: '/m/old/node_modules/ch-step-x', heldBy: null}], JSON.stringify(first));
+          // (and the unit's record says it at what runs, never what was asked:
+          // a reload compares what runs with what it asks, so it can switch it)
+          assert.deepStrictEqual([h.mm.packsInPlace.get(TWO).modules.get(PART).version, h.mm.packsInPlace.get(TWO).modules.get(PART).path], ['0.9.0', '/m/old/node_modules/ch-step-x']);
+          await assert.rejects(load(h), (e) => e.code === 'CONTROL_LOADED_ALREADY' && e.controlFields != null
+            && e.controlFields.modules[PART] === '/m/old/node_modules/ch-step-x' && typeof(e.controlFields.modules[TWO]) === 'string' && e.controlFields.modules[TWO].startsWith('/'));
+        } finally {
+          await packsInPlace.unloadPack(h.mm, {type: 'unload', name: TWO}).catch(() => {});
+          delete h.mm.modules[PART];
+        }
+      });
+
+      // (a present module whose directory nothing here records: refused before
+      // anything loads, never a load done and answered as not known)
+      it('a load that would keep a module whose directory isn\'t known is refused before anything loads', async() => {
+        const h = crashedPartRuntime();
+        h.mm.modules[PART] = {packageInfo: null};
+        try {
+          await assert.rejects(load(h), (e) => e.code === 'CONTROL_FAILED' && /the directory @countinghouse\/ch-step-x, which it would keep, runs from isn't known$/.test(e.message));
+          assert.deepStrictEqual(unitsOf(h.mm), []);
+        } finally { delete h.mm.modules[PART]; }
+      });
+
+      // (a closure past what an answer may name is refused before anything loads, never after)
+      it('a closure past the channel\'s bound is refused before anything loads', async() => {
+        const cc = require('../../lib/control-channel');
+        const h = crashedPartRuntime();
+        const was = cc.MAX_NAMES;
+        cc.MAX_NAMES = 1;
+        try {
+          await assert.rejects(load(h), (e) => e.code === 'CONTROL_FAILED' && /its closure holds 2 modules; a load holds at most 1$/.test(e.message));
+        } finally { cc.MAX_NAMES = was; }
+        assert.deepStrictEqual(unitsOf(h.mm), []);
+        assert.deepStrictEqual(Object.keys(h.mm.modules), [], 'nothing loaded');
+      });
+
+      // (a closure holding a module an unload left hidden: refused by its own
+      // code, which ch-local tells apart from a refusal a restart won't fix)
+      it('a load whose closure holds a module still being unloaded is refused CONTROL_STILL_UNLOADING, and loads nothing', async() => {
+        const visibility = require('../../lib/module-visibility');
+        const h = crashedPartRuntime();
+        // (process-wide state: put back exactly as it was)
+        const wasHidden = visibility.isHidden(PART);
+        visibility.hide([PART]);
+        try {
+          await assert.rejects(load(h), (e) => e.code === 'CONTROL_STILL_UNLOADING' && /is still being unloaded/.test(e.message));
+        } finally { if (!wasHidden) visibility.show([PART]); }
         assert.deepStrictEqual(unitsOf(h.mm), []);
       });
     });

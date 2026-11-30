@@ -672,9 +672,9 @@ listsModule(name) / listsDevice(deviceID) / none() / onChange(fn)
   whose unload answered an error while it was loaded, **failed to unload**:
   it stays hidden until the runtime ends.
 - **A load or a reload whose closure holds a module that is still hidden is
-  refused** (`CONTROL_FAILED`: "`<module>` is still being unloaded; restart
-  your client"). A later request never brings a module that failed to
-  unload back into view.
+  refused** (`CONTROL_STILL_UNLOADING`: "`<module>` is still being
+  unloaded, until countinghouse restarts"). A later request never brings a
+  module that failed to unload back into view.
 
 A module is **listed** while it is loaded as a top-level module in its own
 right. One that is loaded only because another module calls it is unlisted.
