@@ -432,7 +432,8 @@ describe('sessions 09: tightenings in conversation (shared runtime B2, Task 4)',
         s.emit('replay', [{maxOutputBytes: 2 * MiB}, {requestTimeout: 60000}]);
         assert.deepStrictEqual(answers(C), [['tightenings', true, 'replay']]);
         const i = frames[C].findIndex((f) => f[0] === 'tightenings');
-        assert.deepStrictEqual(frames[C].slice(i + 1, i + 3), [['forget'], ['record', {maxOutputBytes: 2 * MiB}]], 'the snapshot after the answer');
+        // (60 s, over today's 30 s default: held dormant, #596's high review)
+        assert.deepStrictEqual(frames[C].slice(i + 1, i + 3), [['forget'], ['record', {maxOutputBytes: 2 * MiB, requestTimeout: 60000}]], 'the snapshot after the answer');
       });
       it('kept: an empty replay (the shim waits for every answer)', () => {
         const s = openSession(C);
@@ -523,10 +524,11 @@ describe('sessions 09: tightenings in conversation (shared runtime B2, Task 4)',
         null, 'maxOutputBytes', 7, [{maxOutputBytes: 2 * MiB}]
       ]);
       assert.strictEqual(settings.limitsOf(C), null, 'nothing applied');
-      // not kept (what set would refuse is among them), then: the shim holds
-      // what it replayed, and with nothing of it applied it is told to
-      // forget, or it would replay it at every later restart
-      assert.deepStrictEqual(frames[C], [['tightenings', false, 'replay'], ['forget']]);
+      // not kept (a value under the bounds is among them), then: the shim
+      // keeps only what is a cap's whole number: the value under the bounds,
+      // held lost (judged again at every later replay), and the looser one,
+      // held dormant (#596's high review); the rest it is told to forget
+      assert.deepStrictEqual(frames[C], [['tightenings', false, 'replay'], ['forget'], ['record', {maxOutputBytes: 16 * MiB, requestTimeout: 1}]]);
     });
 
     it('takes an entry\'s good names and leaves its bad ones; a later entry only tightens further', () => {
@@ -552,5 +554,123 @@ describe('sessions 09: tightenings in conversation (shared runtime B2, Task 4)',
       assert.strictEqual(settings.effective(C, 'maxOutputBytes'), 2 * MiB);
       assert.doesNotThrow(() => s.emit('replay', 'not a list'));
     });
+  });
+  // The Fable high on #596: an entry that is a tightening the session chose,
+  // but not one now, is held, never dropped. A dormant one (above the
+  // session's value now, a default having been lowered) stays in the shim's
+  // record and is applied once a default makes it a tightening again; a lost
+  // one (in its shape, but one the bounds refuse now) stays in the record
+  // too, so each later replay is judged not kept again, and the session is
+  // refused by the runtime itself on every route into it, not only by a shim
+  // that knows the answer.
+  describe('entries held in the record: dormant and lost (the high review on #596)', () => {
+    beforeEach(() => { settings.configure({ceiling: () => ({state: 'none'}), defaultOf: (n) => options[n]}); });
+    // what the shim holds, from the frames it was sent (forget clears)
+    const held = (id) => { let h = {}; for (const f of frames[id]) { if (f[0] === 'forget') h = {}; else if (f[0] === 'record') h = Object.assign({}, f[1]); } return h; };
+    const answers = (id) => frames[id].filter((f) => f[0] === 'tightenings').map((f) => [f[1], f[2]]);
+    const withMin = async (name, min, fn) => {
+      const entry = settingsTool.ALLOWLIST[name];
+      const was = entry.min;
+      entry.min = min;
+      try { return await fn(); } finally { entry.min = was; }
+    };
+
+    it('a replayed entry above the session\'s value now is held dormant, in the record, and applied once a default makes it a tightening', () => {
+      const s = openSession(C);
+      s.emit('replay', [{maxOutputBytes: 12 * MiB}]);
+      assert.deepStrictEqual(answers(C), [[true, 'replay']], 'kept: the session is at least as tight now');
+      assert.strictEqual(settings.effective(C, 'maxOutputBytes'), 8 * MiB);
+      assert.deepStrictEqual(held(C), {maxOutputBytes: 12 * MiB}, 'never erased by the snapshot\'s forget');
+      options.maxOutputBytes = 16 * MiB;
+      sessions.defaultsChanged();
+      assert.strictEqual(settings.effective(C, 'maxOutputBytes'), 12 * MiB, 'its own value, never the raised default');
+      assert.deepStrictEqual(held(C), {maxOutputBytes: 12 * MiB});
+    });
+
+    it('a dormant entry goes only with the session\'s own confirmed change of that cap, never as a side effect', async () => {
+      const s = openSession(C);
+      s.emit('replay', [{maxOutputBytes: 12 * MiB}]);
+      // (a side effect: another replay, applying the other cap)
+      s.emit('replay', [{requestTimeout: 20000}]);
+      assert.deepStrictEqual(held(C), {requestTimeout: 20000, maxOutputBytes: 12 * MiB}, 'kept through it');
+      // (its own tightening of that cap, made in conversation)
+      await tool.set('maxOutputBytes', '4MiB', 'settings tool', ctx(C));
+      assert.deepStrictEqual(held(C), {requestTimeout: 20000, maxOutputBytes: 4 * MiB});
+      options.maxOutputBytes = 16 * MiB;
+      sessions.defaultsChanged();
+      assert.strictEqual(settings.effective(C, 'maxOutputBytes'), 4 * MiB, 'the dormant 12 MiB is gone, its own 4 MiB stands');
+    });
+
+    it('an entry the bounds refuse now is answered not kept, stays in the record, and the runtime refuses the session', () => withMin('requestTimeout', 18000, () => {
+      const s = openSession(C);
+      s.emit('replay', [{requestTimeout: 15000}]);
+      assert.deepStrictEqual(answers(C), [[false, 'replay']]);
+      assert.deepStrictEqual(held(C), {requestTimeout: 15000}, 'still the shim\'s to replay: the next replay is judged again');
+      const refusal = sessions.refusalOf(C);
+      assert.ok(refusal != null && refusal.code === 'SESSION_TIGHTENINGS_LOST', String(refusal && refusal.code));
+    }));
+
+    it('a 1.0-shaped shim, which ignores the answer and replays its record, is refused across two runtime restarts', () => withMin('requestTimeout', 18000, () => {
+      let record = {requestTimeout: 15000};
+      for (const round of [1, 2]) {
+        // a runtime restart: everything the runtime held is gone; the shim's record stays
+        reset();
+        settings.configure({ceiling: () => ({state: 'none'}), defaultOf: (n) => options[n]});
+        reg = new EventEmitter();
+        sessions.attach(reg);
+        const s = openSession(C);
+        s.emit('replay', [record]);
+        assert.deepStrictEqual(answers(C), [[false, 'replay']], `restart ${round}: not kept`);
+        assert.strictEqual(sessions.refusalOf(C).code, 'SESSION_TIGHTENINGS_LOST', `restart ${round}: refused`);
+        record = held(C);
+        assert.deepStrictEqual(record, {requestTimeout: 15000}, `restart ${round}: the lost entry is still in the record`);
+      }
+    }));
+
+    it('a refused session stays refused on every route: each reattach and a second shim for its id get the verdict again, and nothing is served', () => withMin('requestTimeout', 18000, () => {
+      const s = openSession(C);
+      s.emit('replay', [{requestTimeout: 15000}]);
+      s.emit('detach');
+      frames[C].length = 0;
+      s.emit('attach');
+      assert.deepStrictEqual(answers(C), [[false, 'replay']], 'at the reattach');
+      assert.ok(sessions.refusalOf(C) != null);
+      // a second shim for the same session id
+      openSession(C);
+      assert.deepStrictEqual(answers(C), [[false, 'replay']], 'to the new shim at once');
+      assert.ok(sessions.refusalOf(C) != null, 'still refused');
+      // (another session is not)
+      assert.strictEqual(sessions.refusalOf(A), null);
+    }));
+
+    it('a refused session\'s every request gets the one refusal, a notification is dropped; another session is served', () => withMin('requestTimeout', 18000, () => {
+      const s = openSession(C);
+      s.emit('replay', [{requestTimeout: 15000}]);
+      const {CODES} = require('../../lib/error-catalogue');
+      for (const [id, method] of [[1, 'tools/call'], ['x', 'tools/list'], [2, 'initialize']]) {
+        const answer = sessions.refusedAnswer(C, {jsonrpc: '2.0', id, method, params: {}});
+        assert.strictEqual(answer.id, id);
+        assert.strictEqual(answer.error.data['countinghouse/code'], 'SESSION_TIGHTENINGS_LOST');
+        assert.strictEqual(answer.error.data['countinghouse/kind'], 'caller');
+        assert.strictEqual(answer.error.message, CODES.SESSION_TIGHTENINGS_LOST.en);
+      }
+      assert.strictEqual(sessions.refusedAnswer(C, {jsonrpc: '2.0', method: 'notifications/cancelled', params: {requestId: 1}}), null);
+      assert.strictEqual(sessions.refusedAnswer(A, {jsonrpc: '2.0', id: 1, method: 'tools/list'}), undefined, 'not refused');
+      // (route-manager's onMessage asks it first, before anything else)
+      const src = fs.readFileSync(path.join(__dirname, '..', '..', 'lib', 'route-manager.js'), 'utf8');
+      assert.ok(/onMessage: \(s, message, reply\) => \{\n(\s*\/\/[^\n]*\n)*\s*const refusal = require\('\.\/sessions'\)\.refusedAnswer\(s\.id, message\);/.test(src), 'onMessage\'s first statement');
+    }));
+
+    it('held entries are bounded: whatever a replay holds, the record is one entry of the two caps', () => withMin('requestTimeout', 18000, () => {
+      const s = openSession(C);
+      const entries = [];
+      for (let i = 0; i < 200; i++) entries.push(i % 2 === 0 ? {maxOutputBytes: (10 + i) * MiB} : {requestTimeout: 6000 + i});
+      s.emit('replay', entries);
+      const record = held(C);
+      assert.deepStrictEqual(Object.keys(record).sort(), ['maxOutputBytes', 'requestTimeout']);
+      assert.ok(JSON.stringify(record).length < 100, JSON.stringify(record));
+      const records = frames[C].filter((f) => f[0] === 'record');
+      assert.ok(records.every((f) => Object.keys(f[1]).length <= 2));
+    }));
   });
 });

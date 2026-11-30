@@ -316,6 +316,13 @@ describe('session-transport 03: the listener against hostile peers (#245 review)
       assert.strictEqual(JSON.stringify(await a.c.json('C')), V.control.record.json);
       s.forget();
       assert.strictEqual(JSON.stringify(await a.c.json('C')), V.control.forget.json);
+      // the answer to a replay or a restore (#596)
+      s.tightenings(true, 'replay');
+      assert.strictEqual(JSON.stringify(await a.c.json('C')), V.control.tighteningsKept.json);
+      s.tightenings(false, 'replay');
+      assert.strictEqual(JSON.stringify(await a.c.json('C')), V.control.tighteningsLostReplay.json);
+      s.tightenings(false, 'restore');
+      assert.strictEqual(JSON.stringify(await a.c.json('C')), V.control.tighteningsLostRestore.json);
       s.askConditions();
       const q = await a.c.json('C');
       assert.deepStrictEqual(Object.keys(q), Object.keys(JSON.parse(V.control.conditionsAsk.json)));
