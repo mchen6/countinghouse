@@ -2212,6 +2212,24 @@ describe('composition 18: the token store and the peer path\'s checks (unit)', f
       assert.ok(!big.e.message.includes('curl'), big.e.message);
     });
 
+    it('an end call\'s worker passing on a code the main thread handed its own call: the runtime\'s code, the main thread\'s words', async () => {
+      const {CountinghouseError} = require('../../lib/countinghouse-error');
+      const sent = [];
+      const dev = Object.assign(proxy('d-h11', []), {sendInvokeActionMessage: (m, cb) => { m.answer = cb; sent.push(m); }});
+      const dm = manager({'d-h11': dev}, bound, [], {n: 0});
+      const s = session([]);
+      const seen = [];
+      s.callback = (e) => seen.push(e);
+      DeviceManager.prototype.invokeAction.call(dm, dev, 'd-h11', 'svc', 'act', {input: {}}, s);
+      dm.verificationPass(null);
+      await until(() => sent.length > 0, 2000, 'sent to the module');
+      tokens().noteHanded(sent[0].args.token, 'ASK_PENDING', dev.workerId, 'A question for the user is pending');
+      sent[0].answer(CountinghouseError.fromReplyFields({errCode: 'ASK_PENDING', errMsg: 'words the module chose'}), null);
+      await until(() => seen.length > 0, 2000, 'answered');
+      assert.strictEqual(seen[0].code, 'ASK_PENDING');
+      assert.ok(!seen[0].message.includes('words the module chose'), seen[0].message);
+    });
+
     it('a job run\'s worker reply claiming a catalogue code is the module\'s, as a call\'s is', async () => {
       const {CountinghouseError} = require('../../lib/countinghouse-error');
       const sent = [];

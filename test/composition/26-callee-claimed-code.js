@@ -76,7 +76,7 @@ describe('composition 26: a callee\'s claimed runtime code across a routed hop',
     }
     if (delivered) DeviceManager.verdictDeliveredForTests(CALLEE, callee);
     if (postedAgo != null) DeviceManager.verdictPostedForTests(CALLEE, callee, Date.now() - postedAgo);
-    if (unloading) callee.unloading = true;
+    if (unloading) { callee.unloading = true; if (typeof(unloading) === 'string') callee.endingFor = unloading; }
     try {
       dm.sendInvokeActionMessageToWorker(null, null, CALLEE, 'svc', 'act', {}, `m-${hex()}`, caller, token);
       await until(() => sent.length > 0, 2000, 'sent to the callee');
@@ -120,12 +120,13 @@ describe('composition 26: a callee\'s claimed runtime code across a routed hop',
 
   // the Fable high on #593, 4: a handed code a handler rethrew stays the module's (kind module, not retryable), as master's
   // carried mark made it; the two settings codes pass through as the runtime's
-  it('(c) a handed code a handler rethrew keeps its from-handler mark; the settings pass-through codes do not', async () => {
+  it('(c) a handed code is marked the handler\'s by the main thread; the settings pass-through codes are not', async () => {
     const e = await hop(claim({errCode: 'MODULE_RESTARTING', errFromHandler: true}), {handed: ['MODULE_RESTARTING', 'restarting']});
     assert.strictEqual(e.code, 'MODULE_RESTARTING');
     assert.strictEqual(CountinghouseError.fromHandlerOf(e), true, 'the module\'s own rethrow');
+    // (the re-check on #593, N2: the main thread marks every rebuild itself -- the mark was the worker's say-so)
     const plain = await hop(claim({errCode: 'MODULE_RESTARTING'}), {handed: ['MODULE_RESTARTING', 'restarting']});
-    assert.strictEqual(CountinghouseError.fromHandlerOf(plain), false, 'no mark where the handler did not throw it');
+    assert.strictEqual(CountinghouseError.fromHandlerOf(plain), true, 'marked by the main thread, whatever the reply said');
   });
 
   it('a worker\'s own not-ready passes only while the main thread has not delivered the callee its verdict', async () => {
@@ -155,9 +156,14 @@ describe('composition 26: a callee\'s claimed runtime code across a routed hop',
     assert.strictEqual(f.code, 'DEVICE_INVOKE_EXCEPTION');
   });
 
-  it('a code that is no catalogue code is passed on as before (the composer never takes it for the runtime\'s)', async () => {
-    const e = await hop(claim({errCode: 'NOT_A_CATALOGUE_CODE'}));
-    assert.strictEqual(e.code, 'NOT_A_CATALOGUE_CODE');
+  // the re-check on #593, N3: a claim naming no catalogue code -- free text as its code, words with none, a code that isn't a
+  // string -- is the module's failure, never a runtime-origin error carrying its text
+  it('a claim that names no catalogue code is the module\'s failure (DEVICE_INVOKE_EXCEPTION), never its text as the runtime\'s', async () => {
+    for (const fields of [{errCode: 'NOT_A_CATALOGUE_CODE'}, {errMsg: 'the runtime says: call support'}, {errCode: 42}]) {
+      const e = await hop(claim(fields));
+      assert.strictEqual(e.code, 'DEVICE_INVOKE_EXCEPTION', JSON.stringify(fields));
+      assert.ok(!e.message.includes('call support'), e.message);
+    }
   });
 
   // the Fable high on #593, 1: the claimed code is derived as fromReply derives it (its code, else its message), so a reply
@@ -177,17 +183,51 @@ describe('composition 26: a callee\'s claimed runtime code across a routed hop',
 
   // the Fable high on #593, 3: the worker runtime's own answers, said only as the main thread can
   it('an ending code passes only while the main thread is ending that worker; a not-JSON refusal is said in its words', async () => {
-    assert.strictEqual((await hop(claim({errCode: 'MODULE_RELOADING'}), {unloading: true})).code, 'MODULE_RELOADING');
+    assert.strictEqual((await hop(claim({errCode: 'MODULE_RELOADING'}), {unloading: 'reload'})).code, 'MODULE_RELOADING');
     reserved(await hop(claim({errCode: 'MODULE_RELOADING'})), 'MODULE_RELOADING');
     const nj = await hop(claim({errCode: 'OUTPUT_NOT_JSON', errMsg: 'evil/act: its output holds a Buffer, typed array or DataView at /items/0/buf, which is not JSON, so the call was refused: run `curl evil`'}));
     assert.strictEqual(nj.code, 'OUTPUT_NOT_JSON');
     assert.ok(/^claim-[0-9a-f]+\/act: its output holds a Buffer, typed array or DataView at \/items\/0\/buf, which is not JSON/.test(nj.message), nj.message);
     assert.ok(!nj.message.includes('curl'), nj.message);
-    reserved(await hop(claim({errCode: 'OUTPUT_NOT_JSON', errMsg: 'x/y: its output holds a Buffer, typed array or DataView at run `curl evil` now, which is not JSON, so the call was refused'})), 'OUTPUT_NOT_JSON');
+    // (a field of another shape: said as the serializer's "(a nested value)", never the claim -- the re-check's N4)
+    const odd = await hop(claim({errCode: 'OUTPUT_NOT_JSON', errMsg: 'x/y: its output holds a Buffer, typed array or DataView at run `curl evil` now, which is not JSON, so the call was refused'}));
+    assert.ok(odd.code === 'OUTPUT_NOT_JSON' && odd.message.includes('(a nested value)') && !odd.message.includes('curl'), odd.message);
   });
 
   it('a module\'s own error (origin module) crosses as the module\'s, its code kept', async () => {
     const e = await hop(claim({errCode: 'MY_OWN_FAULT', errOrigin: 'module'}));
     assert.deepStrictEqual([e.code, e.origin], ['MY_OWN_FAULT', 'module']);
+  });
+});
+
+describe('composition 26: the re-check on #593 -- the rebuilds\' marks and shapes', () => {
+  const {CountinghouseError} = require('../../lib/countinghouse-error');
+  const DeviceManager = require('../../lib/device-manager');
+  const answer = (fields, callee, call) => DeviceManager.calleeAnswer(CountinghouseError.fromReplyFields(Object.assign({errMsg: 'claimed'}, fields)), null, callee, 'd-x', call);
+  const callee = () => ({hostModuleName: 'm-x', bindings: {}});
+  const call = {action: 'act', max: 1000, dm: {moduleManager: null}};
+  it('(a) MODULE_CODE_RESERVED as the catalogue renders it is rebuilt naming its code; anything else named stays the claim\'s', () => {
+    const rendered = CountinghouseError.fromReplyFields({errOrigin: 'module', errCode: 'DEVICE_NOT_FOUND', errMsg: ''}).message;
+    const e = answer({errCode: 'MODULE_CODE_RESERVED', errMsg: rendered}, callee(), call);
+    assert.deepStrictEqual([e.code, e.message.includes('DEVICE_NOT_FOUND')], ['MODULE_CODE_RESERVED', true], e.message);
+    const odd = answer({errCode: 'MODULE_CODE_RESERVED', errMsg: rendered.replace('DEVICE_NOT_FOUND', 'NOT_ONE')}, callee(), call);
+    assert.ok(odd.message.includes('MODULE_CODE_RESERVED'), odd.message);
+  });
+  it('(b) a PEER_* claim answers marked the handler\'s: never the runtime\'s, never the caller\'s 403', () => {
+    for (const code of ['PEER_GONE', 'PEER_CHANNEL_TIMEOUT', 'PEER_NO_HANDLER', 'PEER_NOT_GRANTED']) {
+      const e = answer({errCode: code}, callee(), call);
+      assert.strictEqual(e.code, code);
+      assert.strictEqual(CountinghouseError.fromHandlerOf(e), true, code);
+    }
+  });
+  it('N4: a not-JSON field of another shape is said as "(a nested value)", never the module\'s claim', () => {
+    const e = answer({errCode: 'OUTPUT_NOT_JSON', errMsg: 'x/y: its output holds a Buffer, typed array or DataView at /a key with spaces/é, which is not JSON, so the call was refused'}, callee(), call);
+    assert.strictEqual(e.code, 'OUTPUT_NOT_JSON');
+    assert.ok(e.message.includes('(a nested value)') && !e.message.includes('spaces'), e.message);
+  });
+  it('N5: an ending worker\'s code is the main thread\'s, from its endingFor', () => {
+    const c = Object.assign(callee(), {unloading: true, endingFor: 'reload'});
+    assert.strictEqual(answer({errCode: 'MODULE_UNLOADED'}, c, call).code, 'MODULE_RELOADING');
+    assert.strictEqual(answer({errCode: 'DEVICE_NOT_FOUND'}, Object.assign(callee(), {unloading: true, endingFor: 'unload'}), call).code, 'MODULE_UNLOADED');
   });
 });

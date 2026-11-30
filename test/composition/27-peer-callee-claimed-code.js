@@ -76,9 +76,12 @@ describe('composition 27: a peer callee\'s claimed runtime code', () => {
     assert.strictEqual(seen(billWith({errCode: 'VALIDATION_CALLER_THROTTLED', errMsg: 'x'})).code, 'MODULE_CODE_RESERVED');
   });
 
-  it('a code outside the catalogue is delivered as the callee\'s bytes, as before', () => {
-    const r = billWith({errCode: 'NOT_A_CATALOGUE_CODE', errMsg: 'mine'});
-    assert.ok(r.errorBuffer instanceof ArrayBuffer, JSON.stringify(r));
+  // (the re-check on #593, N3, moved on purpose: a claim naming no catalogue code is the module's failure on the peer path
+  // too, never its text crossing as if the runtime's)
+  it('a code outside the catalogue (no module origin) is the module\'s failure, DEVICE_INVOKE_EXCEPTION', () => {
+    const e = seen(billWith({errCode: 'NOT_A_CATALOGUE_CODE', errMsg: 'mine'}));
+    assert.strictEqual(e.code, 'DEVICE_INVOKE_EXCEPTION');
+    assert.ok(!e.message.includes('mine'), e.message);
   });
 
   it('a module\'s own error (origin module) crosses as the module\'s, its code kept', () => {
