@@ -136,6 +136,27 @@ describe('session-runtime 01: the runtime on --sessionSocket, spawned', function
     fs.rmSync(home, {recursive: true, force: true});
   });
 
+  // (a pin, from the medium on the drain: an idle session attached never
+  // holds a stop to the calls' bound, past ch-local's kill grace -- the
+  // listener's drain closes a settled connection with no call in flight at
+  // once, lib/session-transport/listener.js closeIfDrained, so the stop's
+  // wait for the sessions ends with their calls)
+  it('a stop with an idle session attached ends once the calls have, not at the calls\' bound', async() => {
+    r = runtime(home, ['--loadModule', scenario(home), '--requestTimeout', '60']);
+    const secret = await listening(r);
+    assert.ok(secret != null, `no secret: ${r.err.slice(-2000)}`);
+    const a = await shim.session(r.socket, secret);
+    assert.ok(a.welcome != null, JSON.stringify(a.refused));
+    r.child.kill('SIGTERM');
+    // (the calls' bound is 61 s here; with nothing running the stop needs only
+    // the charges' wait and the written pause)
+    await until(async() => r.code !== undefined, 20000);
+    assert.notStrictEqual(r.code, undefined, `still running 20 s after SIGTERM: ${r.err.slice(-1500)}`);
+    // (the drain's own line, wherever the logger writes it)
+    assert.match(r.out + r.err, /stopping: draining/);
+    a.c.end();
+  });
+
   it('writes a new secret at 0600 before it listens, and serves an MCP session over the socket', async() => {
     r = runtime(home, ['--loadModule', scenario(home)]);
     const secret = await listening(r);
@@ -239,6 +260,36 @@ describe('session-runtime 01: the runtime on --sessionSocket, spawned', function
     assert.deepStrictEqual(legacy.result, {}, JSON.stringify(legacy));
     const bad = await requestLegacy(a.c, 'logging/setLevel', {level: 'loud'});
     assert.ok(bad.error != null && bad.error.code === -32602, JSON.stringify(bad));
+    a.c.end();
+  });
+
+  // ch-local's confirmAtTerminal through the gateway, from a shared runtime's session (the Fable high on #633, 1):
+  // on, a tightening, is applied and stored, its line naming the session for every session to read; off is the
+  // tool's own refusal (terminal only), recorded, never SETTING_TERMINAL_ONLY_SHARED
+  it('confirmAtTerminal from a shared runtime\'s session: on applied and stored; off refused as a terminal\'s, recorded', async() => {
+    const settingsFile = path.join(home, 'settings.json');
+    const historyFile = path.join(home, 'history.jsonl');
+    // (turned off at a terminal, as ch-local records it)
+    fs.writeFileSync(settingsFile, JSON.stringify({version: 1, values: {confirmAtTerminal: false}}));
+    fs.writeFileSync(historyFile, `${JSON.stringify({by: 'cli', setting: 'confirmAtTerminal', old: true, new: false, loosened: true, confirmed: 'cli'})}\n`);
+    r = runtime(home, ['--settingsFile', settingsFile]);
+    const secret = await listening(r);
+    const a = await shim.session(r.socket, secret);
+    const call = (args) => request(a.c, 'tools/call', {name: 'countinghouse_settings', arguments: args});
+    const on = await call({action: 'set', name: 'confirmAtTerminal', value: 'on'});
+    assert.ok(on.result.isError !== true, JSON.stringify(on));
+    assert.deepStrictEqual(on.result.structuredContent, {name: 'confirmAtTerminal', old: 'off', new: 'on', applies: 'now'});
+    assert.strictEqual(JSON.parse(fs.readFileSync(settingsFile, 'utf8')).values.confirmAtTerminal, true);
+    const lines = () => fs.readFileSync(historyFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    const onLine = lines().pop();
+    assert.deepStrictEqual([onLine.by, onLine.setting, onLine.old, onLine.new, onLine.scope, typeof onLine.session], ['settings tool', 'confirmAtTerminal', false, true, 'every session', 'string']);
+    const off = await call({action: 'set', name: 'confirmAtTerminal', value: 'off'});
+    assert.strictEqual(off.result.isError, true, JSON.stringify(off));
+    assert.strictEqual(off.result._meta['countinghouse/code'], 'SETTING_LOOSENS_A_GUARD', JSON.stringify(off));
+    assert.match(off.result.content[0].text, /ch-local settings set confirmAtTerminal off/);
+    assert.strictEqual(JSON.parse(fs.readFileSync(settingsFile, 'utf8')).values.confirmAtTerminal, true, 'unchanged');
+    const refused = lines().pop();
+    assert.deepStrictEqual([refused.setting, refused.change, typeof refused.session], ['confirmAtTerminal', 'refused, terminal only', 'string']);
     a.c.end();
   });
 

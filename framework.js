@@ -25,6 +25,18 @@ if (process.env.COUNTINGHOUSE_TEST_REQUIRE_THREAD_FLAG === '1' &&
   process.exit(3);
 }
 
+// A reader gone -- the process holding this one's stdout or stderr ended
+// first (the shell or test runner that started it): its EPIPE is no fault
+// of the runtime's, and is ignored here, on these two streams only. Left
+// uncaught, the uncaughtException handler below would write it to that
+// same broken stderr, raise it again, and loop for good, the event loop
+// starved: a stop under way (lib/shutdown.js) would never reach its exit.
+// Any other stream's EPIPE still reaches that handler and is logged.
+// (--stdio's own listener on its output still ends it: lib/mcp/stdio.js.)
+const brokenPipe = (e) => e != null && e.code === 'EPIPE';
+process.stdout.on('error', (e) => { if (!brokenPipe(e)) throw e; });
+process.stderr.on('error', (e) => { if (!brokenPipe(e)) throw e; });
+
 process.on('uncaughtException', function(e) {
   console.error('Error: ' + e.stack);
 });
