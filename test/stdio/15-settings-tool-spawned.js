@@ -72,4 +72,44 @@ describe('stdio 15: countinghouse_settings, spawned', function() {
     assert.strictEqual(unusable.result._meta['countinghouse/code'], 'SETTINGS_FILE_INVALID');
     assert.match(unusable.result.content[0].text, /it is not JSON.*reset it with `ch-local settings reset` in a terminal/);
   });
+
+  // autoUpgrade as ch-local gives it at the start (--autoUpgrade): the tool shows the value given, the file's stored
+  // beside it where they differ; a set judged from the file's value (here off, a terminal change for the next start)
+  // answers as such; a value the flag doesn't take stops the start. (The operator's ceiling is read only from its
+  // root-owned system path, so a forbidding one is stdio 14's and 17's, server-free.)
+  it('--autoUpgrade on: get shows on; the file\'s off beside it; set off answers as done for the next start; a bad value stops the start', async () => {
+    const file = path.join(home, 'settings.json');
+    io = start(home, ['--settingsFile', file, '--autoUpgrade', 'on']);
+    await io.request({...INITIALIZE, id: 1}, 30000);
+    io.notify({jsonrpc: '2.0', method: 'notifications/initialized'});
+    const row = async (id) => {
+      const got = await call(id, {action: 'get'});
+      assert.strictEqual(got.result.isError, false, JSON.stringify(got.result));
+      const r = got.result.structuredContent.settings.find((s) => s.name === 'autoUpgrade');
+      return {value: r.value, stored: r.stored, has: Object.prototype.hasOwnProperty.call(r, 'stored')};
+    };
+    assert.deepStrictEqual(await row(2), {value: 'on', stored: undefined, has: false}, withoutRedisNoise(io.err));
+    // (on as given: no change, nothing written)
+    const same = await call(3, {action: 'set', name: 'autoUpgrade', value: 'on'});
+    assert.strictEqual(same.result.isError, false, JSON.stringify(same.result));
+    assert.deepStrictEqual(same.result.structuredContent, {name: 'autoUpgrade', old: 'on', new: 'on', applies: 'next start'});
+    assert.strictEqual(fs.existsSync(file), false, 'nothing written');
+    // (off: a tightening, written, though off is the bare default; what runs this start stays as given)
+    const off = await call(4, {action: 'set', name: 'autoUpgrade', value: 'off'});
+    assert.strictEqual(off.result.isError, false, JSON.stringify(off.result));
+    assert.deepStrictEqual(off.result.structuredContent, {name: 'autoUpgrade', old: 'on', new: 'off', applies: 'next start'});
+    assert.deepStrictEqual(JSON.parse(fs.readFileSync(file, 'utf8')).values, {autoUpgrade: false});
+    assert.deepStrictEqual(await row(5), {value: 'on', stored: 'off', has: true});
+    // (on again, over the stored off: a loosening, from a terminal only)
+    const back = await call(6, {action: 'set', name: 'autoUpgrade', value: 'on'});
+    assert.strictEqual(back.result.isError, true);
+    assert.strictEqual(back.result._meta['countinghouse/code'], 'SETTING_LOOSENS_A_GUARD');
+    assert.deepStrictEqual(JSON.parse(fs.readFileSync(file, 'utf8')).values, {autoUpgrade: false});
+    await io.stop();
+    // (a value it doesn't take: the start stops, saying why)
+    const bad = start(home, ['--settingsFile', file, '--autoUpgrade', 'yes']);
+    const ended = await bad.exited;
+    assert.strictEqual(ended.code, 2, withoutRedisNoise(bad.err));
+    assert.match(bad.err, /--autoUpgrade must be on or off \(got "yes"\)/);
+  });
 });

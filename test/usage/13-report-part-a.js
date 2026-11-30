@@ -193,6 +193,19 @@ describe('countinghouse_usage_report, Part A', () => {
       }
     });
 
+    it('a CALLER_ERROR record v8.0.0 wrote reads as the refusal it was: in refused, never in errors', async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-usage-a-'));
+      try {
+        fs.mkdirSync(path.join(dir, '2026-11-13'));
+        const rec = (call, outcome, code) => JSON.stringify({t: '2026-11-13T10:00:00.000Z', call, pack: 'p', tool: 'x', bytesOut: 1, ms: 3, outcome, ...(code ? {code} : {}), caller: 'u_a'});
+        fs.writeFileSync(path.join(dir, '2026-11-13', '5-1.jsonl'), `${rec(1, 'error', 'CALLER_ERROR')}\n${rec(2, 'refused', 'MODULE_REFUSED')}\n${rec(3, 'error', 'MODULE_ERROR')}\n`);
+        const p = (await usageReport({since: 'all'}, ADMIN, {usage: null, usageDir: dir, now: () => NOW})).profile;
+        assert.deepStrictEqual([p.refused.calls, p.errors.calls], [2, {MODULE_ERROR: 1}]);
+      } finally {
+        fs.rmSync(dir, {recursive: true, force: true});
+      }
+    });
+
     it('at most 32 codes per kind; the rest counted under OTHER', async () => {
       const u = recorder();
       const codes = Object.keys(CODES).slice(0, 40);

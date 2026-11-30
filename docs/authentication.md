@@ -277,7 +277,7 @@ independent capability, `admin`.
 | `POST /unload-module` | Unload a loaded module |
 | `POST /restart-module` | Restart a loaded module's worker |
 | `POST /reload-module` | Reload a module from its current code (under `--workerThread`, a restart in a new worker) |
-| `POST /shutdown` | Stop the server process |
+| `POST /shutdown` | Stop the server process: answered `202`, then the calls running drain and are billed before the exit |
 | `POST /get-module-device-list` | List the devices a named module provides |
 
 Treat an admin key as an operator credential, not a tenant credential:
