@@ -2195,7 +2195,8 @@ the main thread's, not the module's (spec:
   base64 (standard or URL-safe, padded or not). Limits: a form that holds
   it inside more text before encoding (base64 of `user:<token>`, say) is
   not caught, and a remote that echoes a credential back with extra
-  whitespace can get it into the local log line; the fix comes in 1.1.
+  whitespace can get it into the local log line, until a later release
+  fixes it.
 - **One connection and session for every key.** On a runtime that serves
   several keys, a module's remote is reached through one connection and one
   MCP session that all of them share, as they share its credential. A
