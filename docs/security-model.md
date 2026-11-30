@@ -912,8 +912,24 @@ network is left to the OS. A systemd unit example is in
 `--storePath` (default `<moduleDataPath>/../store`, outside every module's
 namespace) and in memory, and opens no socket of its own. The directory is
 the owner's only (0700) and each file too (0600); every write is a temp
-file renamed into place under `<storePath>/.lock`, merged by key, so
-several processes may share the store. No file under it holds an API key:
+file, synced to disk, renamed into place under `<storePath>/.lock`, merged
+by key, so several processes may share the store. Where a Node's permission model
+(`--hardened`) refuses the `fsync` call (some 22.x and 24.x releases do),
+the first refusal is remembered and the store's files are opened for
+synchronous writes instead. How durable that is depends on the system: on
+Linux each write is synced to the disk before it returns; on macOS the
+drive's own cache isn't flushed (a normal `fsync` there flushes it), and
+on Windows write-through relies on the device honouring it. So under
+`--hardened` on macOS and Windows, a power loss can leave the newest store
+file without its data: it's found corrupt at the next start and refused,
+as any corrupt store file is. The rename's own durability depends on
+syncing the directory, which the model refuses too: after a power loss,
+the store may come back as its previous write left it. With `--meter`, the first billed call checks, before it runs,
+that the store's directory takes a synced write (a small probe file of
+its own, then removed), so a store directory the process can't write or
+sync refuses that call (`LEDGER_UNWRITABLE`) rather than running it
+uncharged. A full disk is found by a charge's own write, which marks the
+ledger, as before. No file under it holds an API key:
 metering without `--meter` records calls in memory only, and with
 `--meter` `metering.json` keeps each key's balance and free calls under
 the key's fingerprint (a full, domain-separated sha256). The Redis store's
