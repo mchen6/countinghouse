@@ -651,7 +651,7 @@ describe('sessions 09: tightenings in conversation (shared runtime B2, Task 4)',
         const answer = sessions.refusedAnswer(C, {jsonrpc: '2.0', id, method, params: {}});
         assert.strictEqual(answer.id, id);
         assert.strictEqual(answer.error.data['countinghouse/code'], 'SESSION_TIGHTENINGS_LOST');
-        assert.strictEqual(answer.error.data['countinghouse/kind'], 'caller');
+        assert.strictEqual(answer.error.data['countinghouse/kind'], 'runtime', 'the catalogue\'s row');
         assert.strictEqual(answer.error.message, CODES.SESSION_TIGHTENINGS_LOST.en);
       }
       // (a notification is dropped; a cancel goes on to the cancel path, below)
