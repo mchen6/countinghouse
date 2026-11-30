@@ -123,7 +123,12 @@ describe('metering 05: a billed call runs only while its charge can be recorded'
 
     it('a refused call is counted by the limiter; over the budget the limit answers, the ledger not asked', async () => {
       const storePath = trees.mkdtemp('ch-metering-05-');
-      const provider = new LocalMeteringProvider({storePath, meter: true, now: () => 1, rateLimitMaxPerInterval: 1});
+      // (a clock each over-budget call steps past the mark's probe interval:
+      // a ledger asked for it would probe, so the count below tells the
+      // order; a minute's window holds every call within it)
+      let clock = 1;
+      const {PROBE_MS} = require('../../lib/metering/charge-mark');
+      const provider = new LocalMeteringProvider({storePath, meter: true, now: () => clock, rateLimitMaxPerInterval: 1, rateLimitIntervalMs: 60000});
       provider.file.update = (key, fn, cb) => cb(Object.assign(new Error('io'), {code: 'EIO'}));
       await charge(provider);
       provider.file.writeNow = (cb) => cb(Object.assign(new Error('io'), {code: 'EIO'}));
@@ -138,6 +143,7 @@ describe('metering 05: a billed call runs only while its charge can be recorded'
       const probed = probes;
       // (the next two, over it: the limit's answer, counted, the ledger not asked)
       for (let i = 0; i < 2; i++) {
+        clock += PROBE_MS + 1;
         const over = await ask(provider, true);
         assert.strictEqual(over.err, null);
         assert.strictEqual(over.r.limited, true);
