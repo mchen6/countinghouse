@@ -138,6 +138,14 @@ const out = {
     record: C({op: 'record', entry: {kind: 'value', name: 'maxOutputBytes', value: 1048576}}),
     forget: C({op: 'forget'}),
     replay: C({op: 'replay', entries: [{kind: 'value', name: 'maxOutputBytes', value: 1048576}]}),
+    // the runtime's answer to a replay, or after a restore: kept, every
+    // tightening given back (or already at least as tight); not kept, one
+    // that can't be: the shim refuses the session, and the runtime refuses
+    // its requests itself (SESSION_TIGHTENINGS_LOST) and says it again at
+    // every attach
+    tighteningsKept: Object.assign(C({op: 'tightenings', kept: true, after: 'replay'}), {rule: 'sent before the snapshot (forget, then record) that replaces what the shim holds; after is "replay" or "restore"'}),
+    tighteningsLostReplay: Object.assign(C({op: 'tightenings', kept: false, after: 'replay'}), {rule: 'the shim answers every held and later request SESSION_TIGHTENINGS_LOST and never attaches again; repeated at each attach of the session'}),
+    tighteningsLostRestore: Object.assign(C({op: 'tightenings', kept: false, after: 'restore'}), {rule: 'as after a replay: an override the daemon gave back that the runtime could not apply'}),
     ownRuntimeToken: C({op: 'own-runtime', reason: 'token'}),
     ownRuntimeConditions: C({op: 'own-runtime', reason: 'conditions-failed'}),
     ownRuntimeCredential: C({op: 'own-runtime', reason: 'credential'}),
@@ -289,6 +297,36 @@ const out = {
   // top-level modules by package name, with the directory of each module of
   // their closures; the runtime tells module-stopped unasked. The pack form
   // is gone (M6): its fields are refused (old-field).
+  // What the runtime answers a module operation with, read by both sides:
+  // ready's codes, and a load's kept, a loaded-already refusal's modules and an
+  // ok answer's tools, each module named by the directory main spawned it
+  // from (its real path), never a version a module's package.json says.
+  controlAnswers: (() => {
+    const store = '/home/example/.countinghouse/module-store';
+    const scenario = '@countinghouse/ch-pack-example';
+    const part = '@countinghouse/ch-step-shared';
+    const at = (name) => `${store}/${name}/1.0.0/node_modules/${name}`;
+    const B = String.fromCharCode(92);
+    return {
+      rule: 'ready names the codes this runtime answers with (CONTROL_CODES, sorted); a code not among them is unconfirmed. A load or reload answers ok with exactly tools (tool names: [a-z0-9_]{1,128}, at most 4096) and kept ([{name, dir, heldBy}]: each module the load found running and did not load, dir the directory it runs from, heldBy a unit holding it or null); an unload with tools only. A loaded-already refusal carries modules ({name: dir}). A dir is an absolute path of at most 4096 characters with no control, line-separator, bidi or zero-width character; a name is a package name (moduleMessages.packagePattern). An answer whose field fails its check is CONTROL_NOT_KNOWN: nothing is taken as done.',
+      // (lib/control-channel.js CONTROL_CODES, those ready names; test/stdio/12 holds the two equal)
+      codes: ['CONTROL_APPLIES_AT_START', 'CONTROL_BAD_RESTORE', 'CONTROL_BUSY', 'CONTROL_FAILED', 'CONTROL_LOADED_ALREADY', 'CONTROL_MODULE_UNCERTAIN', 'CONTROL_NOT_KNOWN', 'CONTROL_NOT_LIVE', 'CONTROL_NOT_LOADED', 'CONTROL_NOT_READY', 'CONTROL_OPERATION_UNDER_WAY', 'CONTROL_RESTORE_DONE', 'CONTROL_STILL_UNLOADING', 'CONTROL_UNKNOWN', 'CONTROL_UNKNOWN_SETTING'],
+      accepted: [
+        {why: 'a load that kept a part another unit holds', answer: {id: 1, ok: true, tools: ['ch_pack_example_run'], kept: [{name: part, dir: at(part), heldBy: '@countinghouse/ch-pack-other'}]}},
+        {why: 'a load that kept nothing', answer: {id: 2, ok: true, tools: [], kept: []}},
+        {why: 'an unload', answer: {id: 3, ok: true, tools: []}},
+        {why: 'loaded already, with what runs of it', answer: {id: 4, ok: false, code: 'CONTROL_LOADED_ALREADY', message: `${scenario} is loaded already; reload it`, modules: {[scenario]: at(scenario), [part]: at(part)}}}
+      ],
+      unvouched: [
+        {why: 'kept naming a version, not a dir', fields: {kept: [{name: part, version: '1.0.0', heldBy: null}]}},
+        {why: 'kept with a relative dir', fields: {kept: [{name: part, dir: 'module-store/x', heldBy: null}]}},
+        {why: 'kept with a hidden character in its dir', fields: {kept: [{name: part, dir: `${at(part)}${B}u202e`.replace(`${B}u202e`, String.fromCharCode(0x202e)), heldBy: null}]}},
+        {why: 'kept with a name that is no package name', fields: {kept: [{name: 'Not A Name', dir: at(part), heldBy: null}]}},
+        {why: 'tools that are no tool names', fields: {tools: ['Run Example']}},
+        {why: 'modules naming versions', modules: {[scenario]: '1.0.0'}}
+      ]
+    };
+  })(),
   moduleMessages: (() => {
     const store = '/home/example/.countinghouse/module-store';
     const dir = (name, version) => `${store}/${name}/${version}`;
@@ -516,6 +554,8 @@ const out = {
     json: '{"jsonrpc":"2.0","id":7,"error":{"code":-32603,"message":"countinghouse\'s runtime restarted before answering; the call may have run","data":{"countinghouse/code":"RUNTIME_RESTARTED","retryable":true,"mayHaveRun":true}}}'
   },
   cases: [
+    {name: 'a replay answered not kept', given: 'the shim replays its record after a runtime restart; the runtime answers tighteningsLostReplay, then forget and record', expect: 'the shim keeps the record it is sent (the lost entry is in it), answers every held and later request with SESSION_TIGHTENINGS_LOST, attaches no more, and exits non-zero when stdin ends; the runtime answers that session\'s requests SESSION_TIGHTENINGS_LOST too, and sends tighteningsLostReplay again at each attach and to a second shim for the same session id'},
+    {name: 'a shim that ignores the tightenings answer, across two runtime restarts', given: 'a shim from before the tightenings op replays its record at each restart; an entry in it is one the runtime\'s bounds refuse now', expect: 'each runtime answers not kept and refuses the session\'s requests; its snapshot keeps the lost entry in the shim\'s record, so the second restart judges it again and refuses again'},
     {name: 'a PROVE whose ms is wrong', given: 'HELLO sent; PROVE arrives with ms = msHex with its first byte xor 0x01', expect: 'the shim closes the connection, sends no AUTH and relays no client byte'},
     {name: 'a frame over its kind\'s cap', given: 'any frame whose length field exceeds the cap (handshake 4096, C 65536, M as WELCOME says)', expect: 'the receiver closes without reading the payload'},
     {name: 'an unknown kind byte', given: 'a frame of kind "Z"', expect: 'the receiver closes the connection'},
