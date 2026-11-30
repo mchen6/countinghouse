@@ -312,6 +312,21 @@
       "json": "{\"op\":\"replay\",\"entries\":[{\"kind\":\"value\",\"name\":\"maxOutputBytes\",\"value\":1048576}]}",
       "hex": "43000000547b226f70223a227265706c6179222c22656e7472696573223a5b7b226b696e64223a2276616c7565222c226e616d65223a226d61784f75747075744279746573222c2276616c7565223a313034383537367d5d7d"
     },
+    "tighteningsKept": {
+      "json": "{\"op\":\"tightenings\",\"kept\":true,\"after\":\"replay\"}",
+      "hex": "43000000317b226f70223a227469676874656e696e6773222c226b657074223a747275652c226166746572223a227265706c6179227d",
+      "rule": "sent before the snapshot (forget, then record) that replaces what the shim holds; after is \"replay\" or \"restore\""
+    },
+    "tighteningsLostReplay": {
+      "json": "{\"op\":\"tightenings\",\"kept\":false,\"after\":\"replay\"}",
+      "hex": "43000000327b226f70223a227469676874656e696e6773222c226b657074223a66616c73652c226166746572223a227265706c6179227d",
+      "rule": "the shim answers every held and later request SESSION_TIGHTENINGS_LOST and never attaches again; repeated at each attach of the session"
+    },
+    "tighteningsLostRestore": {
+      "json": "{\"op\":\"tightenings\",\"kept\":false,\"after\":\"restore\"}",
+      "hex": "43000000337b226f70223a227469676874656e696e6773222c226b657074223a66616c73652c226166746572223a22726573746f7265227d",
+      "rule": "as after a replay: an override the daemon gave back that the runtime could not apply"
+    },
     "ownRuntimeToken": {
       "json": "{\"op\":\"own-runtime\",\"reason\":\"token\"}",
       "hex": "43000000257b226f70223a226f776e2d72756e74696d65222c22726561736f6e223a22746f6b656e227d"
@@ -3850,6 +3865,16 @@
     "json": "{\"jsonrpc\":\"2.0\",\"id\":7,\"error\":{\"code\":-32603,\"message\":\"countinghouse's runtime restarted before answering; the call may have run\",\"data\":{\"countinghouse/code\":\"RUNTIME_RESTARTED\",\"retryable\":true,\"mayHaveRun\":true}}}"
   },
   "cases": [
+    {
+      "name": "a replay answered not kept",
+      "given": "the shim replays its record after a runtime restart; the runtime answers tighteningsLostReplay, then forget and record",
+      "expect": "the shim keeps the record it is sent (the lost entry is in it), answers every held and later request with SESSION_TIGHTENINGS_LOST, attaches no more, and exits non-zero when stdin ends; the runtime answers that session's requests SESSION_TIGHTENINGS_LOST too, and sends tighteningsLostReplay again at each attach and to a second shim for the same session id"
+    },
+    {
+      "name": "a shim that ignores the tightenings answer, across two runtime restarts",
+      "given": "a shim from before the tightenings op replays its record at each restart; an entry in it is one the runtime's bounds refuse now",
+      "expect": "each runtime answers not kept and refuses the session's requests; its snapshot keeps the lost entry in the shim's record, so the second restart judges it again and refuses again"
+    },
     {
       "name": "a PROVE whose ms is wrong",
       "given": "HELLO sent; PROVE arrives with ms = msHex with its first byte xor 0x01",

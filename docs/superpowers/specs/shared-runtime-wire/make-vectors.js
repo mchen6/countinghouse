@@ -138,6 +138,14 @@ const out = {
     record: C({op: 'record', entry: {kind: 'value', name: 'maxOutputBytes', value: 1048576}}),
     forget: C({op: 'forget'}),
     replay: C({op: 'replay', entries: [{kind: 'value', name: 'maxOutputBytes', value: 1048576}]}),
+    // the runtime's answer to a replay, or after a restore: kept, every
+    // tightening given back (or already at least as tight); not kept, one
+    // that can't be: the shim refuses the session, and the runtime refuses
+    // its requests itself (SESSION_TIGHTENINGS_LOST) and says it again at
+    // every attach
+    tighteningsKept: Object.assign(C({op: 'tightenings', kept: true, after: 'replay'}), {rule: 'sent before the snapshot (forget, then record) that replaces what the shim holds; after is "replay" or "restore"'}),
+    tighteningsLostReplay: Object.assign(C({op: 'tightenings', kept: false, after: 'replay'}), {rule: 'the shim answers every held and later request SESSION_TIGHTENINGS_LOST and never attaches again; repeated at each attach of the session'}),
+    tighteningsLostRestore: Object.assign(C({op: 'tightenings', kept: false, after: 'restore'}), {rule: 'as after a replay: an override the daemon gave back that the runtime could not apply'}),
     ownRuntimeToken: C({op: 'own-runtime', reason: 'token'}),
     ownRuntimeConditions: C({op: 'own-runtime', reason: 'conditions-failed'}),
     ownRuntimeCredential: C({op: 'own-runtime', reason: 'credential'}),
@@ -546,6 +554,8 @@ const out = {
     json: '{"jsonrpc":"2.0","id":7,"error":{"code":-32603,"message":"countinghouse\'s runtime restarted before answering; the call may have run","data":{"countinghouse/code":"RUNTIME_RESTARTED","retryable":true,"mayHaveRun":true}}}'
   },
   cases: [
+    {name: 'a replay answered not kept', given: 'the shim replays its record after a runtime restart; the runtime answers tighteningsLostReplay, then forget and record', expect: 'the shim keeps the record it is sent (the lost entry is in it), answers every held and later request with SESSION_TIGHTENINGS_LOST, attaches no more, and exits non-zero when stdin ends; the runtime answers that session\'s requests SESSION_TIGHTENINGS_LOST too, and sends tighteningsLostReplay again at each attach and to a second shim for the same session id'},
+    {name: 'a shim that ignores the tightenings answer, across two runtime restarts', given: 'a shim from before the tightenings op replays its record at each restart; an entry in it is one the runtime\'s bounds refuse now', expect: 'each runtime answers not kept and refuses the session\'s requests; its snapshot keeps the lost entry in the shim\'s record, so the second restart judges it again and refuses again'},
     {name: 'a PROVE whose ms is wrong', given: 'HELLO sent; PROVE arrives with ms = msHex with its first byte xor 0x01', expect: 'the shim closes the connection, sends no AUTH and relays no client byte'},
     {name: 'a frame over its kind\'s cap', given: 'any frame whose length field exceeds the cap (handshake 4096, C 65536, M as WELCOME says)', expect: 'the receiver closes without reading the payload'},
     {name: 'an unknown kind byte', given: 'a frame of kind "Z"', expect: 'the receiver closes the connection'},
