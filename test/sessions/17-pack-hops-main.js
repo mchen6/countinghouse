@@ -57,7 +57,7 @@ describe('sessions 17: the listing check at every hop (shared runtime B3, Task 4
     const reg = new EventEmitter();
     sessions.attach(reg);
     open = new Map();
-    for (const id of [A, B]) { const s = new EventEmitter(); s.id = id; s.client = {status: 'ok', conditions: 'yes', repo: null}; s.notify = () => {}; s.connected = true; s.record = () => {}; s.forget = () => {}; open.set(id, s); reg.emit('session', s); }
+    for (const id of [A, B]) { const s = new EventEmitter(); s.id = id; s.client = {status: 'ok', conditions: 'yes', repo: null}; s.notify = () => {}; s.connected = true; s.record = () => {}; s.replace = () => {}; open.set(id, s); reg.emit('session', s); }
     visibility.configure({moduleOf: (deviceID) => (MODULES[deviceID] || null), isGone: () => false});
     visibility.hide(['m-hidden']);
   });

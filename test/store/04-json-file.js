@@ -177,6 +177,85 @@ function child(script) {
 describe('store 04: the persisted maps (LM1 B2)', function() {
   this.timeout(60000);
 
+  // (under Node's permission model, --hardened's: a Node whose model refuses
+  // fsync (24.21) refused every write of the store; there the store writes
+  // its files opened for synchronous writes instead, and a Node that allows
+  // fsync keeps it)
+  const permDirs = require('../helpers/test-tmp').forFile(['ch-store-04-perm-']);
+  it('under the permission model, write granted to the store only: a probe, an update and a flush are written, synced the way that Node allows', () => {
+    const dir = permDirs.mkdtemp('ch-store-04-perm-');
+    const file = path.join(dir, 'm.json');
+    const script = `const fs = require('fs');
+      const mod = require(${JSON.stringify(MOD)});
+      // (whether this Node's model refuses fsync: the mode the store must take)
+      let refused = false;
+      const fd = fs.openSync(${JSON.stringify(path.join(dir, 'x'))}, 'w');
+      try { fs.fsyncSync(fd); } catch (e) { refused = e.code === 'ERR_ACCESS_DENIED'; }
+      fs.closeSync(fd); fs.unlinkSync(${JSON.stringify(path.join(dir, 'x'))});
+      let probed = 'unset';
+      mod.probeWrite(${JSON.stringify(dir)}, (e) => { probed = e == null ? null : (e.code || e.message); });
+      if (probed !== null) { console.log(JSON.stringify({err: 'probe ' + probed})); process.exit(0); }
+      const f = mod.openJsonFile(${JSON.stringify(file)});
+      f.update('k', (v) => ({n: (v == null ? 0 : v.n) + 1}), (err) => {
+        if (err != null) { console.log(JSON.stringify({err: err.code || err.message})); process.exit(0); }
+        f.set('j', {m: 2});
+        try { f.flush(); } catch (e) { console.log(JSON.stringify({err: e.code || e.message})); process.exit(0); }
+        f.close();
+        console.log(JSON.stringify({ok: true, mode: mod.syncMode(), refused}));
+      });`;
+    const r = spawnSync(process.execPath, ['--permission', '--allow-fs-read=*', `--allow-fs-write=${dir}`, '-e', script], {cwd: ROOT, encoding: 'utf8', timeout: 30000});
+    const out = JSON.parse(r.stdout.trim().split('\n').filter((l) => l.startsWith('{')).pop() || '{}');
+    assert.strictEqual(out.ok, true, r.stdout + r.stderr.slice(-800));
+    // (the path that ran: synchronous writes exactly where fsync is refused)
+    assert.strictEqual(out.mode, out.refused ? 'open' : 'fsync', JSON.stringify(out));
+    assert.deepStrictEqual(JSON.parse(fs.readFileSync(file, 'utf8')), {k: {n: 1}, j: {m: 2}});
+    assert.deepStrictEqual(fs.readdirSync(dir).filter((f) => f.includes('.tmp-') || f.startsWith('.write-probe-')), []);
+  });
+
+  // (a probe file left by a process that ended between its write and its
+  // unlink: removed at the next probe in the directory -- a file only, by
+  // name, its process gone; never a link, a directory, or a live process's)
+  it('probeWrite: proves the directory, leaves nothing; sweeps a gone process\'s probe file, never a link, a directory or a live process\'s', () => {
+    const dir = permDirs.mkdtemp('ch-store-04-perm-');
+    // (pids above any pid_max: never a live process, whatever the runner reuses)
+    const dead = 4194311;
+    fs.writeFileSync(path.join(dir, `.write-probe-${dead}`), '{}');
+    fs.mkdirSync(path.join(dir, `.write-probe-${dead + 2}`));
+    const other = path.join(dir, 'kept.json');
+    fs.writeFileSync(other, '{}');
+    const linkName = `.write-probe-${dead + 1}`;
+    let linked = true;
+    try { fs.symlinkSync(other, path.join(dir, linkName)); } catch (e) { linked = false; }
+    const live = `.write-probe-${process.ppid}`;
+    fs.writeFileSync(path.join(dir, live), '{}');
+    let answer = 'unset';
+    require(MOD).probeWrite(dir, (e) => { answer = e; });
+    assert.strictEqual(answer, null);
+    const left = fs.readdirSync(dir).sort();
+    assert.ok(!left.includes(`.write-probe-${dead}`), 'the gone process\'s probe file removed');
+    assert.ok(!left.includes(`.write-probe-${process.pid}`), 'its own probe file removed');
+    assert.ok(fs.statSync(path.join(dir, `.write-probe-${dead + 2}`)).isDirectory(), 'a directory kept');
+    assert.ok(left.includes(live), 'a live process\'s kept');
+    if (linked) assert.ok(fs.lstatSync(path.join(dir, linkName)).isSymbolicLink(), 'a link kept, never followed');
+    assert.strictEqual(fs.readFileSync(other, 'utf8'), '{}', 'the link\'s target untouched');
+  });
+
+  // (its own name taken by a link: the probe never follows it -- the target
+  // never truncated -- and fails, so the first billed call is refused)
+  it('probeWrite: a link at its own probe name is never followed: the probe fails, the target untouched', function() {
+    const dir = permDirs.mkdtemp('ch-store-04-perm-');
+    const target = path.join(dir, 'kept.json');
+    fs.writeFileSync(target, '{"keep": true}');
+    try { fs.symlinkSync(target, path.join(dir, `.write-probe-${process.pid}`)); } catch (e) { this.skip(); }
+    let answer = 'unset';
+    require(MOD).probeWrite(dir, (e) => { answer = e; });
+    assert.ok(answer != null && answer.code === 'EEXIST', String(answer && answer.code));
+    assert.strictEqual(fs.readFileSync(target, 'utf8'), '{"keep": true}');
+    assert.ok(fs.lstatSync(path.join(dir, `.write-probe-${process.pid}`)).isSymbolicLink(), 'the link left as it was');
+  });
+
+  permDirs.hooks();
+
   it('round-trips, and leaves no temp file', () => {
     const dir = tmpStore();
     const file = path.join(dir, 'm.json');

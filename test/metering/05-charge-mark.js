@@ -51,6 +51,48 @@ describe('metering 05: a billed call runs only while its charge can be recorded'
       return {storePath, provider: new LocalMeteringProvider({storePath, meter: true, now: () => clock})};
     };
 
+    // (a ledger that can't be written from the start -- a store the process
+    // may not write, a Node whose permission model refuses its sync -- is
+    // found by the first billed call's probe, before that call runs: never
+    // run uncharged and refused only after)
+    it('a ledger that can\'t be written from the start: the first billed call is refused before it runs; once a write succeeds, served', async () => {
+      const {provider} = open();
+      let probes = 0;
+      // (the store's directory refuses a synced write: a Node whose
+      // permission model refuses fsync, a directory the process may not write)
+      provider._firstProbe = (cb) => { probes++; return cb(Object.assign(new Error('refused'), {code: 'ERR_ACCESS_DENIED'})); };
+      const first = await ask(provider, true);
+      assert.strictEqual(first.err && first.err.code, 'LEDGER_UNWRITABLE', JSON.stringify(first.err && first.err.code));
+      assert.strictEqual(probes, 1, 'probed once, before the call');
+      // (an unbilled call is never asked)
+      assert.strictEqual((await ask(provider, false)).err, null);
+      // (marked now: cleared as any mark is, by the ledger's own write)
+      clock += 1001;
+      assert.strictEqual((await ask(provider, true)).err, null);
+    });
+
+    it('a ledger that can be written: the first billed call probes it once, then no probe; nothing said', async () => {
+      const {provider, storePath} = open();
+      const LOG = require('../../lib/logger');
+      const said = [];
+      const was = {E: LOG.E, I: LOG.I};
+      LOG.E = (l) => said.push(String(l)); LOG.I = (l) => said.push(String(l));
+      try {
+        let probes = 0;
+        let writes = 0;
+        const first = provider._firstProbe;
+        provider._firstProbe = (cb) => { probes++; return first(cb); };
+        const writeNow = provider.file.writeNow;
+        provider.file.writeNow = (cb) => { writes++; return writeNow(cb); };
+        assert.strictEqual((await ask(provider, true)).err, null);
+        assert.strictEqual((await ask(provider, true)).err, null);
+        assert.deepStrictEqual([probes, writes], [1, 0], 'one probe of the directory, the ledger never rewritten for it');
+        // (its probe file removed)
+        assert.deepStrictEqual(require('fs').readdirSync(storePath).filter((n) => n.startsWith('.write-probe-')), []);
+        assert.deepStrictEqual(said.filter((l) => /usage ledger/.test(l)), []);
+      } finally { LOG.E = was.E; LOG.I = was.I; }
+    });
+
     it('a charge whose write fails marks the ledger: the next billed call is refused LEDGER_UNWRITABLE, an unbilled one is not; one log line naming the ledger and the code', async () => {
       const {storePath, provider} = open();
       const update = provider.file.update;

@@ -52,7 +52,7 @@ describe('sessions 12: a change for all sessions (shared runtime B2, Task 5b)', 
     s.answer = conditions;
     s.notify = () => {};
     s.record = () => {};
-    s.forget = () => {};
+    s.replace = () => {};
     s.askConditions = async () => { if (s.answer != null) Object.assign(s.client, s.answer); return s.answer == null ? null : Object.assign({}, s.answer); };
     sources[id] = s;
     reg.emit('session', s);

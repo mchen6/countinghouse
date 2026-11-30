@@ -658,10 +658,11 @@ const posix = process.platform === 'win32' ? describe.skip : describe;
     // terminal's Ctrl-C, systemd's control-group stop -- reaches the runtime
     // twice, milliseconds apart: the second joins the drain, never exits at once)
     it('--hardened, its process group signalled: the call still running is answered and charged, then the exit (143)', async function() {
-      // (Redis only: the local store under --hardened cannot write its
-      // ledger on a Node whose permission model refuses fsync, a separate
-      // fix; POSIX only: Windows has no process group, forwardStops below)
-      if (process.platform === 'win32' || local) this.skip();
+      // (both stores: under --hardened's real grants the local store's
+      // ledger is written -- its probe, its lock, its synced writes --
+      // where the permission model refuses fsync; POSIX only: Windows has no
+      // process group, forwardStops below)
+      if (process.platform === 'win32') this.skip();
       const s = await start({hardened: true});
       const {call} = await running('slow');
       process.kill(-s.pid, 'SIGTERM');
