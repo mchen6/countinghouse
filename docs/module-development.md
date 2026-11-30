@@ -186,8 +186,7 @@ module.exports = async (input, ctx) => {
 An error is your module's fault by default. When the caller is at fault
 instead (input your schema could not rule out, a row that doesn't exist),
 pass `{kind: 'caller'}` as the fourth argument: the error's `kind` is then
-`'caller'`, and the usage report counts it as `CALLER_ERROR`, the caller's,
-not `MODULE_ERROR`. Only `'caller'` and `'module'` are taken; anything else
+`'caller'`. Only `'caller'` and `'module'` are taken; anything else
 is ignored, and a module never says an error is the runtime's. The answer
 names the kind: over HTTP a caller-kind error answers `400` and a module
 error `500`, each body `{code, message, kind}`; over MCP the tool's error
@@ -196,6 +195,16 @@ result carries `countinghouse/kind` in its `_meta`, beside
 task: the same input fails the same way. When your module calls another
 one, a caller-kind error it gets back is your module's (you were its
 caller); if your caller is at fault, say so with your own `ctx.error`.
+
+Which kind to choose: `{kind: 'caller'}` when the request was wrong and
+asking differently may work (a run outside the window, an input your module
+doesn't take, a repository it can't see); the default when your module
+couldn't do its job (a backend down, a fault of its own). Either is an error
+result, and the answer names its kind as above. The usage report counts a
+caller-kind error as your module's refusal, under `refused`
+(`MODULE_REFUSED`), apart from the errors and never by your code; the
+default kind, a thrown `Error`, a crash or a timeout counts among the
+errors.
 
 The code is your module's own: an `UPPER_SNAKE_CASE` name for what went
 wrong (`INPUT_REJECTED` for input your schema can't rule out,
