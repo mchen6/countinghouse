@@ -942,6 +942,139 @@
       }
     ]
   },
+  "controlAnswers": {
+    "rule": "ready names the codes this runtime answers with (CONTROL_CODES, sorted); a code not among them is unconfirmed. A load or reload answers ok with exactly tools (tool names: [a-z0-9_]{1,128}, at most 4096) and kept ([{name, dir, heldBy}]: each module the load found running and did not load, dir the directory it runs from, heldBy a unit holding it or null); an unload with tools only. A loaded-already refusal carries modules ({name: dir}). A dir is an absolute path of at most 4096 characters with no control, line-separator, bidi or zero-width character; a name is a package name (moduleMessages.packagePattern). An answer whose field fails its check is CONTROL_NOT_KNOWN: nothing is taken as done.",
+    "codes": [
+      "CONTROL_APPLIES_AT_START",
+      "CONTROL_BAD_RESTORE",
+      "CONTROL_BUSY",
+      "CONTROL_FAILED",
+      "CONTROL_LOADED_ALREADY",
+      "CONTROL_MODULE_UNCERTAIN",
+      "CONTROL_NOT_KNOWN",
+      "CONTROL_NOT_LIVE",
+      "CONTROL_NOT_LOADED",
+      "CONTROL_NOT_READY",
+      "CONTROL_OPERATION_UNDER_WAY",
+      "CONTROL_RESTORE_DONE",
+      "CONTROL_STILL_UNLOADING",
+      "CONTROL_UNKNOWN",
+      "CONTROL_UNKNOWN_SETTING"
+    ],
+    "accepted": [
+      {
+        "why": "a load that kept a part another unit holds",
+        "answer": {
+          "id": 1,
+          "ok": true,
+          "tools": [
+            "ch_pack_example_run"
+          ],
+          "kept": [
+            {
+              "name": "@countinghouse/ch-step-shared",
+              "dir": "/home/example/.countinghouse/module-store/@countinghouse/ch-step-shared/1.0.0/node_modules/@countinghouse/ch-step-shared",
+              "heldBy": "@countinghouse/ch-pack-other"
+            }
+          ]
+        }
+      },
+      {
+        "why": "a load that kept nothing",
+        "answer": {
+          "id": 2,
+          "ok": true,
+          "tools": [],
+          "kept": []
+        }
+      },
+      {
+        "why": "an unload",
+        "answer": {
+          "id": 3,
+          "ok": true,
+          "tools": []
+        }
+      },
+      {
+        "why": "loaded already, with what runs of it",
+        "answer": {
+          "id": 4,
+          "ok": false,
+          "code": "CONTROL_LOADED_ALREADY",
+          "message": "@countinghouse/ch-pack-example is loaded already; reload it",
+          "modules": {
+            "@countinghouse/ch-pack-example": "/home/example/.countinghouse/module-store/@countinghouse/ch-pack-example/1.0.0/node_modules/@countinghouse/ch-pack-example",
+            "@countinghouse/ch-step-shared": "/home/example/.countinghouse/module-store/@countinghouse/ch-step-shared/1.0.0/node_modules/@countinghouse/ch-step-shared"
+          }
+        }
+      }
+    ],
+    "unvouched": [
+      {
+        "why": "kept naming a version, not a dir",
+        "fields": {
+          "kept": [
+            {
+              "name": "@countinghouse/ch-step-shared",
+              "version": "1.0.0",
+              "heldBy": null
+            }
+          ]
+        }
+      },
+      {
+        "why": "kept with a relative dir",
+        "fields": {
+          "kept": [
+            {
+              "name": "@countinghouse/ch-step-shared",
+              "dir": "module-store/x",
+              "heldBy": null
+            }
+          ]
+        }
+      },
+      {
+        "why": "kept with a hidden character in its dir",
+        "fields": {
+          "kept": [
+            {
+              "name": "@countinghouse/ch-step-shared",
+              "dir": "/home/example/.countinghouse/module-store/@countinghouse/ch-step-shared/1.0.0/node_modules/@countinghouse/ch-step-shared\u202e",
+              "heldBy": null
+            }
+          ]
+        }
+      },
+      {
+        "why": "kept with a name that is no package name",
+        "fields": {
+          "kept": [
+            {
+              "name": "Not A Name",
+              "dir": "/home/example/.countinghouse/module-store/@countinghouse/ch-step-shared/1.0.0/node_modules/@countinghouse/ch-step-shared",
+              "heldBy": null
+            }
+          ]
+        }
+      },
+      {
+        "why": "tools that are no tool names",
+        "fields": {
+          "tools": [
+            "Run Example"
+          ]
+        }
+      },
+      {
+        "why": "modules naming versions",
+        "modules": {
+          "@countinghouse/ch-pack-example": "1.0.0"
+        }
+      }
+    ]
+  },
   "moduleMessages": {
     "rule": "load names one top-level module (name) and reload one or more (names), each by its package name, with dirs: the absolute directory of each module of their closures, by package name, 1 to 64; credentials (optional) is the per-module allowance of the version 2 --remoteCredentials file, each environment name a slot, each package one dirs names. unload names one top-level module; its notice is told once, as given, on the next result of any tool, unless it carries reason: \"off\" (the module turned off), the runtime serves the settings tool (the single-identity profile with --settingsFile) and its settings file holds enabled.<name> false, when it tells every session its own off text instead: what went with it (the callers loaded at that unload; one unloaded before it is told by its own unload) and the one way back, at a terminal. With reason: \"calls\" and because: <the package it went with>, on such a runtime whose settings file holds enabled.<because> false, it tells \"<name> unloaded: it calls <because>, which is turned off for all your sessions (turning <because> on brings it back).\" reason and because are optional and not checked: any other value, or none, is the notice as given. A module-form message carries no scenario, pack, global or remoteCredentials. notice: module a package name or null, and text. reread: what is module-settings or held-back (the --heldBackFile list), and it carries nothing but id, type and what. module-stopped (the runtime to ch-local, unasked, no id): name, code, when start or restart",
     "packagePattern": "^(?:@[a-z0-9~-][a-z0-9._~-]*/)?[a-z0-9~-][a-z0-9._~-]*$",
