@@ -82,13 +82,15 @@ describe('usage 26: every open call is closed at exit, cancelled (B-shutdown-usa
   // charged, or failed -- while its record was still being written is
   // recorded at a stop as it settled: its answer's bytes, its error's code,
   // whose fault as the result says (the one reading, outFieldsOf)
-  const {RESULT_KIND} = require('../../lib/countinghouse-error');
+  const {RESULT_KIND, RESULT_ORIGIN, madeByModule} = require('../../lib/countinghouse-error');
   // (as the gateway's: an error result marked the caller's fault only when
   // a module said so -- toolCallResult's origin rule)
   const buildResult = (err, results) => {
     if (err == null) return {content: [{type: 'text', text: JSON.stringify(results)}]};
     const r = {content: [{type: 'text', text: `failed: ${err.message}`}], isError: true, _meta: {'countinghouse/code': err.code}};
     if (err.origin === 'module' && err.kind === 'caller') Object.defineProperty(r, RESULT_KIND, {value: 'caller', enumerable: false});
+    // (and, as the gateway's toolCallResult, that ctx.error made it)
+    if (err.origin === 'module' && madeByModule(err)) Object.defineProperty(r, RESULT_ORIGIN, {value: 'module', enumerable: false});
     return r;
   };
   const settledHooks = (u) => require('../../lib/usage/task').taskHooks({usage: () => u, targetFor: () => ({name: 'slow', role: 'tool', module: 'm'}), buildResult});
@@ -107,16 +109,18 @@ describe('usage 26: every open call is closed at exit, cancelled (B-shutdown-usa
     assert.deepStrictEqual([byCall.get(b.usageCall).outcome, byCall.get(b.usageCall).bytesOut], ['ok', JSON.stringify({n: 1}).length]);
   });
 
-  it('a failed pass still being written: its code, its bytes, and the caller\'s fault only when a module said so', () => {
+  it('a failed pass still being written: its code, its bytes, and a refusal only when ctx.error made it with kind caller', () => {
+    const {CountinghouseError} = require('../../lib/countinghouse-error');
     const u = createUsage({usageDir: null, pid: 1, startMs: 1});
     const hooks = settledHooks(u);
     const byModule = hooks.start({ownerId: 'u_k'});
     const notModule = hooks.start({ownerId: 'u_k'});
-    hooks.failed({extra: byModule}, Object.assign(new Error('bad input'), {code: 'X_BAD_INPUT', kind: 'caller', origin: 'module'}));
-    hooks.failed({extra: notModule}, Object.assign(new Error('bad input'), {code: 'X_BAD_INPUT', kind: 'caller'}));
+    hooks.failed({extra: byModule}, CountinghouseError.moduleOwn('X_BAD_INPUT', 'bad input', null, 'm', {kind: 'caller'}));
+    // (one that only looks like it -- not made by ctx.error: an error)
+    hooks.failed({extra: notModule}, Object.assign(new Error('bad input'), {code: 'X_BAD_INPUT', kind: 'caller', origin: 'module'}));
     assert.strictEqual(u.closeOpen(hooks.outcomeOf), 2);
     const byCall = new Map(u.records().filter((r) => r.bytesOut !== undefined).map((r) => [r.call, r]));
-    assert.deepStrictEqual([byCall.get(byModule.usageCall).outcome, byCall.get(byModule.usageCall).code], ['error', 'CALLER_ERROR']);
+    assert.deepStrictEqual([byCall.get(byModule.usageCall).outcome, byCall.get(byModule.usageCall).code], ['refused', 'MODULE_REFUSED']);
     assert.deepStrictEqual([byCall.get(notModule.usageCall).outcome, byCall.get(notModule.usageCall).code], ['error', 'MODULE_ERROR']);
     assert.ok(byCall.get(byModule.usageCall).bytesOut > 0, 'the error\'s text counted');
   });

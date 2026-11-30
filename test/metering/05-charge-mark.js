@@ -6,8 +6,10 @@
 // mark is set and one when it clears. While marked, at most one probe a
 // second (a write of the ledger, a Redis probe key set): one that succeeds clears the mark
 // and the call goes on; between probes the mark refuses without touching the
-// store. An unbilled call never asks. A refused call is never charged and is
-// not counted by the limiter. Without --meter nothing is recorded, so every
+// store. An unbilled call never asks. A refused call is never charged, and is
+// counted by the limiter as every call is: the key's budget is asked first,
+// and over it the limit answers without asking the ledger (the owner's ruling
+// on the final review, 11-29). Without --meter nothing is recorded, so every
 // call can be.
 const assert = require('assert');
 const path = require('path');
@@ -119,17 +121,35 @@ describe('metering 05: a billed call runs only while its charge can be recorded'
       assert.deepStrictEqual(logged.filter(([, l]) => l.includes('can be written again')), [['I', `the usage ledger at ${ledger} can be written again; charged calls are served`]]);
     });
 
-    it('a refused call is not counted by the limiter', async () => {
+    it('a refused call is counted by the limiter; over the budget the limit answers, the ledger not asked', async () => {
       const storePath = trees.mkdtemp('ch-metering-05-');
-      const provider = new LocalMeteringProvider({storePath, meter: true, now: () => 1, rateLimitMaxPerInterval: 1});
+      // (a clock each over-budget call steps past the mark's probe interval:
+      // a ledger asked for it would probe, so the count below tells the
+      // order; a minute's window holds every call within it)
+      let clock = 1;
+      const {PROBE_MS} = require('../../lib/metering/charge-mark');
+      const provider = new LocalMeteringProvider({storePath, meter: true, now: () => clock, rateLimitMaxPerInterval: 1, rateLimitIntervalMs: 60000});
       provider.file.update = (key, fn, cb) => cb(Object.assign(new Error('io'), {code: 'EIO'}));
       await charge(provider);
       provider.file.writeNow = (cb) => cb(Object.assign(new Error('io'), {code: 'EIO'}));
       let counted = 0;
       const limiter = provider._rateLimiter;
       provider._rateLimiter = (id, cb) => { counted++; return limiter(id, cb); };
-      for (let i = 0; i < 3; i++) assert.strictEqual((await ask(provider, true)).err.code, 'LEDGER_UNWRITABLE');
-      assert.strictEqual(counted, 0);
+      let probes = 0;
+      const writeNow = provider.file.writeNow;
+      provider.file.writeNow = (cb) => { probes++; return writeNow(cb); };
+      // (the first, within the budget of one: counted, then refused by the ledger)
+      assert.strictEqual((await ask(provider, true)).err.code, 'LEDGER_UNWRITABLE');
+      const probed = probes;
+      // (the next two, over it: the limit's answer, counted, the ledger not asked)
+      for (let i = 0; i < 2; i++) {
+        clock += PROBE_MS + 1;
+        const over = await ask(provider, true);
+        assert.strictEqual(over.err, null);
+        assert.strictEqual(over.r.limited, true);
+      }
+      assert.strictEqual(counted, 3);
+      assert.strictEqual(probes, probed, 'no probe of the ledger for a call over the budget');
     });
 
     it('a write that fails in the store marks the ledger, as a lock held past the wait does; a read that failed does not', async () => {

@@ -101,6 +101,40 @@ describe('stdio 45: a unit the runtime gives up on, and the start plan (M4b medi
       (e) => e.code === 'CONTROL_MODULE_UNCERTAIN');
   });
 
+  // An unload is a tightening, never refused, and an environment variable may only add refusals (CLAUDE.md): no variable,
+  // the test marker's included, keeps a module through its unload. The test hook that does is a seam code sets (lib/test-seams.js).
+  describe('the hook that keeps a module through its unload', () => {
+    const VARS = ['COUNTINGHOUSE_TEST_REQUIRE_THREAD_FLAG', 'COUNTINGHOUSE_TEST_UNLOAD_KEEPS'];
+    const seams = require('../../lib/test-seams');
+    let saved = null;
+    before(() => {
+      saved = VARS.map((v) => [v, process.env[v]]);
+      process.env.COUNTINGHOUSE_TEST_REQUIRE_THREAD_FLAG = '1';
+      process.env.COUNTINGHOUSE_TEST_UNLOAD_KEEPS = 'ch-step-x';
+    });
+    after(() => {
+      for (const [v, was] of saved) { if (was === undefined) delete process.env[v]; else process.env[v] = was; }
+      // (the kept module stays hidden in module-visibility's process-wide set: cleared for what runs next)
+      require('../../lib/module-visibility').resetForTests();
+    });
+    it('no environment variable keeps it, the test marker\'s included', async () => {
+      const mm = runtime();
+      await loadPf(mm);
+      await mip.unloadPack(mm, {type: 'unload', name: 'ch-pack-pf'}, {});
+      assert.deepStrictEqual(Object.keys(mm.modules), [], 'the unload took every module of the pack out of the map');
+    });
+    describe('the seam, set by code (the hook stdio 42 needs, through its preload)', () => {
+      before(() => { seams.unloadKeeps = 'ch-step-x'; });
+      after(() => { seams.unloadKeeps = null; });
+      it('keeps it in the map', async () => {
+        const mm = runtime();
+        await loadPf(mm);
+        await mip.unloadPack(mm, {type: 'unload', name: 'ch-pack-pf'}, {});
+        assert.deepStrictEqual(Object.keys(mm.modules), ['ch-step-x'], 'the seam keeps its module in the map');
+      });
+    });
+  });
+
   it('7: a refused start-plan module is told by its package name; one with none to tell by is only logged', () => {
     const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-stdio-45o-'));
     const named = writeModule(path.join(outside, 'named'), {name: '@t/named', role: 'scenario'});

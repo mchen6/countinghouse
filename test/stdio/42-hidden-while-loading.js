@@ -55,8 +55,9 @@ describe('stdio 42: a module going on or off is hidden (M4 Task 1)', function() 
     home = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-stdio-36-'));
     io = startStdio(['--workerThread', '--store', 'local', '--storePath', path.join(home, 'store'), '--modulePath', path.join(home, 'modules'),
       '--moduleDataPath', path.join(home, 'module_data'), '--controlChannel', 'ipc', '--modulesRoot', path.join(home, 'packs'), '--requestTimeout', '4'],
-    {ipc: true, env: {COUNTINGHOUSE_TEST_LOAD_HOLD_MODULE: 'ch-step-slow', COUNTINGHOUSE_TEST_LOAD_HOLD_MS: '3000',
-      COUNTINGHOUSE_TEST_UNLOAD_KEEPS: 'ch-step-kept'}});
+    {ipc: true, env: {COUNTINGHOUSE_TEST_LOAD_HOLD_MODULE: 'ch-step-slow', COUNTINGHOUSE_TEST_LOAD_HOLD_MS: '3000', CH_TEST_UNLOAD_KEEPS: 'ch-step-kept'},
+      // (a module kept through its unload: a seam the preload sets, never an environment variable the runtime reads)
+      nodeArgs: ['--require', require.resolve('../helpers/unload-keeps')]});
     const init = await io.request(INITIALIZE, 30000);
     assert.ok(init.result != null, JSON.stringify(init));
     io.notify({jsonrpc: '2.0', method: 'notifications/initialized'});
@@ -89,7 +90,7 @@ describe('stdio 42: a module going on or off is hidden (M4 Task 1)', function() 
     // the part (still in the map) stays hidden (the hop, peer-channel and
     // job paths' refusal of a hidden module: sessions 35's bridge cases)
     const again = await io.control({type: 'load', name: 'ch-pack-kept', dirs: dirsOf(path.join(home, 'packs', 'ch-pack-kept', '1.0.0', 'node_modules', 'ch-pack-kept'))});
-    assert.deepStrictEqual([again.ok, again.code], [false, 'CONTROL_FAILED'], JSON.stringify(again));
+    assert.deepStrictEqual([again.ok, again.code], [false, 'CONTROL_STILL_UNLOADING'], JSON.stringify(again));
     assert.ok(/^ch-step-kept is still being unloaded, until countinghouse restarts$/.test(again.message), again.message);
   });
 });

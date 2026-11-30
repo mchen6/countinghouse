@@ -72,7 +72,6 @@ const REVIEWED = [
   [/^lib\/cli-options\.js$/, /^(crypto|os|\.\/store\/resources-path|\.\/win-acl)$/, 'option parsing: the main thread\'s, and a worker\'s at boot and set-options', FOLLOW, 5],
   [/^lib\/call-limits\.js$/, /^(\.\/session-settings|\.\/settings-ceiling|\.\/settings-tool)$/, MAIN, NOT_IN_WORKER, 3],
   [/^lib\/countinghouse-util\.js$/, /^\.\/single-thread-facade$/, MAIN, NOT_IN_WORKER, 1],
-  [/^lib\/countinghouse-device\.js$/, /^\.\/tool-generation$/, 'a device\'s spec replaced: the main thread\'s', NOT_IN_WORKER, 1],
   [/^lib\/handler-ctx\.js$/, /^(\.\/identity|\.\/module-ask|\.\/redis-api|\.\/remote|\.\/usage\/query)$/, MAIN, NOT_IN_WORKER, 5],
   [/^lib\/logger\.js$/, /^bunyan$/, 'createLogger: the main thread\'s logger', NOT_IN_WORKER, 1],
   [/^lib\/logger\.js$/, /^(\.\/thread-info|\.\/worker-logger)$/, 'ready(): a worker\'s logger is made at boot, so it never runs there', FOLLOW, 1],

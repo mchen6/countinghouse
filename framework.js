@@ -25,6 +25,18 @@ if (process.env.COUNTINGHOUSE_TEST_REQUIRE_THREAD_FLAG === '1' &&
   process.exit(3);
 }
 
+// A reader gone -- the process holding this one's stdout or stderr ended
+// first (the shell or test runner that started it): its EPIPE is no fault
+// of the runtime's, and is ignored here, on these two streams only. Left
+// uncaught, the uncaughtException handler below would write it to that
+// same broken stderr, raise it again, and loop for good, the event loop
+// starved: a stop under way (lib/shutdown.js) would never reach its exit.
+// Any other stream's EPIPE still reaches that handler and is logged.
+// (--stdio's own listener on its output still ends it: lib/mcp/stdio.js.)
+const brokenPipe = (e) => e != null && e.code === 'EPIPE';
+process.stdout.on('error', (e) => { if (!brokenPipe(e)) throw e; });
+process.stderr.on('error', (e) => { if (!brokenPipe(e)) throw e; });
+
 process.on('uncaughtException', function(e) {
   console.error('Error: ' + e.stack);
 });
@@ -148,6 +160,19 @@ if (options.validatorLimitInvalid != null) {
 if (options.moduleQuestionsInvalid != null) {
   console.error('--' + options.moduleQuestionsInvalid.name + ' must be ' + options.moduleQuestionsInvalid.what + ' (got ' +
     JSON.stringify(String(options.moduleQuestionsInvalid.value)) + ')');
+  process.exit(2);
+}
+// --autoUpgrade (what ch-local runs; the settings tool shows it): on or off, and nothing else; its raw tokens judged
+// too, since minimist lets a later value overwrite a bare one (lib/cli-options.js autoUpgradeTokensProblem)
+const autoUpgradeTokens = require('./lib/cli-options').autoUpgradeTokensProblem(process.argv.slice(1), argv.autoUpgrade);
+if (autoUpgradeTokens != null) {
+  console.error('--autoUpgrade must be on or off, with a value each time it is given (' + autoUpgradeTokens + ')');
+  process.exit(2);
+}
+if (options.autoUpgradeInvalid != null) {
+  // (a bare flag, which minimist gives as true: said as no value)
+  console.error('--' + options.autoUpgradeInvalid.name + ' must be ' + options.autoUpgradeInvalid.what + ' (got ' +
+    (options.autoUpgradeInvalid.value === true ? 'no value' : JSON.stringify(String(options.autoUpgradeInvalid.value))) + ')');
   process.exit(2);
 }
 // MCP completeness M5: the result store's limits.
