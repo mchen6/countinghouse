@@ -5,6 +5,7 @@
   "countinghouse": {
     "calls": [
       "compose-crasher/crasherService.refusedThenThrow",
+      "compose-crasher/crasherService.refusedThenOk",
       "compose-rethrower/rethrowService.rethrow",
       "compose-big/bigService.big",
       "compose-slowbad/slowService.slowBad",

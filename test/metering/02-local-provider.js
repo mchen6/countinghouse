@@ -239,3 +239,47 @@ describe('metering 02: a key record the ledger can\'t use (LEDGER_RECORD_INVALID
   });
   tmp.hooks();
 });
+
+// A billed call the ledger refuses is still counted by the per-key limiter (CLAUDE.md: a call that isn't billed still counts),
+// and over the key's budget a billed call gets the limit's answer before its charge is asked about (the owner's ruling on the
+// final review, 11-29: the limit first, then the charge). A stream of refused calls so stops reading a corrupt ledger at the limit.
+describe('metering 02: a billed call the ledger refuses is counted; over the limit, the limit answers first', function() {
+  this.timeout(20000);
+  const tmp = require('../helpers/test-tmp').forFile(['ch-metering-02c-']);
+  const billed = (p, key) => new Promise((resolve) => p.rateLimit(key, (err, result) => resolve({err, result}), {billed: true}));
+  const unbilled = (p, key) => new Promise((resolve) => p.rateLimit(key, (err, result) => resolve({err, result})));
+  it('a corrupt ledger: two billed calls refused LEDGER_CORRUPT and counted; the third is limited without the ledger read; an unbilled one is limited too', async () => {
+    const storePath = tmp.mkdtemp('ch-metering-02c-');
+    fs.writeFileSync(path.join(storePath, 'metering.json'), '{"not": json');
+    // (a wide window: the four calls fall in it whatever the machine's pace)
+    const p = new LocalMeteringProvider({storePath, meter: true, rateLimitMaxPerInterval: 2, rateLimitIntervalMs: 60000});
+    try {
+      for (let i = 0; i < 2; i++) assert.strictEqual((await billed(p, 'k')).err.code, 'LEDGER_CORRUPT', `billed call ${i + 1}`);
+      let reads = 0;
+      const reload = p.file.reload.bind(p.file);
+      p.file.reload = () => { reads += 1; return reload(); };
+      const third = await billed(p, 'k');
+      assert.strictEqual(third.err, null);
+      assert.strictEqual(third.result.limited, true, 'the third billed call is over the budget');
+      assert.strictEqual(reads, 0, 'the ledger is not read for a call over the budget');
+      assert.strictEqual((await unbilled(p, 'k')).result.limited, true, 'the refused billed calls counted against the budget');
+      // (another key's budget is its own)
+      assert.strictEqual((await unbilled(p, 'other')).result.limited, false);
+    } finally { p.close(); }
+  });
+  it('a limiter that errors: a billed call on a corrupt ledger gets the ledger\'s own refusal; a chargeable() that throws is answered, never left uncaught', async () => {
+    const storePath = tmp.mkdtemp('ch-metering-02c-');
+    fs.writeFileSync(path.join(storePath, 'metering.json'), '{"not": json');
+    const p = new LocalMeteringProvider({storePath, meter: true, rateLimitMaxPerInterval: 2, rateLimitIntervalMs: 60000});
+    try {
+      p._rateLimiter = (id, cb) => setImmediate(cb, new Error('limiter down'));
+      // (the ledger's code, which says an operator must repair it, never the limiter's retry-shortly)
+      assert.strictEqual((await billed(p, 'k')).err.code, 'LEDGER_CORRUPT');
+      p._rateLimiter = (id, cb) => setImmediate(cb, null, 0, 1);
+      p.chargeable = () => { throw new Error('chargeable threw'); };
+      const r = await billed(p, 'k');
+      assert.strictEqual(r.err && r.err.message, 'chargeable threw', 'answered with the throw, as the call\'s error');
+    } finally { p.close(); }
+  });
+  tmp.hooks();
+});
