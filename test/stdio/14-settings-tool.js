@@ -422,7 +422,55 @@ describe('stdio 14: countinghouse_settings', () => {
     const shared = {shared: true, session: 'a', clientInfo: null, capabilities: null};
     assert.deepStrictEqual(core(await tool.set('confirmAtTerminal', 'on', 'settings tool', shared)), {name: 'confirmAtTerminal', old: 'off', new: 'on', applies: 'now'});
     assert.strictEqual(stored().confirmAtTerminal, true);
+    // (its line names the session, every session's to read)
+    assert.deepStrictEqual((({session, scope}) => ({session, scope}))(history().pop()), {session: 'a', scope: 'every session'});
     await refused(tool.set('confirmAtTerminal', 'off', 'settings tool', shared), 'SETTING_LOOSENS_A_GUARD');
+  });
+
+  // The history scan, from the table shared with ch-local (the same file there, read for its lib/confirm-rule.js)
+  it('confirmAtTerminal: the history counts an off exactly as ch-local does (the shared table)', () => {
+    const table = require('../fixtures/confirm-at-terminal-history.json');
+    assert.ok(table.cases.length >= 15);
+    const h = path.join(home, 'history.jsonl');
+    for (const c of table.cases) {
+      fs.writeFileSync(h, c.lines.map((l) => (typeof l === 'string' ? l : JSON.stringify(l))).join('\n') + (c.lines.length > 0 ? '\n' : ''));
+      assert.strictEqual(settingsTool.historyCountsOff(h), c.countsOff, c.name);
+    }
+  });
+
+  // set judges confirmAtTerminal against what ch-local applies (the Fable high on #633, 2): off over a stored off it
+  // doesn't count is a loosening from on, refused and recorded; on under any ceiling is applied
+  it('confirmAtTerminal set: off over an uncounted or ceiling-kept off is refused and recorded; on is applied under any ceiling', async () => {
+    const ceilings = {
+      forbidden: {state: 'trusted', file: '/etc/countinghouse/ceiling.json', ceiling: {forbid: ['confirmAtTerminal'], conversation: true}},
+      noConversation: {state: 'trusted', file: '/etc/countinghouse/ceiling.json', ceiling: {forbid: [], conversation: false}},
+      untrusted: {state: 'untrusted', file: '/etc/countinghouse/ceiling.json', problem: 'it is writable by others'}
+    };
+    const counted = `${JSON.stringify({by: 'cli', setting: 'confirmAtTerminal', old: true, new: false, loosened: true, confirmed: 'cli'})}\n`;
+    // (a hand edit: off asked for again is a loosening from on, a terminal's)
+    fs.writeFileSync(file, JSON.stringify({version: 1, values: {confirmAtTerminal: false}}));
+    await refused(tool.set('confirmAtTerminal', 'off'), 'SETTING_LOOSENS_A_GUARD');
+    assert.deepStrictEqual(history().map((h) => [h.setting, h.change]), [['confirmAtTerminal', 'refused, terminal only']]);
+    // (a counted off under a ceiling that keeps it on: the ceiling's refusal, recorded as the ceiling's)
+    // (each in a home of its own: a request refused for the same reason is recorded once a start, per history)
+    for (const [kind, code] of [['forbidden', 'SETTING_FORBIDDEN_BY_CEILING'], ['noConversation', 'SETTING_FORBIDDEN_BY_CEILING'], ['untrusted', 'SETTING_CEILING_UNTRUSTED']]) {
+      const own = tmpDirs.mkdtemp('ch-settings-');
+      const ownFile = path.join(own, 'settings.json');
+      const ownLines = () => fs.readFileSync(path.join(own, 'history.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+      fs.writeFileSync(path.join(own, 'history.jsonl'), counted);
+      fs.writeFileSync(ownFile, JSON.stringify({version: 1, values: {confirmAtTerminal: false}}));
+      const under = settingsTool.create({mm: NO_MODULES, file: ownFile, lockWaitMs: 200, ceiling: () => ceilings[kind]});
+      await refused(under.set('confirmAtTerminal', 'off'), code);
+      assert.deepStrictEqual([ownLines().pop().change], ['refused by the ceiling'], kind);
+      // (and on, a tightening, applied and stored under it)
+      assert.deepStrictEqual(core(await under.set('confirmAtTerminal', 'on')), {name: 'confirmAtTerminal', old: 'off', new: 'on', applies: 'now'}, kind);
+      assert.strictEqual(JSON.parse(fs.readFileSync(ownFile, 'utf8')).values.confirmAtTerminal, true, kind);
+    }
+    // (a counted off with no ceiling: off again is a no-op, nothing recorded)
+    fs.writeFileSync(path.join(home, 'history.jsonl'), counted);
+    fs.writeFileSync(file, JSON.stringify({version: 1, values: {confirmAtTerminal: false}}));
+    assert.deepStrictEqual(core(await tool.set('confirmAtTerminal', 'off')), {name: 'confirmAtTerminal', old: 'off', new: 'off', applies: 'now'});
+    assert.strictEqual(history().length, 1);
   });
 
   it('a value equal to the current one changes nothing and records nothing', async () => {
