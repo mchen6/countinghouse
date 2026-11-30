@@ -299,7 +299,7 @@ then waits for the calls and task passes already running to answer, up to
 `--requestTimeout` and a second, and for their charges to be written, up
 to the local store's ten-second wait for its lock and a second. Then the
 process exits. What is still running or pending at a bound is logged (a
-charge by its key's meterId, never the key) and goes unbilled: a task's
+charge by its key's fingerprint, never the key) and goes unbilled: a task's
 pass longer than that bound (a `--jobTimeout` longer than
 `--requestTimeout`) is cut there, and under Redis BullMQ runs it again
 later. A second signal exits at once; a stop begun without one (stdin's

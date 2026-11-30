@@ -67,7 +67,7 @@ describe('metering 07: the exit waits for the charges still being written', func
     assert.deepStrictEqual([charged, exits, pending().count()], [true, [0], 0]);
   });
 
-  it('a charge that never answers is said by its meterId once the bound has passed, and the exit goes on', async () => {
+  it('a charge that never answers is said by its key\'s fingerprint once the bound has passed, never its meterId, and the exit goes on', async () => {
     const CdifInterface = require('../../lib/countinghouse-interface');
     const ci = Object.create(CdifInterface.prototype);
     ci.emit = () => {};
@@ -76,8 +76,10 @@ describe('metering 07: the exit waits for the charges still being written', func
     ci.recordCall(KEY, 't', 1, () => {});
     await shutdown().exitAfterCharges(143);
     assert.deepStrictEqual(exits, [143]);
-    const {meterId} = require('../../lib/key-fingerprint');
-    assert.ok(logged.some((l) => l.includes(meterId(KEY))), JSON.stringify(logged));
+    const {meterId, keyFingerprint} = require('../../lib/key-fingerprint');
+    assert.ok(logged.some((l) => l.includes(keyFingerprint(KEY))), JSON.stringify(logged));
+    // (the ledger's own record key, a hash that confirms a guessed key: never logged)
+    assert.ok(!logged.some((l) => l.includes(meterId(KEY))), 'never the meterId');
     assert.ok(!logged.some((l) => l.includes(KEY)), 'never the key');
     pending().resetForTests();
   });
@@ -194,6 +196,33 @@ describe('metering 07: the exit waits for the charges still being written', func
     const r = require('child_process').spawnSync(process.execPath, ['-e', child, ROOT07], {encoding: 'utf8', timeout: 30000});
     const out = JSON.parse(r.stdout.trim().split('\n').pop() || '{}');
     assert.ok(JSON.stringify(out.res || {}).includes('RUNTIME_BUSY'), r.stdout.slice(-600) + r.stderr.slice(-600));
+  });
+
+  // (the medium on the drain: a throw once the request is the handler's --
+  // after it answered, or in the transport's own callback -- is logged, never
+  // a second answer for the same id)
+  it('a gated request answered once even when its answer\'s own callback throws', () => {
+    const ROOT07 = path.join(__dirname, '..', '..');
+    const child = `
+      const W = process.argv[1];
+      const authPath = require.resolve(W + '/lib/user-auth');
+      require.cache[authPath] = {id: authPath, filename: authPath, loaded: true, exports: (a, b, c, d, e, f, g, cb) => setImmediate(() => cb(null, {appKey: 'k-c', username: 'u'}))};
+      const gate = require(require.resolve(W + '/lib/rate-limit-gate'));
+      gate.check = (iface, key, cb) => cb(false);
+      require(W + '/lib/cli-options').setOptions({workerThread: true, requestTimeout: 30});
+      require(W + '/lib/logger').createLogger();
+      process.on('uncaughtException', () => {});
+      const gw = require(W + '/lib/mcp/gateway');
+      const answers = [];
+      gw.handle({jsonrpc: '2.0', id: 4, method: 'completion/complete', params: {}}, {}, 'k-c', (err, res) => {
+        answers.push(res && res.error ? res.error.code : 'ok');
+        if (answers.length === 1) throw new Error('the transport threw');
+      });
+      setTimeout(() => { console.log(JSON.stringify({answers})); process.exit(0); }, 800);`;
+    const r = require('child_process').spawnSync(process.execPath, ['-e', child, ROOT07], {encoding: 'utf8', timeout: 30000});
+    const out = JSON.parse(r.stdout.trim().split('\n').filter((l) => l.startsWith('{"')).pop() || '{}');
+    assert.ok(Array.isArray(out.answers), r.stdout + r.stderr.slice(-400));
+    assert.strictEqual(out.answers.length, 1, `answered ${JSON.stringify(out.answers)}`);
   });
 
   it('a stored result\'s read whose gate throws after an asynchronous identity lookup is answered, and its hold released', () => {
