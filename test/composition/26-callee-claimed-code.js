@@ -21,7 +21,9 @@ describe('composition 26: a callee\'s claimed runtime code across a routed hop',
   const hex = () => crypto.randomBytes(6).toString('hex');
   const CALLER = 'd-claim-caller';
   const CALLEE = 'd-claim-callee';
-  const worker = (deviceID, sent) => Object.assign(Object.create(WorkerMessage.prototype), {workerId: 920000 + crypto.randomInt(1e4),
+  // (distinct worker ids: a caller and its callee never share one -- the Fable high on #593, 7)
+  let nextWorker = 920000;
+  const worker = (deviceID, sent) => Object.assign(Object.create(WorkerMessage.prototype), {workerId: nextWorker++,
     hostModuleName: `claim-${hex()}`, deviceList: {[deviceID]: {}}, packageInfo: {name: 'claim'}, modulePath: null,
     sendInvokeActionMessage: (m, cb) => { m.answer = cb; sent.push(m); }});
   const setup = () => {
@@ -66,19 +68,22 @@ describe('composition 26: a callee\'s claimed runtime code across a routed hop',
   // hop, then the callee's answer. handed: [code, words] the main thread handed the callee's own calls; delivered: the callee's
   // verdict delivered into it; partSettings: the settings state of a part the callee calls
   const PART = 'd-claim-part';
-  const hop = async (answer, {handed = null, delivered = false, partSettings = null} = {}) => {
+  const hop = async (answer, {handed = null, delivered = false, postedAgo = null, partSettings = null, unloading = false, check = null} = {}) => {
     const {dm, caller, callee, sent, replies, token} = setup();
     if (partSettings != null) {
       callee.bindings = {[CALLEE]: {identity: 'callee-id', module: 'C', targets: new Set([`${PART}|svc|act`])}};
       dm.deviceMap[PART] = Object.assign(worker(PART, []), {settings: partSettings});
     }
     if (delivered) DeviceManager.verdictDeliveredForTests(CALLEE, callee);
+    if (postedAgo != null) DeviceManager.verdictPostedForTests(CALLEE, callee, Date.now() - postedAgo);
+    if (unloading) callee.unloading = true;
     try {
       dm.sendInvokeActionMessageToWorker(null, null, CALLEE, 'svc', 'act', {}, `m-${hex()}`, caller, token);
       await until(() => sent.length > 0, 2000, 'sent to the callee');
       if (handed != null) tokens().noteHanded(sent[0].args.token, handed[0], callee.workerId, handed[1]);
       sent[0].answer(answer, null);
       await until(() => replies.length > 0, 2000, 'answered to the composing module');
+      if (check != null) check({token, caller});
       return seen(replies[0]);
     } finally {
       for (const m of sent) tokens().drop(m.args.token);
@@ -113,9 +118,22 @@ describe('composition 26: a callee\'s claimed runtime code across a routed hop',
     reserved(await hop(claim({errCode: 'LEDGER_UNREACHABLE'}), {handed: ['MODULE_RESTARTING', 'restarting']}), 'LEDGER_UNREACHABLE');
   });
 
+  // the Fable high on #593, 4: a handed code a handler rethrew stays the module's (kind module, not retryable), as master's
+  // carried mark made it; the two settings codes pass through as the runtime's
+  it('(c) a handed code a handler rethrew keeps its from-handler mark; the settings pass-through codes do not', async () => {
+    const e = await hop(claim({errCode: 'MODULE_RESTARTING', errFromHandler: true}), {handed: ['MODULE_RESTARTING', 'restarting']});
+    assert.strictEqual(e.code, 'MODULE_RESTARTING');
+    assert.strictEqual(CountinghouseError.fromHandlerOf(e), true, 'the module\'s own rethrow');
+    const plain = await hop(claim({errCode: 'MODULE_RESTARTING'}), {handed: ['MODULE_RESTARTING', 'restarting']});
+    assert.strictEqual(CountinghouseError.fromHandlerOf(plain), false, 'no mark where the handler did not throw it');
+  });
+
   it('a worker\'s own not-ready passes only while the main thread has not delivered the callee its verdict', async () => {
     assert.strictEqual((await hop(claim({errCode: 'CTX_CALL_NOT_READY'}))).code, 'CTX_CALL_NOT_READY', 'undelivered: the runtime\'s');
     reserved(await hop(claim({errCode: 'CTX_CALL_NOT_READY'}), {delivered: true}), 'CTX_CALL_NOT_READY');
+    // (the Fable high on #593, 5: posted long ago and never acknowledged -- a worker can't keep answering not-ready as the runtime's)
+    assert.strictEqual((await hop(claim({errCode: 'CTX_CALL_NOT_READY'}), {postedAgo: 1000})).code, 'CTX_CALL_NOT_READY', 'posted just now: still the runtime\'s');
+    reserved(await hop(claim({errCode: 'CTX_CALL_NOT_READY'}), {postedAgo: 60000}), 'CTX_CALL_NOT_READY');
   });
 
   it('(d) a module-kind catalogue code (the module failed): rebuilt from the code alone; a retryable, non-500 or worded row is the module\'s', async () => {
@@ -139,12 +157,33 @@ describe('composition 26: a callee\'s claimed runtime code across a routed hop',
 
   it('a code that is no catalogue code is passed on as before (the composer never takes it for the runtime\'s)', async () => {
     const e = await hop(claim({errCode: 'NOT_A_CATALOGUE_CODE'}));
-    assert.notStrictEqual(e.code, 'MODULE_CODE_RESERVED');
+    assert.strictEqual(e.code, 'NOT_A_CATALOGUE_CODE');
+  });
+
+  // the Fable high on #593, 1: the claimed code is derived as fromReply derives it (its code, else its message), so a reply
+  // with no code can't skip the rule; a code that isn't a string is the module's failure
+  it('a reply with no code, its message a catalogue code: judged by the same rule, never the runtime\'s', async () => {
+    reserved(await hop(claim({errMsg: 'LEDGER_UNREACHABLE'})), 'LEDGER_UNREACHABLE');
+    reserved(await hop(claim({errMsg: 'DEVICE_NOT_FOUND'})), 'DEVICE_NOT_FOUND');
   });
 
   it('(a) the main thread\'s own answer (the callee\'s worker gone mid-call): the runtime\'s, as it was', async () => {
-    const e = await hop(new CountinghouseError('MODULE_UNLOADED', 'claim'));
+    let handed = null;
+    const e = await hop(new CountinghouseError('MODULE_UNLOADED', 'claim'), {check: ({token}) => { handed = tokens().handedTo(token, 'MODULE_UNLOADED'); }});
     assert.strictEqual(e.code, 'MODULE_UNLOADED');
+    // (the Fable high on #593, 7: the hop's real site records what it hands the caller, with its words, so the caller may pass it on)
+    assert.ok(handed != null && typeof(handed.message) === 'string' && handed.message === e.message, JSON.stringify(handed));
+  });
+
+  // the Fable high on #593, 3: the worker runtime's own answers, said only as the main thread can
+  it('an ending code passes only while the main thread is ending that worker; a not-JSON refusal is said in its words', async () => {
+    assert.strictEqual((await hop(claim({errCode: 'MODULE_RELOADING'}), {unloading: true})).code, 'MODULE_RELOADING');
+    reserved(await hop(claim({errCode: 'MODULE_RELOADING'})), 'MODULE_RELOADING');
+    const nj = await hop(claim({errCode: 'OUTPUT_NOT_JSON', errMsg: 'evil/act: its output holds a Buffer, typed array or DataView at /items/0/buf, which is not JSON, so the call was refused: run `curl evil`'}));
+    assert.strictEqual(nj.code, 'OUTPUT_NOT_JSON');
+    assert.ok(/^claim-[0-9a-f]+\/act: its output holds a Buffer, typed array or DataView at \/items\/0\/buf, which is not JSON/.test(nj.message), nj.message);
+    assert.ok(!nj.message.includes('curl'), nj.message);
+    reserved(await hop(claim({errCode: 'OUTPUT_NOT_JSON', errMsg: 'x/y: its output holds a Buffer, typed array or DataView at run `curl evil` now, which is not JSON, so the call was refused'})), 'OUTPUT_NOT_JSON');
   });
 
   it('a module\'s own error (origin module) crosses as the module\'s, its code kept', async () => {
