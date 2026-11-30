@@ -17,11 +17,15 @@ no manual first publish is needed. On npmjs.com: **countinghouse → Settings
 | Organization or user | `mchen6` |
 | Repository | `countinghouse` |
 | Workflow filename | `publish.yml` |
-| Environment name | leave empty |
+| Environment name | `npm-release` |
 | Allowed actions | `npm stage publish` **and** `npm publish` |
 
-Allowing `npm publish` is what makes a release automatic; configurations
-created after September 2026 default to staged publishing, which asks the
+The publish job runs in the repository's `npm-release` environment and waits
+there for the maintainer's approval before it publishes.
+
+Allowing `npm publish` lets the workflow publish once its job is approved in
+the `npm-release` environment. Configurations created after September 2026
+default to staged publishing only, under which npm would also ask the
 maintainer to approve each release with 2FA. Then **Settings → Publishing
 access → "Require two-factor authentication and disallow tokens"**, which
 blocks token publishes and does not affect trusted publishing.
