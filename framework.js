@@ -604,7 +604,7 @@ function startBillingJournal() {
   if (options.store === 'local' && options.meter !== true) return;
   const provider = require('./lib/store').getStore().metering;
   require('./lib/metering/journal').configure({
-    dir: require('path').join(require('./lib/private-file').ownDir(options), 'billing-journal'),
+    dir: require('path').join(require('./lib/private-file').ownDir(options), require('./lib/metering/journal').DIR),
     serverId: require('./lib/server-id').get(),
     provider: provider
   });

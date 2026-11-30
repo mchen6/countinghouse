@@ -26,6 +26,7 @@ describe('metering 09: the billing journal on Redis', function() {
   const settle = (entry) => new Promise((resolve) => provider.settleOwed(entry, (err, r) => resolve({err, r})));
   const entry = (seq, cost = 3, source = 'srv.ab12cd34') => ({id: `${source}:${seq}`, meter: meterId(KEY), fp: 'fp', tool: 'tool-a', cost});
   const record = () => cmd(client, 'hgetall', meterId(KEY));
+  const trees = require('../helpers/test-tmp').forFile(['ch-metering-09-']);
 
   before(async () => {
     realLog = {E: logger.E, I: logger.I, W: logger.W};
@@ -42,6 +43,9 @@ describe('metering 09: the billing journal on Redis', function() {
     }
     Object.assign(logger, realLog);
   });
+  // (each case's provider listens for the shared client's 'ready': taken off
+  // after it, so listeners never pile up past the warning)
+  afterEach(() => { client.removeAllListeners('ready'); });
   beforeEach(async () => {
     provider = new RedisMeteringProvider({redisClient: client, now: () => 1000000});
     await cmd(client, 'del', meterId(KEY));
@@ -90,7 +94,16 @@ describe('metering 09: the billing journal on Redis', function() {
         new Error('no code'),
         null
       ];
+      // (a reply Redis gave whose code doesn't say the command never ran -- a bare ERR, as a proxy may synthesize after one that did: the Fable high, L1)
+      const proxied = new redis.ReplyError('ERR upstream timed out');
+      proxied.code = 'ERR';
+      unsure.push(proxied);
       for (const e of unsure) assert.strictEqual(provider.lostKind(e), 'unsure', String(e && e.code));
+      for (const code of ['OOM', 'READONLY', 'MISCONF', 'LOADING', 'BUSY']) {
+        const e = new redis.ReplyError(`${code} the command was refused`);
+        e.code = code;
+        assert.strictEqual(provider.lostKind(e), 'owed', code);
+      }
       // (a queue never sent, its first connect given up: owed)
       const notSent = new redis.AbortError({message: 'Redis was not reachable when this client started.', code: 'NR_CLOSED'});
       assert.strictEqual(provider.lostKind(notSent), 'owed');
@@ -149,10 +162,9 @@ describe('metering 09: the billing journal on Redis', function() {
       const path = require('path');
       const {spawnSync} = require('child_process');
       const journal = require('../../lib/metering/journal');
-      const tmp = require('../helpers/test-tmp');
-      const base = tmp.mkdtemp('ch-metering-09-');
+      const base = trees.mkdtemp('ch-metering-09-');
       try {
-        const dir = path.join(base, 'billing-journal');
+        const dir = path.join(base, journal.DIR);
         journal.configure({dir, serverId: 'srv'});
         const id = journal.owe({meter: meterId(KEY), fp: 'fp', tool: 'tool-a', cost: 4, kind: 'unsure'});
         journal.resetForTests();
@@ -166,8 +178,14 @@ describe('metering 09: the billing journal on Redis', function() {
         assert.match(run().stderr, /closed already/);
         assert.strictEqual(Number((await record()).balance), 6);
       } finally {
-        tmp.remove(base);
+        journal.resetForTests();
       }
+    });
+
+    it('an owed entry whose record is gone is refused, never made again at minus the cost (the ruling on L9)', async () => {
+      await cmd(client, 'del', meterId(KEY));
+      assert.strictEqual((await settle(entry(1))).err.code, 'LEDGER_RECORD_INVALID');
+      assert.strictEqual(await record(), null, 'no record made');
     });
 
     it('an id that is not <source>:<seq> is refused before Redis is asked', async () => {
@@ -178,4 +196,5 @@ describe('metering 09: the billing journal on Redis', function() {
       assert.strictEqual((await record()).balance, '10');
     });
   });
+  trees.hooks();
 });

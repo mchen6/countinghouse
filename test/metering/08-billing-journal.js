@@ -48,7 +48,7 @@ describe('metering 08: the billing journal', function() {
     return dir;
   };
   const checked = () => new Promise((resolve) => journal.check(resolve));
-  const fresh = () => open(path.join(trees.mkdtemp('ch-metering-08-'), 'billing-journal'));
+  const fresh = () => open(path.join(trees.mkdtemp('ch-metering-08-'), journal.DIR));
   const fileOf = (dir) => path.join(dir, journal.FILE);
   const linesOf = (dir) => fs.readFileSync(fileOf(dir), 'utf8').split('\n').filter((l) => l !== '').map((l) => JSON.parse(l));
   const owe = (n, kind = 'owed') => journal.owe({meter: `m${n}`, fp: `fp${n}`, tool: `tool-${n}`, cost: n, kind});
@@ -56,7 +56,7 @@ describe('metering 08: the billing journal', function() {
   it('an owed charge is a synced line: its id is this process\'s source and seq; meter, tool, cost and time kept', async () => {
     const dir = fresh();
     const id = owe(3);
-    assert.match(id, /^srv\.[0-9a-f]{8}:1$/);
+    assert.match(id, /^srv\.[0-9a-f]{16}:1$/);
     const lines = linesOf(dir);
     assert.strictEqual(lines.length, 1);
     assert.deepStrictEqual(lines[0], {v: 1, op: 'owed', id, meter: 'm3', fp: 'fp3', tool: 'tool-3', cost: 3, at: 1000000});
@@ -216,10 +216,12 @@ describe('metering 08: the billing journal', function() {
       ['an owed line without its fingerprint', '{"v":1,"op":"owed","id":"a:1","meter":"m","tool":"t","cost":1,"at":1}\n'],
       ['an unknown op', '{"v":1,"op":"paid","id":"a:1","at":1}\n'],
       ['an id with no seq (the review\'s nit, 7)', '{"v":1,"op":"owed","id":"x","meter":"m","fp":"f","tool":"t","cost":1,"at":1}\n'],
-      ['an id whose seq is 0', '{"v":1,"op":"owed","id":"x:0","meter":"m","fp":"f","tool":"t","cost":1,"at":1}\n']
+      ['an id whose seq is 0', '{"v":1,"op":"owed","id":"x:0","meter":"m","fp":"f","tool":"t","cost":1,"at":1}\n'],
+      ['an owed line without its time: refused as corrupt, never a crash at start (the Fable high, L3)', '{"v":1,"op":"owed","id":"a:1","meter":"m","fp":"f","tool":"t","cost":1}\n'],
+      ['an owed line whose time is not a number', '{"v":1,"op":"owed","id":"a:1","meter":"m","fp":"f","tool":"t","cost":1,"at":"soon"}\n']
     ]) {
       it(`${name}: billed calls and balance checks refused (LEDGER_CORRUPT), said, the file copied aside into a directory with its marker, never removed`, async () => {
-        const dir = path.join(trees.mkdtemp('ch-metering-08-'), 'billing-journal');
+        const dir = path.join(trees.mkdtemp('ch-metering-08-'), journal.DIR);
         corrupt(dir, text);
         logged = [];
         open(dir);
@@ -278,16 +280,31 @@ describe('metering 08: the billing journal', function() {
       }
     });
 
-    it('a second process finding it still corrupt keeps a second copy in the same directory, the marker untouched', () => {
-      const dir = path.join(trees.mkdtemp('ch-metering-08-'), 'billing-journal');
+    it('a start finding it still corrupt keeps no second copy of the same content, and names the one kept; another content gets its own (the Fable high, L7)', () => {
+      const dir = path.join(trees.mkdtemp('ch-metering-08-'), journal.DIR);
       corrupt(dir, 'x\n');
       open(dir);
       const marker = fs.readFileSync(path.join(dir, journal.ASIDE, journal.ASIDE_MARKER), 'utf8');
-      journal.resetForTests();
-      clock = 0;
-      journal.configure({dir, serverId: 'srv', now: () => 2000000});
-      assert.strictEqual(fs.readdirSync(path.join(dir, journal.ASIDE)).length, 3);
+      const first = fs.readdirSync(path.join(dir, journal.ASIDE)).filter((n) => n !== journal.ASIDE_MARKER);
+      for (const at of [2000000, 3000000]) {
+        journal.resetForTests();
+        logged = [];
+        journal.configure({dir, serverId: 'srv', now: () => at});
+        assert.ok(logged.some(([l, t]) => l === 'E' && t.includes(first[0])), JSON.stringify(logged));
+      }
+      assert.strictEqual(fs.readdirSync(path.join(dir, journal.ASIDE)).length, 2, 'the marker and one copy');
       assert.strictEqual(fs.readFileSync(path.join(dir, journal.ASIDE, journal.ASIDE_MARKER), 'utf8'), marker);
+      fs.writeFileSync(fileOf(dir), 'y\n');
+      journal.resetForTests();
+      journal.configure({dir, serverId: 'srv', now: () => 4000000});
+      assert.strictEqual(fs.readdirSync(path.join(dir, journal.ASIDE)).length, 3);
+    });
+
+    it('the journal\'s directory is no module\'s: its name is one no module data directory can have (the Fable high, L6)', () => {
+      const {safeName} = require('../../lib/module-data');
+      assert.ok(journal.DIR.startsWith('.'));
+      assert.strictEqual(safeName(journal.DIR), false);
+      assert.strictEqual(safeName(journal.DIR.slice(1)), true, 'the bare name would be a module\'s');
     });
   });
 
@@ -362,6 +379,22 @@ describe('metering 08: the billing journal', function() {
       assert.deepStrictEqual(logged.filter(([l]) => l === 'E').map(([, t]) => t), [MARKED(dir)]);
     });
 
+    it('a probe never waits for the journal\'s lock on a billed call\'s path: held by another, the probe fails at once (the Fable high, L2)', async () => {
+      const dir = fresh();
+      const release = jsonFile.tryLock(dir);
+      assert.ok(!jsonFile.isBusy(release));
+      try {
+        const started = Date.now();
+        const refusal = await checked();
+        assert.strictEqual(refusal && refusal.code, 'LEDGER_UNWRITABLE');
+        assert.ok(Date.now() - started < 1000, 'answered without waiting for the lock');
+      } finally {
+        release();
+      }
+      mono += 1000;
+      assert.strictEqual(await checked(), null);
+    });
+
     it('a journal file that can\'t be opened in a directory that can be written: the probe fails, the mark stays', async function() {
       if (process.platform === 'win32' || (typeof(process.getuid) === 'function' && process.getuid() === 0)) return this.skip();
       const dir = fresh();
@@ -392,14 +425,17 @@ describe('metering 08: the billing journal', function() {
   });
 
   describe('compaction', () => {
-    it('not while an entry is open: the file untouched', () => {
+    it('with an entry still open: what is done is taken out, the open one kept, and no closed entry\'s meter id stays (the Fable high, L7)', () => {
       const dir = fresh();
       const a = owe(1);
-      owe(2, 'unsure');
+      const b = owe(2, 'unsure');
       journal.close(a, 'settled');
-      const before = fs.readFileSync(fileOf(dir), 'utf8');
-      assert.strictEqual(journal.compact(), false);
-      assert.strictEqual(fs.readFileSync(fileOf(dir), 'utf8'), before);
+      assert.strictEqual(journal.compact(), true);
+      const lines = linesOf(dir);
+      assert.deepStrictEqual(lines.map((l) => [l.op, l.id]), [['unsure', b]]);
+      assert.ok(!fs.readFileSync(fileOf(dir), 'utf8').includes('"m1"'), 'the settled entry\'s meter id is gone');
+      assert.strictEqual(journal.compact(), false, 'nothing more to take out');
+      assert.deepStrictEqual(journal.openEntries().map((e) => e.id), [b]);
     });
 
     it('once every entry is closed: rewritten empty by a new file (temp and rename, never truncated in place), no temp left', () => {
@@ -418,14 +454,13 @@ describe('metering 08: the billing journal', function() {
       assert.strictEqual(linesOf(dir).length, 1);
     });
 
-    it('another process\'s open line, appended since this one read, keeps the file whole and is taken in', () => {
+    it('another process\'s open line, appended since this one read, is kept and taken in; only what is done goes', () => {
       const dir = fresh();
       const a = owe(1);
       journal.close(a, 'settled');
       fs.appendFileSync(fileOf(dir), `${JSON.stringify({v: 1, op: 'owed', id: 'srv.other:1', meter: 'm9', fp: 'f9', tool: 't9', cost: 9, at: 5})}\n`);
-      const before = fs.readFileSync(fileOf(dir), 'utf8');
-      assert.strictEqual(journal.compact(), false);
-      assert.strictEqual(fs.readFileSync(fileOf(dir), 'utf8'), before);
+      assert.strictEqual(journal.compact(), true);
+      assert.deepStrictEqual(linesOf(dir), [{v: 1, op: 'owed', id: 'srv.other:1', meter: 'm9', fp: 'f9', tool: 't9', cost: 9, at: 5}]);
       assert.deepStrictEqual(journal.openEntries().map((e) => e.id), ['srv.other:1']);
     });
 
@@ -487,12 +522,17 @@ describe('metering 08: the billing journal', function() {
     const settler = require('../../lib/metering/settler');
     const {meterId, keyFingerprint} = require('../../lib/key-fingerprint');
     const KEY = `journal-key-${process.pid}`;
-    afterEach(() => settler.resetForTests());
+    const providers = [];
+    afterEach(() => {
+      settler.resetForTests();
+      for (const p of providers.splice(0)) p.close();
+    });
 
     const setup = (record) => {
       const storePath = trees.mkdtemp('ch-metering-08-');
-      const dir = open(path.join(storePath, 'billing-journal'));
+      const dir = open(path.join(storePath, journal.DIR));
       const provider = new LocalMeteringProvider({storePath, meter: true, now: () => mono});
+      providers.push(provider);
       if (record !== undefined) {
         fs.writeFileSync(path.join(storePath, 'metering.json'), JSON.stringify({[meterId(KEY)]: record}), {mode: 0o600});
         provider.file.reload();
@@ -581,6 +621,16 @@ describe('metering 08: the billing journal', function() {
       assert.ok(!logged.some(([l]) => l === 'E'), JSON.stringify(logged));
     });
 
+    it('an owed entry whose record is gone (removed by the operator) is refused, never made again at minus the cost (the ruling on L9)', async () => {
+      const {storePath} = setup({balance: 10});
+      const a = oweKey(3);
+      fs.writeFileSync(path.join(storePath, 'metering.json'), JSON.stringify({}));
+      await round();
+      assert.strictEqual(ledger(storePath), undefined, 'no record made');
+      assert.ok(logged.some(([l, t]) => l === 'E' && t.includes(a) && /kept for the operator/.test(t)), JSON.stringify(logged));
+      assert.deepStrictEqual(journal.listAt(path.join(storePath, journal.DIR)).entries.map((e) => [e.id, e.closed && e.closed.how]), [[a, 'refused']]);
+    });
+
     it('unsure entries are never settled by a round', async () => {
       const {storePath} = setup({balance: 10});
       oweKey(5, 'unsure');
@@ -617,7 +667,7 @@ describe('metering 08: the billing journal', function() {
         const r = meter('journal', '--dataDir', storePath);
         assert.strictEqual(r.status, 0, r.stderr);
         assert.match(r.stdout, /: nothing open\n$/);
-        assert.ok(!fs.existsSync(path.join(storePath, 'billing-journal')));
+        assert.ok(!fs.existsSync(path.join(storePath, journal.DIR)));
       });
 
       it('settle: an unsure entry charged once and closed; again, refused as closed', () => {
@@ -676,8 +726,8 @@ describe('metering 08: the billing journal', function() {
 
       it('a journal that holds a line that is not one: said, exit 2, its content never printed', () => {
         const storePath = trees.mkdtemp('ch-metering-08-');
-        fs.mkdirSync(path.join(storePath, 'billing-journal'));
-        fs.writeFileSync(path.join(storePath, 'billing-journal', journal.FILE), 'secret-looking text\n');
+        fs.mkdirSync(path.join(storePath, journal.DIR));
+        fs.writeFileSync(path.join(storePath, journal.DIR, journal.FILE), 'secret-looking text\n');
         const r = meter('journal', '--dataDir', storePath);
         assert.strictEqual(r.status, 2);
         assert.match(r.stderr, /holds a line that is not one/);
@@ -777,7 +827,7 @@ describe('metering 08: the billing journal', function() {
     });
 
     it('a journal that can\'t be read refuses a balance check; one that can, answers it', async () => {
-      const dir = path.join(trees.mkdtemp('ch-metering-08-'), 'billing-journal');
+      const dir = path.join(trees.mkdtemp('ch-metering-08-'), journal.DIR);
       fs.mkdirSync(dir, {recursive: true, mode: 0o700});
       fs.writeFileSync(fileOf(dir), 'x\n', {mode: 0o600});
       open(dir);
@@ -823,6 +873,33 @@ describe('metering 08: the billing journal', function() {
       assert.deepStrictEqual(lines.map((l) => [l.op, l.meter, l.fp, l.tool, l.cost]), [['owed', meterId(KEY), keyFingerprint(KEY), 'tool-p', 2]]);
       assert.ok(errors.some((t) => t.includes(`${keyFingerprint(KEY)} (tool-p; journaled as ${lines[0].id}, owed`)), JSON.stringify(errors));
       assert.ok(!errors.some((t) => t.includes(meterId(KEY))));
+    });
+
+    it('a charge that landed during the written pause, after the drain\'s wait looked, is not journaled at the exit (the Fable high, M2)', async () => {
+      const dir = fresh();
+      const shutdown = require('../../lib/shutdown');
+      let answer = null;
+      const ci = interfaceWith({recordCall: (k, t, c, cb) => { answer = cb; }});
+      shutdown.resetForTests({exit: () => {}, write: () => {}, callsMs: 0, chargesMs: 0,
+        // (the charge lands inside the pause: after the wait's snapshot, before the exit)
+        // (a timer longer than the wait's own 0 ms one, both set in the same turn: it fires after the snapshot)
+        writtenPause: () => new Promise((resolve) => setTimeout(() => { answer(null, {charged: 2}); resolve(); }, 20))});
+      journal.configure({dir, serverId: 'srv', now: () => clock, clock: () => mono, provider: {pendingKind: () => 'owed'}});
+      ci.recordCall(KEY, 'tool-m2', 2, () => {});
+      await shutdown.drainThenExit(0);
+      assert.ok(!fs.existsSync(fileOf(dir)) || linesOf(dir).length === 0, 'nothing owed for a charge that landed');
+    });
+
+    it('a charge never to be kept (journal: false) still pending at the exit is not journaled (the Fable high, M1)', async () => {
+      const dir = fresh();
+      const shutdown = require('../../lib/shutdown');
+      shutdown.resetForTests({exit: () => {}, write: () => {}, callsMs: 0, chargesMs: 0, writtenPause: () => Promise.resolve()});
+      journal.configure({dir, serverId: 'srv', now: () => clock, clock: () => mono, provider: {pendingKind: () => 'owed'}});
+      const ci = interfaceWith({recordCall: () => {}});
+      ci.recordCall(KEY, 'countinghouse:resources/read', 5, () => {}, {journal: false});
+      ci.recordCall(KEY, 'tool-kept', 2, () => {});
+      await shutdown.drainThenExit(0);
+      assert.deepStrictEqual(linesOf(dir).map((l) => l.tool), ['tool-kept']);
     });
 
     it('at a second signal: journaled (unsure by default) before the line that says it; the drain\'s own exit after it journals it no second time', async () => {
