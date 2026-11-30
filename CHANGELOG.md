@@ -10,6 +10,7 @@ the auth config.
 
 ## Unreleased
 
+- The usage report counts the calls a module refused, judging the request wrong (an error it raised through `ctx.error` with `{kind: 'caller'}`), apart from errors: "refused by the module: 3 calls; the module said each request couldn't be answered as asked (not an error)", in a new `profile.refused` (`MODULE_REFUSED`), never by the module's code. Such an error is no longer counted as `CALLER_ERROR`. A `ctx.error` of the default kind (the module's own failure), a thrown error, a crash, a timeout or the runtime's own refusal is still an error. The answer to the caller is unchanged.
 - `CHDevice.updateDeviceSpec` is removed, with its error code `DEVICE_SPEC_UPDATE_FAIL`. Nothing called it, no doc named it, and it changed what `tools/list` shows without telling clients; in a worker it never reached the runtime's own list at all. A module changes its tools by being reloaded.
 
 ## 8.0.0
