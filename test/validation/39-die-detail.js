@@ -156,11 +156,12 @@ describe('validation 39: a bare DEVICE_INVOKE_EXCEPTION says why', () => {
       assert.strictEqual(callTokens.refusedOf(outer), null);
       callTokens.drop(outer);
     });
-    it('a remote that sends the size marker in its own error: no sentence (the marker is a public string)', () => {
+    it('a remote that sends the size marker in its own error: REMOTE_PROTOCOL, and no sentence (the marker it can name is a public string)', () => {
       const {McpError} = require('@modelcontextprotocol/sdk/types.js');
-      const {TOO_LARGE} = require('../../lib/remote/fetch');
-      const code = require('../../lib/remote/client').codeFor(new McpError(-32000, 'the remote says so', {marker: TOO_LARGE}));
-      assert.strictEqual(code, 'REMOTE_RESULT_TOO_LARGE');
+      // (the marker as the client once used it: a public string, so a remote
+      // can send it; the client's own is made per process and never sent)
+      const code = require('../../lib/remote/client').codeFor(new McpError(-32000, 'the remote says so', {marker: 'countinghouse/REMOTE_RESULT_TOO_LARGE'}));
+      assert.strictEqual(code, 'REMOTE_PROTOCOL');
       const o = issue(); callTokens.noteRefused(o, code, 'remote', W);
       const said = CountinghouseError.withRefusal(new CountinghouseError('DEVICE_INVOKE_EXCEPTION'), callTokens.refusedOf(o));
       assert.strictEqual(said.message, HEAD); callTokens.drop(o);
