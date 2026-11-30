@@ -71,6 +71,7 @@ describe('sessions 09: tightenings in conversation (shared runtime B2, Task 4)',
     // shim's model reads first, so each case's own frames are what it caused; a refused session's id opened again
     // is sent its verdict and no snapshot: its case reads that itself)
     if (!(frames[id].length > 0 && frames[id][0][0] === 'tightenings')) {
+      assert.deepStrictEqual(frames[id], [['record', {}]], 'a latched session records its latch at open, only adding');
       opening[id] = frames[id];
       frames[id] = [];
     }
@@ -276,19 +277,22 @@ describe('sessions 09: tightenings in conversation (shared runtime B2, Task 4)',
     await tool.set('requestTimeout', '20s', 'settings tool', ctx(A));
     assert.deepStrictEqual(frames[A], [], 'nor between the welcome and the settle');
     sources[A].emit('attach');
-    assert.deepStrictEqual(frames[A], [['forget'], ['record', {maxOutputBytes: 2 * MiB, requestTimeout: 20000}]]);
-    // a session with no cap tells its shim on attach what it holds: its latch
-    // alone; what it holds is not known after a detach (a snapshot cut short, below)
+    // (only added: until the shim's replay on this connection is judged, the runtime never sends a forget -- the re-check
+    // on #630, F2; the real shim replays at its settle, before it reads this)
+    assert.deepStrictEqual(frames[A], [['record', {maxOutputBytes: 2 * MiB, requestTimeout: 20000}]]);
+    // a session with no cap adds its latch on attach; what the shim holds is
+    // not known after a detach (a snapshot cut short, below), and only its judged replay replaces it
     sources[B].emit('detach');
     sources[B].emit('attach');
-    assert.deepStrictEqual(frames[B], [['forget'], ['record', {}]]);
-    // an override ended while detached: the shim is told at the attach, its latch alone left
+    assert.deepStrictEqual(frames[B], [['record', {}]]);
+    // an override ended while detached: the attach adds the latch alone; what the shim held is replaced only by its
+    // judged replay's snapshot
     sources[A].emit('detach');
     settings.clear(A, 'maxOutputBytes');
     settings.clear(A, 'requestTimeout');
     frames[A].length = 0;
     sources[A].emit('attach');
-    assert.deepStrictEqual(frames[A], [['forget'], ['record', {}]]);
+    assert.deepStrictEqual(frames[A], [['record', {}]]);
   });
 
   // (the listener shuts a connection whose write buffer passes its bound
@@ -309,7 +313,7 @@ describe('sessions 09: tightenings in conversation (shared runtime B2, Task 4)',
     s.connected = true;
     frames[A].length = 0;
     s.emit('attach');
-    assert.deepStrictEqual(frames[A], [['forget'], ['record', {requestTimeout: 20000}]]);
+    assert.deepStrictEqual(frames[A], [['record', {requestTimeout: 20000}]]);
   });
 
   // (the Reviewer's Fable high on #592, 3) at an attach, what the shim should
@@ -333,7 +337,7 @@ describe('sessions 09: tightenings in conversation (shared runtime B2, Task 4)',
       frames[A].length = 0;
       s.emit('attach');
       assert.deepStrictEqual(latched, [A], 'latched');
-      assert.deepStrictEqual(frames[A], [['forget'], ['record', {maxOutputBytes: 16 * MiB}]], 'recorded when in doubt');
+      assert.deepStrictEqual(frames[A], [['record', {maxOutputBytes: 16 * MiB}]], 'recorded when in doubt');
     } finally {
       confirm.latch = latchWas;
       settings.defaultNow = defaultWas;

@@ -159,6 +159,31 @@ describe('sessions 39: a session\'s declines ride its shim record, and come back
     assert.deepStrictEqual(confirm.exportedOf(A), own);
   });
 
+  // the re-check on #630, F1: a declines equal to the store's export restores nothing, but the entry's caps beside it are still
+  // applied and judged -- a record carries both in one entry
+  const latch = (s) => { s.client = Object.assign({}, s.client, {conditions: 'no'}); s.emit('client', s.client); };
+  it('a latched session\'s record (a cap beside its declines) replayed into a latched session: the cap applied and recorded', () => {
+    const a = openSession(A);
+    latch(a);
+    settings.set(A, 'requestTimeout', 10000);
+    const record = lastRecord(A);
+    assert.deepStrictEqual(Object.keys(record).sort(), ['declines', 'requestTimeout'], JSON.stringify(record));
+    const c = openSession(C);
+    latch(c);
+    c.emit('replay', [record]);
+    assert.deepStrictEqual(answers(C), [[true, 'replay']]);
+    assert.strictEqual(settings.effective(C, 'requestTimeout'), 10000, 'the cap applied');
+    assert.strictEqual(lastRecord(C).requestTimeout, 10000, 'and in the record');
+  });
+
+  it('a cap the bounds refuse, beside a declines equal to the export, is answered not kept', () => {
+    const c = openSession(C);
+    latch(c);
+    const own = require('../../lib/settings-confirm').exportedOf(C);
+    c.emit('replay', [{requestTimeout: 1, declines: own}]);
+    assert.deepStrictEqual(answers(C), [[false, 'replay']]);
+  });
+
   it('a replay on a resume leaves out the kind of a form open now', () => {
     const s = openSession(A);
     const c = confirm.confirmations(A);
