@@ -263,6 +263,36 @@ describe('session-runtime 01: the runtime on --sessionSocket, spawned', function
     a.c.end();
   });
 
+  // ch-local's confirmAtTerminal through the gateway, from a shared runtime's session (the Fable high on #633, 1):
+  // on, a tightening, is applied and stored, its line naming the session for every session to read; off is the
+  // tool's own refusal (terminal only), recorded, never SETTING_TERMINAL_ONLY_SHARED
+  it('confirmAtTerminal from a shared runtime\'s session: on applied and stored; off refused as a terminal\'s, recorded', async() => {
+    const settingsFile = path.join(home, 'settings.json');
+    const historyFile = path.join(home, 'history.jsonl');
+    // (turned off at a terminal, as ch-local records it)
+    fs.writeFileSync(settingsFile, JSON.stringify({version: 1, values: {confirmAtTerminal: false}}));
+    fs.writeFileSync(historyFile, `${JSON.stringify({by: 'cli', setting: 'confirmAtTerminal', old: true, new: false, loosened: true, confirmed: 'cli'})}\n`);
+    r = runtime(home, ['--settingsFile', settingsFile]);
+    const secret = await listening(r);
+    const a = await shim.session(r.socket, secret);
+    const call = (args) => request(a.c, 'tools/call', {name: 'countinghouse_settings', arguments: args});
+    const on = await call({action: 'set', name: 'confirmAtTerminal', value: 'on'});
+    assert.ok(on.result.isError !== true, JSON.stringify(on));
+    assert.deepStrictEqual(on.result.structuredContent, {name: 'confirmAtTerminal', old: 'off', new: 'on', applies: 'now'});
+    assert.strictEqual(JSON.parse(fs.readFileSync(settingsFile, 'utf8')).values.confirmAtTerminal, true);
+    const lines = () => fs.readFileSync(historyFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    const onLine = lines().pop();
+    assert.deepStrictEqual([onLine.by, onLine.setting, onLine.old, onLine.new, onLine.scope, typeof onLine.session], ['settings tool', 'confirmAtTerminal', false, true, 'every session', 'string']);
+    const off = await call({action: 'set', name: 'confirmAtTerminal', value: 'off'});
+    assert.strictEqual(off.result.isError, true, JSON.stringify(off));
+    assert.strictEqual(off.result._meta['countinghouse/code'], 'SETTING_LOOSENS_A_GUARD', JSON.stringify(off));
+    assert.match(off.result.content[0].text, /ch-local settings set confirmAtTerminal off/);
+    assert.strictEqual(JSON.parse(fs.readFileSync(settingsFile, 'utf8')).values.confirmAtTerminal, true, 'unchanged');
+    const refused = lines().pop();
+    assert.deepStrictEqual([refused.setting, refused.change, typeof refused.session], ['confirmAtTerminal', 'refused, terminal only', 'string']);
+    a.c.end();
+  });
+
   // B2 Task 5, with real sessions over the listener and the shim's wire: the
   // test's runtime preloads test/fixtures/session-elicitation-preload.js (a
   // tested range for claude-code; production's is empty until the hand test)
