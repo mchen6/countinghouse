@@ -555,7 +555,7 @@ describe('sessions 09: tightenings in conversation (shared runtime B2, Task 4)',
       assert.doesNotThrow(() => s.emit('replay', 'not a list'));
     });
   });
-  // The Fable high on #596: an entry that is a tightening the session chose,
+  // The high review on #596: an entry that is a tightening the session chose,
   // but not one now, is held, never dropped. A dormant one (above the
   // session's value now, a default having been lowered) stays in the shim's
   // record and is applied once a default makes it a tightening again; a lost
