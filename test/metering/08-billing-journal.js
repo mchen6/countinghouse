@@ -80,7 +80,7 @@ describe('metering 08: the billing journal', function() {
 
   it('a journal not opened refuses an owe (the caller says the charge was not journaled), and asks nothing of a billed call', async () => {
     assert.throws(() => owe(1), (e) => e.code === 'ENOJOURNAL');
-    jsonFile.probeWrite = () => { throw new Error('asked'); };
+    jsonFile.appendSynced = () => { throw new Error('asked'); };
     assert.strictEqual(await checked(), null);
     assert.strictEqual(journal.balanceRefusal(), null);
     assert.strictEqual(journal.isOpen(), false);
@@ -153,6 +153,45 @@ describe('metering 08: the billing journal', function() {
     assert.deepStrictEqual(order, expected);
   });
 
+  it('the next line after a torn one: the torn bytes taken off first, so every line reads back (the review\'s medium, 1)', () => {
+    const dir = fresh();
+    const a = owe(1);
+    fs.appendFileSync(fileOf(dir), '{"v":1,"op":"owed","id":"srv.x:2","me');
+    const b = owe(2);
+    assert.deepStrictEqual(linesOf(dir).map((l) => l.id), [a, b]);
+    journal.resetForTests();
+    open(dir);
+    assert.deepStrictEqual(journal.openEntries().map((e) => e.id), [a, b]);
+    assert.ok(logged.some(([l, t]) => l === 'W' && /taken off before the next line/.test(t)), JSON.stringify(logged));
+  });
+
+  it('a journal read again after a failed read, holding owed entries: a settle round is asked for (the review\'s medium, 4)', async () => {
+    const dir = fresh();
+    owe(7);
+    journal.resetForTests();
+    const settler = require('../../lib/metering/settler');
+    const realNudge = settler.nudge;
+    const realRead = fs.readFileSync;
+    let nudged = 0;
+    let busy = true;
+    settler.nudge = () => { nudged++; };
+    fs.readFileSync = function(file, ...rest) {
+      if (String(file) === fileOf(dir) && busy) throw Object.assign(new Error('busy'), {code: 'EBUSY'});
+      return realRead.call(this, file, ...rest);
+    };
+    try {
+      open(dir);
+      assert.strictEqual(nudged, 0);
+      busy = false;
+      mono += 1000;
+      assert.strictEqual(await checked(), null);
+      assert.strictEqual(nudged, 1);
+    } finally {
+      fs.readFileSync = realRead;
+      settler.nudge = realNudge;
+    }
+  });
+
   it('a torn last line (a stop mid-append) is left out and said once; the journal stays usable', async () => {
     const dir = fresh();
     owe(1);
@@ -175,7 +214,9 @@ describe('metering 08: the billing journal', function() {
       ['a line of another version', '{"v":2,"op":"owed","id":"a:1","meter":"m","fp":"f","tool":"t","cost":1,"at":1}\n'],
       ['an owed line without its cost', '{"v":1,"op":"owed","id":"a:1","meter":"m","fp":"f","tool":"t","at":1}\n'],
       ['an owed line without its fingerprint', '{"v":1,"op":"owed","id":"a:1","meter":"m","tool":"t","cost":1,"at":1}\n'],
-      ['an unknown op', '{"v":1,"op":"paid","id":"a:1","at":1}\n']
+      ['an unknown op', '{"v":1,"op":"paid","id":"a:1","at":1}\n'],
+      ['an id with no seq (the review\'s nit, 7)', '{"v":1,"op":"owed","id":"x","meter":"m","fp":"f","tool":"t","cost":1,"at":1}\n'],
+      ['an id whose seq is 0', '{"v":1,"op":"owed","id":"x:0","meter":"m","fp":"f","tool":"t","cost":1,"at":1}\n']
     ]) {
       it(`${name}: billed calls and balance checks refused (LEDGER_CORRUPT), said, the file copied aside into a directory with its marker, never removed`, async () => {
         const dir = path.join(trees.mkdtemp('ch-metering-08-'), 'billing-journal');
@@ -262,8 +303,10 @@ describe('metering 08: the billing journal', function() {
       full();
       assert.throws(() => owe(1), (e) => e.code === 'ENOSPC');
       assert.throws(() => owe(2), (e) => e.code === 'ENOSPC');
-      jsonFile.probeWrite = () => { throw new Error('asked'); };
+      let asked = 0;
+      jsonFile.appendSynced = () => { asked++; throw new Error('asked'); };
       const refusal = await checked();
+      assert.strictEqual(asked, 0, 'the disk not asked within the second');
       assert.ok(refusal != null && refusal.code === 'LEDGER_UNWRITABLE' && retryAfterOf(refusal) === 5, String(refusal && refusal.code));
       assert.strictEqual(journal.balanceRefusal(), null, 'a balance check loses nothing');
       assert.deepStrictEqual(logged.filter(([l]) => l === 'E').map(([, t]) => t), [MARKED(dir)]);
@@ -271,46 +314,71 @@ describe('metering 08: the billing journal', function() {
       assert.ok(!fs.existsSync(fileOf(dir)));
     });
 
-    it('marked: a probe of its directory at most once a second; one that fails keeps the mark, one that succeeds clears it, said', async () => {
+    // (the probe is the journal file's own: an empty append, synced, as an
+    // entry's append opens it -- the review's medium, 5)
+    const probing = (ok) => {
+      const seen = {n: 0};
+      jsonFile.appendSynced = (file, text) => {
+        if (text === '') seen.n++;
+        if (!ok()) throw Object.assign(new Error('no space left on device'), {code: 'ENOSPC'});
+        return realFile.appendSynced(file, text);
+      };
+      return seen;
+    };
+
+    it('marked: a probe of the journal file at most once a second; one that fails keeps the mark, one that succeeds clears it, said', async () => {
       fresh();
       full();
       assert.throws(() => owe(1));
-      let probes = 0;
       let probeOk = false;
-      jsonFile.probeWrite = (d, cb) => { probes++; cb(probeOk ? null : Object.assign(new Error('full'), {code: 'ENOSPC'})); };
+      const probes = probing(() => probeOk);
       mono += 1000;
       assert.strictEqual((await checked()).code, 'LEDGER_UNWRITABLE');
       assert.strictEqual((await checked()).code, 'LEDGER_UNWRITABLE');
-      assert.strictEqual(probes, 1);
+      assert.strictEqual(probes.n, 1);
       probeOk = true;
       mono += 999;
       assert.strictEqual((await checked()).code, 'LEDGER_UNWRITABLE');
-      assert.strictEqual(probes, 1);
+      assert.strictEqual(probes.n, 1);
       mono += 1;
       assert.strictEqual(await checked(), null);
-      assert.strictEqual(probes, 2);
+      assert.strictEqual(probes.n, 2);
       assert.ok(logged.some(([l, t]) => l === 'I' && /can be written again; charged calls are served/.test(t)), JSON.stringify(logged));
-      jsonFile.appendSynced = realFile.appendSynced;
       assert.match(owe(2), /:2$/);
     });
 
-    it('not known to be writable until it is: the first billed call\'s check probes its directory, once', async () => {
+    it('not known to be writable until it is: the first billed call\'s check probes the journal file, once', async () => {
       fresh();
-      let probes = 0;
-      jsonFile.probeWrite = (d, cb) => { probes++; return realFile.probeWrite(d, cb); };
+      const probes = probing(() => true);
       assert.strictEqual(await checked(), null);
       assert.strictEqual(await checked(), null);
-      assert.strictEqual(probes, 1);
+      assert.strictEqual(probes.n, 1);
     });
 
-    it('a directory that can\'t be written from the start: the first billed call is refused before it runs, said', async () => {
+    it('a journal that can\'t be written from the start: the first billed call is refused before it runs, said', async () => {
       const dir = fresh();
-      jsonFile.probeWrite = (d, cb) => cb(Object.assign(new Error('full'), {code: 'ENOSPC'}));
+      probing(() => false);
       assert.strictEqual((await checked()).code, 'LEDGER_UNWRITABLE');
       assert.deepStrictEqual(logged.filter(([l]) => l === 'E').map(([, t]) => t), [MARKED(dir)]);
     });
 
-    it('a close that can\'t be written leaves the entry open and says which', () => {
+    it('a journal file that can\'t be opened in a directory that can be written: the probe fails, the mark stays', async function() {
+      if (process.platform === 'win32' || (typeof(process.getuid) === 'function' && process.getuid() === 0)) return this.skip();
+      const dir = fresh();
+      owe(1);
+      fs.chmodSync(fileOf(dir), 0o400);
+      try {
+        assert.throws(() => owe(2), (e) => e.code === 'EACCES');
+        mono += 1000;
+        assert.strictEqual((await checked()).code, 'LEDGER_UNWRITABLE', 'a probe of the directory alone would clear it');
+      } finally {
+        fs.chmodSync(fileOf(dir), 0o600);
+      }
+      mono += 1000;
+      assert.strictEqual(await checked(), null);
+    });
+
+    it('a close that can\'t be written leaves the entry open, says which, and marks the journal', async () => {
       const dir = fresh();
       const a = owe(1);
       full();
@@ -318,6 +386,8 @@ describe('metering 08: the billing journal', function() {
       assert.deepStrictEqual(journal.openEntries().map((e) => e.id), [a]);
       assert.ok(logged.some(([l, t]) => l === 'E' && t.includes(a) && /still open/.test(t)), JSON.stringify(logged));
       assert.strictEqual(linesOf(dir).length, 1);
+      // (and it marks the journal: a further loss couldn't be kept -- the review's nit, 9)
+      assert.strictEqual((await checked()).code, 'LEDGER_UNWRITABLE');
     });
   });
 
@@ -372,6 +442,21 @@ describe('metering 08: the billing journal', function() {
       const dir = fresh();
       assert.strictEqual(journal.compact(), false);
       assert.ok(!fs.existsSync(fileOf(dir)));
+    });
+
+    it('a refused entry is kept through compaction, for the operator, until dismissed (the review\'s medium, 3)', () => {
+      const dir = fresh();
+      const a = owe(1);
+      const b = owe(2);
+      journal.close(a, 'refused', 'LEDGER_RECORD_INVALID');
+      journal.close(b, 'settled');
+      assert.strictEqual(journal.compact(), true);
+      const kept = journal.listAt(dir).entries;
+      assert.deepStrictEqual(kept.map((e) => [e.id, e.kind, e.fp, e.cost, e.closed.how, e.closed.code]), [[a, 'owed', 'fp1', 1, 'refused', 'LEDGER_RECORD_INVALID']]);
+      assert.strictEqual(journal.compact(), false, 'nothing more to take off');
+      journal.closeAt(dir, a, 'dismissed');
+      assert.strictEqual(journal.compact(), true);
+      assert.strictEqual(fs.readFileSync(fileOf(dir), 'utf8'), '');
     });
 
     it('a torn last line with every entry closed: compacted away', () => {
@@ -484,6 +569,18 @@ describe('metering 08: the billing journal', function() {
       assert.deepStrictEqual([ledger(storePath).balance, journal.openEntries().length], [7, 0]);
     });
 
+    it('an entry its source\'s mark covers, on a record gone bad since: answered settled already, never refused (the review\'s medium, 6)', async () => {
+      const {storePath, provider} = setup({balance: 'not a number'});
+      const a = oweKey(1);
+      const record = JSON.parse(fs.readFileSync(path.join(storePath, 'metering.json'), 'utf8'));
+      record[meterId(KEY)][`settled:${a.split(':')[0]}`] = 1;
+      fs.writeFileSync(path.join(storePath, 'metering.json'), JSON.stringify(record));
+      provider.file.reload();
+      await round();
+      assert.ok(logged.some(([l, t]) => l === 'I' && t.includes(`${a} (${keyFingerprint(KEY)}) was settled already`)), JSON.stringify(logged));
+      assert.ok(!logged.some(([l]) => l === 'E'), JSON.stringify(logged));
+    });
+
     it('unsure entries are never settled by a round', async () => {
       const {storePath} = setup({balance: 10});
       oweKey(5, 'unsure');
@@ -566,7 +663,8 @@ describe('metering 08: the billing journal', function() {
         const d = meter('journal', 'dismiss', unsure, '--dataDir', storePath);
         assert.strictEqual(d.status, 0, d.stderr);
         assert.strictEqual(ledger(storePath).balance, 10);
-        assert.deepStrictEqual(journal.listAt(dir).entries.find((e) => e.id === unsure).closed, {how: 'dismissed', code: undefined});
+        const closed = journal.listAt(dir).entries.find((e) => e.id === unsure).closed;
+        assert.deepStrictEqual([closed.how, closed.code], ['dismissed', undefined]);
         for (const op of ['dismiss', 'settle']) {
           const r = meter('journal', op, owed, '--dataDir', storePath, ...(op === 'settle' ? ['--storePath', storePath] : []));
           assert.strictEqual(r.status, 2);
@@ -689,6 +787,24 @@ describe('metering 08: the billing journal', function() {
       fresh();
       const served = await new Promise((resolve) => ci.checkBalance(KEY, (e, r) => resolve({e, r})));
       assert.deepStrictEqual([served.e, served.r.balance], [null, 1]);
+    });
+
+    it('several charges pending at the exit: one append, under one wait for the lock (the review\'s nit, 10)', async () => {
+      const dir = fresh();
+      let appends = 0;
+      jsonFile.appendSynced = (file, text) => { if (text !== '') appends++; return realFile.appendSynced(file, text); };
+      const notes = journal.keepPending([1, 2, 3].map((n) => ({id: `fp${n}`, meter: `m${n}`, tool: 't', cost: n})).concat([{id: 'fp0', meter: 'm0', tool: 't', cost: 0}]));
+      assert.strictEqual(appends, 1);
+      assert.deepStrictEqual(linesOf(dir).map((l) => l.fp), ['fp1', 'fp2', 'fp3']);
+      assert.strictEqual(notes[3], '', 'a charge of nothing kept nothing');
+      assert.ok(notes.slice(0, 3).every((n) => /^journaled as /.test(n)), JSON.stringify(notes));
+    });
+
+    it('a charge for a read refused when its charge fails (journal: false) is never journaled (the review\'s medium, 2)', async () => {
+      const dir = fresh();
+      const ci = interfaceWith(failing('ENOSPC', 'owed'));
+      await new Promise((resolve) => ci.recordCall(KEY, 'countinghouse:resources/read', 5, resolve, {journal: false}));
+      assert.ok(!fs.existsSync(fileOf(dir)));
     });
 
     it('a charge still unanswered at the drain\'s bound is journaled as the provider places it, then said, by fingerprint', async () => {

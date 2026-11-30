@@ -129,6 +129,13 @@ describe('metering 09: the billing journal on Redis', function() {
       assert.deepStrictEqual([Number(r.balance), JSON.parse(r.toolPriceRecord)['tool-a'].count, r['settled:srv.ab12cd34']], [10, 0, '1']);
     });
 
+    it('an entry its mark covers, on a record gone bad since: settled already, never refused', async () => {
+      await cmd(client, 'hset', meterId(KEY), 'balance', 'abc', 'settled:srv.ab12cd34', '3');
+      const s = await settle(entry(2));
+      assert.deepStrictEqual([s.err, s.r], [null, {applied: false}]);
+      assert.strictEqual((await settle(entry(4))).err.code, 'LEDGER_RECORD_INVALID', 'a seq it does not cover is still refused');
+    });
+
     it('a record that can\'t take it, or a mark that is no seq: LEDGER_RECORD_INVALID, nothing written', async () => {
       await cmd(client, 'hset', meterId(KEY), 'balance', 'abc');
       assert.strictEqual((await settle(entry(1))).err.code, 'LEDGER_RECORD_INVALID');

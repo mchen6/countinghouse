@@ -954,7 +954,8 @@ never the key.
   charge twice. `countinghouse-meter journal --dataDir <own dir>` lists it,
   and `journal settle <id>` or `journal dismiss <id>` decides it.
 - **Refused:** an entry whose record can't take it. It's kept and listed for
-  the operator.
+  the operator, who repairs the record, sets the balance by hand and then
+  runs `journal dismiss <id>`.
 
 The journal fails closed:
 - A journal that can't be written refuses billed calls (`LEDGER_UNWRITABLE`)
