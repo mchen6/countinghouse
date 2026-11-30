@@ -27,6 +27,16 @@ const Session = require('../../lib/session');
 
 const MiB = 1024 * 1024;
 
+// a 'no' client's latch, as the record carries it: every kind locked, no form spent, none open
+const LATCHED = {locks: ['enabled', 'maxOutputBytes', 'module', 'requestTimeout'], formsLeft: 3, unanswered: []};
+const withoutLatch = (entry) => {
+  if (entry == null || typeof entry !== 'object' || !Object.prototype.hasOwnProperty.call(entry, 'declines')) return entry;
+  if (JSON.stringify(entry.declines) !== JSON.stringify(LATCHED)) return entry;
+  const rest = Object.assign({}, entry);
+  delete rest.declines;
+  return rest;
+};
+
 describe('sessions 09: tightenings in conversation (shared runtime B2, Task 4)', () => {
   const A = 'a'.repeat(32);
   const B = 'b'.repeat(32);
@@ -47,11 +57,22 @@ describe('sessions 09: tightenings in conversation (shared runtime B2, Task 4)',
     // has settled; a record or a forget sent with none attached is dropped
     s.connected = true;
     frames[id] = [];
-    s.record = (entry) => { if (s.connected) frames[id].push(['record', entry]); };
+    // (every session here opens latched, its client's conditions 'no': its record carries that latch's locks beside
+    // its caps (a latch survives a missed window). The caps are what these cases pin, so the latch's own set is left
+    // out of each entry here, as itself and nothing else; any other decline state shows in full, and the latch's
+    // riding the record is pinned on its own below)
+    s.record = (entry) => { if (s.connected) frames[id].push(['record', withoutLatch(entry)]); };
     s.forget = () => { if (s.connected) frames[id].push(['forget']); };
     s.tightenings = (kept, after) => { if (s.connected) frames[id].push(['tightenings', kept, after]); };
     sources[id] = s;
     reg.emit('session', s);
+    // (its client's 'no' latches it at open, and the latch is recorded at once, before anything else: pinned here,
+    // then cleared, so each case reads only the frames it caused)
+    // (a refused session's id opened again is sent its verdict and no snapshot: its case reads that itself)
+    if (!(frames[id].length > 0 && frames[id][0][0] === 'tightenings')) {
+      assert.deepStrictEqual(frames[id], [['forget'], ['record', {}]], 'a latched session records its latch at open');
+      frames[id] = [];
+    }
     return s;
   };
   const ctx = (id) => ({shared: true, session: id, clientInfo: null, capabilities: null});
@@ -206,6 +227,14 @@ describe('sessions 09: tightenings in conversation (shared runtime B2, Task 4)',
     assert.deepStrictEqual(seen(await tool.get()), [['upgradeCheck', null, 'weekly']]);
   });
 
+  it('a latched session\'s record carries its latch, whole, beside its caps (kept across a missed window)', async () => {
+    const raw = [];
+    const s = openSession(C);
+    s.record = (entry) => { if (s.connected) raw.push(entry); };
+    await tool.set('maxOutputBytes', '2MiB', 'settings tool', ctx(C));
+    assert.deepStrictEqual(raw[raw.length - 1], {maxOutputBytes: 2 * MiB, declines: LATCHED});
+  });
+
   it('a session\'s record with its shim is one snapshot of all its tightenings, replaced at each change', async () => {
     await tool.set('maxOutputBytes', '2MiB', 'settings tool', ctx(A));
     assert.deepStrictEqual(frames[A], [['forget'], ['record', {maxOutputBytes: 2 * MiB}]]);
@@ -224,7 +253,8 @@ describe('sessions 09: tightenings in conversation (shared runtime B2, Task 4)',
     assert.deepStrictEqual(frames[A], [['forget'], ['record', {requestTimeout: 20000}]]);
     frames[A].length = 0;
     settings.clear(A, 'requestTimeout');
-    assert.deepStrictEqual(frames[A], [['forget']], 'none left: the shim keeps none');
+    // (no cap left: the shim keeps only the session's latch -- the entry's latch left out here, as above)
+    assert.deepStrictEqual(frames[A], [['forget'], ['record', {}]], 'no cap left: the shim keeps the latch alone');
   });
 
   it('a tightening made while the session is detached reaches the shim when it attaches again (F10)', async () => {
@@ -240,18 +270,18 @@ describe('sessions 09: tightenings in conversation (shared runtime B2, Task 4)',
     assert.deepStrictEqual(frames[A], [], 'nor between the welcome and the settle');
     sources[A].emit('attach');
     assert.deepStrictEqual(frames[A], [['forget'], ['record', {maxOutputBytes: 2 * MiB, requestTimeout: 20000}]]);
-    // a session with no tightening tells its shim to forget on attach: what
-    // it holds is not known after a detach (a snapshot cut short, below)
+    // a session with no cap tells its shim on attach what it holds: its latch
+    // alone; what it holds is not known after a detach (a snapshot cut short, below)
     sources[B].emit('detach');
     sources[B].emit('attach');
-    assert.deepStrictEqual(frames[B], [['forget']]);
-    // an override ended while detached: the shim is told to forget at the attach
+    assert.deepStrictEqual(frames[B], [['forget'], ['record', {}]]);
+    // an override ended while detached: the shim is told at the attach, its latch alone left
     sources[A].emit('detach');
     settings.clear(A, 'maxOutputBytes');
     settings.clear(A, 'requestTimeout');
     frames[A].length = 0;
     sources[A].emit('attach');
-    assert.deepStrictEqual(frames[A], [['forget']]);
+    assert.deepStrictEqual(frames[A], [['forget'], ['record', {}]]);
   });
 
   // (the listener shuts a connection whose write buffer passes its bound

@@ -139,7 +139,7 @@ const out = {
     forget: C({op: 'forget'}),
     replay: C({op: 'replay', entries: [{kind: 'value', name: 'maxOutputBytes', value: 1048576}]}),
     // a session's record as the runtime sends it, with its decline state beside the caps
-    recordDeclines: Object.assign(C({op: 'record', entry: {requestTimeout: 20000, declines: {locks: ['enabled'], formsLeft: 2, unanswered: ['module']}}}), {rule: 'opaque to the shim: kept and replayed as sent, byte for byte, within its record bounds; the runtime alone reads declines'}),
+    recordDeclines: Object.assign(C({op: 'record', entry: {requestTimeout: 20000, declines: {locks: ['enabled'], formsLeft: 2, unanswered: []}}}), {rule: 'opaque to the shim: kept and replayed as sent, byte for byte, within its record bounds; the runtime alone reads declines'}),
     // the runtime's answer to a replay, or after a restore: kept, every
     // tightening given back (or already at least as tight); not kept, one
     // that can't be: the shim refuses the session, and the runtime refuses

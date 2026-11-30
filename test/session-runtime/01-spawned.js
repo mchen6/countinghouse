@@ -100,6 +100,30 @@ async function requestLegacy(c, method, params = {}) {
 
 const {dirsOf} = require('../helpers/module-dirs');
 
+// The runtime's next "conditions?", past the session's record snapshot: a form open counts as unanswered in the
+// session's decline state, which rides its shim record (a missed reconnect window keeps it), so staging one sends
+// forget and record first -- moved on purpose with that change; any other frame is still a failure here.
+// The next control frame other than the session's record snapshot within ms, or null: what "asked again" means.
+async function askedWithin(conn, ms) {
+  const until = Date.now() + ms;
+  for (;;) {
+    const left = until - Date.now();
+    if (left <= 0) return null;
+    const q = await conn.json('C', left);
+    if (q == null) return null;
+    if (q.op === 'forget' || q.op === 'record') continue;
+    return q;
+  }
+}
+
+async function conditionsAsked(conn) {
+  for (;;) {
+    const q = await conn.json('C', 20000);
+    if (q != null && (q.op === 'forget' || q.op === 'record')) continue;
+    return q;
+  }
+}
+
 describe('session-runtime 01: the runtime on --sessionSocket, spawned', function() {
   this.timeout(120000);
   if (process.platform === 'win32') return; // the named pipe is C2's
@@ -155,7 +179,7 @@ describe('session-runtime 01: the runtime on --sessionSocket, spawned', function
     const others = await callOf(b)({action: 'get'});
     assert.strictEqual(valueOf(others, 'requestTimeout'), 30000);
     assert.deepStrictEqual(others.result.structuredContent.history, []);
-    assert.strictEqual(await b.c.json('C', 300), null);
+    assert.strictEqual(await askedWithin(b.c, 300), null);
     assert.deepStrictEqual((await call({action: 'get'})).result.structuredContent.history.map((h) => [h.setting, h.new, h.change]), [['requestTimeout', 20000, 'this session']]);
     // a loosening of a cap above the value for all sessions is its user's to
     // confirm (Task 5, below): this client is not one a form is shown in,
@@ -236,7 +260,7 @@ describe('session-runtime 01: the runtime on --sessionSocket, spawned', function
       shim.message(s.c, {seq}, JSON.stringify({jsonrpc: '2.0', id: seq, method: 'tools/call', params: Object.assign({name: 'countinghouse_settings', arguments: args}, meta, extra)}));
       let asked = 0;
       if (conditions != null) {
-        const q = await s.c.json('C', 20000);
+        const q = await conditionsAsked(s.c);
         assert.ok(q != null && q.op === 'conditions?', JSON.stringify(q));
         asked += 1;
         s.c.send('C', {op: 'client', seq: q.seq, status: 'ok', conditions, repo: null, token: null});
@@ -261,7 +285,7 @@ describe('session-runtime 01: the runtime on --sessionSocket, spawned', function
     const fromB = await call(b, set60, accept(ask));
     assert.strictEqual(fromB.result.isError, true, JSON.stringify(fromB));
     assert.strictEqual(fromB.result._meta['countinghouse/code'], 'SETTING_CONFIRMATION_INVALID');
-    assert.strictEqual(await b.c.json('C', 300), null);
+    assert.strictEqual(await askedWithin(b.c, 300), null);
     // A's user accepts: A's conditions are asked again, then it is A's override
     const done = await call(a, set60, accept(ask), 'yes');
     assert.deepStrictEqual(done.result.structuredContent, {name: 'requestTimeout', old: 30000, new: 60000, applies: 'this session'}, JSON.stringify(done));
@@ -278,7 +302,8 @@ describe('session-runtime 01: the runtime on --sessionSocket, spawned', function
     assert.strictEqual(no.result._meta['countinghouse/code'], 'SETTING_CLIENT_NOT_CONFIRMED', JSON.stringify(no));
     const still = await call(c, {action: 'set', name: 'maxOutputBytes', value: '32MiB'});
     assert.strictEqual(still.result._meta['countinghouse/code'], 'SETTING_CLIENT_NOT_CONFIRMED', JSON.stringify(still));
-    assert.strictEqual(await c.c.json('C', 300), null, 'not asked again');
+    // (no conditions? again: the latch's record snapshot may come, and is no question)
+    assert.strictEqual(await askedWithin(c.c, 300), null, 'not asked again');
     assert.match(still.result.content[0].text, /ch-local settings set maxOutputBytes 32MiB/);
     // never said to be a decline: it could not be confirmed (this frame gives no why)
     assert.match(still.result.content[0].text, /this client could not be confirmed/);
@@ -290,7 +315,7 @@ describe('session-runtime 01: the runtime on --sessionSocket, spawned', function
     d.c.send('C', {op: 'client', status: 'ok', conditions: 'yes', repo: null, token: null});
     const overwritten = await call(d, set60);
     assert.strictEqual(overwritten.result._meta['countinghouse/code'], 'SETTING_CLIENT_NOT_CONFIRMED', JSON.stringify(overwritten));
-    assert.strictEqual(await d.c.json('C', 300), null, 'and its shim is not asked');
+    assert.strictEqual(await askedWithin(d.c, 300), null, 'and its shim is not asked');
     assert.ok(!fs.existsSync(settingsFile), 'settings.json never written');
     for (const s of [a, b, c, d]) s.c.end();
   });
@@ -315,7 +340,7 @@ describe('session-runtime 01: the runtime on --sessionSocket, spawned', function
       const seq = nextSeq++;
       shim.message(s.c, {seq}, JSON.stringify({jsonrpc: '2.0', id: seq, method: 'tools/call', params: Object.assign({name: 'countinghouse_settings', arguments: args}, meta, extra)}));
       if (conditions != null) {
-        const q = await s.c.json('C', 20000);
+        const q = await conditionsAsked(s.c);
         assert.ok(q != null && q.op === 'conditions?', JSON.stringify(q));
         s.c.send('C', {op: 'client', seq: q.seq, status: 'ok', conditions, repo: null, token: null});
       }
@@ -465,7 +490,7 @@ describe('session-runtime 01: the runtime on --sessionSocket, spawned', function
     const meta = {_meta: Object.assign({}, META, {'io.modelcontextprotocol/clientCapabilities': {elicitation: {}}, 'io.modelcontextprotocol/clientInfo': {name: 'claude-code', version: '2.1.323'}})};
     const asked = await request(a.c, 'tools/call', Object.assign({name: 'countinghouse_settings', arguments: {action: 'set', name: 'requestTimeout', value: '60s'}}, meta));
     assert.strictEqual(asked.result._meta['countinghouse/code'], 'SETTING_NEEDS_CONFIRMATION', JSON.stringify(asked));
-    assert.strictEqual(await a.c.json('C', 300), null, 'and its shim is not asked its conditions');
+    assert.strictEqual(await askedWithin(a.c, 300), null, 'and its shim is not asked its conditions');
     // a tightening needs no form, and is taken
     const tightened = await request(a.c, 'tools/call', Object.assign({name: 'countinghouse_settings', arguments: {action: 'set', name: 'requestTimeout', value: '20s'}}, meta));
     assert.strictEqual(tightened.result.structuredContent.new, 20000, JSON.stringify(tightened));

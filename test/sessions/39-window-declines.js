@@ -101,7 +101,8 @@ describe('sessions 39: a session\'s declines ride its shim record, and come back
     for (const bad of [{locks: ['secret'], formsLeft: 3, unanswered: []}, {locks: ['module'], formsLeft: 3, unanswered: ['module']},
       {locks: ['module', 'module'], formsLeft: 3, unanswered: []}, {locks: ['module'], formsLeft: 3, unanswered: [], extra: 1},
       {locks: ['module'], formsLeft: 3}, {locks: 'module', formsLeft: 3, unanswered: []}, {locks: ['module'], formsLeft: 1.5, unanswered: []},
-      {locks: ['module'], formsLeft: -1, unanswered: []}, {locks: ['module'], formsLeft: 9, unanswered: []}, null, 'module', ['module']]) {
+      {locks: ['module'], formsLeft: -1, unanswered: []}, {locks: ['module'], formsLeft: 9, unanswered: []}, null, 'module', ['module'],
+      {locks: [], formsLeft: 3, unanswered: 'module'}, {locks: [], formsLeft: '3', unanswered: []}, 7]) {
       const why = [];
       const unregister = inFlight.register(D, 7, (w) => why.push(w));
       try {
@@ -116,28 +117,43 @@ describe('sessions 39: a session\'s declines ride its shim record, and come back
     }
   });
 
-  // (a latch -- a client that says it can't show a form -- locks every kind for the session's life, but it is the client's
-  // to say again in the next session: only the user's own locks ride the record; one declined before the latch stays)
-  it('a latch alone records no declines; a kind the user declined stays recorded under a latch', () => {
+  // (the Fable high review, 1: a latch -- one "no" from a client is final, since a hook can be deleted from disk and a fresh
+  // check then says yes while the client still answers forms itself -- rides the record too: the record lives as long as
+  // the shim, i.e. the client process, which is the latch's own life. A new session after a missed window has no other
+  // carrier: its own conditions are a fresh scan.)
+  it('a latch rides the record: a latched session, its hook gone, the window missed: the new session holds every lock', () => {
     openSession(A);
     confirm.confirmations(A).latch();
-    assert.strictEqual(lastRecord(A), null, 'a latch alone: nothing to keep');
-    openSession(C);
-    confirm.confirmations(C).decline('requestTimeout');
-    confirm.confirmations(C).latch();
-    assert.deepStrictEqual(lastRecord(C).declines.locks, ['requestTimeout']);
+    const record = held(A);
+    assert.deepStrictEqual(record.declines.locks, ['enabled', 'maxOutputBytes', 'module', 'requestTimeout']);
+    // (the new session's client says yes now -- the hook was removed -- so no latch comes from it)
+    const s = openSession(C);
+    s.emit('replay', [record]);
+    assert.deepStrictEqual(confirm.exportedOf(C).locks, ['enabled', 'maxOutputBytes', 'module', 'requestTimeout'], 'no form for any kind');
   });
 
-  // (a form the user left unanswered, then a latch: the latch's lock isn't the user's, but the expiry is, so the kind
-  // rides the record as unanswered, never dropped from both lists -- the medium on this change)
-  it('an unanswered form, then a latch: the kind stays recorded as unanswered', () => {
+  it('an unanswered form, then a latch: the kind is held, locked by the latch', () => {
     openSession(A);
     confirm.confirmations(A).countExpiry('module.m.s');
-    assert.deepStrictEqual(lastRecord(A).declines.unanswered, ['module']);
+    assert.deepStrictEqual(held(A).declines.unanswered, ['module']);
     confirm.confirmations(A).latch();
     const h = held(A);
     assert.ok(h != null && h.declines != null, `the shim still holds the decline state: ${JSON.stringify(frames[A])}`);
-    assert.deepStrictEqual([h.declines.locks, h.declines.unanswered], [[], ['module']]);
+    assert.ok(h.declines.locks.includes('module'), JSON.stringify(h.declines));
+  });
+
+  // (the Fable high review, 2: a resume inside an open form's 120 s replays a record that counted the form as unanswered,
+  // provisionally; its kind is left out of the replay, so the user's yes to that form isn't refused as locked)
+  it('a replay on a resume leaves out the kind of a form open now', () => {
+    const s = openSession(A);
+    const c = confirm.confirmations(A);
+    c.countExpiry('maxOutputBytes');
+    const staged = c.stage({name: 'maxOutputBytes', old: 8 * MiB, next: 16 * MiB, client: {name: 'test', version: '1'}, session: A});
+    assert.ok(staged != null, 'premise: a form is open');
+    const record = held(A);
+    assert.ok(record.declines.locks.includes('maxOutputBytes'), `premise: the record counts the open form: ${JSON.stringify(record)}`);
+    s.emit('replay', [record]);
+    assert.ok(!c.declines.has('maxOutputBytes'), 'not locked by the replay: the open form can still be answered');
   });
 
   it('the longest decline state stays far inside the shim\'s record bound (16 KiB)', () => {
@@ -146,5 +162,32 @@ describe('sessions 39: a session\'s declines ride its shim record, and come back
     settings.set(A, 'requestTimeout', 20000);
     settings.set(A, 'maxOutputBytes', 2 * MiB);
     assert.ok(JSON.stringify(lastRecord(A)).length < 512, JSON.stringify(lastRecord(A)));
+  });
+});
+
+// (the Fable high review, 3: the vector's own record entry is one the runtime sends and accepts -- replayed here, kept)
+describe('sessions 39b: the wire vector recordDeclines is kept', () => {
+  let reg;
+  let saved;
+  beforeEach(() => {
+    saved = {maxOutputBytes: options.maxOutputBytes, requestTimeout: options.requestTimeout};
+    Object.assign(options, {maxOutputBytes: 8 * MiB, requestTimeout: 30000});
+    sessions.resetForTests(); settings.resetForTests(); confirm.resetForTests(); reg = new EventEmitter(); sessions.attach(reg);
+  });
+  afterEach(() => { Object.assign(options, saved); sessions.resetForTests(); settings.resetForTests(); confirm.resetForTests(); });
+  it('the vector\'s entry replays into a new session, answered kept, its declines held', () => {
+    const v = require('../../docs/superpowers/specs/shared-runtime-wire/vectors.json');
+    const entry = JSON.parse(v.control.recordDeclines.json).entry;
+    const s = new EventEmitter();
+    s.id = 'e'.repeat(32);
+    s.client = {status: 'ok', conditions: 'yes', repo: null};
+    s.notify = () => {}; s.connected = true;
+    const told = [];
+    s.record = () => {}; s.forget = () => {}; s.tightenings = (ok, after) => told.push([ok, after]);
+    reg.emit('session', s);
+    s.emit('replay', [entry]);
+    assert.deepStrictEqual(told, [[true, 'replay']]);
+    assert.deepStrictEqual(confirm.exportedOf(s.id).locks, entry.declines.locks);
+    assert.strictEqual(confirm.exportedOf(s.id).formsLeft, entry.declines.formsLeft);
   });
 });
