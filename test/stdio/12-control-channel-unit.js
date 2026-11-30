@@ -248,11 +248,9 @@ describe('stdio 12: not loaded means nothing runs', () => {
   const inPlace = require('../../lib/modules-in-place');
   const mmWith = ({modules = {}, recorded = () => null} = {}) => ({modules, packsInPlace: new Map(), supervisor: {recorded}, startPlan: null});
   const codeOf = async (p) => { try { await p; return 'answered'; } catch (e) { return e.code; } };
-  it('an unload: NOT_LOADED for a name nothing holds; CONTROL_FAILED for one with no record that serves or restarts', async () => {
+  // (an unload of one with no record that serves unloads what runs: a turn-off is never refused -- sessions 19)
+  it('an unload: NOT_LOADED for a name nothing holds', async () => {
     assert.strictEqual(await codeOf(inPlace.unloadPack(mmWith(), {type: 'unload', name: 'ch-pack-gone'})), 'CONTROL_NOT_LOADED');
-    assert.strictEqual(await codeOf(inPlace.unloadPack(mmWith({modules: {'ch-pack-live': {modulePath: '/m/live'}}}), {type: 'unload', name: 'ch-pack-live'})), 'CONTROL_FAILED');
-    const restarting = mmWith({recorded: (n) => (n === 'ch-pack-live' ? {modulePath: '/m/live', version: '1.0.0'} : null)});
-    assert.strictEqual(await codeOf(inPlace.unloadPack(restarting, {type: 'unload', name: 'ch-pack-live'})), 'CONTROL_FAILED');
   });
   it('a reload naming one: the same rule', async () => {
     assert.strictEqual(await codeOf(inPlace.reloadPack(mmWith(), {type: 'reload', names: ['ch-pack-gone'], dirs: {}})), 'CONTROL_NOT_LOADED');
@@ -274,6 +272,14 @@ describe('stdio 12: control answers, as the shared wire vectors give them', () =
     await new Promise((r) => setTimeout(r, 30));
     return sent.filter((m) => m.type !== 'ready');
   };
+  it('a name is checked by the one package rule, the vectors\' pattern', () => {
+    const P = require('../../docs/superpowers/specs/shared-runtime-wire/vectors.json').moduleMessages.packagePattern;
+    assert.strictEqual(require('../../lib/remote/credentials').isPackage.toString().includes('PACKAGE'), true);
+    const {keptList} = require('../../lib/control-channel');
+    for (const name of ['@countinghouse/ch-step-x', 'ch-pack-y', 'Bad Name', '@x/', '-ok', 'UPPER']) {
+      assert.strictEqual(keptList([{name, dir: '/m/x', heldBy: null}]), new RegExp(P).test(name), name);
+    }
+  });
   it('ready\'s codes are the vectors\' codes', async () => {
     let listener = null;
     const sent = [];

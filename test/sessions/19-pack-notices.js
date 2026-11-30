@@ -565,6 +565,20 @@ describe('sessions 19: ch-local\'s pack and module messages: every session is to
         }
       });
 
+      // (a unit with no record whose modules run -- a start whose expansion threw leaves it so: its unload is a
+      // turn-off, and a tightening is never refused, so what runs under that name is unloaded and the answer is ok;
+      // the Reviewer's re-check of #627, a)
+      it('an unload of a unit with no record whose module runs: what runs is unloaded, answered ok', async() => {
+        const packsInPlace = require('../../lib/modules-in-place');
+        const h = crashedPartRuntime();
+        await load(h);
+        assert.ok(h.mm.modules[TWO] != null, 'premise: it runs');
+        h.mm.packsInPlace.delete(TWO);
+        const r = await packsInPlace.unloadPack(h.mm, {type: 'unload', name: TWO});
+        assert.ok(Array.isArray(r.modules) && r.modules.includes(TWO), JSON.stringify(r));
+        assert.strictEqual(h.mm.modules[TWO], undefined, 'no longer runs');
+      });
+
       it('module operations run one at a time: one arriving while another is under way is refused, and changes nothing', async() => {
         const packsInPlace = require('../../lib/modules-in-place');
         const h = crashedPartRuntime();
