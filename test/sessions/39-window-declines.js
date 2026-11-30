@@ -45,6 +45,8 @@ describe('sessions 39: a session\'s declines ride its shim record, and come back
     return s;
   };
   const lastRecord = (id) => { const r = frames[id].filter((f) => f[0] === 'record'); return r.length === 0 ? null : r[r.length - 1][1]; };
+  // (what the shim holds now: its frames played in order, a forget erasing what came before)
+  const held = (id) => frames[id].reduce((h, f) => (f[0] === 'forget' ? null : f[0] === 'record' ? f[1] : h), null);
   const reset = () => { sessions.resetForTests(); settings.resetForTests(); jobSessions.resetForTests(); notices.resetForTests(); settingsTool.resetForTests(); confirm.resetForTests(); };
   beforeEach(() => {
     saved = {maxOutputBytes: options.maxOutputBytes, requestTimeout: options.requestTimeout};
@@ -124,6 +126,18 @@ describe('sessions 39: a session\'s declines ride its shim record, and come back
     confirm.confirmations(C).decline('requestTimeout');
     confirm.confirmations(C).latch();
     assert.deepStrictEqual(lastRecord(C).declines.locks, ['requestTimeout']);
+  });
+
+  // (a form the user left unanswered, then a latch: the latch's lock isn't the user's, but the expiry is, so the kind
+  // rides the record as unanswered, never dropped from both lists -- the medium on this change)
+  it('an unanswered form, then a latch: the kind stays recorded as unanswered', () => {
+    openSession(A);
+    confirm.confirmations(A).countExpiry('module.m.s');
+    assert.deepStrictEqual(lastRecord(A).declines.unanswered, ['module']);
+    confirm.confirmations(A).latch();
+    const h = held(A);
+    assert.ok(h != null && h.declines != null, `the shim still holds the decline state: ${JSON.stringify(frames[A])}`);
+    assert.deepStrictEqual([h.declines.locks, h.declines.unanswered], [[], ['module']]);
   });
 
   it('the longest decline state stays far inside the shim\'s record bound (16 KiB)', () => {
