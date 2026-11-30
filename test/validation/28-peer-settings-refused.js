@@ -9,6 +9,7 @@
 const assert = require('assert');
 const options = require('../../lib/cli-options');
 const callTokens = require('../../lib/call-tokens');
+const {CountinghouseError} = require('../../lib/countinghouse-error');
 const ms = require('../../lib/module-settings');
 
 describe('validation 28: a peer match to a module whose required setting is unset runs no handler', () => {
@@ -101,5 +102,9 @@ describe('validation 28: a peer match to a module whose required setting is unse
   it('a code outside the catalogue, with no module origin, is the module\'s failure: DEVICE_INVOKE_EXCEPTION', () => {
     const results = billWith('SOME_MODULE_CODE', 'its own');
     assert.strictEqual(results[0].errCode, 'DEVICE_INVOKE_EXCEPTION', JSON.stringify(results[0]));
+    // (this path's answer, not another broker path's DEVICE_INVOKE_EXCEPTION: the handler's mark, and the catalogue's bare
+    // words -- the Reviewer's L3 on #593)
+    assert.strictEqual(results[0].errFromHandler, true, JSON.stringify(results[0]));
+    assert.strictEqual(results[0].errMsg, new CountinghouseError('DEVICE_INVOKE_EXCEPTION').message);
   });
 });
