@@ -43,7 +43,7 @@ describe('sessions 09: tightenings in conversation (shared runtime B2, Task 4)',
   const C = 'c'.repeat(32);
   let reg;
   let sources;
-  let frames;   // id -> what its shim was sent: ['forget'] or ['record', entry]
+  let frames;   // id -> what its shim was sent: ['record', entry] (adds) or ['replace', entries] (all, at once)
   let opening;  // id -> what its shim was sent at open, before its case ran
   let home;
   let file;
@@ -63,7 +63,7 @@ describe('sessions 09: tightenings in conversation (shared runtime B2, Task 4)',
     // out of each entry here, as itself and nothing else; any other decline state shows in full, and the latch's
     // riding the record is pinned on its own below)
     s.record = (entry) => { if (s.connected) frames[id].push(['record', withoutLatch(entry)]); };
-    s.forget = () => { if (s.connected) frames[id].push(['forget']); };
+    s.replace = (entries) => { if (s.connected) frames[id].push(['replace', entries.map(withoutLatch)]); };
     s.tightenings = (kept, after) => { if (s.connected) frames[id].push(['tightenings', kept, after]); };
     sources[id] = s;
     reg.emit('session', s);
@@ -239,15 +239,16 @@ describe('sessions 09: tightenings in conversation (shared runtime B2, Task 4)',
     const raw = [];
     const s = openSession(C);
     s.record = (entry) => { if (s.connected) raw.push(entry); };
+    s.replace = (entries) => { if (s.connected) raw.push(...entries); };
     await tool.set('maxOutputBytes', '2MiB', 'settings tool', ctx(C));
     assert.deepStrictEqual(raw[raw.length - 1], {maxOutputBytes: 2 * MiB, declines: LATCHED});
   });
 
   it('a session\'s record with its shim is one snapshot of all its tightenings, replaced at each change', async () => {
     await tool.set('maxOutputBytes', '2MiB', 'settings tool', ctx(A));
-    assert.deepStrictEqual(frames[A], [['forget'], ['record', {maxOutputBytes: 2 * MiB}]]);
+    assert.deepStrictEqual(frames[A], [['replace', [{maxOutputBytes: 2 * MiB}]]]);
     await tool.set('requestTimeout', '20s', 'settings tool', ctx(A));
-    assert.deepStrictEqual(frames[A].slice(2), [['forget'], ['record', {maxOutputBytes: 2 * MiB, requestTimeout: 20000}]]);
+    assert.deepStrictEqual(frames[A].slice(1), [['replace', [{maxOutputBytes: 2 * MiB, requestTimeout: 20000}]]]);
     assert.deepStrictEqual(frames[B], [], 'B\'s shim hears nothing of A');
     // a terminal tightening under A's values ends neither: a session's own
     // tightening is kept (held to the default while that is lower: #296's
@@ -258,11 +259,11 @@ describe('sessions 09: tightenings in conversation (shared runtime B2, Task 4)',
     assert.deepStrictEqual(frames[A], []);
     // a value of its own taken back (as a change it confirmed for all sessions does): the snapshot follows
     settings.clear(A, 'maxOutputBytes');
-    assert.deepStrictEqual(frames[A], [['forget'], ['record', {requestTimeout: 20000}]]);
+    assert.deepStrictEqual(frames[A], [['replace', [{requestTimeout: 20000}]]]);
     frames[A].length = 0;
     settings.clear(A, 'requestTimeout');
     // (no cap left: the shim keeps only the session's latch -- the entry's latch left out here, as above)
-    assert.deepStrictEqual(frames[A], [['forget'], ['record', {}]], 'no cap left: the shim keeps the latch alone');
+    assert.deepStrictEqual(frames[A], [['replace', [{}]]], 'no cap left: the shim keeps the latch alone');
   });
 
   it('a tightening made while the session is detached reaches the shim when it attaches again (F10)', async () => {
@@ -297,18 +298,19 @@ describe('sessions 09: tightenings in conversation (shared runtime B2, Task 4)',
 
   // (the listener shuts a connection whose write buffer passes its bound
   // (listener.js writeBound), and the session drops what is sent after
-  // that: a snapshot's forget can reach the shim and its record not. What
-  // the shim holds is then not known, so the next attach sends the snapshot
-  // again, never trusting what was sent before)
-  it('a snapshot cut between its forget and its record: the next attach sends it again', async () => {
+  // that. A snapshot is ONE frame now (replace): cut, it is dropped whole, so
+  // the shim holds its old set, never less -- with a forget then a record, a
+  // cut between them left it holding nothing. What it holds is then not
+  // known, so the next attach sends the snapshot again)
+  it('a snapshot cut as it is sent is dropped whole: the shim keeps its old set, never less; the next attach sends it again', async () => {
     const s = sources[A];
-    const forget = s.forget;
-    // (the bound passed at the forget: the connection shut, the record dropped)
-    s.forget = () => { forget(); s.connected = false; };
+    const replace = s.replace;
+    // (the bound passed as the snapshot goes: the connection shut, its one frame dropped)
+    s.replace = (entries) => { s.connected = false; replace(entries); };
     frames[A].length = 0;
     await tool.set('requestTimeout', '20s', 'settings tool', ctx(A));
-    assert.deepStrictEqual(frames[A], [['forget']], 'the forget reached the shim, the record did not');
-    s.forget = forget;
+    assert.deepStrictEqual(frames[A], [], 'nothing reached the shim: it holds what it held');
+    s.replace = replace;
     s.emit('detach');
     s.connected = true;
     frames[A].length = 0;
@@ -392,7 +394,7 @@ describe('sessions 09: tightenings in conversation (shared runtime B2, Task 4)',
     const other = new EventEmitter();
     sessions.attach(other);
     await tool.set('maxOutputBytes', '2MiB', 'settings tool', ctx(A));
-    assert.deepStrictEqual(frames[A], [['forget'], ['record', {maxOutputBytes: 2 * MiB}]]);
+    assert.deepStrictEqual(frames[A], [['replace', [{maxOutputBytes: 2 * MiB}]]]);
   });
 
   // (a confirmed loosening a later change of the default leaves under the
@@ -403,7 +405,7 @@ describe('sessions 09: tightenings in conversation (shared runtime B2, Task 4)',
 
     it('is in the snapshot once the default moves: sessions.defaultsChanged sends it', () => {
       settings.set(A, 'maxOutputBytes', 12 * MiB, {loosening: true, over: 8 * MiB});
-      const held = () => { let h = []; for (const f of frames[A]) { if (f[0] === 'forget') h = []; else h.push(f[1]); } return h; };
+      const held = () => { let h = []; for (const f of frames[A]) { if (f[0] === 'replace') h = f[1].slice(); else if (f[0] === 'record') h.push(f[1]); } return h; };
       assert.deepStrictEqual(held(), [], 'a loosening is not the shim\'s to replay');
       options.maxOutputBytes = 16 * MiB;
       assert.strictEqual(settings.effective(A, 'maxOutputBytes'), 12 * MiB, 'under the raised default');
@@ -423,7 +425,7 @@ describe('sessions 09: tightenings in conversation (shared runtime B2, Task 4)',
       settings.set(A, 'maxOutputBytes', 12 * MiB, {loosening: true, over: 8 * MiB});
       frames[A].length = 0;
       assert.deepStrictEqual(settingsTool.applyControlSet({name: 'maxOutputBytes', value: 16 * MiB}), {ok: true});
-      assert.deepStrictEqual(frames[A], [['forget'], ['record', {maxOutputBytes: 12 * MiB}]], 'raised: the loosening is now under it');
+      assert.deepStrictEqual(frames[A], [['replace', [{maxOutputBytes: 12 * MiB}]]], 'raised: the loosening is now under it');
       frames[A].length = 0;
       assert.deepStrictEqual(settingsTool.applyControlSet({name: 'maxOutputBytes', value: 14 * MiB}), {ok: true});
       assert.strictEqual(settings.effective(A, 'maxOutputBytes'), 12 * MiB, 'lowered, still above it: kept');
@@ -439,7 +441,7 @@ describe('sessions 09: tightenings in conversation (shared runtime B2, Task 4)',
       settings.set(A, 'requestTimeout', 45000, {loosening: true, over: 30000});
       frames[A].length = 0;
       assert.deepStrictEqual(settingsTool.applyControlSet({name: 'requestTimeout', value: 60}), {ok: true});
-      assert.deepStrictEqual(frames[A], [['forget'], ['record', {requestTimeout: 45000}]]);
+      assert.deepStrictEqual(frames[A], [['replace', [{requestTimeout: 45000}]]]);
       settingsTool.resetForTests();
     });
 
@@ -458,7 +460,7 @@ describe('sessions 09: tightenings in conversation (shared runtime B2, Task 4)',
       options.maxOutputBytes = 16 * MiB;
       frames[B].length = 0;
       sessions.defaultsChanged();
-      assert.deepStrictEqual(frames[B], [['forget'], ['record', {maxOutputBytes: 12 * MiB}]]);
+      assert.deepStrictEqual(frames[B], [['replace', [{maxOutputBytes: 12 * MiB}]]]);
     });
   });
 
@@ -474,7 +476,7 @@ describe('sessions 09: tightenings in conversation (shared runtime B2, Task 4)',
         assert.deepStrictEqual(answers(C), [['tightenings', true, 'replay']]);
         const i = frames[C].findIndex((f) => f[0] === 'tightenings');
         // (60 s, over today's 30 s default: held dormant, #596's high review)
-        assert.deepStrictEqual(frames[C].slice(i + 1, i + 3), [['forget'], ['record', {maxOutputBytes: 2 * MiB, requestTimeout: 60000}]], 'the snapshot after the answer');
+        assert.deepStrictEqual(frames[C].slice(i + 1, i + 3), [['replace', [{maxOutputBytes: 2 * MiB, requestTimeout: 60000}]]], 'the snapshot after the answer');
       });
       it('kept: an empty replay (the shim waits for every answer)', () => {
         const s = openSession(C);
@@ -516,7 +518,7 @@ describe('sessions 09: tightenings in conversation (shared runtime B2, Task 4)',
       }
       assert.deepStrictEqual(settings.limitsOf(C), {maxOutputBytes: 2 * MiB, requestTimeout: 15000});
       // the answer, then one snapshot for the whole replay, not one per entry
-      assert.deepStrictEqual(frames[C], [['tightenings', true, 'replay'], ['forget'], ['record', {maxOutputBytes: 2 * MiB, requestTimeout: 15000}]]);
+      assert.deepStrictEqual(frames[C], [['tightenings', true, 'replay'], ['replace', [{maxOutputBytes: 2 * MiB, requestTimeout: 15000}]]]);
       // a replay may come mid-life (a resumed connection's): its calls under way are re-armed, once
       assert.deepStrictEqual(rearmed, [C]);
       assert.strictEqual(settings.limitsOf(A), null);
@@ -607,16 +609,16 @@ describe('sessions 09: tightenings in conversation (shared runtime B2, Task 4)',
   // that knows the answer.
   describe('entries held in the record: dormant and lost (the high review on #596)', () => {
     beforeEach(() => { settings.configure({ceiling: () => ({state: 'none'}), defaultOf: (n) => options[n]}); });
-    // what the shim holds, from the frames it was sent (forget clears)
-    const held = (id) => { let h = {}; for (const f of frames[id]) { if (f[0] === 'forget') h = {}; else if (f[0] === 'record') h = Object.assign({}, f[1]); } return h; };
+    // what the shim holds, from the frames it was sent (a replace is the whole set)
+    const held = (id) => { let h = {}; for (const f of frames[id]) { if (f[0] === 'replace') h = Object.assign({}, ...f[1]); else if (f[0] === 'record') h = Object.assign({}, f[1]); } return h; };
     const answers = (id) => frames[id].filter((f) => f[0] === 'tightenings').map((f) => [f[1], f[2]]);
     // what a shim holds after replaying `replayed`: its record, changed only
     // by the forget and record frames it is sent after (a refused session is
     // sent none: the re-check on #596, N1)
-    // (the shim as it is: a forget clears what it holds, a record adds its entry; a replay hands every entry back,
+    // (the shim as it is: a replace is what it holds, a record adds its entry; a replay hands every entry back,
     // the later over the earlier -- what it was sent at open first)
-    const shimAfter = (id, replayed) => { let h = Object.assign({}, ...replayed); for (const f of [...(opening[id] || []), ...frames[id]]) { if (f[0] === 'forget') h = {}; else if (f[0] === 'record') h = Object.assign({}, h, f[1]); } return h; };
-    const sentSnapshot = (id) => frames[id].some((f) => f[0] === 'forget' || f[0] === 'record');
+    const shimAfter = (id, replayed) => { let h = Object.assign({}, ...replayed); for (const f of [...(opening[id] || []), ...frames[id]]) { if (f[0] === 'replace') h = Object.assign({}, ...f[1]); else if (f[0] === 'record') h = Object.assign({}, h, f[1]); } return h; };
+    const sentSnapshot = (id) => frames[id].some((f) => f[0] === 'replace' || f[0] === 'record');
     const withMin = async (name, min, fn) => {
       const entry = settingsTool.ALLOWLIST[name];
       const was = entry.min;

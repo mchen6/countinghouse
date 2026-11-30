@@ -54,8 +54,8 @@ describe('session-runtime 16: a latched session\'s own lowering, undone', functi
     // before any replay is judged: the Reviewer's re-check on #630, N1)
     const latched = {locks: ['enabled', 'maxOutputBytes', 'module', 'requestTimeout'], formsLeft: 3, unanswered: []};
     assert.deepStrictEqual(s.c.got.filter((f) => f.kind === 'C').map((f) => JSON.parse(f.payload.toString('utf8'))),
-      [{op: 'record', entry: {declines: latched}}, {op: 'forget'}, {op: 'record', entry: {requestTimeout: 10000, declines: latched}},
-        {op: 'forget'}, {op: 'record', entry: {declines: latched}}]);
+      [{op: 'record', entry: {declines: latched}}, {op: 'replace', entries: [{requestTimeout: 10000, declines: latched}]},
+        {op: 'replace', entries: [{declines: latched}]}]);
     assert.ok(!fs.existsSync(settingsFile), 'settings.json never written');
     const lines = fs.readFileSync(path.join(home, 'history.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
     assert.deepStrictEqual(lines.filter((l) => l.change === 'this session: its own lowering undone').map((l) => [l.setting, l.old, l.new]), [['requestTimeout', 10000, 30000]]);

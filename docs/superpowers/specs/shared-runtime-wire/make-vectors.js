@@ -38,7 +38,7 @@ const HIDDEN_CLASS = '\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u034f\\u061c\\u115f
 const secret = Buffer.alloc(32, 0x5a);
 const nc = Buffer.alloc(32, 0x6e);
 const ns = Buffer.alloc(32, 0x73);
-const P = Buffer.from([1]);   // HELLO's protocol, one byte
+const P = Buffer.from([2]);   // HELLO's protocol, one byte (2: replace, no forget)
 const ms = hmac(secret, 'ch-server', P, nc, ns);
 const mc = hmac(secret, 'ch-client', P, ns, nc);
 const token = 'example-token-not-a-real-one';
@@ -48,7 +48,7 @@ const credName = 'PACK_VAR_ALPHA';
 const credValue = 'example-value-not-a-real-one';
 const credMac = hmac(secret, 'ch-cred', Buffer.from(credName, 'utf8'), Buffer.from([0]), Buffer.from(credValue, 'utf8'));
 
-const hello = json({protocol: 1, nc: b64(nc)});
+const hello = json({protocol: 2, nc: b64(nc)});
 const prove = json({ns: b64(ns), ms: b64(ms)});
 const auth = json({mc: b64(mc)});
 const authResume = json({mc: b64(mc), resume: 'rt_example_resume_value'});
@@ -76,7 +76,7 @@ const out = {
   secretFile: {contents: `${hex(secret)}\n`, secretHex: hex(secret), rule: '64 lowercase hex characters, optionally one trailing newline; the secret is the 32 bytes they encode'},
   handshake: {
     secretHex: hex(secret), ncHex: hex(nc), nsHex: hex(ns),
-    protocol: 1,
+    protocol: 2,
     msHex: hex(ms), msRule: 'HMAC-SHA256(secret, "ch-server" || p || nc || ns): the label as ASCII bytes, p the HELLO protocol as one byte, nc and ns as their 32 raw bytes',
     mcHex: hex(mc), mcRule: 'HMAC-SHA256(secret, "ch-client" || p || ns || nc)',
     frames: {
@@ -89,7 +89,7 @@ const out = {
     },
     refusedCodes: {
       BAD_PROOF: R('BAD_PROOF', 'the client\'s proof did not match'),
-      PROTOCOL: {json: json({code: 'PROTOCOL', message: 'this runtime speaks protocol 1', supported: [1]}), hex: hex(frame('R', json({code: 'PROTOCOL', message: 'this runtime speaks protocol 1', supported: [1]})))},
+      PROTOCOL: {json: json({code: 'PROTOCOL', message: 'this runtime speaks protocol 2', supported: [2]}), hex: hex(frame('R', json({code: 'PROTOCOL', message: 'this runtime speaks protocol 2', supported: [2]})))},
       RESUME_REFUSED: R('RESUME_REFUSED', 'that session cannot be resumed'),
       BUSY: R('BUSY', 'the session limit is reached'),
       SHUTTING_DOWN: R('SHUTTING_DOWN', 'the runtime is draining')
@@ -136,7 +136,10 @@ const out = {
     bye: C({op: 'bye'}),
     drain: C({op: 'drain'}),
     record: C({op: 'record', entry: {kind: 'value', name: 'maxOutputBytes', value: 1048576}}),
-    forget: C({op: 'forget'}),
+    // what the shim holds replaced whole, in one frame: the old set or the new one, never less (an empty list: none). A
+    // replace the shim can't read keeps what it held and marks it lost (never looser)
+    replace: Object.assign(C({op: 'replace', entries: [{kind: 'value', name: 'maxOutputBytes', value: 1048576}]}), {rule: 'the shim\'s records become exactly these entries, at once; an unreadable replace keeps what it held, marked lost'}),
+    replaceNone: C({op: 'replace', entries: []}),
     replay: C({op: 'replay', entries: [{kind: 'value', name: 'maxOutputBytes', value: 1048576}]}),
     // a session's record as the runtime sends it, with its decline state beside the caps
     recordDeclines: Object.assign(C({op: 'record', entry: {requestTimeout: 20000, declines: {locks: ['enabled'], formsLeft: 2, unanswered: []}}}), {rule: 'opaque to the shim: kept and replayed as sent, byte for byte, within its record bounds; the runtime alone reads declines'}),
@@ -145,7 +148,7 @@ const out = {
     // that can't be: the shim refuses the session, and the runtime refuses
     // its requests itself (SESSION_TIGHTENINGS_LOST) and says it again at
     // every attach
-    tighteningsKept: Object.assign(C({op: 'tightenings', kept: true, after: 'replay'}), {rule: 'sent before the snapshot (forget, then record) that replaces what the shim holds; after is "replay" or "restore"'}),
+    tighteningsKept: Object.assign(C({op: 'tightenings', kept: true, after: 'replay'}), {rule: 'sent before the snapshot (a replace) that replaces what the shim holds; after is "replay" or "restore"'}),
     tighteningsLostReplay: Object.assign(C({op: 'tightenings', kept: false, after: 'replay'}), {rule: 'the shim answers every held and later request SESSION_TIGHTENINGS_LOST and never attaches again; repeated at each attach of the session'}),
     tighteningsLostRestore: Object.assign(C({op: 'tightenings', kept: false, after: 'restore'}), {rule: 'as after a replay: an override the daemon gave back that the runtime could not apply'}),
     ownRuntimeToken: C({op: 'own-runtime', reason: 'token'}),
@@ -567,10 +570,12 @@ const out = {
     json: '{"jsonrpc":"2.0","id":7,"error":{"code":-32603,"message":"countinghouse\'s runtime restarted before answering; the call may have run","data":{"countinghouse/code":"RUNTIME_RESTARTED","retryable":true,"mayHaveRun":true}}}'
   },
   cases: [
-    {name: 'a replay answered not kept', given: 'the shim replays its record after a runtime restart; the runtime answers tighteningsLostReplay, then forget and record', expect: 'the shim keeps the record it is sent (the lost entry is in it), answers every held and later request with SESSION_TIGHTENINGS_LOST, attaches no more, and exits non-zero when stdin ends; the runtime answers that session\'s requests SESSION_TIGHTENINGS_LOST too, and sends tighteningsLostReplay again at each attach and to a second shim for the same session id'},
+    {name: 'a replay answered not kept', given: 'the shim replays its record after a runtime restart; the runtime answers tighteningsLostReplay, and sends a refused session no snapshot', expect: 'the shim keeps the record it is sent (the lost entry is in it), answers every held and later request with SESSION_TIGHTENINGS_LOST, attaches no more, and exits non-zero when stdin ends; the runtime answers that session\'s requests SESSION_TIGHTENINGS_LOST too, and sends tighteningsLostReplay again at each attach and to a second shim for the same session id'},
     {name: 'a shim that ignores the tightenings answer, across two runtime restarts', given: 'a shim from before the tightenings op replays its record at each restart; an entry in it is one the runtime\'s bounds refuse now', expect: 'each runtime answers not kept and refuses the session\'s requests; its snapshot keeps the lost entry in the shim\'s record, so the second restart judges it again and refuses again'},
     {name: 'a replayed record holding declines', given: 'a session misses its reconnect window; its shim opens a new session and replays the record it holds, {requestTimeout, declines: {locks, formsLeft, unanswered}}', expect: 'the runtime answers tighteningsKept; the new session holds every lock and unanswered kind the record names, with its own beside them, and the fewer forms left of the two; a higher formsLeft gives no form back'},
     {name: 'a replayed record whose declines is malformed', given: 'a replayed entry whose declines is not an object, has a key other than locks, formsLeft and unanswered, names an unknown kind, repeats a kind or names one in both lists, has a list that is not an array, or a formsLeft that is not a whole number from 0 to the forms a start has', expect: 'the runtime answers tighteningsLostReplay and refuses the session SESSION_TIGHTENINGS_LOST, its calls stopped, as for a malformed cap'},
+    {name: 'a shim of protocol 1 (before replace)', given: 'HELLO with protocol 1', expect: 'the runtime answers REFUSED PROTOCOL (handshake.refusedCodes.PROTOCOL) before any session, and counts it in protocol-refusals.json beside its socket; a protocol-2 shim ends its session with one clear error naming the restart, never retrying'},
+    {name: 'until a replay is judged, the runtime only adds', given: 'a new session, or one attached again, whose shim holds a record from before', expect: 'its first snapshot is a record (it adds); only after a kept replay is anything replaced, by a replace frame'},
     {name: 'a PROVE whose ms is wrong', given: 'HELLO sent; PROVE arrives with ms = msHex with its first byte xor 0x01', expect: 'the shim closes the connection, sends no AUTH and relays no client byte'},
     {name: 'a frame over its kind\'s cap', given: 'any frame whose length field exceeds the cap (handshake 4096, C 65536, M as WELCOME says)', expect: 'the receiver closes without reading the payload'},
     {name: 'an unknown kind byte', given: 'a frame of kind "Z"', expect: 'the receiver closes the connection'},

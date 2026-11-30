@@ -130,9 +130,9 @@ describe('sessions 01: the wire (contract 2)', () => {
     const ns = fromHex(V.handshake.nsHex);
 
     it('makes ms and mc as the vectors have them, with the protocol inside both', () => {
-      assert.strictEqual(hexOf(handshake.serverMac(secret, 1, nc, ns)), V.handshake.msHex);
-      assert.strictEqual(hexOf(handshake.clientMac(secret, 1, ns, nc)), V.handshake.mcHex);
-      assert.notStrictEqual(hexOf(handshake.serverMac(secret, 2, nc, ns)), V.handshake.msHex);
+      assert.strictEqual(hexOf(handshake.serverMac(secret, 2, nc, ns)), V.handshake.msHex);
+      assert.strictEqual(hexOf(handshake.clientMac(secret, 2, ns, nc)), V.handshake.mcHex);
+      assert.notStrictEqual(hexOf(handshake.serverMac(secret, 1, nc, ns)), V.handshake.msHex);
     });
 
     it('checks a MAC in constant time, refusing a one-bit change and a wrong length', () => {

@@ -111,7 +111,7 @@ async function askedWithin(conn, ms) {
     if (left <= 0) return null;
     const q = await conn.json('C', left);
     if (q == null) return null;
-    if (q.op === 'forget' || q.op === 'record') continue;
+    if (q.op === 'replace' || q.op === 'record') continue;
     return q;
   }
 }
@@ -119,7 +119,7 @@ async function askedWithin(conn, ms) {
 async function conditionsAsked(conn) {
   for (;;) {
     const q = await conn.json('C', 20000);
-    if (q != null && (q.op === 'forget' || q.op === 'record')) continue;
+    if (q != null && (q.op === 'replace' || q.op === 'record')) continue;
     return q;
   }
 }

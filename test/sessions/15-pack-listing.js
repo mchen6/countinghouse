@@ -60,7 +60,7 @@ describe('sessions 15: a module going on or off is in no session\'s lists (B3 Ta
     s.notify = () => {};
     s.connected = true;
     s.record = () => {};
-    s.forget = () => {};
+    s.replace = () => {};
     reg.emit('session', s);
     return s;
   };

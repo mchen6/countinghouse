@@ -70,7 +70,7 @@ describe('session-transport 03: the listener against hostile peers (#245 review)
     it('an M head of 8 MiB after HELLO closes at once, buffering nothing', async() => {
       await start({listener: {preAuthDeadlineMs: 10000}});
       const c = await shim.connect(sock);
-      c.send('H', {protocol: 1, nc: handshake.newChallenge().toString('base64')});
+      c.send('H', {protocol: 2, nc: handshake.newChallenge().toString('base64')});
       assert.ok(await c.next('P') != null);
       c.raw(head('M', 8 * 1024 * 1024));
       assert.ok(await until(() => c.closed(), 500), 'closed from the head, long before the deadline');
@@ -85,9 +85,9 @@ describe('session-transport 03: the listener against hostile peers (#245 review)
       b.send('A', {mc: Buffer.alloc(32).toString('base64')});
       assert.ok(await until(() => b.closed(), 500));
       const d = await shim.connect(sock);
-      d.send('H', {protocol: 1, nc: handshake.newChallenge().toString('base64')});
+      d.send('H', {protocol: 2, nc: handshake.newChallenge().toString('base64')});
       await d.next('P');
-      d.send('H', {protocol: 1, nc: handshake.newChallenge().toString('base64')});
+      d.send('H', {protocol: 2, nc: handshake.newChallenge().toString('base64')});
       assert.ok(await until(() => d.closed(), 500));
     });
 
@@ -131,11 +131,11 @@ describe('session-transport 03: the listener against hostile peers (#245 review)
       await start();
       const c = await shim.connect(sock);
       const nc = handshake.newChallenge();
-      c.send('H', {protocol: 1, nc: nc.toString('base64')});
+      c.send('H', {protocol: 2, nc: nc.toString('base64')});
       const prove = await c.json('P');
       const ns = Buffer.from(prove.ns, 'base64');
       const bad = {mc: handshake.clientMac(handshake.newSecret(), 1, ns, nc).toString('base64')};
-      const good = {mc: handshake.clientMac(secret, 1, ns, nc).toString('base64')};
+      const good = {mc: handshake.clientMac(secret, 2, ns, nc).toString('base64')};
       c.raw(Buffer.concat([frames.encode('A', JSON.stringify(bad)), frames.encode('A', JSON.stringify(good))]));
       assert.strictEqual((await c.json('R')).code, 'BAD_PROOF');
       assert.strictEqual(await c.next('W', 300), null, 'no WELCOME');
@@ -179,7 +179,7 @@ describe('session-transport 03: the listener against hostile peers (#245 review)
       const s = registry._byId.get(a.welcome.session);
       s.notify({jsonrpc: '2.0', method: 'notifications/message'});
       s.record({kind: 'value'});
-      s.forget();
+      s.replace([]);
       const asked = s.askConditions();
       assert.strictEqual(await a.c.next(null, 200), null, 'nothing written to an unsettled connection');
       a.c.send('C', {op: 'client', status: 'ok', conditions: 'yes', repo: null, token: null});
@@ -266,9 +266,9 @@ describe('session-transport 03: the listener against hostile peers (#245 review)
       const a = await shim.session(sock, secret);
       const b = await shim.connect(sock);
       const nc = handshake.newChallenge();
-      b.send('H', {protocol: 1, nc: nc.toString('base64')});
+      b.send('H', {protocol: 2, nc: nc.toString('base64')});
       const prove = await b.json('P');
-      b.send('A', {mc: handshake.clientMac(secret, 1, Buffer.from(prove.ns, 'base64'), nc).toString('base64')});
+      b.send('A', {mc: handshake.clientMac(secret, 2, Buffer.from(prove.ns, 'base64'), nc).toString('base64')});
       const r = await b.next('R');
       assert.strictEqual(Buffer.concat([Buffer.from('R'), Buffer.alloc(4)]).length, 5);
       assert.strictEqual(frames.encode('R', r.payload).toString('hex'), V.handshake.refusedCodes.BUSY.hex);
@@ -303,19 +303,25 @@ describe('session-transport 03: the listener against hostile peers (#245 review)
         return a.refused;
       };
       assert.strictEqual(JSON.stringify(await raw({wrongSecret: handshake.newSecret()})), V.handshake.refusedCodes.BAD_PROOF.json);
-      assert.strictEqual(JSON.stringify(await raw({protocol: 2})), V.handshake.refusedCodes.PROTOCOL.json);
+      // (a shim of protocol 1, from before replace: refused before any session, and counted beside the socket for
+      // ch-local's status to say how many client sessions need a restart)
+      assert.strictEqual(JSON.stringify(await raw({protocol: 1})), V.handshake.refusedCodes.PROTOCOL.json);
+      const counted = require('../../lib/session-transport/protocol-refusals').read(require('path').dirname(sock));
+      assert.ok(counted != null && counted.count >= 1 && !JSON.stringify(counted).includes(secret.toString('hex')), JSON.stringify(counted));
       assert.strictEqual(JSON.stringify(await raw({resume: 'rt_unknown'})), V.handshake.refusedCodes.RESUME_REFUSED.json);
     });
 
-    it('settled, own-runtime, drain, record, forget and conditions? as their vectors', async() => {
+    it('settled, own-runtime, drain, record, replace and conditions? as their vectors', async() => {
       await start();
       const a = await shim.session(sock, secret);
       assert.strictEqual(JSON.stringify(a.settled), V.control.settled.json);
       const s = opened[0];
       s.record({kind: 'value', name: 'maxOutputBytes', value: 1048576});
       assert.strictEqual(JSON.stringify(await a.c.json('C')), V.control.record.json);
-      s.forget();
-      assert.strictEqual(JSON.stringify(await a.c.json('C')), V.control.forget.json);
+      s.replace([{kind: 'value', name: 'maxOutputBytes', value: 1048576}]);
+      assert.strictEqual(JSON.stringify(await a.c.json('C')), V.control.replace.json);
+      s.replace([]);
+      assert.strictEqual(JSON.stringify(await a.c.json('C')), V.control.replaceNone.json);
       // the answer to a replay or a restore (#596)
       s.tightenings(true, 'replay');
       assert.strictEqual(JSON.stringify(await a.c.json('C')), V.control.tighteningsKept.json);

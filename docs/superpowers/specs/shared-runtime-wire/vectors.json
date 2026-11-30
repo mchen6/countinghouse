@@ -10,27 +10,27 @@
     "secretHex": "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
     "ncHex": "6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e6e",
     "nsHex": "7373737373737373737373737373737373737373737373737373737373737373",
-    "protocol": 1,
-    "msHex": "e6350f30e8e324feeb4e834452234ae53cee4ed79282eb6fa0b12c19c3fe02bc",
+    "protocol": 2,
+    "msHex": "c57e4f9ace7e0e76fdc43cc5ec3c71ea63973b6e455ecec7c1aeb0931892c6ac",
     "msRule": "HMAC-SHA256(secret, \"ch-server\" || p || nc || ns): the label as ASCII bytes, p the HELLO protocol as one byte, nc and ns as their 32 raw bytes",
-    "mcHex": "e5c859a482603105e0d59bc05c48b196e8903e602d42d8e4b1d32b756433d71d",
+    "mcHex": "f35338c1fc157b160598314797d1d552dbc78b4e5cd0a8d9b3cb5f1c2fcdbb86",
     "mcRule": "HMAC-SHA256(secret, \"ch-client\" || p || ns || nc)",
     "frames": {
       "hello": {
-        "json": "{\"protocol\":1,\"nc\":\"bm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm4=\"}",
-        "hex": "48000000427b2270726f746f636f6c223a312c226e63223a22626d3575626d3575626d3575626d3575626d3575626d3575626d3575626d3575626d3575626d3575626d343d227d"
+        "json": "{\"protocol\":2,\"nc\":\"bm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm4=\"}",
+        "hex": "48000000427b2270726f746f636f6c223a322c226e63223a22626d3575626d3575626d3575626d3575626d3575626d3575626d3575626d3575626d3575626d3575626d343d227d"
       },
       "prove": {
-        "json": "{\"ns\":\"c3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3M=\",\"ms\":\"5jUPMOjjJP7rToNEUiNK5TzuTteSgutvoLEsGcP+Arw=\"}",
-        "hex": "50000000697b226e73223a2263334e7a63334e7a63334e7a63334e7a63334e7a63334e7a63334e7a63334e7a63334e7a63334e7a63334d3d222c226d73223a22356a55504d4f6a6a4a503772546f4e4555694e4b35547a7554746553677574766f4c45734763502b4172773d227d"
+        "json": "{\"ns\":\"c3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3Nzc3M=\",\"ms\":\"xX5Pms5+Dnb9xDzF7Dxx6mOXO25FXs7Hwa6wkxiSxqw=\"}",
+        "hex": "50000000697b226e73223a2263334e7a63334e7a63334e7a63334e7a63334e7a63334e7a63334e7a63334e7a63334e7a63334e7a63334d3d222c226d73223a22785835506d73352b446e623978447a4637447878366d4f584f32354658733748776136776b7869537871773d227d"
       },
       "auth": {
-        "json": "{\"mc\":\"5chZpIJgMQXg1ZvAXEixluiQPmAtQtjksdMrdWQz1x0=\"}",
-        "hex": "41000000357b226d63223a223563685a70494a674d515867315a7641584569786c756951506d417451746a6b73644d726457517a3178303d227d"
+        "json": "{\"mc\":\"81M4wfwVexYFmDFHl9HVUtvHi05c0KjZs8tfHC/Nu4Y=\"}",
+        "hex": "41000000357b226d63223a2238314d3477667756657859466d4446486c3948565574764869303563304b6a5a7338746648432f4e7534593d227d"
       },
       "authResume": {
-        "json": "{\"mc\":\"5chZpIJgMQXg1ZvAXEixluiQPmAtQtjksdMrdWQz1x0=\",\"resume\":\"rt_example_resume_value\"}",
-        "hex": "41000000587b226d63223a223563685a70494a674d515867315a7641584569786c756951506d417451746a6b73644d726457517a3178303d222c22726573756d65223a2272745f6578616d706c655f726573756d655f76616c7565227d"
+        "json": "{\"mc\":\"81M4wfwVexYFmDFHl9HVUtvHi05c0KjZs8tfHC/Nu4Y=\",\"resume\":\"rt_example_resume_value\"}",
+        "hex": "41000000587b226d63223a2238314d3477667756657859466d4446486c3948565574764869303563304b6a5a7338746648432f4e7534593d222c22726573756d65223a2272745f6578616d706c655f726573756d655f76616c7565227d"
       },
       "welcome": {
         "json": "{\"session\":\"s_example_session\",\"resumeToken\":\"rt_example_resume_value\",\"runtimeVersion\":\"8.0.0\",\"maxToRuntime\":8392704,\"maxToShim\":537919488}",
@@ -47,8 +47,8 @@
         "hex": "52000000417b22636f6465223a224241445f50524f4f46222c226d657373616765223a2274686520636c69656e7427732070726f6f6620646964206e6f74206d61746368227d"
       },
       "PROTOCOL": {
-        "json": "{\"code\":\"PROTOCOL\",\"message\":\"this runtime speaks protocol 1\",\"supported\":[1]}",
-        "hex": "520000004e7b22636f6465223a2250524f544f434f4c222c226d657373616765223a22746869732072756e74696d6520737065616b732070726f746f636f6c2031222c22737570706f72746564223a5b315d7d"
+        "json": "{\"code\":\"PROTOCOL\",\"message\":\"this runtime speaks protocol 2\",\"supported\":[2]}",
+        "hex": "520000004e7b22636f6465223a2250524f544f434f4c222c226d657373616765223a22746869732072756e74696d6520737065616b732070726f746f636f6c2032222c22737570706f72746564223a5b325d7d"
       },
       "RESUME_REFUSED": {
         "json": "{\"code\":\"RESUME_REFUSED\",\"message\":\"that session cannot be resumed\"}",
@@ -304,9 +304,14 @@
       "json": "{\"op\":\"record\",\"entry\":{\"kind\":\"value\",\"name\":\"maxOutputBytes\",\"value\":1048576}}",
       "hex": "43000000507b226f70223a227265636f7264222c22656e747279223a7b226b696e64223a2276616c7565222c226e616d65223a226d61784f75747075744279746573222c2276616c7565223a313034383537367d7d"
     },
-    "forget": {
-      "json": "{\"op\":\"forget\"}",
-      "hex": "430000000f7b226f70223a22666f72676574227d"
+    "replace": {
+      "json": "{\"op\":\"replace\",\"entries\":[{\"kind\":\"value\",\"name\":\"maxOutputBytes\",\"value\":1048576}]}",
+      "hex": "43000000557b226f70223a227265706c616365222c22656e7472696573223a5b7b226b696e64223a2276616c7565222c226e616d65223a226d61784f75747075744279746573222c2276616c7565223a313034383537367d5d7d",
+      "rule": "the shim's records become exactly these entries, at once; an unreadable replace keeps what it held, marked lost"
+    },
+    "replaceNone": {
+      "json": "{\"op\":\"replace\",\"entries\":[]}",
+      "hex": "430000001d7b226f70223a227265706c616365222c22656e7472696573223a5b5d7d"
     },
     "replay": {
       "json": "{\"op\":\"replay\",\"entries\":[{\"kind\":\"value\",\"name\":\"maxOutputBytes\",\"value\":1048576}]}",
@@ -320,7 +325,7 @@
     "tighteningsKept": {
       "json": "{\"op\":\"tightenings\",\"kept\":true,\"after\":\"replay\"}",
       "hex": "43000000317b226f70223a227469676874656e696e6773222c226b657074223a747275652c226166746572223a227265706c6179227d",
-      "rule": "sent before the snapshot (forget, then record) that replaces what the shim holds; after is \"replay\" or \"restore\""
+      "rule": "sent before the snapshot (a replace) that replaces what the shim holds; after is \"replay\" or \"restore\""
     },
     "tighteningsLostReplay": {
       "json": "{\"op\":\"tightenings\",\"kept\":false,\"after\":\"replay\"}",
@@ -3877,7 +3882,7 @@
   "cases": [
     {
       "name": "a replay answered not kept",
-      "given": "the shim replays its record after a runtime restart; the runtime answers tighteningsLostReplay, then forget and record",
+      "given": "the shim replays its record after a runtime restart; the runtime answers tighteningsLostReplay, and sends a refused session no snapshot",
       "expect": "the shim keeps the record it is sent (the lost entry is in it), answers every held and later request with SESSION_TIGHTENINGS_LOST, attaches no more, and exits non-zero when stdin ends; the runtime answers that session's requests SESSION_TIGHTENINGS_LOST too, and sends tighteningsLostReplay again at each attach and to a second shim for the same session id"
     },
     {
@@ -3894,6 +3899,16 @@
       "name": "a replayed record whose declines is malformed",
       "given": "a replayed entry whose declines is not an object, has a key other than locks, formsLeft and unanswered, names an unknown kind, repeats a kind or names one in both lists, has a list that is not an array, or a formsLeft that is not a whole number from 0 to the forms a start has",
       "expect": "the runtime answers tighteningsLostReplay and refuses the session SESSION_TIGHTENINGS_LOST, its calls stopped, as for a malformed cap"
+    },
+    {
+      "name": "a shim of protocol 1 (before replace)",
+      "given": "HELLO with protocol 1",
+      "expect": "the runtime answers REFUSED PROTOCOL (handshake.refusedCodes.PROTOCOL) before any session, and counts it in protocol-refusals.json beside its socket; a protocol-2 shim ends its session with one clear error naming the restart, never retrying"
+    },
+    {
+      "name": "until a replay is judged, the runtime only adds",
+      "given": "a new session, or one attached again, whose shim holds a record from before",
+      "expect": "its first snapshot is a record (it adds); only after a kept replay is anything replaced, by a replace frame"
     },
     {
       "name": "a PROVE whose ms is wrong",
