@@ -491,6 +491,53 @@ describe('module-authoring 06: the declarations a module may make (MCP completen
         assert.match(odd.warnings[0].message, /argument "run name" can never be named in a message/);
       });
 
+      // A value not in an argument's pattern is refused with the argument's
+      // description in place of the pattern (lib/mcp/prompts.js refusalOf),
+      // by one rule (lib/prompt-refusal.js described): where that rule shows
+      // the raw pattern instead, validation warns. Where it quotes the
+      // description, it doesn't: whether a description says the form is the
+      // author's to judge, and a warning nobody can clear by doing the right
+      // thing teaches people to ignore warnings (the reviewer's ruling).
+      it('an argument whose refusal would show the raw pattern is a warning; one whose description a refusal quotes is not', () => {
+        const PATTERN = '^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$';
+        const withArg = (repo, name = 'repo') => prompts([Object.assign({}, PROMPT, {messages: [{role: 'user', text: 'Triage {{run}}.'}]})], obj({run: STR, [name]: Object.assign({type: 'string'}, repo)}, {required: ['run']}));
+        const withPattern = (repo, name) => withArg(Object.assign({pattern: PATTERN}, repo), name);
+        const mine = (r) => r.warnings.filter((x) => / has a pattern/.test(x.message));
+        // (the pattern's warning, one, beside any other an argument draws: a name no placeholder takes, say)
+        const only = (r, pattern, what) => {
+          clean(r, what);
+          assert.strictEqual(mine(r).length, 1, `${what}: ${JSON.stringify(r.warnings).slice(0, 600)}`);
+          assert.match(mine(r)[0].message, pattern, what);
+          return mine(r)[0];
+        };
+        const none = (r, what) => { clean(r, what); assert.deepStrictEqual(mine(r), [], what); };
+        const SHOWN = /a value not in its form is refused with the pattern itself/;
+        const w = only(withPattern({}), /prompt triage: its argument "repo" has a pattern and no description .*refused with the pattern itself; a description that says the form is shown instead$/, 'none');
+        // (its own fix: the module loads)
+        assert.match(w.fix, /^Nothing is refused/);
+        only(withPattern({description: '   '}), /has a pattern and no description/, 'a blank one is none');
+        // (blank once cleaned: hidden characters are spaces, as prompts/list shows it; 24-prompts' `blank`)
+        only(withPattern({description: '​ ⁠'}), /has a pattern and no description/, 'hidden characters only');
+        only(withPattern({description: 'o'.repeat(513)}), /a description a refusal can't quote whole .*refused with the pattern itself/, 'too long to quote');
+        // (a name and description that pass the refusal's bound together: 24-prompts' QUOTES)
+        only(withPattern({description: '"'.repeat(500)}, '"'.repeat(500)), SHOWN, 'past the refusal\'s bound');
+        // quoted: no warning, whatever the description says
+        none(withPattern({description: 'the repository, owner/name'}), 'a description a refusal quotes');
+        none(withPattern({description: 'anything at all'}), 'one that may not say the form: the author\'s to judge');
+        // (within 512 once cleaned, though not as written: an astral hidden character is one space)
+        none(withPattern({description: 'o'.repeat(500).concat('\u{E0041}'.repeat(10))}), 'within the bound once cleaned');
+        // (a pattern in its own branches counts, as check marks it at the argument: 24-prompts' `either`)
+        only(withArg({anyOf: [{pattern: '^[0-9]+$'}, {pattern: '^x$'}]}), /has a pattern and no description/, 'in an anyOf');
+        only(withArg({allOf: [{$ref: '#/prompts/triage/arguments/properties/run'}, {pattern: '^[0-9]+$'}]}), /has a pattern and no description/, 'in an allOf');
+        none(withArg({description: 'a number, or x', anyOf: [{pattern: '^[0-9]+$'}, {pattern: '^x$'}]}), 'in an anyOf, described');
+        // (read along a $ref, as the refusal's own schema is)
+        only(withActions({device: {promptList: [PROMPT]}, schema: {shared: {repo: {type: 'string', pattern: PATTERN}},
+          prompts: {triage: {arguments: obj({run: STR, repo: {$ref: '#/shared/repo'}}, {required: ['run']})}}}}), /its argument "repo" has a pattern and no description/, 'through a $ref');
+        // (a `not`'s pattern fails as `not`, never named by its description)
+        assert.deepStrictEqual(withArg({not: {pattern: '^x$'}}).warnings, [], 'under not');
+        assert.deepStrictEqual(prompts([PROMPT]).warnings, [], 'no pattern, no warning');
+      });
+
       it('names are not used twice; a completion is for one of its arguments, by an action of this module', () => {
         one(prompts([PROMPT, Object.assign({}, PROMPT)]), /promptList names "triage" twice/, 'a name twice');
         clean(prompts([Object.assign({completion: {repo: 'notesService.completeId'}}, PROMPT)]));
