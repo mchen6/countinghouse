@@ -2270,8 +2270,10 @@ HTTP request's disconnect changes nothing.
   a hop each ask, before they run, whether their charge can be recorded; a
   ledger that can't record it -- Redis unreachable, or a charge it just
   failed; a local ledger whose write just failed -- refuses them retryably
-  (`LEDGER_UNREACHABLE`, `LEDGER_UNWRITABLE`). A refused call is not counted
-  by the per-key limiter. A charge that fails after its call ran is lost,
+  (`LEDGER_UNREACHABLE`, `LEDGER_UNWRITABLE`). Every call is counted by the
+  per-key limiter first, a refused one too: over the key's budget, the
+  limit's `RATE_LIMIT_EXCEEDED` with its retry hint, and the ledger is not
+  asked; within it, the ledger's refusal. A charge that fails after its call ran is lost,
   logged by the key's fingerprint, the tool and the amount, and the ledger
   is marked: the next billed call is refused until a probe, at most one a
   second, finds it recording again.

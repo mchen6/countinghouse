@@ -150,9 +150,10 @@ call that costs nothing is never refused for the ledger. A billed
 `tools/call` refused for the ledger is a tool error result with the
 same code, and a billed HTTP invoke-action is answered with the code's HTTP
 status and `{code}`, each refused before it runs; a balance asked for
-answers the same codes. A billed call refused for the ledger is not counted
-by the per-key limiter; the server-wide limit still counts it, as it counts
-every call. Under Redis ACLs, the runtime's user needs write access to the
+answers the same codes. A billed call refused for the ledger is counted
+by the per-key limiter, as every call is, and by the server-wide limit: the
+key's budget is asked first, so over it the answer is `RATE_LIMIT_EXCEEDED`,
+and within it the ledger's refusal. Under Redis ACLs, the runtime's user needs write access to the
 key `countinghouse:metering-probe`: the ledger's mark is cleared by writing
 it. A legacy batch stays 200,
 with `Retry-After` the longest hint among its limited messages.
