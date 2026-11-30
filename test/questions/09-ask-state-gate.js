@@ -91,6 +91,25 @@ describe('questions 09: a retry refused at its gates keeps its requestState', fu
       assert.strictEqual(busy && busy.code, 'RUNTIME_BUSY');
       assert.strictEqual(threw.gated, undefined);
     });
+
+    // (a retry passed its gates while the runtime drains: refused there,
+    // before begin() spends its single-use state, so the retry after the
+    // restart still carries the user's answer)
+    it('passed while draining: RUNTIME_BUSY, not gated, so its state is never spent', async () => {
+      const shutdown = require('../../lib/shutdown');
+      shutdown.resetForTests({exit: () => {}, callsMs: 60000, chargesMs: 0});
+      const release = shutdown.holdCall();
+      try {
+        shutdown.drainThenExit(0);
+        const draining = {entryCall: true};
+        const busy = await gateRetry({callGate: (session, cb) => setImmediate(cb, null)}, draining);
+        assert.strictEqual(busy && busy.code, 'RUNTIME_BUSY');
+        assert.strictEqual(draining.gated, undefined);
+      } finally {
+        release();
+        shutdown.resetForTests();
+      }
+    });
   });
 
   describe('its key over its budget (RATE_LIMIT_EXCEEDED)', () => {
