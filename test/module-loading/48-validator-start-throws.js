@@ -130,11 +130,15 @@ describe('module-loading 48: a validator whose start throws', function() {
     const p = make(P, {size: 1});
     assert.ok(await until(() => allReady(p)));
     fail = 2;
+    // (outside the pool's slots, so close() never ends it: ended here on every path, a failed wait included)
     const slot = p.spawn(50);
-    assert.ok(slot.worker == null, 'started at once');
-    assert.ok(await until(() => slot.worker != null && slot.ready), 'the delayed slot never got a worker');
-    slot.ending = true;
-    slot.worker.terminate();
+    try {
+      assert.ok(slot.worker == null, 'started at once');
+      assert.ok(await until(() => slot.worker != null && slot.ready), 'the delayed slot never got a worker');
+    } finally {
+      slot.ending = true;
+      if (slot.worker != null) slot.worker.terminate();
+    }
   });
 
   it('a refusal answers its request before it logs: a log that throws leaves nothing unanswered', async () => {
