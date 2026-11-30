@@ -113,12 +113,16 @@ describe('stdio 16: packs loaded, unloaded and reloaded in place', function() {
     assert.deepStrictEqual(r.tools, ['tool_two']);
     // (what the load kept, not loaded by it: the part ch-pack-one holds -- so
     // ch-local never records new code for a module that kept its old one)
-    assert.deepStrictEqual(r.kept, [{name: 'ch-step-shared', version: '1.0.0', heldBy: 'ch-pack-one'}]);
+    // (each named by the directory main spawned it from, its real path: main's own record, never a package.json a module
+    // can rewrite -- the Reviewer's high review of #627, 3)
+    const real = (d) => fs.realpathSync.native(d);
+    const sharedDir = real(path.join(home, 'packs', 'ch-pack-one', '1.0.0', 'node_modules', 'ch-step-shared'));
+    assert.deepStrictEqual(r.kept, [{name: 'ch-step-shared', dir: sharedDir, heldBy: 'ch-pack-one'}]);
     assert.ok(await until(() => changes() === before + 1), 'no list_changed');
     // loaded already: its own code, with what the runtime holds of it (from its
     // records), so ch-local can tell a load that happened unanswered
     const again = await io.control({type: 'load', name: 'ch-pack-two', dirs: dirsOf(two)});
-    assert.deepStrictEqual([again.ok, again.code, again.modules], [false, 'CONTROL_LOADED_ALREADY', {'ch-pack-two': '1.0.0', 'ch-step-shared': '1.0.0'}], JSON.stringify(again));
+    assert.deepStrictEqual([again.ok, again.code, again.modules], [false, 'CONTROL_LOADED_ALREADY', {'ch-pack-two': real(dirsOf(two)['ch-pack-two']), 'ch-step-shared': sharedDir}], JSON.stringify(again));
     assert.deepStrictEqual((await listed()).filter((n) => n.startsWith('tool_')).sort(), ['tool_one', 'tool_two']);
     assert.deepStrictEqual(outOf(await call('tool_two')), {version: '1.0.0', part: 'shared'});
   });

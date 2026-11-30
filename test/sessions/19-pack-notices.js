@@ -581,35 +581,36 @@ describe('sessions 19: ch-local\'s pack and module messages: every session is to
       });
 
       // (what a load found running and did not load, and what runs as a
-      // loaded-already refusal says it: the live module map's version, never
-      // the unit's record of what a load asked -- the medium on the codes)
-      it('a part present already at another version is kept, said so; loaded already says the version that runs', async() => {
+      // loaded-already refusal says it: the directory it runs from, main's own
+      // record, never a version a package.json says -- the Reviewer's high
+      // review of #627, 3)
+      it('a part present already at another version is kept, said so by its directory; loaded already says the directories that run', async() => {
         const packsInPlace = require('../../lib/modules-in-place');
         const h = crashedPartRuntime();
         // (running outside any unit, as a start whose scenario expansion failed leaves it)
-        h.mm.modules[PART] = {packageInfo: {name: PART, version: '0.9.0'}};
+        h.mm.modules[PART] = {packageInfo: {name: PART, version: '0.9.0'}, modulePath: '/m/old/node_modules/ch-step-x'};
         try {
           const first = await load(h);
           // (what runs of it, and by whom: here no unit, so null)
-          assert.deepStrictEqual(first.kept, [{name: PART, version: '0.9.0', heldBy: null}], JSON.stringify(first));
+          assert.deepStrictEqual(first.kept, [{name: PART, dir: '/m/old/node_modules/ch-step-x', heldBy: null}], JSON.stringify(first));
           // (and the unit's record says it at what runs, never what was asked:
           // a reload compares what runs with what it asks, so it can switch it)
-          assert.strictEqual(h.mm.packsInPlace.get(TWO).modules.get(PART).version, '0.9.0');
+          assert.deepStrictEqual([h.mm.packsInPlace.get(TWO).modules.get(PART).version, h.mm.packsInPlace.get(TWO).modules.get(PART).path], ['0.9.0', '/m/old/node_modules/ch-step-x']);
           await assert.rejects(load(h), (e) => e.code === 'CONTROL_LOADED_ALREADY' && e.controlFields != null
-            && JSON.stringify(e.controlFields.modules) === JSON.stringify({[TWO]: '1.0.0', [PART]: '0.9.0'}));
+            && e.controlFields.modules[PART] === '/m/old/node_modules/ch-step-x' && typeof(e.controlFields.modules[TWO]) === 'string' && e.controlFields.modules[TWO].startsWith('/'));
         } finally {
           await packsInPlace.unloadPack(h.mm, {type: 'unload', name: TWO}).catch(() => {});
           delete h.mm.modules[PART];
         }
       });
 
-      // (a present module whose version nothing here can read: refused before
+      // (a present module whose directory nothing here records: refused before
       // anything loads, never a load done and answered as not known)
-      it('a load that would keep a module whose version can\'t be read is refused before anything loads', async() => {
+      it('a load that would keep a module whose directory isn\'t known is refused before anything loads', async() => {
         const h = crashedPartRuntime();
         h.mm.modules[PART] = {packageInfo: null};
         try {
-          await assert.rejects(load(h), (e) => e.code === 'CONTROL_FAILED' && /the version of @countinghouse\/ch-step-x, which it would keep, can't be read$/.test(e.message));
+          await assert.rejects(load(h), (e) => e.code === 'CONTROL_FAILED' && /the directory @countinghouse\/ch-step-x, which it would keep, runs from isn't known$/.test(e.message));
           assert.deepStrictEqual(unitsOf(h.mm), []);
         } finally { delete h.mm.modules[PART]; }
       });
