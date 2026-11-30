@@ -44,7 +44,7 @@ describe('sessions 25: the settings history, per session (shared runtime B5, Tas
     s.answer = conditions;
     s.notify = () => {};
     s.record = () => {};
-    s.forget = () => {};
+    s.replace = () => {};
     s.askConditions = async () => (s.answer == null ? null : Object.assign({}, s.answer));
     sources[id] = s;
     reg.emit('session', s);
