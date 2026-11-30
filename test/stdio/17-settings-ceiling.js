@@ -71,7 +71,7 @@ describe('stdio 17: the operator\'s ceiling (part 3, section 4)', () => {
 
   it('the content: only the keys a ceiling has, each of its type; anything else fails closed', () => {
     for (const [text, why] of [['{', /not JSON/], ['{"version": 2}', /version 1/], ['{"version": 1, "maxOutputBytes": -1}', /positive integer/],
-      ['{"version": 1, "forbid": ["off"]}', /forbid may hold only/], ['{"version": 1, "forbid": ["packs"]}', /forbid may hold only moduleSandbox, autoUpgrade/],
+      ['{"version": 1, "forbid": ["off"]}', /forbid may hold only/], ['{"version": 1, "forbid": ["packs"]}', /forbid may hold only moduleSandbox, autoUpgrade, confirmAtTerminal$/],
       // M6 (#413 rev 3 section 8): packs is no longer a key, whatever it holds
       ['{"version": 1, "packs": "ci"}', /it holds "packs", which is no longer read: list each module under "modules"/], ['{"version": 1, "packs": ["ci-failure-triage"]}', /it holds "packs", which is no longer read: list each module under "modules"/],
       ['{"version": 1, "packs": [], "modules": ["ch-step-x"]}', /it holds "packs", which is no longer read: list each module under "modules"/],
