@@ -94,28 +94,34 @@ describe('stdio 14: countinghouse_settings', () => {
     const row = async () => (await tool.get()).settings.find((x) => x.name === 'autoUpgrade');
     const of = (r) => ({value: r.value, stored: r.stored, has: Object.prototype.hasOwnProperty.call(r, 'stored')});
     assert.deepStrictEqual(of(await row()), {value: 'off', stored: undefined, has: false});
+    assert.strictEqual((await row()).default, 'off', 'a bare runtime: its own default');
     options.autoUpgrade = true; assert.deepStrictEqual(of(await row()), {value: 'on', stored: undefined, has: false});
+    // (its default where the launcher gave it: what the launcher decides at each start; a bare runtime's, off)
+    assert.strictEqual((await row()).default, 'set at start');
     fs.writeFileSync(file, JSON.stringify({version: 1, values: {autoUpgrade: false}}));   // (a terminal change, for the next start)
     assert.deepStrictEqual(of(await row()), {value: 'on', stored: 'off', has: true});
     options.autoUpgrade = false; assert.deepStrictEqual(of(await row()), {value: 'off', stored: undefined, has: false});
   });
 
-  // (--autoUpgrade, as --moduleQuestions: on or off, the last of a repeated one; none given, null (the tool's default, off);
-  // any other value stops the start (framework.js) and until then reads as none given: never on by a value it could not read)
-  it('--autoUpgrade: on or off, the last of a repeated one; none given, null; any other value refused, read as none given', () => {
+  // (--autoUpgrade: on or off, the same value if given twice (--hardened's relaunch gives every flag twice); none given,
+  // null (the tool's default, off); a bare flag, two values that differ, or any other value stops the start (framework.js)
+  // and until then reads as none given: never on by a value it could not read)
+  it('--autoUpgrade: on or off, the same value if repeated; none given, null; any other value refused, read as none given', () => {
     // (every option restored after, as it was: setOptions resets them all)
     const was = options.getOptions();
     try {
       options.setOptions({workerThread: false});
       assert.deepStrictEqual([options.autoUpgrade, options.autoUpgradeInvalid], [null, null]);
       // (one value, or the same one repeated, as --hardened's relaunch gives every flag twice)
-      for (const [v, want] of [['on', true], ['true', true], ['off', false], ['false', false], [['on', 'on'], true], [['off', 'off'], false]]) {
+      for (const [v, want] of [['on', true], ['off', false], [['on', 'on'], true], [['off', 'off'], false]]) {
         options.setOptions({workerThread: false, autoUpgrade: v});
         assert.deepStrictEqual([options.autoUpgrade, options.autoUpgradeInvalid], [want, null], JSON.stringify(v));
       }
       // (fail closed: a bare --autoUpgrade, which minimist gives as true, and two values that differ are refused,
       // never read as on -- the Fable high review, F5)
-      for (const [v, said] of [['yes', 'yes'], ['OFF', 'OFF'], ['', ''], [0, 0], [1, 1], [true, true], [false, false], [['off', 'on'], 'off,on'], [['bogus', 'on'], 'bogus,on']]) {
+      // (true and false too: the words are on and off, as getOptions gives them back)
+      for (const [v, said] of [['yes', 'yes'], ['OFF', 'OFF'], ['true', 'true'], ['false', 'false'], ['', ''], [0, 0], [1, 1], [true, true], [false, false],
+        [['off', 'on'], 'off,on'], [['bogus', 'on'], 'bogus,on']]) {
         options.setOptions({workerThread: false, autoUpgrade: v});
         assert.deepStrictEqual([options.autoUpgrade, options.autoUpgradeInvalid], [null, {name: 'autoUpgrade', value: said, what: 'on or off'}], JSON.stringify(v));
       }
@@ -126,6 +132,25 @@ describe('stdio 14: countinghouse_settings', () => {
     } finally {
       options.setOptions(was);
     }
+  });
+
+  // (the re-check of #629, N1: minimist overwrites a bare flag's true with a later value, so the tokens themselves are judged
+  // -- real token lists parsed as framework.js parses them)
+  it('--autoUpgrade\'s raw tokens: a bare one or --no-autoUpgrade is refused, even where a later value hides it', () => {
+    const minimist = require('minimist');
+    const judge = (tokens) => options.autoUpgradeTokensProblem(tokens, minimist(tokens, {string: ['authConfigPath']}).autoUpgrade);
+    for (const ok of [[], ['--autoUpgrade', 'on'], ['--autoUpgrade=off'], ['--autoUpgrade', 'on', '--autoUpgrade', 'on'], ['--stdio', '--', '--autoUpgrade']]) {
+      assert.strictEqual(judge(ok), null, JSON.stringify(ok));
+    }
+    for (const [bad, why] of [[['--autoUpgrade', '--autoUpgrade', 'on'], 'no value'], [['--autoUpgrade'], null], [['--no-autoUpgrade', '--autoUpgrade', 'on'], '--no-autoUpgrade'],
+      [['--no-autoUpgrade'], '--no-autoUpgrade'], [['--autoUpgrade', 'on', '--autoUpgrade'], null]]) {
+      const problem = judge(bad);
+      // (a bare one alone parses as true, and a bare one after a value as [on, true]: its tokens agree, and setOptions
+      // refuses the value; never taken as on)
+      if (why == null) { assert.strictEqual(problem, null); options.setOptions({workerThread: false, autoUpgrade: minimist(bad).autoUpgrade}); assert.strictEqual(options.autoUpgrade, null); continue; }
+      assert.ok(problem != null && problem.includes(why), `${JSON.stringify(bad)}: ${problem}`);
+    }
+    options.setOptions({workerThread: false});
   });
 
   // (and set judges it from what it was given, as get shows it: on is no change, off a tightening that is written even though off
