@@ -144,6 +144,21 @@ describe('sessions 39: a session\'s declines ride its shim record, and come back
 
   // (the Fable high review, 2: a resume inside an open form's 120 s replays a record that counted the form as unanswered,
   // provisionally; its kind is left out of the replay, so the user's yes to that form isn't refused as locked)
+  it('a resume of a latched session replaying its own decline state restores nothing: no lock becomes a user\'s (the undo of its own lowering stays open)', () => {
+    const s = openSession(A);
+    // (a client frame saying no: the session latches)
+    s.client = Object.assign({}, s.client, {conditions: 'no'});
+    s.emit('client', s.client);
+    const confirm = require('../../lib/settings-confirm');
+    const c = confirm.confirmations(A);
+    const before = confirm.KINDS.map((k) => c.userLockOf(k));
+    const own = confirm.exportedOf(A);
+    assert.ok(own.locks.length > 0, 'latched: it holds locks');
+    s.emit('replay', [{declines: own}]);
+    assert.deepStrictEqual(confirm.KINDS.map((k) => c.userLockOf(k)), before, 'no kind marked a restored user lock');
+    assert.deepStrictEqual(confirm.exportedOf(A), own);
+  });
+
   it('a replay on a resume leaves out the kind of a form open now', () => {
     const s = openSession(A);
     const c = confirm.confirmations(A);

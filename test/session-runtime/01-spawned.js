@@ -172,14 +172,14 @@ describe('session-runtime 01: the runtime on --sessionSocket, spawned', function
     const tightened = await call({action: 'set', name: 'requestTimeout', value: '20s'});
     assert.deepStrictEqual(tightened.result.structuredContent, {name: 'requestTimeout', old: 30000, new: 20000, applies: 'this session'}, JSON.stringify(tightened));
     assert.strictEqual(valueOf(await call({action: 'get'}), 'requestTimeout'), 20000);
-    // its shim is told to forget what it kept, then given the one snapshot
-    assert.deepStrictEqual(await a.c.json('C'), {op: 'forget'});
+    // its shim is given the snapshot: a new session's first only adds (no forget ahead of it -- what the shim held
+    // from a previous session is not erased before a replay is judged: the Reviewer's re-check on #630, N1)
     assert.deepStrictEqual(await a.c.json('C'), {op: 'record', entry: {requestTimeout: 20000}});
     // the other session: its value, its history and its shim hear nothing of it
     const others = await callOf(b)({action: 'get'});
     assert.strictEqual(valueOf(others, 'requestTimeout'), 30000);
     assert.deepStrictEqual(others.result.structuredContent.history, []);
-    assert.strictEqual(await askedWithin(b.c, 300), null);
+    assert.strictEqual(await b.c.json('C', 300), null);
     assert.deepStrictEqual((await call({action: 'get'})).result.structuredContent.history.map((h) => [h.setting, h.new, h.change]), [['requestTimeout', 20000, 'this session']]);
     // a loosening of a cap above the value for all sessions is its user's to
     // confirm (Task 5, below): this client is not one a form is shown in,
@@ -285,7 +285,7 @@ describe('session-runtime 01: the runtime on --sessionSocket, spawned', function
     const fromB = await call(b, set60, accept(ask));
     assert.strictEqual(fromB.result.isError, true, JSON.stringify(fromB));
     assert.strictEqual(fromB.result._meta['countinghouse/code'], 'SETTING_CONFIRMATION_INVALID');
-    assert.strictEqual(await askedWithin(b.c, 300), null);
+    assert.strictEqual(await b.c.json('C', 300), null);
     // A's user accepts: A's conditions are asked again, then it is A's override
     const done = await call(a, set60, accept(ask), 'yes');
     assert.deepStrictEqual(done.result.structuredContent, {name: 'requestTimeout', old: 30000, new: 60000, applies: 'this session'}, JSON.stringify(done));
@@ -490,7 +490,7 @@ describe('session-runtime 01: the runtime on --sessionSocket, spawned', function
     const meta = {_meta: Object.assign({}, META, {'io.modelcontextprotocol/clientCapabilities': {elicitation: {}}, 'io.modelcontextprotocol/clientInfo': {name: 'claude-code', version: '2.1.323'}})};
     const asked = await request(a.c, 'tools/call', Object.assign({name: 'countinghouse_settings', arguments: {action: 'set', name: 'requestTimeout', value: '60s'}}, meta));
     assert.strictEqual(asked.result._meta['countinghouse/code'], 'SETTING_NEEDS_CONFIRMATION', JSON.stringify(asked));
-    assert.strictEqual(await askedWithin(a.c, 300), null, 'and its shim is not asked its conditions');
+    assert.strictEqual(await a.c.json('C', 300), null, 'and its shim is not asked its conditions');
     // a tightening needs no form, and is taken
     const tightened = await request(a.c, 'tools/call', Object.assign({name: 'countinghouse_settings', arguments: {action: 'set', name: 'requestTimeout', value: '20s'}}, meta));
     assert.strictEqual(tightened.result.structuredContent.new, 20000, JSON.stringify(tightened));

@@ -44,6 +44,7 @@ describe('sessions 09: tightenings in conversation (shared runtime B2, Task 4)',
   let reg;
   let sources;
   let frames;   // id -> what its shim was sent: ['forget'] or ['record', entry]
+  let opening;  // id -> what its shim was sent at open, before its case ran
   let home;
   let file;
   let tool;
@@ -66,11 +67,11 @@ describe('sessions 09: tightenings in conversation (shared runtime B2, Task 4)',
     s.tightenings = (kept, after) => { if (s.connected) frames[id].push(['tightenings', kept, after]); };
     sources[id] = s;
     reg.emit('session', s);
-    // (its client's 'no' latches it at open, and the latch is recorded at once, before anything else: pinned here,
-    // then cleared, so each case reads only the frames it caused)
-    // (a refused session's id opened again is sent its verdict and no snapshot: its case reads that itself)
+    // (its client's 'no' latches it at open, and the latch is recorded at once: kept in opening[id], which the
+    // shim's model reads first, so each case's own frames are what it caused; a refused session's id opened again
+    // is sent its verdict and no snapshot: its case reads that itself)
     if (!(frames[id].length > 0 && frames[id][0][0] === 'tightenings')) {
-      assert.deepStrictEqual(frames[id], [['forget'], ['record', {}]], 'a latched session records its latch at open');
+      opening[id] = frames[id];
       frames[id] = [];
     }
     return s;
@@ -99,6 +100,7 @@ describe('sessions 09: tightenings in conversation (shared runtime B2, Task 4)',
     sessions.attach(reg);
     sources = {};
     frames = {};
+    opening = {};
     openSession(A);
     openSession(B);
   });
@@ -225,6 +227,11 @@ describe('sessions 09: tightenings in conversation (shared runtime B2, Task 4)',
     for (const got of [a, b]) assert.ok(got.history.every((h) => h.session === undefined), JSON.stringify(got.history));
     // with no session (--stdio, or the terminal's reader): no session's lines
     assert.deepStrictEqual(seen(await tool.get()), [['upgradeCheck', null, 'weekly']]);
+  });
+
+  it('a new session\'s first snapshot, before its replay is judged, only adds: what the shim held from before stays', () => {
+    openSession(C);
+    assert.deepStrictEqual(opening[C], [['record', {}]], 'its latch recorded, with no forget ahead of it');
   });
 
   it('a latched session\'s record carries its latch, whole, beside its caps (kept across a missed window)', async () => {
@@ -602,7 +609,9 @@ describe('sessions 09: tightenings in conversation (shared runtime B2, Task 4)',
     // what a shim holds after replaying `replayed`: its record, changed only
     // by the forget and record frames it is sent after (a refused session is
     // sent none: the re-check on #596, N1)
-    const shimAfter = (id, replayed) => { let h = Object.assign({}, ...replayed); for (const f of frames[id]) { if (f[0] === 'forget') h = {}; else if (f[0] === 'record') h = Object.assign({}, f[1]); } return h; };
+    // (the shim as it is: a forget clears what it holds, a record adds its entry; a replay hands every entry back,
+    // the later over the earlier -- what it was sent at open first)
+    const shimAfter = (id, replayed) => { let h = Object.assign({}, ...replayed); for (const f of [...(opening[id] || []), ...frames[id]]) { if (f[0] === 'forget') h = {}; else if (f[0] === 'record') h = Object.assign({}, h, f[1]); } return h; };
     const sentSnapshot = (id) => frames[id].some((f) => f[0] === 'forget' || f[0] === 'record');
     const withMin = async (name, min, fn) => {
       const entry = settingsTool.ALLOWLIST[name];
