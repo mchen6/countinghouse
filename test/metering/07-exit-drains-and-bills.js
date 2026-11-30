@@ -159,8 +159,8 @@ describe('metering 07: the exit waits for the charges still being written', func
     ci.rateLimit = (key, cb) => { counted.push(key); cb(null, {limited: false}); };
     ci.deviceManager = {emit: (...a) => ran.push(a[0])};
     const KEY = `k${crypto.randomBytes(12).toString('hex')}`;
-    const answer = (entryCall) => new Promise((resolve) => {
-      const session = {appKey: KEY, entryCall, callbackWithoutTimer: (err) => resolve(err), callback: (err) => resolve(err)};
+    const answer = (entryCall, gated) => new Promise((resolve) => {
+      const session = {appKey: KEY, entryCall, gated, callbackWithoutTimer: (err) => resolve(err), callback: (err) => resolve(err)};
       ci.invokeDeviceAction('d', 's', 'a', {}, session);
       setImmediate(() => resolve('dispatched'));
     });
@@ -172,6 +172,11 @@ describe('metering 07: the exit waits for the charges still being written', func
     // (a hop of a call already running is no new call: it runs)
     assert.strictEqual(await answer(undefined), 'dispatched');
     assert.deepStrictEqual(ran, ['invokeaction']);
+    // (a retry that passed its gates before the drain began has spent its
+    // single-use state: it runs, never refused with its answer lost; the
+    // review of #631's round 1, N4)
+    assert.strictEqual(await answer(true, true), 'dispatched');
+    assert.deepStrictEqual(ran, ['invokeaction', 'invokeaction']);
   });
 
   // (the medium on the drain: a listen opened during it would be cut at the
@@ -209,7 +214,7 @@ describe('metering 07: the exit waits for the charges still being written', func
     const exits2 = [];
     const said = [];
     const sd = shutdown();
-    sd.resetForTests({exit: (c) => exits2.push(c), now: () => now, repeatMs: 2000, write: (t) => said.push(t)});
+    sd.resetForTests({exit: (c) => exits2.push(c), now: () => now, repeatMs: 2000, write: (t) => said.push(t), callsMs: 300, chargesMs: 300});
     sd.onDrain(() => new Promise(() => {}));
     const release = sd.holdCall();
     const CdifInterface = require('../../lib/countinghouse-interface');
@@ -232,6 +237,43 @@ describe('metering 07: the exit waits for the charges still being written', func
     assert.ok(!text.includes(meterId(KEY2)) && !text.includes(KEY2), 'never the key or its meterId');
     release();
     pending().resetForTests();
+  });
+
+  // (the window anchored at the first signal, never re-armed: signals every
+  // <2 s can't hold a stop open; the review of #631's round 1)
+  it('the repeat window is the first signal\'s: a signal at +1.5 s joins, one at +3 s exits at once', () => {
+    let now = 1000;
+    const mine = [];
+    const sd = shutdown();
+    sd.resetForTests({exit: (c) => mine.push(c), now: () => now, repeatMs: 2000, write: () => {}, callsMs: 300, chargesMs: 300});
+    sd.onDrain(() => new Promise(() => {}));
+    sd.signal(143);
+    now += 1500;
+    sd.signal(143);
+    assert.deepStrictEqual(mine, [], '+1.5 s: joined');
+    now += 1500;
+    sd.signal(143);
+    assert.deepStrictEqual(mine, [143], '+3 s, from the first: at once, whatever came between');
+    sd.resetForTests();
+  });
+
+  // (--hardened's launcher, lib/hardened-launch.js forwardStops; the review
+  // of #631's round 1, N1)
+  it('the --hardened launcher forwards SIGINT and SIGTERM on POSIX; on Windows it takes Ctrl+C and Ctrl+Break and forwards nothing', () => {
+    const {EventEmitter} = require('events');
+    const {forwardStops} = require('../../lib/hardened-launch');
+    const posix = new EventEmitter();
+    const killed = [];
+    forwardStops(posix, {kill: (sig) => killed.push(sig)}, 'linux');
+    posix.emit('SIGTERM'); posix.emit('SIGINT');
+    assert.deepStrictEqual(killed, ['SIGTERM', 'SIGINT']);
+    const win = new EventEmitter();
+    const winKilled = [];
+    forwardStops(win, {kill: (sig) => winKilled.push(sig)}, 'win32');
+    // (listened to: the launcher outlives the console event, and waits for the runtime's own exit)
+    assert.deepStrictEqual([win.listenerCount('SIGINT'), win.listenerCount('SIGBREAK')], [1, 1]);
+    win.emit('SIGINT'); win.emit('SIGBREAK');
+    assert.deepStrictEqual(winKilled, [], 'child.kill() terminates a Windows process outright, mid-drain: never called');
   });
 
   // (the review of #631, 8: the drain chain)
@@ -271,6 +313,29 @@ describe('metering 07: the exit waits for the charges still being written', func
     await leaving;
     assert.deepStrictEqual(mine, [0]);
     assert.ok(!logged.concat(warned).some((m) => /still unanswered/.test(m)), 'nothing left unbilled');
+  });
+
+  // (a throw in the drain's first lines -- a bound's read -- ends in the
+  // catch, which says the calls still running: never left draining; the
+  // review of #631's round 1)
+  it('a throw in the drain\'s first lines still exits, saying the calls still running', async () => {
+    const options = require('../../lib/cli-options');
+    const mine = [];
+    shutdown().resetForTests({exit: (code) => mine.push(code), chargesMs: 300});
+    const release = shutdown().holdCall();
+    let thrown = false;
+    const was = Object.getOwnPropertyDescriptor(options, 'requestTimeout');
+    Object.defineProperty(options, 'requestTimeout', {configurable: true, get() { if (!thrown) { thrown = true; throw new Error('the bound could not be read'); } return 30; }});
+    try {
+      await shutdown().drainThenExit(0);
+      assert.deepStrictEqual(mine, [0], 'exited');
+      assert.ok(logged.some((m) => /the bound could not be read/.test(m)), JSON.stringify(logged));
+      assert.ok(warned.some((m) => /1 call still running/.test(m)), JSON.stringify(warned));
+    } finally {
+      delete options.requestTimeout;
+      if (was !== undefined) Object.defineProperty(options, 'requestTimeout', was);
+      release();
+    }
   });
 
   it('a drain whose chain throws still exits, saying what it leaves', async () => {
@@ -592,10 +657,11 @@ const posix = process.platform === 'win32' ? describe.skip : describe;
     // its child, in the same process group, so a group's SIGTERM -- a
     // terminal's Ctrl-C, systemd's control-group stop -- reaches the runtime
     // twice, milliseconds apart: the second joins the drain, never exits at once)
-    it('--hardened, its process group signalled: the call still running is answered and charged, then the exit (143)', async () => {
+    it('--hardened, its process group signalled: the call still running is answered and charged, then the exit (143)', async function() {
       // (Redis only: the local store under --hardened cannot write its
-      // ledger on a Node whose permission model refuses fsync, a separate fix)
-      if (process.platform === 'win32' || local) return;
+      // ledger on a Node whose permission model refuses fsync, a separate
+      // fix; POSIX only: Windows has no process group, forwardStops below)
+      if (process.platform === 'win32' || local) this.skip();
       const s = await start({hardened: true});
       const {call} = await running('slow');
       process.kill(-s.pid, 'SIGTERM');

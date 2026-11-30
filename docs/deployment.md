@@ -168,6 +168,10 @@ services:
     security_opt: [no-new-privileges:true]
     mem_limit: 2g
     cpus: 2
+    # a stop drains first: the calls running, up to --requestTimeout and a
+    # second, then their charges, up to about 11 s (42 s in all with the
+    # defaults); Docker's default 10 s would kill it mid-drain, unbilled
+    stop_grace_period: 45s
     networks: [front, back]
     # no `ports:`: only the ingress, on `front`, reaches it
   redis:
@@ -235,6 +239,11 @@ The same posture, in outline:
     `allowPrivilegeEscalation: false`, `readOnlyRootFilesystem: true`,
     `capabilities: {drop: [ALL]}`, `seccompProfile: {type: RuntimeDefault}`;
   - `resources.limits` for memory and CPU;
+  - `terminationGracePeriodSeconds: 45` or more: a stop drains first (the
+    calls running, up to `--requestTimeout` and a second, then their
+    charges, up to about 11 s: 42 s in all with the defaults), and the
+    default 30 s would kill it mid-drain, with a call running past it
+    unbilled. Raise it with `--requestTimeout`;
   - the auth config from a **Secret**. A Secret volume's files are owned by
     root, and the runtime reads the auth file only when it is its own user's
     and owner-only (it holds keys), so an initContainer, running as the same
@@ -311,9 +320,12 @@ the runtime in its process group, so a terminal's Ctrl-C or a service
 manager's stop reaches it twice. A stop begun without a signal (stdin's
 end, `/shutdown`) is joined by the first. SIGHUP keeps its default and ends
 the process without a drain, so a server under `nohup` survives its
-terminal; send SIGTERM instead. On Windows, closing the console gives the
-process about ten seconds before Windows ends it, so `POST /shutdown` is the
-clean stop there. With the default `--requestTimeout`, a stop takes at
+terminal; send SIGTERM instead. On Windows, closing the console begins a
+drain, but Windows ends the process about ten seconds later whatever it
+does, so `POST /shutdown` is the clean stop there. Under `--hardened` on
+Windows the launcher forwards no signal (Windows has no way to deliver one
+without ending the process): the runtime takes the console's Ctrl+C or
+Ctrl+Break itself and drains, and the launcher waits for it. With the default `--requestTimeout`, a stop takes at
 most about 42 seconds, within systemd's default `TimeoutStopSec` of 90.
 
 A clean stop also ends, in the usage records, every call still running at
