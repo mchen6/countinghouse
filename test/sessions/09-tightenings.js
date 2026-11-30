@@ -528,7 +528,8 @@ describe('sessions 09: tightenings in conversation (shared runtime B2, Task 4)',
       // keeps only what is a cap's whole number: the value under the bounds,
       // held lost (judged again at every later replay), and the looser one,
       // held dormant (#596's high review); the rest it is told to forget
-      assert.deepStrictEqual(frames[C], [['tightenings', false, 'replay'], ['forget'], ['record', {maxOutputBytes: 16 * MiB, requestTimeout: 1}]]);
+      // (refused: no snapshot, its shim keeps what it replayed, the re-check on #596)
+      assert.deepStrictEqual(frames[C], [['tightenings', false, 'replay']]);
     });
 
     it('takes an entry\'s good names and leaves its bad ones; a later entry only tightens further', () => {
@@ -568,6 +569,11 @@ describe('sessions 09: tightenings in conversation (shared runtime B2, Task 4)',
     // what the shim holds, from the frames it was sent (forget clears)
     const held = (id) => { let h = {}; for (const f of frames[id]) { if (f[0] === 'forget') h = {}; else if (f[0] === 'record') h = Object.assign({}, f[1]); } return h; };
     const answers = (id) => frames[id].filter((f) => f[0] === 'tightenings').map((f) => [f[1], f[2]]);
+    // what a shim holds after replaying `replayed`: its record, changed only
+    // by the forget and record frames it is sent after (a refused session is
+    // sent none: the re-check on #596, N1)
+    const shimAfter = (id, replayed) => { let h = Object.assign({}, ...replayed); for (const f of frames[id]) { if (f[0] === 'forget') h = {}; else if (f[0] === 'record') h = Object.assign({}, f[1]); } return h; };
+    const sentSnapshot = (id) => frames[id].some((f) => f[0] === 'forget' || f[0] === 'record');
     const withMin = async (name, min, fn) => {
       const entry = settingsTool.ALLOWLIST[name];
       const was = entry.min;
@@ -605,13 +611,16 @@ describe('sessions 09: tightenings in conversation (shared runtime B2, Task 4)',
       const s = openSession(C);
       s.emit('replay', [{requestTimeout: 15000}]);
       assert.deepStrictEqual(answers(C), [[false, 'replay']]);
-      assert.deepStrictEqual(held(C), {requestTimeout: 15000}, 'still the shim\'s to replay: the next replay is judged again');
+      assert.ok(!sentSnapshot(C), 'no snapshot to a refused session: its shim keeps what it replayed');
+      assert.deepStrictEqual(shimAfter(C, [{requestTimeout: 15000}]), {requestTimeout: 15000}, 'still the shim\'s to replay: the next replay is judged again');
       const refusal = sessions.refusalOf(C);
       assert.ok(refusal != null && refusal.code === 'SESSION_TIGHTENINGS_LOST', String(refusal && refusal.code));
     }));
 
     it('a 1.0-shaped shim, which ignores the answer and replays its record, is refused across two runtime restarts', () => withMin('requestTimeout', 18000, () => {
-      let record = {requestTimeout: 15000};
+      // (an entry the bounds refuse, and ones that can't be judged at all)
+      for (const first of [{requestTimeout: 15000}, {maxOutputBytes: '2MiB'}, {nonsense: 1}, {maxOutputBytes: 2 * MiB + 0.5}]) {
+      let record = first;
       for (const round of [1, 2]) {
         // a runtime restart: everything the runtime held is gone; the shim's record stays
         reset();
@@ -622,8 +631,9 @@ describe('sessions 09: tightenings in conversation (shared runtime B2, Task 4)',
         s.emit('replay', [record]);
         assert.deepStrictEqual(answers(C), [[false, 'replay']], `restart ${round}: not kept`);
         assert.strictEqual(sessions.refusalOf(C).code, 'SESSION_TIGHTENINGS_LOST', `restart ${round}: refused`);
-        record = held(C);
-        assert.deepStrictEqual(record, {requestTimeout: 15000}, `restart ${round}: the lost entry is still in the record`);
+        record = shimAfter(C, [record]);
+        assert.deepStrictEqual(record, first, `restart ${round}: the entry is still in the record`);
+      }
       }
     }));
 
@@ -706,7 +716,10 @@ describe('sessions 09: tightenings in conversation (shared runtime B2, Task 4)',
       const answer = sessions.refusedAnswer(C, [{jsonrpc: '2.0', id: 1, method: 'tools/list'}, {jsonrpc: '2.0', method: 'notifications/progress'}, {jsonrpc: '2.0', id: 'b', method: 'tools/call'}]);
       assert.ok(Array.isArray(answer));
       assert.deepStrictEqual(answer.map((a) => [a.id, a.error.data['countinghouse/code']]), [[1, 'SESSION_TIGHTENINGS_LOST'], ['b', 'SESSION_TIGHTENINGS_LOST']]);
-      assert.strictEqual(sessions.refusedAnswer(C, [{jsonrpc: '2.0', method: 'notifications/progress'}]), null, 'only notifications: nothing to answer');
+      // (a batch with no request: the normal path's own answer to a batch)
+      for (const none of [[], [{jsonrpc: '2.0', method: 'notifications/progress'}]]) {
+        assert.deepStrictEqual(sessions.refusedAnswer(C, none), {jsonrpc: '2.0', id: null, error: {code: -32600, message: 'invalid JSON-RPC 2.0 request'}});
+      }
     }));
 
     it('a refused session\'s cancel still reaches its calls, and its calls in flight are stopped and answered with the refusal', () => withMin('requestTimeout', 18000, () => {
@@ -726,25 +739,55 @@ describe('sessions 09: tightenings in conversation (shared runtime B2, Task 4)',
       } finally { unregister(); unregisterA(); }
     }));
 
-    it('a refused session\'s mark goes at its real end (bye, its window), and stays over a close it may resume from', () => withMin('requestTimeout', 18000, () => {
-      for (const [reason, stays] of [['bye', false], ['window', false], ['closed', true], ['unsettled', true]]) {
+    it('a refused session\'s mark goes when the registry forgets it, on every end', () => withMin('requestTimeout', 18000, () => {
+      // (the real registry's order, lib/session-transport/registry.js end:
+      // 'gone' for every reason, then 'end'; 'closed' is the runtime
+      // stopping, whose next runtime judges the replay again)
+      for (const reason of ['bye', 'window', 'closed', 'unsettled']) {
         reset();
         settings.configure({ceiling: () => ({state: 'none'}), defaultOf: (n) => options[n]});
         reg = new EventEmitter();
         sessions.attach(reg);
         const s = openSession(C);
         s.emit('replay', [{requestTimeout: 15000}]);
+        assert.ok(sessions.refusalOf(C) != null);
+        reg.emit('gone', C, reason);
         s.emit('end', reason);
-        assert.strictEqual(sessions.refusalOf(C) != null, stays, reason);
+        assert.strictEqual(sessions.refusalOf(C), null, reason);
       }
-      // and once the registry forgets it
-      const s = openSession(C);
-      s.emit('replay', [{requestTimeout: 15000}]);
-      reg.emit('gone', C);
-      assert.strictEqual(sessions.refusalOf(C), null, 'gone');
+      // a late verdict for an id the runtime no longer has leaves no mark
+      sessions.tighteningsLost('d'.repeat(32), 'restore');
+      assert.strictEqual(sessions.refusalOf('d'.repeat(32)), null, 'no mark for an id it has not');
     }));
 
-    it('held entries are bounded: whatever a replay holds, the record is one entry of the two caps', () => withMin('requestTimeout', 18000, () => {
+    // (the re-check on #596)
+    it('a later replay of a refused session is answered not kept, whatever it holds', () => withMin('requestTimeout', 18000, () => {
+      const s = openSession(C);
+      s.emit('replay', [{requestTimeout: 15000}]);
+      s.emit('replay', [{maxOutputBytes: 2 * MiB}]);
+      assert.deepStrictEqual(answers(C), [[false, 'replay'], [false, 'replay']]);
+    }));
+
+    it('a dormant entry the ceiling held is applied once the ceiling rises', async () => {
+      let ceiling = {state: 'trusted', ceiling: {maxOutputBytes: 4 * MiB}};
+      // (no memo of the ceiling: each read reads it)
+      settings.configure({ceiling: () => ceiling, defaultOf: (n) => options[n], ceilingMemoMs: 0});
+      const s = openSession(C);
+      s.emit('replay', [{maxOutputBytes: 6 * MiB}]);
+      assert.strictEqual(settings.effective(C, 'maxOutputBytes'), 4 * MiB, 'the ceiling bounds it');
+      ceiling = {state: 'trusted', ceiling: {maxOutputBytes: 16 * MiB}};
+      settings.effective(C, 'maxOutputBytes');   // (a read sees the new ceiling)
+      await new Promise((r) => setImmediate(r));
+      assert.strictEqual(settings.effective(C, 'maxOutputBytes'), 6 * MiB, 'its own value, never the default');
+    });
+
+    it('a request that passed the arrival check is checked again when it runs', () => {
+      const src = fs.readFileSync(path.join(__dirname, '..', '..', 'lib', 'route-manager.js'), 'utf8');
+      assert.ok(/const run = \(\) => \{\n(\s*\/\/[^\n]*\n)*\s*const late = require\('\.\/sessions'\)\.refusedAnswer\(s\.id, message\);/.test(src), 'run\'s first statement');
+    });
+
+    // (no entry is lost here: a refused session is sent no record at all)
+    it('held entries are bounded: whatever a replay holds, the record is one entry of the two caps', () => {
       const s = openSession(C);
       const entries = [];
       for (let i = 0; i < 200; i++) entries.push(i % 2 === 0 ? {maxOutputBytes: (10 + i) * MiB} : {requestTimeout: 6000 + i});
@@ -754,6 +797,6 @@ describe('sessions 09: tightenings in conversation (shared runtime B2, Task 4)',
       assert.ok(JSON.stringify(record).length < 100, JSON.stringify(record));
       const records = frames[C].filter((f) => f[0] === 'record');
       assert.ok(records.every((f) => Object.keys(f[1]).length <= 2));
-    }));
+    });
   });
 });
