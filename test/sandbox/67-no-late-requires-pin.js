@@ -70,6 +70,7 @@ const REVIEWED = [
   // the main thread's branches in files a worker shares
   [/^lib\/cli-options\.js$/, /^(\.\/call-limits|\.\/settings-ceiling|\.\/settings-tool)$/, 'outputCeilingNow: a worker returns before (isMainThread)', NOT_IN_WORKER, 3],
   [/^lib\/cli-options\.js$/, /^(crypto|os|\.\/store\/resources-path|\.\/win-acl)$/, 'option parsing: the main thread\'s, and a worker\'s at boot and set-options', FOLLOW, 5],
+  [/^lib\/cli-options\.js$/, /^\.\/remote\/declaration$/, '--allowPrivateHosts: only when given, which only the main thread is (never in WORKER_OPTIONS)', NOT_IN_WORKER, 1],
   [/^lib\/call-limits\.js$/, /^(\.\/session-settings|\.\/settings-ceiling|\.\/settings-tool)$/, MAIN, NOT_IN_WORKER, 3],
   [/^lib\/countinghouse-util\.js$/, /^\.\/single-thread-facade$/, MAIN, NOT_IN_WORKER, 1],
   [/^lib\/handler-ctx\.js$/, /^(\.\/identity|\.\/module-ask|\.\/redis-api|\.\/remote|\.\/usage\/query)$/, MAIN, NOT_IN_WORKER, 5],
