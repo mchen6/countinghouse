@@ -79,7 +79,9 @@ describe('sessions 34: a call that cannot be sent to its worker is answered once
   // the review of #416's medium round
   const endedDevice = (workerId, withSpec) => Object.assign({workerId: workerId, bindings: decided(),
     // a worker that has ended answers at once, from inside the send
-    sendInvokeActionMessage: (m, cb) => cb(Object.assign(new Error('ended'), {code: 'MODULE_UNLOADED'}), null)},
+    // (as WorkerMessage.endWith answers it: a CountinghouseError the main thread builds -- a plain Error with a code would be a
+    // worker's claim, judged as one since #593's round, so moved on purpose)
+    sendInvokeActionMessage: (m, cb) => cb(new (require('../../lib/countinghouse-error').CountinghouseError)('MODULE_UNLOADED', 'd1'), null)},
   withSpec ? {moduleSpec: {deviceID: 'd1', key: 'k', names: {svc: new Set(['act'])}}} : {});
 
   for (const [label, withSpec] of [['at once (no spec)', false], ['after its input is checked', true]]) {
