@@ -667,6 +667,9 @@ describe('sessions 09: tightenings in conversation (shared runtime B2, Task 4)',
       // (a notification is dropped; a cancel goes on to the cancel path, below)
       assert.strictEqual(sessions.refusedAnswer(C, {jsonrpc: '2.0', method: 'notifications/progress', params: {}}), null);
       assert.strictEqual(sessions.refusedAnswer(A, {jsonrpc: '2.0', id: 1, method: 'tools/list'}), undefined, 'not refused');
+      // (the shim's answer for the same cause, byte for byte: the wire vector)
+      const V = require('../../docs/superpowers/specs/shared-runtime-wire/vectors.json');
+      assert.strictEqual(JSON.stringify(sessions.refusedAnswer(C, {jsonrpc: '2.0', id: 7, method: 'tools/list'})), V.sessionTighteningsLostAnswer.json);
       // (route-manager's onMessage asks it first, before anything else)
       const src = fs.readFileSync(path.join(__dirname, '..', '..', 'lib', 'route-manager.js'), 'utf8');
       assert.ok(/onMessage: \(s, message, reply\) => \{\n(\s*\/\/[^\n]*\n)*\s*const refusal = require\('\.\/sessions'\)\.refusedAnswer\(s\.id, message\);/.test(src), 'onMessage\'s first statement');
