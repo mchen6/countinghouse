@@ -1,0 +1,284 @@
+{
+  "about": "Whether ch-local counts confirmAtTerminal off from its history.jsonl: one table, the same file in ch-local (test/fixtures/confirm-at-terminal-history.json, read for lib/confirm-rule.js historyCountsOff) and countinghouse (the same path, read for lib/settings-tool.js historyCountsOff). Each case is the history's lines in order (a string is written as it is, not JSON) and whether the off counts.",
+  "cases": [
+    {
+      "name": "no history",
+      "lines": [],
+      "countsOff": false
+    },
+    {
+      "name": "ch-local's own loosening, confirmed at a terminal",
+      "lines": [
+        {
+          "by": "cli",
+          "setting": "confirmAtTerminal",
+          "old": true,
+          "new": false,
+          "loosened": true,
+          "confirmed": "cli"
+        }
+      ],
+      "countsOff": true
+    },
+    {
+      "name": "a loosening confirmed in conversation",
+      "lines": [
+        {
+          "by": "cli",
+          "setting": "confirmAtTerminal",
+          "old": true,
+          "new": false,
+          "loosened": true,
+          "confirmed": "conversation"
+        }
+      ],
+      "countsOff": false
+    },
+    {
+      "name": "a loosening without its confirmation",
+      "lines": [
+        {
+          "by": "cli",
+          "setting": "confirmAtTerminal",
+          "old": true,
+          "new": false,
+          "loosened": true
+        }
+      ],
+      "countsOff": false
+    },
+    {
+      "name": "an off not marked as a loosening",
+      "lines": [
+        {
+          "by": "cli",
+          "setting": "confirmAtTerminal",
+          "old": true,
+          "new": false,
+          "confirmed": "cli"
+        }
+      ],
+      "countsOff": false
+    },
+    {
+      "name": "an off written by another than ch-local (the settings tool)",
+      "lines": [
+        {
+          "by": "settings tool",
+          "setting": "confirmAtTerminal",
+          "old": true,
+          "new": false,
+          "loosened": true,
+          "confirmed": "cli"
+        }
+      ],
+      "countsOff": false
+    },
+    {
+      "name": "start's report of an off made outside ch-local",
+      "lines": [
+        {
+          "by": "start",
+          "setting": "confirmAtTerminal",
+          "old": true,
+          "new": false,
+          "change": "changed outside ch-local"
+        }
+      ],
+      "countsOff": false
+    },
+    {
+      "name": "start's report after a counted off",
+      "lines": [
+        {
+          "by": "cli",
+          "setting": "confirmAtTerminal",
+          "old": true,
+          "new": false,
+          "loosened": true,
+          "confirmed": "cli"
+        },
+        {
+          "by": "start",
+          "setting": "confirmAtTerminal",
+          "old": false,
+          "new": false,
+          "change": "not made, or changed back outside ch-local"
+        }
+      ],
+      "countsOff": false
+    },
+    {
+      "name": "a counted off, then a reset of every setting",
+      "lines": [
+        {
+          "by": "cli",
+          "setting": "confirmAtTerminal",
+          "old": true,
+          "new": false,
+          "loosened": true,
+          "confirmed": "cli"
+        },
+        {
+          "by": "cli",
+          "setting": "*",
+          "change": "reset"
+        }
+      ],
+      "countsOff": false
+    },
+    {
+      "name": "a counted off, then its write not made",
+      "lines": [
+        {
+          "by": "cli",
+          "setting": "confirmAtTerminal",
+          "old": true,
+          "new": false,
+          "loosened": true,
+          "confirmed": "cli"
+        },
+        {
+          "setting": "confirmAtTerminal",
+          "change": "not made",
+          "problem": "EACCES"
+        }
+      ],
+      "countsOff": false
+    },
+    {
+      "name": "a counted off, then the settings tool turns it on",
+      "lines": [
+        {
+          "by": "cli",
+          "setting": "confirmAtTerminal",
+          "old": true,
+          "new": false,
+          "loosened": true,
+          "confirmed": "cli"
+        },
+        {
+          "by": "settings tool",
+          "setting": "confirmAtTerminal",
+          "old": false,
+          "new": true,
+          "session": "s1",
+          "scope": "every session"
+        }
+      ],
+      "countsOff": false
+    },
+    {
+      "name": "turned on by the tool, then off again at a terminal",
+      "lines": [
+        {
+          "by": "cli",
+          "setting": "confirmAtTerminal",
+          "old": true,
+          "new": false,
+          "loosened": true,
+          "confirmed": "cli"
+        },
+        {
+          "by": "settings tool",
+          "setting": "confirmAtTerminal",
+          "old": false,
+          "new": true
+        },
+        {
+          "by": "cli",
+          "setting": "confirmAtTerminal",
+          "old": true,
+          "new": false,
+          "loosened": true,
+          "confirmed": "cli"
+        }
+      ],
+      "countsOff": true
+    },
+    {
+      "name": "a counted off, then lines for other settings",
+      "lines": [
+        {
+          "by": "cli",
+          "setting": "confirmAtTerminal",
+          "old": true,
+          "new": false,
+          "loosened": true,
+          "confirmed": "cli"
+        },
+        {
+          "by": "cli",
+          "setting": "requestTimeout",
+          "old": 30000,
+          "new": 60000,
+          "loosened": true,
+          "confirmed": "conversation"
+        }
+      ],
+      "countsOff": true
+    },
+    {
+      "name": "a counted off, then a refused request (no value set)",
+      "lines": [
+        {
+          "by": "cli",
+          "setting": "confirmAtTerminal",
+          "old": true,
+          "new": false,
+          "loosened": true,
+          "confirmed": "cli"
+        },
+        {
+          "by": "settings tool",
+          "setting": "confirmAtTerminal",
+          "asked": false,
+          "change": "refused, terminal only"
+        }
+      ],
+      "countsOff": true
+    },
+    {
+      "name": "a counted off, then a line that is not JSON",
+      "lines": [
+        {
+          "by": "cli",
+          "setting": "confirmAtTerminal",
+          "old": true,
+          "new": false,
+          "loosened": true,
+          "confirmed": "cli"
+        },
+        "not json"
+      ],
+      "countsOff": true
+    },
+    {
+      "name": "a reset, then off again at a terminal",
+      "lines": [
+        {
+          "by": "cli",
+          "setting": "confirmAtTerminal",
+          "old": true,
+          "new": false,
+          "loosened": true,
+          "confirmed": "cli"
+        },
+        {
+          "by": "cli",
+          "setting": "*",
+          "change": "reset"
+        },
+        {
+          "by": "cli",
+          "setting": "confirmAtTerminal",
+          "old": true,
+          "new": false,
+          "loosened": true,
+          "confirmed": "cli"
+        }
+      ],
+      "countsOff": true
+    }
+  ]
+}

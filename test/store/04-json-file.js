@@ -2387,7 +2387,7 @@ describe('store 04: a corrupt file is copied aside and replaced under the lock, 
     const LocalMeteringProvider = require('../../lib/metering/local-provider');
     const apiKey = `k-${require('crypto').randomBytes(8).toString('hex')}`;
     const ask = (p, m, ...a) => new Promise((resolve) => p[m](apiKey, ...a, (err, r) => resolve(err != null ? {err: err.code} : {r})));
-    // the gate of a charged call (billed: its charge asked first) and of one nothing charges
+    // the gate of a charged call (billed: counted by the limiter, then its charge asked) and of one nothing charges
     const gate = (p, billed = true) => new Promise((resolve) => p.rateLimit(apiKey, (err, r) => resolve(err != null ? {err: err.code} : {r}), {billed}));
     const ledger = (dir) => {
       const file = path.join(dir, 'metering.json');
