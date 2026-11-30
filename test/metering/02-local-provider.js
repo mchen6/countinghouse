@@ -196,6 +196,39 @@ describe('metering 02: a key record the ledger can\'t use (LEDGER_RECORD_INVALID
       // (the exact lines: by the key's fingerprint, never the key)
     } finally { LOG.W = was.W; LOG.I = was.I; p.close(); }
   });
+  // (a record that turns bad after the map was read: the charge finds it
+  // under the store lock and is refused, and the gate refuses the key's next
+  // billed call before it runs -- never runs it uncharged)
+  it('a record broken after the map was read: one charge refused, then the gate refuses before the call runs', async () => {
+    const storePath = tmp.mkdtemp('ch-metering-02r-');
+    const file = path.join(storePath, 'metering.json');
+    fs.writeFileSync(file, JSON.stringify({[meterId('k')]: {balance: 10}}));
+    const clock = 1000;
+    const p = new LocalMeteringProvider({storePath, meter: true, now: () => clock});
+    try {
+      assert.strictEqual((await call(p, 'chargeable', 'k')).err, null, 'good when read');
+      // (a hand edit: the map in memory still holds the good record)
+      fs.writeFileSync(file, JSON.stringify({[meterId('k')]: {balance: 'ten'}}));
+      assert.strictEqual((await call(p, 'recordCall', 'k', 't', 1)).err.code, 'LEDGER_RECORD_INVALID', 'the charge, under the lock');
+      const gate = await call(p, 'chargeable', 'k');
+      assert.ok(gate.err != null && gate.err.code === 'LEDGER_RECORD_INVALID', `the next billed call refused before it runs: ${JSON.stringify(gate.err && gate.err.code)}`);
+    } finally { p.close(); }
+  });
+
+  // (the object form, as the local ledger holds it: a count no JSON encoder
+  // writes back is refused as the string form's is)
+  it('an object-form free-call record with a count no JSON encoder writes back (1e999): refused', async () => {
+    const storePath = tmp.mkdtemp('ch-metering-02r-');
+    const file = path.join(storePath, 'metering.json');
+    // (raw text: JSON.stringify would write null)
+    fs.writeFileSync(file, `{${JSON.stringify(meterId('k'))}: {"balance": 10, "toolPriceRecord": {"t": {"count": 1e999}}}}`);
+    const p = new LocalMeteringProvider({storePath, meter: true});
+    try {
+      assert.strictEqual((await call(p, 'chargeable', 'k')).err.code, 'LEDGER_RECORD_INVALID');
+      assert.strictEqual((await call(p, 'recordCall', 'k', 't', 1)).err.code, 'LEDGER_RECORD_INVALID');
+    } finally { p.close(); }
+  });
+
   it('a key with no record yet is a new one, at 0', async () => {
     const storePath = tmp.mkdtemp('ch-metering-02r-');
     const p = new LocalMeteringProvider({storePath, meter: true});
