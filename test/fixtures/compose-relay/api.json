@@ -46,6 +46,16 @@
               "schema": "/relayService/relaySlowTask/output"
             },
             "longRunning": true
+          },
+          {
+            "name": "relayAfterOk",
+            "description": "Calls compose-crasher, which answers ok after the runtime refused its own call, then throws an untyped error of its own.",
+            "input": {
+              "schema": "/relayService/relayAfterOk/input"
+            },
+            "output": {
+              "schema": "/relayService/relayAfterOk/output"
+            }
           }
         ]
       }

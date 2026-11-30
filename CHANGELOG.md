@@ -8,6 +8,10 @@ This project follows [semantic versioning](https://semver.org/), where the
 public surface is the CLI flags, the MCP contract, the module format, and
 the auth config.
 
+## Unreleased
+
+- `CHDevice.updateDeviceSpec` is removed, with its error code `DEVICE_SPEC_UPDATE_FAIL`. Nothing called it, no doc named it, and it changed what `tools/list` shows without telling clients; in a worker it never reached the runtime's own list at all. A module changes its tools by being reloaded.
+
 ## 8.0.0
 
 - A pause of the main thread no longer counts as a validator's stall: a check that was answered meanwhile passes, with no strike against its module.

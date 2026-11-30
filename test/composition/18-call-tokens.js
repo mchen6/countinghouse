@@ -553,6 +553,34 @@ describe('composition 18: the token store and the peer path\'s checks (unit)', f
       assert.deepStrictEqual(caller.refusals.map((r) => [r.invokeId, r.errCode]), [[84, 'RATE_LIMITED']]);
       assert.deepStrictEqual(tokens().refusedOf(t), {code: 'DEVICE_NOT_FOUND', to: 'module'});
     });
+    // A part's note passes to its caller only on a drop for a failed call (drop's failed): the hop's error, its timer, a
+    // worker ended (dropFor), a peer invoke failed; never when the part answered. dropFor passes a token's note only when
+    // its parent is another worker's, so the answer never depends on the order the worker's tokens are held in.
+    it('a part\'s note passes up only on a failed drop; dropFor, whatever the order of a worker\'s tokens', () => {
+      const parentOf = () => tokens().issue(ENTRY(caller.workerId));
+      const childOf = (parent, wid) => tokens().issue(Object.assign(ENTRY(wid), {parent: parent}));
+      for (const [failed, passes] of [[false, false], [true, true]]) {
+        const p = parentOf();
+        const c = childOf(p, callee.workerId);
+        tokens().noteRefused(c, 'DEVICE_NOT_FOUND', 'module', callee.workerId);
+        tokens().drop(c, {failed});
+        assert.deepStrictEqual(tokens().refusedOf(p), passes ? {code: 'DEVICE_NOT_FOUND', to: 'module', further: true} : null, `failed: ${failed}`);
+        tokens().drop(p);
+      }
+      // (a worker ended, dropFor: its token's note passes to a parent of another worker's; one whose parent is the same
+      // worker's goes with that parent and passes nothing itself, whatever order the worker's tokens are held in)
+      for (const noted of ['the part', 'its inner part']) {
+        const o = parentOf();
+        const w = 920000 + crypto.randomInt(1e4);
+        const a = childOf(o, w);
+        const b = childOf(a, w);
+        tokens().noteRefused(noted === 'the part' ? a : b, 'DEVICE_NOT_FOUND', 'module', w);
+        tokens().dropFor(w);
+        assert.deepStrictEqual(tokens().refusedOf(o), noted === 'the part' ? {code: 'DEVICE_NOT_FOUND', to: 'module', further: true} : null, noted);
+        assert.ok(tokens().resolve(a, {workerId: w}) == null && tokens().resolve(b, {workerId: w}) == null);
+        tokens().drop(o);
+      }
+    });
     it('an announced hop counts as a call that went through: the caller\'s kept refusal clears', () => {
       const t = tokens().issue(ENTRY(caller.workerId));
       tokens().noteRefused(t, 'DEVICE_NOT_FOUND', 'module', caller.workerId);
@@ -723,6 +751,22 @@ describe('composition 18: the token store and the peer path\'s checks (unit)', f
       await sleep(1300);
     });
 
+    it('(d) a ledger the store can\'t read: the worker is told the catalogue\'s words and code, never the store\'s message or the ledger\'s path', async () => {
+      CHUtil.ci = {recordCall: (key, tool, cost, cb) => cb(Object.assign(new Error('EACCES: permission denied, open \'/home/someone.invalid/.countinghouse/metering.json\''), {code: 'LEDGER_UNREADABLE'}))};
+      announce(9, tokens().issue(ENTRY(caller.workerId)));
+      meter(9, 'm9');
+      await sleep(100);
+      assert.ok(served('m9'), JSON.stringify(callee.replies));
+      bill(replyTo('m9').token, 'b9');
+      await sleep(50);
+      const r = replyTo('b9');
+      assert.ok(r != null && !refused(r), JSON.stringify(r));
+      assert.strictEqual(r.errCode, 'LEDGER_UNREADABLE');
+      assert.strictEqual(r.errMsg, new (require('../../lib/countinghouse-error').CountinghouseError)('LEDGER_UNREADABLE').message);
+      assert.ok(!JSON.stringify(callee.replies).includes('metering.json') && !JSON.stringify(caller.results).includes('metering.json'), JSON.stringify(r));
+      await sleep(1300);
+    });
+
     it('(d) Redis down: a valid token still serves (the deduction fails open), an invalid one does not', async () => {
       CHUtil.ci = {recordCall: (key, tool, cost, cb) => cb(new Error('connect ECONNREFUSED 127.0.0.1:6379'))};
       announce(7, tokens().issue(ENTRY(caller.workerId)));
@@ -734,6 +778,9 @@ describe('composition 18: the token store and the peer path\'s checks (unit)', f
       bill(replyTo('m7').token, 'b7');
       await sleep(50);
       assert.ok(replyTo('b7') != null && !refused(replyTo('b7')) && replyTo('b7').errMsg != null, `the deduction's failure, not a refusal: ${JSON.stringify(replyTo('b7'))}`);
+      // (said by its code's form, never the store's message: no address reaches a worker)
+      assert.strictEqual(replyTo('b7').errMsg, 'metering unavailable');
+      assert.ok(!JSON.stringify(callee.replies).includes('6379') && !JSON.stringify(caller.results).includes('6379'), JSON.stringify(replyTo('b7')));
       assert.strictEqual(replyTo('m8'), undefined, 'refused before the announcement bound');
       await sleep(1300);
       assert.ok(refused(replyTo('m8')), JSON.stringify(callee.replies));
