@@ -79,6 +79,11 @@ describe('sandbox 62: a part\'s question reaches the outer call\'s user, over HT
         for (let i = 0; i < 20 && !records.some((r) => r.outcome === 'asked'); i++) { records.length = 0; if (fs.existsSync(path.join(base, 'usage'))) walk(path.join(base, 'usage')); if (!records.some((r) => r.outcome === 'asked')) await new Promise((r) => setTimeout(r, 250)); }
         assert.deepStrictEqual(records.filter((r) => r.outcome === 'asked').map((r) => r.askedBy), [{module: 'asks-part', action: 'store', question: 'overwrite'}], JSON.stringify(records).slice(0, 800));
         assert.match(server.output, /asks-part\/store asked the user its question overwrite \(round 1\)/);
+        // which way the hop went, by the broker's own record, never by the flag alone: a direct channel opened from the
+        // scenario's worker to the part's, and none on the routed leg (the Reviewer's L2 on #593)
+        const opened = /peer channel \d+:\d+ opened \(asks-through-part -> asks-part\)/;
+        if (how === 'a direct peer channel') assert.match(server.output, opened);
+        else assert.doesNotMatch(server.output, /peer channel \d+:\d+ opened/);
         const retry = await call({id: 'a.txt'}, accept(first.result.requestState, {replace: true}));
         assert.deepStrictEqual(retry.result && retry.result.structuredContent, {part: {asked: true, answer: {replace: true}}}, JSON.stringify(retry).slice(0, 500));
         // the answer was for that text: the same call about another thing is asked anew, and a used state is refused
