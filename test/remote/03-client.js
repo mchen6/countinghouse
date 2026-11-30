@@ -258,6 +258,36 @@ describe('remote 03: the client', function() {
     assert.ok(e.message.includes('<credential>'), e.message);
   });
 
+  // R-1-1-gateway-mustfix (a): a remote that writes the credential back into a tool's result (its text, its structured
+  // content, its _meta) hands it to no one: the module, and so the model, sees <credential> in its place
+  it('a result that carries the credential back reaches the caller without it', async () => {
+    server.setMode('echoauth');
+    c = client();
+    const r = await c.call('echo_text', {});
+    const text = JSON.stringify(r);
+    for (const form of [TOKEN, `Bearer ${TOKEN}`, encodeURIComponent(`Bearer ${TOKEN}`), Buffer.from(TOKEN).toString('base64'), Buffer.from(`Bearer ${TOKEN}`).toString('base64')]) {
+      assert.ok(!text.includes(form), `${form.slice(0, 12)}... in the result: ${text.slice(0, 400)}`);
+    }
+    assert.ok(text.includes('<credential>'), text.slice(0, 400));
+    // (its shape kept: the same content items and fields, only the strings cleaned)
+    assert.strictEqual(r.content.length, 2);
+    assert.deepStrictEqual(Object.keys(r.structuredContent).sort(), ['<credential>', 'auth', 'nested']);
+  });
+
+  it('a tool list that carries the credential is listed without it', async () => {
+    server.setMode('ok');
+    server.extraTools.push(`leak_${TOKEN}`);
+    try {
+      c = client();
+      const tools = await c.list();
+      const text = JSON.stringify(tools);
+      assert.ok(!text.includes(TOKEN), text.slice(0, 400));
+      assert.ok(tools.some((t) => t.name === 'leak_<credential>'), text.slice(0, 400));
+    } finally {
+      server.extraTools.pop();
+    }
+  });
+
   it('a timed-out call leaves no socket open', async () => {
     c = client({timeoutMs: 1000});
     assert.strictEqual(await codeOf(c.call('slow', {})), 'REMOTE_TIMEOUT');

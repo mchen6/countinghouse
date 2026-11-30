@@ -2188,9 +2188,19 @@ the main thread's, not the module's (spec:
   put in a worker message, the worker's environment, a log line, an error
   message or a result. `COUNTINGHOUSE_*` variables are still never handed
   to a worker; a remote's credential may be one of them, because only the
-  main thread reads it. One limit: a remote that echoes a credential back
-  with extra whitespace can get it into the local log line; the fix comes
-  in 1.1.
+  main thread reads it. A remote that writes the credential back in its
+  answer (a tool's text, its structured content, its `_meta`, a tool's name
+  or schema) has it replaced with `<credential>` before a module sees it:
+  the header's value and each long part of it, as written, URL-encoded or
+  base64. One limit: a remote that echoes a credential back with extra
+  whitespace can get it into the local log line; the fix comes in 1.1.
+- **One connection and session for every key.** On a runtime that serves
+  several keys, a module's remote is reached through one connection and one
+  MCP session that all of them share, as they share its credential. A
+  remote that keeps state per session (a chosen project, session resources)
+  keeps it for every key alike. Separate connections per key are planned;
+  until then, serve keys that must not share it from separate runtimes. The
+  runtime says so once, when it loads such a module.
 - **The threat it answers.** A declaration is the module author's, and the
   token is the user's. If the declaration alone decided what is read, any
   installed module could name `GITHUB_TOKEN` and a `url` of its own, and
