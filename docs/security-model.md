@@ -1583,8 +1583,8 @@ and every one is bounded.
   runtime tool not listed to it: an authoring tool for a key that is no
   admin's (whatever `--authoringTools` says), and in the single-identity
   profile the built-ins it hides (outside it, `countinghouse_settings`).
-  Each of these answers spends the key's per-key unit first, as every
-  `tools/call` does: over its budget the key gets the limiter's
+  Each of these answers spends the key's per-key unit first, as a call to
+  a tool it can use does at its gate: over its budget the key gets the limiter's
   `RATE_LIMIT_EXCEEDED`, the same answer as for a tool it can use, so the
   limit tells nothing of what exists either. A
   key granted an unlisted part still learns it is not listed. The grant set that chooses

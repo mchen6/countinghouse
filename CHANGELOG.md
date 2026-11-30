@@ -10,6 +10,7 @@ the auth config.
 
 ## Unreleased
 
+- A `tools/call` for a name the key can't use (one never registered, outside its grants, or a runtime tool not listed to it) now counts against `--apiKeyRateLimit` before it's answered. Over the limit it answers `RATE_LIMIT_EXCEEDED`, the same as for a tool the key can use, so the limit tells nothing of which names exist.
 - `CHDevice.updateDeviceSpec` is removed, with its error code `DEVICE_SPEC_UPDATE_FAIL`. Nothing called it, no doc named it, and it changed what `tools/list` shows without telling clients; in a worker it never reached the runtime's own list at all. A module changes its tools by being reloaded.
 
 ## 8.0.0

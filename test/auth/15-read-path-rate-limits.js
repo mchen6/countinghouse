@@ -513,3 +513,48 @@ describe('auth 15b: without --apiKeyRateLimit nothing is limited', function() {
     });
   });
 });
+
+// (the review of #614: a key whose grants could not be read spends its unit
+// too, as an unseen name does, before it is answered; in a child process,
+// the gateway loaded with the grants' read failing and the limiter stubbed)
+describe('auth 15: a tools/call whose key\'s grants could not be read spends its unit first', function() {
+  this.timeout(30000);
+  const path = require('path');
+  const ROOT15 = path.join(__dirname, '..', '..');
+  const run = (limited) => {
+    const child = `
+      const W = process.argv[1];
+      const reg = require(W + '/lib/mcp/tool-registry');
+      reg.grantsForCall = (key, identify, cb) => setImmediate(() => cb(null, null, Object.assign(new Error('the grants could not be read'), {code: 'SYSTEM_ERROR'}), {isAdmin: false}));
+      let counted = 0;
+      const gate = require(W + '/lib/rate-limit-gate');
+      gate.check = (iface, key, cb) => { counted++; const { CountinghouseError } = require(W + '/lib/countinghouse-error');
+        return setImmediate(() => cb(${limited}, ${limited} ? new CountinghouseError('RATE_LIMIT_EXCEEDED') : undefined)); };
+      require(W + '/lib/cli-options').setOptions({workerThread: true, requestTimeout: 30});
+      require(W + '/lib/logger').createLogger();
+      const gw = require(W + '/lib/mcp/gateway');
+      // (an interface with no device: the tool table builds empty)
+      const iface = {deviceManager: {getAllDeviceSpecs: () => ({}), deviceMap: {}}};
+      gw.handle({jsonrpc: '2.0', id: 9, method: 'tools/call', params: {name: 'no_such_tool_15', arguments: {}}}, iface, 'k-15', (err, res) => {
+        console.log(JSON.stringify({counted, res}));
+        process.exit(0);
+      });
+      setTimeout(() => { console.log('{}'); process.exit(3); }, 10000);`;
+    const r = require('child_process').spawnSync(process.execPath, ['-e', child, ROOT15], {encoding: 'utf8', timeout: 30000});
+    const line = r.stdout.trim().split('\n').filter((l) => l.startsWith('{')).pop() || '{}';
+    return Object.assign(JSON.parse(line), {stderr: r.stderr.slice(-600)});
+  };
+
+  it('under the budget: counted, then the provider\'s failure, as for every name', () => {
+    const out = run(false);
+    assert.strictEqual(out.counted, 1, JSON.stringify(out));
+    assert.ok(out.res != null && out.res.error != null && /could not be read/.test(out.res.error.message), JSON.stringify(out));
+  });
+
+  it('over the budget: counted, and the limit\'s answer, as for a tool the key can use', () => {
+    const out = run(true);
+    assert.strictEqual(out.counted, 1, JSON.stringify(out));
+    assert.ok(out.res != null && out.res.result != null && out.res.result.isError === true, JSON.stringify(out));
+    assert.strictEqual(toolErrorCode(out.res.result), 'RATE_LIMIT_EXCEEDED', JSON.stringify(out));
+  });
+});
