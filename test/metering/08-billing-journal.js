@@ -48,8 +48,10 @@ describe('metering 08: the billing journal', function() {
     return dir;
   };
   const checked = () => new Promise((resolve) => journal.check(resolve));
-  const fresh = () => open(path.join(trees.mkdtemp('ch-metering-08-'), journal.DIR));
+  const fresh = () => { lastDir = open(path.join(trees.mkdtemp('ch-metering-08-'), journal.DIR)); return lastDir; };
   const fileOf = (dir) => path.join(dir, journal.FILE);
+  let lastDir = null;
+  const journalDirOf = () => lastDir;
   const linesOf = (dir) => fs.readFileSync(fileOf(dir), 'utf8').split('\n').filter((l) => l !== '').map((l) => JSON.parse(l));
   const owe = (n, kind = 'owed') => journal.owe({meter: `m${n}`, fp: `fp${n}`, tool: `tool-${n}`, cost: n, kind});
 
@@ -218,7 +220,8 @@ describe('metering 08: the billing journal', function() {
       ['an id with no seq (the review\'s nit, 7)', '{"v":1,"op":"owed","id":"x","meter":"m","fp":"f","tool":"t","cost":1,"at":1}\n'],
       ['an id whose seq is 0', '{"v":1,"op":"owed","id":"x:0","meter":"m","fp":"f","tool":"t","cost":1,"at":1}\n'],
       ['an owed line without its time: refused as corrupt, never a crash at start (the Fable high, L3)', '{"v":1,"op":"owed","id":"a:1","meter":"m","fp":"f","tool":"t","cost":1}\n'],
-      ['an owed line whose time is not a number', '{"v":1,"op":"owed","id":"a:1","meter":"m","fp":"f","tool":"t","cost":1,"at":"soon"}\n']
+      ['an owed line whose time is not a number', '{"v":1,"op":"owed","id":"a:1","meter":"m","fp":"f","tool":"t","cost":1,"at":"soon"}\n'],
+      ['an owed line whose time no Date can hold', '{"v":1,"op":"owed","id":"a:1","meter":"m","fp":"f","tool":"t","cost":1,"at":1e300}\n']
     ]) {
       it(`${name}: billed calls and balance checks refused (LEDGER_CORRUPT), said, the file copied aside into a directory with its marker, never removed`, async () => {
         const dir = path.join(trees.mkdtemp('ch-metering-08-'), journal.DIR);
@@ -379,20 +382,33 @@ describe('metering 08: the billing journal', function() {
       assert.deepStrictEqual(logged.filter(([l]) => l === 'E').map(([, t]) => t), [MARKED(dir)]);
     });
 
-    it('a probe never waits for the journal\'s lock on a billed call\'s path: held by another, the probe fails at once (the Fable high, L2)', async () => {
+    it('a probe never waits for the journal\'s lock on a billed call\'s path, nor refuses for it: held by another process\'s ordinary write, the directory\'s probe answers at once (the Fable high, L2)', async () => {
       const dir = fresh();
       const release = jsonFile.tryLock(dir);
       assert.ok(!jsonFile.isBusy(release));
+      // (never waits: no waiting take of the lock at all, counted -- never timed)
+      const realLock = jsonFile.withStoreLock;
+      let waits = 0;
+      jsonFile.withStoreLock = (...args) => { waits++; return realLock(...args); };
       try {
-        const started = Date.now();
-        const refusal = await checked();
-        assert.strictEqual(refusal && refusal.code, 'LEDGER_UNWRITABLE');
-        assert.ok(Date.now() - started < 1000, 'answered without waiting for the lock');
+        assert.strictEqual(await checked(), null, 'never refused for a lock another write holds');
+        assert.strictEqual(waits, 0, 'no wait for the lock');
+      } finally {
+        jsonFile.withStoreLock = realLock;
+        release();
+      }
+      assert.ok(!logged.some(([l]) => l === 'E'), JSON.stringify(logged));
+    });
+
+    it('a held lock and a directory that takes no write: refused, the directory\'s probe answering', async () => {
+      fresh();
+      const release = jsonFile.tryLock(journalDirOf());
+      jsonFile.probeWrite = (d, cb) => cb(Object.assign(new Error('no space'), {code: 'ENOSPC'}));
+      try {
+        assert.strictEqual((await checked()).code, 'LEDGER_UNWRITABLE');
       } finally {
         release();
       }
-      mono += 1000;
-      assert.strictEqual(await checked(), null);
     });
 
     it('a journal file that can\'t be opened in a directory that can be written: the probe fails, the mark stays', async function() {

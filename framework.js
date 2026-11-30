@@ -595,7 +595,7 @@ var mm = new ModuleManager();
 if (options.workerThread === true) mm.sweepValidateRoot();
 
 // The billing journal (lib/metering/journal.js): a charge lost after its call
-// ran is kept in <own dir>/billing-journal and settled once the ledger takes
+// ran is kept in <own dir>/.billing-journal and settled once the ledger takes
 // it (lib/metering/settler.js). Only where charges are recorded (Redis, or
 // --store local --meter) and a call is charged (--mcpToolCallCost): a
 // runtime that charges nothing has nothing to keep, and makes no directory.

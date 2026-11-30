@@ -963,9 +963,14 @@ out of the file at the next settle round.
   and `journal settle <id>` or `journal dismiss <id>` decides it.
 - **Refused:** an entry whose record can't take it, or whose record is
   gone (a gone record is never recreated with a negative balance to take
-  it). It's kept and listed for
-  the operator, who repairs the record, sets the balance by hand and then
-  runs `journal dismiss <id>`.
+  it). It's kept and listed for the operator, who repairs the record, sets
+  the balance by hand and then runs `journal dismiss <id>`. A gone record
+  can't be told from one not made yet. So the first charge of a new key, if
+  it's lost before the key's record exists, is refused and listed too: the
+  operator sets that key's balance with `countinghouse-meter set`, taking
+  the charge into account, then dismisses the entry. For the same reason,
+  `journal settle` pointed at the wrong ledger (`--storePath` or
+  `--redisUrl`) refuses rather than charging there.
 
 The journal fails closed:
 - A journal that can't be written refuses billed calls (`LEDGER_UNWRITABLE`)
