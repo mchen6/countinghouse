@@ -112,9 +112,11 @@ describe('session-runtime 01: the runtime on --sessionSocket, spawned', function
     fs.rmSync(home, {recursive: true, force: true});
   });
 
-  // (the medium on the drain: an idle session attached never holds a stop to
-  // the calls' bound -- its shim stays attached until the runtime closes, so
-  // waiting for it to leave waited the whole bound, past ch-local's kill)
+  // (a pin, from the medium on the drain: an idle session attached never
+  // holds a stop to the calls' bound, past ch-local's kill grace -- the
+  // listener's drain closes a settled connection with no call in flight at
+  // once, lib/session-transport/listener.js closeIfDrained, so the stop's
+  // wait for the sessions ends with their calls)
   it('a stop with an idle session attached ends once the calls have, not at the calls\' bound', async() => {
     r = runtime(home, ['--loadModule', scenario(home), '--requestTimeout', '60']);
     const secret = await listening(r);

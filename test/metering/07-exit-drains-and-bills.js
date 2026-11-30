@@ -162,6 +162,35 @@ describe('metering 07: the exit waits for the charges still being written', func
     assert.deepStrictEqual(ran, ['invokeaction']);
   });
 
+  // (the medium on the drain: a listen opened during it would be cut at the
+  // exit, without the graceful end the drain gives the others)
+  it('while draining, a new subscriptions/listen is refused RUNTIME_BUSY after its gate counted it, and no stream opens', () => {
+    const ROOT07 = path.join(__dirname, '..', '..');
+    const child = `
+      const W = process.argv[1];
+      const authPath = require.resolve(W + '/lib/user-auth');
+      require.cache[authPath] = {id: authPath, filename: authPath, loaded: true, exports: (a, b, c, d, e, f, g, cb) => setImmediate(() => cb(null, {appKey: 'k-l', username: 'u'}))};
+      const gate = require(require.resolve(W + '/lib/rate-limit-gate'));
+      let counted = 0;
+      gate.check = (iface, key, cb) => { counted += 1; cb(false); };
+      require(W + '/lib/cli-options').setOptions({workerThread: true, requestTimeout: 30});
+      require(W + '/lib/logger').createLogger();
+      const shutdown = require(W + '/lib/shutdown');
+      shutdown.resetForTests({exit: () => {}});
+      shutdown.onDrain(() => new Promise(() => {}));
+      shutdown.drainThenExit(143);
+      const gw = require(W + '/lib/mcp/gateway');
+      let opened = 0;
+      const opts = {subscriptions: {}, openStream: () => { opened += 1; return null; }};
+      gw.handle({jsonrpc: '2.0', id: 5, method: 'subscriptions/listen', params: {notifications: {toolsListChanged: true}, _meta: {'io.modelcontextprotocol/protocolVersion': '2026-07-28', 'io.modelcontextprotocol/clientCapabilities': {}}}}, {}, 'k-l', (err, res) => {
+        setImmediate(() => { console.log(JSON.stringify({code: res && res.error ? res.error.data && res.error.data['countinghouse/code'] : null, counted, opened})); process.exit(0); });
+      }, opts);
+      setTimeout(() => { console.log(JSON.stringify({none: true, counted, opened})); process.exit(3); }, 5000);`;
+    const r = require('child_process').spawnSync(process.execPath, ['-e', child, ROOT07], {encoding: 'utf8', timeout: 30000});
+    const out = JSON.parse(r.stdout.trim().split('\n').filter((l) => l.startsWith('{"')).pop() || '{}');
+    assert.deepStrictEqual(out, {code: 'RUNTIME_BUSY', counted: 1, opened: 0}, r.stdout + r.stderr.slice(-400));
+  });
+
   it('a drain begun without a signal (stdin\'s end, /shutdown, the daemon gone): the first signal joins it, only a second exits at once', async () => {
     const release = shutdown().holdCall();
     const leaving = shutdown().drainThenExit(0);
