@@ -396,13 +396,15 @@ describe('sessions 11: a session\'s state across a runtime restart (shared runti
         await sessionState.whenApplied(id);
         await new Promise((r) => setImmediate(r));
       }
-      assert.deepStrictEqual(frames[A], [['forget']], 'no tightening restored: the shim told to forget');
-      assert.deepStrictEqual(frames[B].slice(-2), [['forget'], ['record', {requestTimeout: 20000}]], 'the restored tightening, last');
+      // (until the shim's replay is judged the runtime only adds -- the re-check on #630, F2, moved on purpose: no forget)
+      assert.deepStrictEqual(frames[A], [], 'no tightening restored: nothing sent; the shim keeps what it holds until its replay is judged');
+      assert.deepStrictEqual(frames[B].slice(-1), [['record', {requestTimeout: 20000}]], 'the restored tightening, added');
       // the row's tightenings are in before anything else runs: the snapshot
       // ends with them, never a bare forget; a default that moves meanwhile
       // sends nothing new for an unchanged snapshot
       openHeard(D);
-      assert.deepStrictEqual(frames[D].slice(-2), [['forget'], ['record', {requestTimeout: 20000}]], 'the restored tightening, at once');
+      assert.deepStrictEqual(frames[D].slice(-1), [['record', {requestTimeout: 20000}]], 'the restored tightening, at once, added');
+      assert.ok(!frames[D].some((f) => f[0] === 'forget'), 'no forget before a replay is judged');
       const heard = frames[D].length;
       sessions.defaultsChanged();
       await sessionState.whenApplied(D);

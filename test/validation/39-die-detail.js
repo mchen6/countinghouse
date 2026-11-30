@@ -201,20 +201,27 @@ describe('validation 39: a bare DEVICE_INVOKE_EXCEPTION says why', () => {
       assert.strictEqual(callTokens.refusedOf(outer), null);
       callTokens.drop(outer);
     });
-    it('a part\'s token dropped: main\'s own note on it passes to its caller\'s call, unless that call holds one of its own', () => {
+    it('a part\'s token dropped because its call failed: main\'s own note on it passes to its caller\'s call, unless that call holds one of its own; one that answered passes nothing', () => {
       const outer = issue(); const part = issue(outer, 'w-38b');
       callTokens.noteRefused(part, 'DEVICE_NOT_FOUND', 'module', 'w-38b');
-      callTokens.drop(part);
+      callTokens.drop(part, {failed: true});
       assert.deepStrictEqual(callTokens.refusedOf(outer), {code: 'DEVICE_NOT_FOUND', to: 'module', further: true});
+      // (a part that went on and answered passes nothing: a refusal it took in
+      // its stride is no reason its caller failed)
+      const outer4 = issue(); const part4 = issue(outer4, 'w-38b');
+      callTokens.noteRefused(part4, 'DEVICE_NOT_FOUND', 'module', 'w-38b');
+      callTokens.drop(part4);
+      assert.strictEqual(callTokens.refusedOf(outer4), null, 'a part that answered');
+      callTokens.drop(outer4);
       const outer2 = issue(); const part2 = issue(outer2, 'w-38b');
       callTokens.noteRefused(outer2, 'OUTPUT_TOO_LARGE', 'module', W);
       callTokens.noteRefused(part2, 'DEVICE_NOT_FOUND', 'module', 'w-38b');
-      callTokens.drop(part2);
+      callTokens.drop(part2, {failed: true});
       assert.deepStrictEqual(callTokens.refusedOf(outer2), {code: 'OUTPUT_TOO_LARGE', to: 'module'}, 'the call\'s own refusal stays');
       // (only the token dropped passes its note up, never its descendants dropped with it)
       const outer3 = issue(); const part3 = issue(outer3, 'w-38b'); const deep = issue(part3, 'w-38c');
       callTokens.noteRefused(deep, 'CTX_CALL_NOT_READY', 'module', 'w-38c');
-      callTokens.drop(part3);
+      callTokens.drop(part3, {failed: true});
       assert.strictEqual(callTokens.refusedOf(outer3), null);
       for (const t of [outer, outer2, outer3]) callTokens.drop(t);
     });
@@ -222,12 +229,12 @@ describe('validation 39: a bare DEVICE_INVOKE_EXCEPTION says why', () => {
       const a = issue(); const pa = issue(a, 'w-38b');
       callTokens.noteRefused(pa, 'DEVICE_NOT_FOUND', 'module', 'w-38b');
       callTokens.noteThrough(a, W);
-      callTokens.drop(pa);
+      callTokens.drop(pa, {failed: true});
       assert.strictEqual(callTokens.refusedOf(a), null, 'a call of the caller\'s went through after the part began: its note is older');
       const b = issue(); const pb = issue(b, 'w-38b');
       callTokens.noteRefused(pb, 'DEVICE_NOT_FOUND', 'module', 'w-38b');
       callTokens.noteRefused(b, 'REMOTE_TIMEOUT', 'remote', W);
-      callTokens.drop(pb);
+      callTokens.drop(pb, {failed: true});
       assert.strictEqual(callTokens.refusedOf(b), null, 'cleared by the caller\'s own later call, never refilled by the part');
       for (const t of [a, b]) callTokens.drop(t);
     });

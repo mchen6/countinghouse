@@ -36,6 +36,16 @@
               "schema": "/crasherService/refusedThenThrowTask/output"
             },
             "longRunning": true
+          },
+          {
+            "name": "refusedThenOk",
+            "description": "Calls compose-callee, which the runtime refuses once it is unloaded, catches the refusal and answers ok.",
+            "input": {
+              "schema": "/crasherService/refusedThenOk/input"
+            },
+            "output": {
+              "schema": "/crasherService/refusedThenOk/output"
+            }
           }
         ]
       }
