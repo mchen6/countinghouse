@@ -654,11 +654,91 @@ describe('sessions 09: tightenings in conversation (shared runtime B2, Task 4)',
         assert.strictEqual(answer.error.data['countinghouse/kind'], 'caller');
         assert.strictEqual(answer.error.message, CODES.SESSION_TIGHTENINGS_LOST.en);
       }
-      assert.strictEqual(sessions.refusedAnswer(C, {jsonrpc: '2.0', method: 'notifications/cancelled', params: {requestId: 1}}), null);
+      // (a notification is dropped; a cancel goes on to the cancel path, below)
+      assert.strictEqual(sessions.refusedAnswer(C, {jsonrpc: '2.0', method: 'notifications/progress', params: {}}), null);
       assert.strictEqual(sessions.refusedAnswer(A, {jsonrpc: '2.0', id: 1, method: 'tools/list'}), undefined, 'not refused');
       // (route-manager's onMessage asks it first, before anything else)
       const src = fs.readFileSync(path.join(__dirname, '..', '..', 'lib', 'route-manager.js'), 'utf8');
       assert.ok(/onMessage: \(s, message, reply\) => \{\n(\s*\/\/[^\n]*\n)*\s*const refusal = require\('\.\/sessions'\)\.refusedAnswer\(s\.id, message\);/.test(src), 'onMessage\'s first statement');
+    }));
+
+    // (the medium on #596's rework)
+    it('a replayed tightening equal to the session\'s value now is its own: a default that rises later never loosens it', () => {
+      options.maxOutputBytes = 4 * MiB;
+      const s = openSession(C);
+      s.emit('replay', [{maxOutputBytes: 4 * MiB}]);
+      assert.deepStrictEqual(held(C), {maxOutputBytes: 4 * MiB}, 'never erased by the snapshot');
+      options.maxOutputBytes = 16 * MiB;
+      sessions.defaultsChanged();
+      assert.strictEqual(settings.effective(C, 'maxOutputBytes'), 4 * MiB);
+    });
+
+    it('a dormant entry a default lands on exactly becomes the session\'s own: a further rise never loosens it', () => {
+      const s = openSession(C);
+      s.emit('replay', [{maxOutputBytes: 12 * MiB}]);
+      options.maxOutputBytes = 12 * MiB;
+      sessions.defaultsChanged();
+      options.maxOutputBytes = 16 * MiB;
+      sessions.defaultsChanged();
+      assert.strictEqual(settings.effective(C, 'maxOutputBytes'), 12 * MiB);
+      assert.deepStrictEqual(held(C), {maxOutputBytes: 12 * MiB});
+    });
+
+    it('a dormant entry a raised least value puts out of bounds is lost: not kept, and the session refused', () => withMin('requestTimeout', 5000, () => {
+      options.requestTimeout = 10000;
+      const s = openSession(C);
+      s.emit('replay', [{requestTimeout: 15000}]);
+      assert.deepStrictEqual(answers(C), [[true, 'replay']], 'dormant, kept');
+      settingsTool.ALLOWLIST.requestTimeout.min = 18000;
+      options.requestTimeout = 30000;
+      sessions.defaultsChanged();
+      assert.deepStrictEqual(answers(C), [[true, 'replay'], [false, 'replay']]);
+      assert.ok(sessions.refusalOf(C) != null, 'refused');
+      assert.deepStrictEqual(held(C), {requestTimeout: 15000}, 'still in the record');
+    }));
+
+    it('a refused session\'s batch: each request in it answered with the refusal, never dropped', () => withMin('requestTimeout', 18000, () => {
+      const s = openSession(C);
+      s.emit('replay', [{requestTimeout: 15000}]);
+      const answer = sessions.refusedAnswer(C, [{jsonrpc: '2.0', id: 1, method: 'tools/list'}, {jsonrpc: '2.0', method: 'notifications/progress'}, {jsonrpc: '2.0', id: 'b', method: 'tools/call'}]);
+      assert.ok(Array.isArray(answer));
+      assert.deepStrictEqual(answer.map((a) => [a.id, a.error.data['countinghouse/code']]), [[1, 'SESSION_TIGHTENINGS_LOST'], ['b', 'SESSION_TIGHTENINGS_LOST']]);
+      assert.strictEqual(sessions.refusedAnswer(C, [{jsonrpc: '2.0', method: 'notifications/progress'}]), null, 'only notifications: nothing to answer');
+    }));
+
+    it('a refused session\'s cancel still reaches its calls, and its calls in flight are stopped and answered with the refusal', () => withMin('requestTimeout', 18000, () => {
+      const inFlight = require('../../lib/mcp/in-flight');
+      const why = [];
+      const unregister = inFlight.register(C, 7, (w) => why.push(w));
+      const other = [];
+      const unregisterA = inFlight.register(A, 7, (w) => other.push(w));
+      try {
+        const s = openSession(C);
+        s.emit('replay', [{requestTimeout: 15000}]);
+        assert.deepStrictEqual(why, ['refused'], 'its call in flight, stopped as refused');
+        assert.deepStrictEqual(other, [], 'another session\'s call runs on');
+        assert.strictEqual(sessions.refusedAnswer(C, {jsonrpc: '2.0', method: 'notifications/cancelled', params: {requestId: 9}}), undefined, 'a cancel goes on to the cancel path');
+        const src = fs.readFileSync(path.join(__dirname, '..', '..', 'lib', 'route-manager.js'), 'utf8');
+        assert.ok(src.includes("if (why === 'refused')"), 'route-manager answers a call stopped as refused');
+      } finally { unregister(); unregisterA(); }
+    }));
+
+    it('a refused session\'s mark goes at its real end (bye, its window), and stays over a close it may resume from', () => withMin('requestTimeout', 18000, () => {
+      for (const [reason, stays] of [['bye', false], ['window', false], ['closed', true], ['unsettled', true]]) {
+        reset();
+        settings.configure({ceiling: () => ({state: 'none'}), defaultOf: (n) => options[n]});
+        reg = new EventEmitter();
+        sessions.attach(reg);
+        const s = openSession(C);
+        s.emit('replay', [{requestTimeout: 15000}]);
+        s.emit('end', reason);
+        assert.strictEqual(sessions.refusalOf(C) != null, stays, reason);
+      }
+      // and once the registry forgets it
+      const s = openSession(C);
+      s.emit('replay', [{requestTimeout: 15000}]);
+      reg.emit('gone', C);
+      assert.strictEqual(sessions.refusalOf(C), null, 'gone');
     }));
 
     it('held entries are bounded: whatever a replay holds, the record is one entry of the two caps', () => withMin('requestTimeout', 18000, () => {

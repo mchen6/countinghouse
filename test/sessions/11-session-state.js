@@ -278,6 +278,26 @@ describe('sessions 11: a session\'s state across a runtime restart (shared runti
     // (an override set() refuses now, as a cap's bounds changed by an upgrade
     // between the export and the restore: not applied, and the shim told, so
     // it refuses the session rather than let it run looser in silence)
+    // (the medium on #596's rework: the runtime's own refusal never hangs on
+    // the session's client frame being there)
+    it('a restored override that cannot be applied refuses the session in the runtime itself, whatever the session\'s state', async () => {
+      sessions.importTable(table([row(A, {overrides: [tighten('requestTimeout', 15000)]})]));
+      const entry = settingsTool.ALLOWLIST.requestTimeout;
+      const was = entry.min;
+      entry.min = 18000;
+      try {
+        // (announced with no client frame yet: sessions.get answers null)
+        const a = new EventEmitter();
+        Object.assign(a, {id: A, client: null, connected: true, notify: () => {}, record: () => {}, forget: () => {}, tightenings: () => {}, askConditions: async () => null});
+        sources[A] = a;
+        reg.emit('session', a);
+        assert.strictEqual(sessions.get(A), null, 'the state the finding names');
+        await sessionState.whenApplied(A);
+        const r = sessions.refusalOf(A);
+        assert.ok(r != null && r.code === 'SESSION_TIGHTENINGS_LOST');
+      } finally { entry.min = was; }
+    });
+
     it('a restored override that cannot be applied tells the shim: not kept, after a restore; one that can tells it nothing', async () => {
       sessions.importTable(table([row(A, {overrides: [tighten('requestTimeout', 15000)]}), row(B, {overrides: [tighten('requestTimeout', 20000)]})]));
       const entry = settingsTool.ALLOWLIST.requestTimeout;
