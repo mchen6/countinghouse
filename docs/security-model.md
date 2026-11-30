@@ -2274,8 +2274,10 @@ HTTP request's disconnect changes nothing.
   a hop each ask, before they run, whether their charge can be recorded; a
   ledger that can't record it -- Redis unreachable, or a charge it just
   failed; a local ledger whose write just failed -- refuses them retryably
-  (`LEDGER_UNREACHABLE`, `LEDGER_UNWRITABLE`). A refused call is not counted
-  by the per-key limiter. A charge that fails after its call ran is lost,
+  (`LEDGER_UNREACHABLE`, `LEDGER_UNWRITABLE`). Every call is counted by the
+  per-key limiter first, a refused one too: over the key's budget, the
+  limit's `RATE_LIMIT_EXCEEDED` with its retry hint, and the ledger is not
+  asked; within it, the ledger's refusal. A charge that fails after its call ran is lost,
   logged by the key's fingerprint, the tool and the amount, and the ledger
   is marked: the next billed call is refused until a probe, at most one a
   second, finds it recording again.
@@ -2294,11 +2296,19 @@ HTTP request's disconnect changes nothing.
   The outer call is billed only if its handler returned a success, as
   always: a handler that ran to its end after the cancel is billed, and one
   stopped by a refused hop is not. Its usage record is written once, with
-  outcome `cancelled`. The client's slot is freed at the cancel. A stdio
-  server's exit at the end of its input, and a session's drain, wait for a
-  cancelled call still running, up to the request timeout, so they never
-  lose that bill; `SIGTERM` and `/shutdown` exit at once, and may lose
-  the bill of a cancelled call still running then. A task-augmented call cancelled before its task's id
+  outcome `cancelled`. The client's slot is freed at the cancel. Every stop
+  of the runtime (SIGINT, SIGTERM, `/shutdown`, stdin closing, the ch-local
+  daemon gone) and a session's drain wait for the calls still running,
+  cancelled ones included, up to the request timeout, and then for their
+  charges to be written, up to the store's own wait (lib/shutdown.js), so
+  they never lose that bill; a new call meanwhile is refused `RUNTIME_BUSY`
+  past its rate limit gates. Only what is still running or pending at a
+  bound, or at a second signal, is lost, and it is said: the calls still
+  running, and each charge not yet written by its key's fingerprint and
+  tool, written to stderr before the exit. A repeat of the signal within two
+  seconds is the same stop (`--hardened`'s launcher forwards it to the
+  runtime in its process group) and joins the drain; only a later one is a
+  second signal. A task-augmented call cancelled before its task's id
   was sent has its job removed if it hasn't started; one a worker has
   already started runs to its end and is billed, its result unread.
 
@@ -2521,6 +2531,12 @@ WorkingDirectory=/var/lib/countinghouse
 User=countinghouse
 # a stop's SIGTERM ends the runtime with status 143 (its exit work done): a clean stop
 SuccessExitStatus=143
+# the stop's SIGTERM to the --hardened launcher only, which forwards it to the
+# runtime once; the runtime drains (its calls answered and billed, its charges
+# written) inside TimeoutStopSec, then the rest of the group is killed
+KillMode=mixed
+# the drain's longest: --requestTimeout and a second, then the charges' wait
+TimeoutStopSec=60
 ProtectSystem=strict
 ReadWritePaths=/var/lib/countinghouse/modules /var/lib/countinghouse/module_data /var/lib/countinghouse/auth
 NoNewPrivileges=yes
