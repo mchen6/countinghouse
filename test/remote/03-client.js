@@ -265,13 +265,32 @@ describe('remote 03: the client', function() {
     c = client();
     const r = await c.call('echo_text', {});
     const text = JSON.stringify(r);
-    for (const form of [TOKEN, `Bearer ${TOKEN}`, encodeURIComponent(`Bearer ${TOKEN}`), Buffer.from(TOKEN).toString('base64'), Buffer.from(`Bearer ${TOKEN}`).toString('base64')]) {
+    for (const form of [TOKEN, `Bearer ${TOKEN}`, encodeURIComponent(`Bearer ${TOKEN}`), Buffer.from(TOKEN).toString('base64'), Buffer.from(`Bearer ${TOKEN}`).toString('base64'),
+      Buffer.from(TOKEN).toString('base64url'), Buffer.from(`Bearer ${TOKEN}`).toString('base64').replace(/=+$/, '')]) {
       assert.ok(!text.includes(form), `${form.slice(0, 12)}... in the result: ${text.slice(0, 400)}`);
     }
     assert.ok(text.includes('<credential>'), text.slice(0, 400));
     // (its shape kept: the same content items and fields, only the strings cleaned)
     assert.strictEqual(r.content.length, 2);
     assert.deepStrictEqual(Object.keys(r.structuredContent).sort(), ['<credential>', 'auth', 'nested']);
+  });
+
+  it('a "__proto__" key in an answer stays a key, never the result\'s prototype', async () => {
+    server.setMode('protokey');
+    c = client();
+    const r = await c.call('echo_text', {});
+    assert.strictEqual(r.structuredContent.admin, undefined, JSON.stringify(r.structuredContent));
+    assert.strictEqual(Object.getPrototypeOf(r.structuredContent), Object.prototype);
+  });
+
+  it('an answer nested too deep, or naming the credential in two keys, fails the call as a remote error', async () => {
+    for (const mode of ['deepanswer', 'twokeys']) {
+      server.setMode(mode);
+      c = client();
+      assert.strictEqual(await codeOf(c.call('echo_text', {})), 'REMOTE_PROTOCOL', mode);
+      await c.close();
+      c = null;
+    }
   });
 
   it('a tool list that carries the credential is listed without it', async () => {

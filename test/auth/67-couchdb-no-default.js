@@ -6,6 +6,9 @@ const path = require('path');
 const {spawnSync} = require('child_process');
 const CouchDBAuthProvider = require('../../lib/couchdb-adapter/couchdb-auth-provider');
 const initDb = require('../../lib/couchdb-adapter/init-db');
+const {testPort} = require('../helpers/test-env');
+// (the start is refused before it listens; a port all the same, as the port guard asks of every spawned server)
+const PORT = testPort(9772);
 
 describe('auth 67: CouchDB: no built-in URL or admin credential; nothing printed carries one', () => {
   it('the provider without a --dbUrl is refused, naming the option', () => {
@@ -27,7 +30,18 @@ describe('auth 67: CouchDB: no built-in URL or admin credential; nothing printed
     assert.strictEqual(r.status, 2, r.stderr);
     assert.strictEqual(r.stderr.trim(), 'init-db needs --dbUrl <url>: the CouchDB to set up, with its admin user and password; there is no default');
     assert.strictEqual(initDb.parseArgs([]).dbUrl, null);
-    assert.strictEqual(initDb.shownUrl('http://admin:s3cret-pass@127.0.0.1:5984'), 'http://127.0.0.1:5984/');
-    assert.strictEqual(initDb.shownText('connect ECONNREFUSED http://admin:s3cret-pass@127.0.0.1:5984/_users'), 'connect ECONNREFUSED http://127.0.0.1:5984/_users');
+    // (built at run time: no user:password URL literal in the source)
+    const pass = 's'.repeat(12);
+    assert.strictEqual(initDb.shownUrl(`http://admin:${pass}@127.0.0.1:5984`), 'http://127.0.0.1:5984/');
+    assert.strictEqual(initDb.shownText(`connect ECONNREFUSED http://admin:${pass}@127.0.0.1:5984/_users`), 'connect ECONNREFUSED http://127.0.0.1:5984/_users');
+  });
+
+  it('a start with --authProvider couchdb and no --dbUrl exits 2, under --debug too (where the provider is made only at a reload)', () => {
+    const framework = path.join(__dirname, '..', '..', 'framework.js');
+    for (const extra of [[], ['--debug']]) {
+      const r = spawnSync(process.execPath, [framework, '--authProvider', 'couchdb', '--port', String(PORT), '--no-workerThread', ...extra], {encoding: 'utf8', timeout: 30000});
+      assert.strictEqual(r.status, 2, `${extra.join(' ')}: ${r.stderr}`);
+      assert.match(r.stderr, /--authProvider couchdb needs --dbUrl <url>: the CouchDB holding the users, with its user and password; there is no default/);
+    }
   });
 });

@@ -6,8 +6,6 @@ const fs     = require('fs');
 const path   = require('path');
 const {ROOT} = require('../helpers/sandbox-server');
 const {testPort} = require('../helpers/test-env');
-require('../../lib/logger').createLogger();
-
 const REMOTE = testPort(9776);   // declared only: nothing binds it (C's block, test/ports.md)
 const tmpDirs = require('../helpers/test-tmp').forFile(['ch-remote-18'], {base: require('os').tmpdir()});
 
@@ -26,9 +24,16 @@ describe('remote 18: a remote shared by every key is said so, once, where keys a
   const cli = require('../../lib/cli-options');
   const registry = require('../../lib/remote');
   const credentials = require('../../lib/remote/credentials');
-  const PROBE = probeAt(REMOTE);
-  const SHARED = `remote ${PROBE.name} (http://127.0.0.1:${REMOTE}) is reached through one connection and one session, shared by every key this runtime serves, as its credential is; if that server keeps state in a session, every key shares it`;
+  let PROBE = null;
+  let SHARED = null;
+  let saved = null;
+  let singleWas;
   before(() => {
+    require('../../lib/logger').createLogger();
+    PROBE = probeAt(REMOTE);
+    SHARED = `remote ${PROBE.name} (http://127.0.0.1:${REMOTE}) is reached through one connection and one session, shared by every key this runtime serves, as its credential is; if that server keeps state in a session, every key shares it`;
+    saved = credentials.snapshot();
+    singleWas = cli.singleIdentity;
     const file = path.join(tmpDirs.mkdtemp('ch-remote-18a-'), 'remote-credentials.json');
     fs.writeFileSync(file, JSON.stringify({[`http://127.0.0.1:${REMOTE}`]: ['CH_TEST_REMOTE_TOKEN']}));
     credentials.configure(file);
@@ -37,7 +42,9 @@ describe('remote 18: a remote shared by every key is said so, once, where keys a
   after(async () => {
     await registry.unregister('shared-probe');
     await registry.unregister('single-probe');
+    credentials.restore(saved);
     cli.setOptions({workerThread: false});
+    cli.singleIdentity = singleWas;
     delete process.env.CH_TEST_REMOTE_TOKEN;
   });
 
@@ -55,12 +62,8 @@ describe('remote 18: a remote shared by every key is said so, once, where keys a
   it('a single-identity runtime says nothing of it', async () => {
     cli.setOptions({workerThread: false, debug: true});
     cli.singleIdentity = true;
-    try {
-      const r = registry.register('single-probe', PROBE.dir);
-      assert.ok(!r.notes.some((n) => /shared by every key/.test(n)), r.notes.join('\n'));
-    } finally {
-      cli.singleIdentity = false;
-    }
+    const r = registry.register('single-probe', PROBE.dir);
+    assert.ok(!r.notes.some((n) => /shared by every key/.test(n)), r.notes.join('\n'));
   });
 
   tmpDirs.hooks();

@@ -130,6 +130,12 @@ if (options.moduleLoadTimeoutInvalid != null) {
     (typeof(badLoad) === 'boolean' || badLoad === '' ? 'no value' : JSON.stringify(String(badLoad))) + ')');
   process.exit(2);
 }
+// --authProvider couchdb needs --dbUrl (no built-in URL or admin credential), refused here whatever the mode: under
+// --debug the provider is made only at the first reload, which must never be where this is first said
+if (options.authProvider === 'couchdb' && (typeof(options.dbUrl) !== 'string' || options.dbUrl === '')) {
+  console.error('--authProvider couchdb needs --dbUrl <url>: the CouchDB holding the users, with its user and password; there is no default');
+  process.exit(2);
+}
 // --apiKeyRateLimit, --globalRateLimit: a positive integer each (A6)
 if (options.rateLimitInvalid != null) {
   const v = options.rateLimitInvalid.value;

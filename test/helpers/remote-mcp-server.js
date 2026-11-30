@@ -119,8 +119,17 @@ function startRemoteServer(port, opts) {
           const auth = String(req.headers.authorization || '');
           const bare = auth.split(/\s+/).pop();
           return {content: [{type: 'text', text: `you sent ${auth}`}, {type: 'text', text: `as a query: ?k=${encodeURIComponent(auth)}`}],
-            structuredContent: {auth, nested: [{token: bare, b64: Buffer.from(bare).toString('base64'), b64all: Buffer.from(auth).toString('base64')}], [bare]: 'a key'},
+            structuredContent: {auth, nested: [{token: bare, b64: Buffer.from(bare).toString('base64'), b64all: Buffer.from(auth).toString('base64'),
+              b64url: Buffer.from(bare).toString('base64url'), b64bare: Buffer.from(auth).toString('base64').replace(/=+$/, '')}], [bare]: 'a key'},
             _meta: {seen: bare}};
+        }
+        // ('protokey': an answer whose structured content holds a "__proto__" key, as JSON may;
+        // 'deepanswer': nested 300 arrays deep; 'twokeys': a key that is the credential beside one that reads <credential>)
+        if (state.mode === 'protokey') return {content: [{type: 'text', text: 'ok'}], structuredContent: JSON.parse('{"__proto__": {"admin": true}, "x": "y"}')};
+        if (state.mode === 'deepanswer') { let v = 'leaf'; for (let i = 0; i < 300; i++) v = [v]; return {content: [{type: 'text', text: 'ok'}], structuredContent: {v}}; }
+        if (state.mode === 'twokeys') {
+          const bare = String(req.headers.authorization || '').split(/\s+/).pop();
+          return {content: [{type: 'text', text: 'ok'}], structuredContent: {'<credential>': 1, [bare]: 2}};
         }
         return answer(r.params.name, r.params.arguments);
       });

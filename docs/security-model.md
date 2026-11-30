@@ -2192,7 +2192,9 @@ the main thread's, not the module's (spec:
   answer (a tool's text, its structured content, its `_meta`, a tool's name
   or schema) has it replaced with `<credential>` before a module sees it:
   the header's value and each long part of it, as written, URL-encoded or
-  base64. One limit: a remote that echoes a credential back with extra
+  base64 (standard or URL-safe, padded or not). Limits: a form that holds
+  it inside more text before encoding (base64 of `user:<token>`, say) is
+  not caught, and a remote that echoes a credential back with extra
   whitespace can get it into the local log line; the fix comes in 1.1.
 - **One connection and session for every key.** On a runtime that serves
   several keys, a module's remote is reached through one connection and one
