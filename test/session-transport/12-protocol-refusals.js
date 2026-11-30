@@ -60,6 +60,16 @@ describe('session-transport 12: protocol refusals counted for status', () => {
     assert.strictEqual(fs.readFileSync(target, 'utf8'), 'untouched');
   });
 
+  // the re-check of #634's L6: a leftover at the old fixed temp name (a crash between open and rename, a pid reused, or a
+  // link) never blocks a flush: each flush's temp name is its own
+  it('a leftover at the temp file\'s old fixed name blocks no flush', async() => {
+    const dir = tmp.mkdtemp('ch-st12-');
+    fs.writeFileSync(path.join(dir, `${refusals.FILE}.${process.pid}.tmp`), 'left by a crash');
+    refusals.note(dir, Date.UTC(2026, 10, 30, 12, 0, 0));
+    await refusals.flush();
+    assert.deepStrictEqual(refusals.read(dir), {v: 1, count: 1, first: '2026-11-30T12:00:00.000Z', last: '2026-11-30T12:00:00.000Z'});
+  });
+
   it('a directory it cannot write to is skipped, never thrown', async() => {
     const missing = path.join(tmp.mkdtemp('ch-st12-'), 'gone', 'deeper');
     refusals.note(missing);

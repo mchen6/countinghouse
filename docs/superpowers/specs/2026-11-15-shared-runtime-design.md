@@ -123,7 +123,7 @@ This is the interface between A's Rust shim and the runtime's session listener (
 
 **The handshake: each side proves the secret, and the secret is never sent.**
 1. **HELLO** `{protocol: 2, nc}`, where `nc` is 32 random bytes. Protocol 2 replaced `forget` with `replace`; a protocol-1
-   shim (from before) is refused PROTOCOL before any session, and counted beside the socket (`protocol-refusals.json`: refusals, never a number of
+   shim (from before) is refused PROTOCOL before any session, and counted in the run directory (`protocol-refusals.json`: refusals, never a number of
    sessions, since an old shim retries) for ch-local's status.
 2. **PROVE** `{ns, ms}`, where `ns` is 32 random bytes and `ms = HMAC-SHA256(secret, "ch-server" ‖ p ‖ nc ‖ ns)`. The labels are their ASCII bytes, `p` is the HELLO's `protocol` as one byte, and `nc` and `ns` are their raw 32 bytes. So a MAC made for one protocol is never accepted for another.
 3. **The shim checks `ms`** in constant time. On a mismatch it closes and sends nothing more on that connection. A runtime that restarted between the shim's read of the secret and its connect has a new secret, so this can be a race, not an impostor. The shim re-reads `daemon.json` and the secret (with their checks) and tries again, within the 20 s of retries below. It relays no client byte until a PROVE checks.

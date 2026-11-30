@@ -62,6 +62,12 @@ describe('sessions 01: the wire (contract 2)', () => {
   });
 
   describe('frames', () => {
+    // (the runtime's replay bound is the shim's record bound: the vectors' recordsBounds -- the re-check of #634)
+    it('the listener\'s and the sessions\' replay bounds are the vectors\' recordsBounds.maxEntries', () => {
+      assert.strictEqual(require('../../lib/session-transport/listener').MAX_REPLAY, V.recordsBounds.maxEntries);
+      assert.strictEqual(require('../../lib/sessions').MAX_REPLAYED, V.recordsBounds.maxEntries);
+    });
+
     it('encodes every handshake and control vector byte for byte', () => {
       const kinds = {hello: 'H', prove: 'P', auth: 'A', authResume: 'A', welcome: 'W', refused: 'R'};
       for (const [name, kind] of Object.entries(kinds)) {
