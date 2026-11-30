@@ -10,7 +10,7 @@ the auth config.
 
 ## Unreleased
 
-- `--hardened` with `--store local` writes its store again on a Node whose permission model refuses `fsync` (24.21 and later): the temp file is opened for synchronous writes instead. Before, every charge failed, so the first billed call ran uncharged and the rest were refused. With `--meter`, the first billed call now writes the ledger once before it runs, so a ledger the process can't write refuses that call with `LEDGER_UNWRITABLE` rather than running it uncharged.
+- `--hardened` with `--store local` writes its store again on a Node whose permission model refuses `fsync` (24.21 and later): after the first refusal, the store's files are opened for synchronous writes instead. Before, every charge failed, so the first billed call ran uncharged and the rest were refused. With `--meter`, the first billed call now checks, before it runs, that the store's directory takes a synced write, so a store directory the process can't write or sync refuses that call with `LEDGER_UNWRITABLE` rather than running it uncharged.
 - `CHDevice.updateDeviceSpec` is removed, with its error code `DEVICE_SPEC_UPDATE_FAIL`. Nothing called it, no doc named it, and it changed what `tools/list` shows without telling clients; in a worker it never reached the runtime's own list at all. A module changes its tools by being reloaded.
 
 ## 8.0.0
