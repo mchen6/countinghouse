@@ -553,6 +553,34 @@ describe('composition 18: the token store and the peer path\'s checks (unit)', f
       assert.deepStrictEqual(caller.refusals.map((r) => [r.invokeId, r.errCode]), [[84, 'RATE_LIMITED']]);
       assert.deepStrictEqual(tokens().refusedOf(t), {code: 'DEVICE_NOT_FOUND', to: 'module'});
     });
+    // A part's note passes to its caller only on a drop for a failed call (drop's failed): the hop's error, its timer, a
+    // worker ended (dropFor), a peer invoke failed; never when the part answered. dropFor passes a token's note only when
+    // its parent is another worker's, so the answer never depends on the order the worker's tokens are held in.
+    it('a part\'s note passes up only on a failed drop; dropFor, whatever the order of a worker\'s tokens', () => {
+      const parentOf = () => tokens().issue(ENTRY(caller.workerId));
+      const childOf = (parent, wid) => tokens().issue(Object.assign(ENTRY(wid), {parent: parent}));
+      for (const [failed, passes] of [[false, false], [true, true]]) {
+        const p = parentOf();
+        const c = childOf(p, callee.workerId);
+        tokens().noteRefused(c, 'DEVICE_NOT_FOUND', 'module', callee.workerId);
+        tokens().drop(c, {failed});
+        assert.deepStrictEqual(tokens().refusedOf(p), passes ? {code: 'DEVICE_NOT_FOUND', to: 'module', further: true} : null, `failed: ${failed}`);
+        tokens().drop(p);
+      }
+      // (a worker ended, dropFor: its token's note passes to a parent of another worker's; one whose parent is the same
+      // worker's goes with that parent and passes nothing itself, whatever order the worker's tokens are held in)
+      for (const noted of ['the part', 'its inner part']) {
+        const o = parentOf();
+        const w = 920000 + crypto.randomInt(1e4);
+        const a = childOf(o, w);
+        const b = childOf(a, w);
+        tokens().noteRefused(noted === 'the part' ? a : b, 'DEVICE_NOT_FOUND', 'module', w);
+        tokens().dropFor(w);
+        assert.deepStrictEqual(tokens().refusedOf(o), noted === 'the part' ? {code: 'DEVICE_NOT_FOUND', to: 'module', further: true} : null, noted);
+        assert.ok(tokens().resolve(a, {workerId: w}) == null && tokens().resolve(b, {workerId: w}) == null);
+        tokens().drop(o);
+      }
+    });
     it('an announced hop counts as a call that went through: the caller\'s kept refusal clears', () => {
       const t = tokens().issue(ENTRY(caller.workerId));
       tokens().noteRefused(t, 'DEVICE_NOT_FOUND', 'module', caller.workerId);
@@ -723,6 +751,22 @@ describe('composition 18: the token store and the peer path\'s checks (unit)', f
       await sleep(1300);
     });
 
+    it('(d) a ledger the store can\'t read: the worker is told the catalogue\'s words and code, never the store\'s message or the ledger\'s path', async () => {
+      CHUtil.ci = {recordCall: (key, tool, cost, cb) => cb(Object.assign(new Error('EACCES: permission denied, open \'/home/someone.invalid/.countinghouse/metering.json\''), {code: 'LEDGER_UNREADABLE'}))};
+      announce(9, tokens().issue(ENTRY(caller.workerId)));
+      meter(9, 'm9');
+      await sleep(100);
+      assert.ok(served('m9'), JSON.stringify(callee.replies));
+      bill(replyTo('m9').token, 'b9');
+      await sleep(50);
+      const r = replyTo('b9');
+      assert.ok(r != null && !refused(r), JSON.stringify(r));
+      assert.strictEqual(r.errCode, 'LEDGER_UNREADABLE');
+      assert.strictEqual(r.errMsg, new (require('../../lib/countinghouse-error').CountinghouseError)('LEDGER_UNREADABLE').message);
+      assert.ok(!JSON.stringify(callee.replies).includes('metering.json') && !JSON.stringify(caller.results).includes('metering.json'), JSON.stringify(r));
+      await sleep(1300);
+    });
+
     it('(d) Redis down: a valid token still serves (the deduction fails open), an invalid one does not', async () => {
       CHUtil.ci = {recordCall: (key, tool, cost, cb) => cb(new Error('connect ECONNREFUSED 127.0.0.1:6379'))};
       announce(7, tokens().issue(ENTRY(caller.workerId)));
@@ -734,6 +778,9 @@ describe('composition 18: the token store and the peer path\'s checks (unit)', f
       bill(replyTo('m7').token, 'b7');
       await sleep(50);
       assert.ok(replyTo('b7') != null && !refused(replyTo('b7')) && replyTo('b7').errMsg != null, `the deduction's failure, not a refusal: ${JSON.stringify(replyTo('b7'))}`);
+      // (said by its code's form, never the store's message: no address reaches a worker)
+      assert.strictEqual(replyTo('b7').errMsg, 'metering unavailable');
+      assert.ok(!JSON.stringify(callee.replies).includes('6379') && !JSON.stringify(caller.results).includes('6379'), JSON.stringify(replyTo('b7')));
       assert.strictEqual(replyTo('m8'), undefined, 'refused before the announcement bound');
       await sleep(1300);
       assert.ok(refused(replyTo('m8')), JSON.stringify(callee.replies));
@@ -3515,6 +3562,57 @@ describe('composition 18: the token store and the peer path\'s checks (unit)', f
       }
     });
 
+    // CTX_CALL_NOT_READY is said as it is for the calling module's own state (its own verdict not landed), and as another module's,
+    // DEVICE_NOT_FOUND, for its callee's (a verdict not decided at the hop's deadline): a caller with no grant on a part can't read
+    // its state (countinghouse-error.js withRefusal), and the exact code stays in refusedBefore, for the log
+    const saidOf = (token) => require('../../lib/countinghouse-error').CountinghouseError.withRefusal(
+      new (require('../../lib/countinghouse-error').CountinghouseError)('DEVICE_INVOKE_EXCEPTION', 'it crashed'), tokens().refusedOf(token));
+    it('a hop not ready for its callee\'s undecided verdict, at its deadline, is said as another module\'s; the caller\'s own not ready as it is', async () => {
+      {
+        const {dm, caller, replies, token} = setup(() => {});
+        try {
+          // (its final pass: the deadline passed, the callee still undecided)
+          dm.sendInvokeActionMessageToWorker(null, null, CALLEE, 'svc', 'act', {}, 'm18-final', caller, token, undefined, {until: Date.now() - 1});
+          await until(() => replies.length === 1, 2000, 'the final pass answered');
+          assert.strictEqual(replies[0].errCode, 'CTX_CALL_NOT_READY');
+          const failed = saidOf(token);
+          assert.match(failed.message, /the runtime refused its call to another module: DEVICE_NOT_FOUND\.$/);
+          assert.strictEqual(failed.refusedBefore.code, 'CTX_CALL_NOT_READY');
+          assert.strictEqual(tokens().refusedOf(token).state, true);
+        } finally { tokens().drop(token); }
+      }
+      {
+        // (its final pass as a hold's bound gives it: {final: true})
+        const {dm, caller, replies, token} = setup(() => {});
+        try {
+          dm.sendInvokeActionMessageToWorker(null, null, CALLEE, 'svc', 'act', {}, 'm18-bound', caller, token, undefined, {until: Date.now() + 60000, final: true});
+          await until(() => replies.length === 1, 2000, 'the bound\'s final pass answered');
+          assert.strictEqual(replies[0].errCode, 'CTX_CALL_NOT_READY');
+          assert.match(saidOf(token).message, /another module: DEVICE_NOT_FOUND\.$/);
+          assert.strictEqual(tokens().refusedOf(token).state, true);
+        } finally { tokens().drop(token); }
+      }
+      {
+        // (a remote's refusal is never marked a module's state: said as it is)
+        const {caller, token} = setup(() => {});
+        try {
+          tokens().noteRefused(token, 'REMOTE_UNDECLARED', 'remote', caller.workerId, {state: true});
+          assert.deepStrictEqual(tokens().refusedOf(token), {code: 'REMOTE_UNDECLARED', to: 'remote'});
+        } finally { tokens().drop(token); }
+      }
+      {
+        // (the calling module's own verdict not landed: its own state, said as it is)
+        const {dm, caller, replies, token} = setup(() => {});
+        caller.bindings = {};
+        try {
+          dm.sendInvokeActionMessageToWorker(null, null, CALLEE, 'svc', 'act', {}, 'm18-own', caller, token);
+          await until(() => replies.length === 1, 2000, 'its own not ready answered');
+          assert.strictEqual(replies[0].errCode, 'CTX_CALL_NOT_READY');
+          assert.match(saidOf(token).message, /the runtime refused its call to another module: CTX_CALL_NOT_READY\.$/);
+        } finally { tokens().drop(token); }
+      }
+    });
+
     // each held hop keeps a timer and a poll on the main thread: one call holds a bounded number at once, and one more is answered
     // not ready at once (retryable, and only after its access check, as its final pass would answer it); another call's are its own
     it('one call holds at most HOP_HOLDS_PER_CALL hops at once: one more is told not ready at once; another call holds its own', async () => {
@@ -3526,6 +3624,11 @@ describe('composition 18: the token store and the peer path\'s checks (unit)', f
         await until(() => replies.length > 0, 2000, 'the one past the limit answered');
         assert.deepStrictEqual([max, replies.map((r) => [r.msgID, r.errCode]), DeviceManager.verdictHeldOn(callee), sent.length],
           [64, [['m17-64', 'CTX_CALL_NOT_READY']], 64, 0]);
+        // (the one more is refused for its callee's state, a verdict not decided: said to the outer client as another module's,
+        // DEVICE_NOT_FOUND, where the call then fails; the log's refusedBefore keeps the code)
+        const failed = saidOf(token);
+        assert.match(failed.message, /the runtime refused its call to another module: DEVICE_NOT_FOUND\.$/);
+        assert.strictEqual(failed.refusedBefore.code, 'CTX_CALL_NOT_READY');
         dm.sendInvokeActionMessageToWorker(null, null, CALLEE, 'svc', 'act', {}, 'm17-other', caller, other);
         await turns();
         assert.deepStrictEqual([DeviceManager.verdictHeldOn(callee), replies.length], [65, 1]);

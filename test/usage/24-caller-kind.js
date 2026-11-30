@@ -1,5 +1,5 @@
-// A module's error its module says is the caller's (ctx.error's fourth
-// argument, {kind: 'caller'}) is recorded as CALLER_ERROR, the caller's, on
+// A module's error raised through ctx.error with {kind: 'caller'} -- it
+// judged the request wrong -- is recorded as its refusal, MODULE_REFUSED, on
 // every path that records a call: tools/call answered inline (worker and
 // single-thread mode) and a task-augmented call with each job runner, the
 // BullMQ one (Redis) and the local one (--store local); tasks run in worker
@@ -24,7 +24,10 @@ const HANDLERS = {
   runtimeKind: "module.exports = async (input, ctx) => { throw ctx.error('KIND_PROBE_CLAIMED', 'not mine to say', null, {kind: 'runtime'}); };\n",
   catalogueKind: "module.exports = async (input, ctx) => { throw ctx.error('ARGUMENTS_INVALID', 'a catalogue code', null, {kind: 'caller'}); };\n"
 };
-const EXPECTED = {badInput: 'CALLER_ERROR', ownFault: 'MODULE_ERROR', runtimeKind: 'MODULE_ERROR', catalogueKind: 'MODULE_CODE_RESERVED'};
+// (a caller-kind ctx.error is the module's refusal: MODULE_REFUSED, counted
+// apart from errors; the default kind, its own failure, MODULE_ERROR; a
+// catalogue code is still the runtime's MODULE_CODE_RESERVED, an error)
+const EXPECTED = {badInput: 'MODULE_REFUSED', ownFault: 'MODULE_ERROR', runtimeKind: 'MODULE_ERROR', catalogueKind: 'MODULE_CODE_RESERVED'};
 
 function writeModule(dir) {
   const mod = path.join(dir, 'kind-probe');
@@ -64,7 +67,7 @@ const VARIANTS = [
 ];
 
 for (const variant of VARIANTS) {
-  describe(`usage 24: a module's caller-kind error is recorded as the caller's (${variant.name})`, function() {
+  describe(`usage 24: a module's caller-kind ctx.error is recorded as its refusal (${variant.name})`, function() {
     this.timeout(120000);
     let server, dir, usageDir;
     const mcp = (method, params) => request(`http://127.0.0.1:${variant.port}`).post('/mcp').set('X-CH-Key', KEY)
@@ -114,16 +117,19 @@ for (const variant of VARIANTS) {
       }
       await waitFor(async () => records(usageDir).length >= before + 2, 10000, 'the tasks\' Out records');
       const tasks = records(usageDir).slice(before);
-      assert.deepStrictEqual(tasks.map((r) => [r.tool, r.code]).sort(), [[TOOL('badInput'), 'CALLER_ERROR'], [TOOL('ownFault'), 'MODULE_ERROR']], JSON.stringify(tasks));
+      assert.deepStrictEqual(tasks.map((r) => [r.tool, r.code]).sort(), [[TOOL('badInput'), 'MODULE_REFUSED'], [TOOL('ownFault'), 'MODULE_ERROR']], JSON.stringify(tasks));
     });
 
-    it('the usage report counts CALLER_ERROR among the errors by code', async () => {
+    it('the usage report counts the module\'s own refusals apart, and the reserved code among the errors', async () => {
       const r = (await mcp('tools/call', {name: 'countinghouse_usage_report', arguments: {}})).result;
       assert.strictEqual(r.isError, false, JSON.stringify(r).slice(0, 800));
       const codes = JSON.stringify(r.structuredContent);
       // the inline calls, and the tasks' where they ran
-      assert.match(codes, new RegExp(`"CALLER_ERROR":${variant.tasks ? 2 : 1}\\b`), codes.slice(0, 1500));
+      const p = r.structuredContent.profile;
+      assert.strictEqual(p.refused.calls, variant.tasks ? 2 : 1, JSON.stringify(p));
+      assert.ok(!Object.prototype.hasOwnProperty.call(p.errors.calls, 'CALLER_ERROR'), JSON.stringify(p.errors));
       assert.match(codes, new RegExp(`"MODULE_ERROR":${variant.tasks ? 3 : 2}\\b`), codes.slice(0, 1500));
+      assert.match(codes, /"MODULE_CODE_RESERVED":1\b/, codes.slice(0, 1500));
     });
   });
 }
