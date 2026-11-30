@@ -22,17 +22,18 @@ const HANDLERS = {
 };
 const tool = (mod, action) => `${mod.replace(/-/g, '_')}_probeservice_${action.toLowerCase()}`;
 
-function writeModule(dir, name) {
+function writeModule(dir, name, more = {}) {
+  const handlers = {...HANDLERS, ...more};
   const mod = path.join(dir, name);
   fs.mkdirSync(path.join(mod, 'handlers', SVC), {recursive: true});
   fs.writeFileSync(path.join(mod, 'package.json'), JSON.stringify({name, version: '1.0.0', license: 'Apache-2.0'}));
-  const actions = Object.keys(HANDLERS);
+  const actions = Object.keys(handlers);
   fs.writeFileSync(path.join(mod, 'api.json'), JSON.stringify({device: {friendlyName: name, manufacturer: 'countinghouse-test', modelDescription: 'refusals and errors',
     serviceList: {[`urn:countinghouse-test:serviceID:${SVC}`]: {actionList: actions.map((a) => ({name: a, description: `Fails: ${a}.`,
       input: {schema: `/${SVC}/${a}/input`}, output: {schema: `/${SVC}/${a}/output`}}))}}}}));
   fs.writeFileSync(path.join(mod, 'schema.json'), JSON.stringify({$schema: 'https://json-schema.org/draft/2020-12/schema', $id: '#/', type: 'object',
     [SVC]: Object.fromEntries(actions.map((a) => [a, {input: {type: 'object'}, output: {type: 'object'}}]))}));
-  for (const [a, code] of Object.entries(HANDLERS)) fs.writeFileSync(path.join(mod, 'handlers', SVC, `${a}.js`), code);
+  for (const [a, code] of Object.entries(handlers)) fs.writeFileSync(path.join(mod, 'handlers', SVC, `${a}.js`), code);
   return mod;
 }
 
@@ -153,5 +154,86 @@ describe('usage 29: the mark of ctx.error, across copies, a worker reply and a h
     assert.strictEqual(madeByModule(crossed), false);
     // (and what the composer's handler rejects with, copied for its answer: still not its own)
     assert.strictEqual(madeByModule(CountinghouseError.answerable(crossed)), false);
+  });
+});
+
+// Billing, the per-key limit and the answer are the same for a refusal as for the module's own failure: the
+// refusal is usage's alone. Behavioural, under --meter with a per-key limit (the lexical pin above says who
+// reads the mark; this says what the meter and the limiter do).
+describe('usage 29: under --meter and a per-key limit, a refusal is billed, limited and answered as before', function() {
+  this.timeout(120000);
+  const PORT = testPort(9779);
+  let server, dir, store;
+  const mcp = (method, params) => request(`http://127.0.0.1:${PORT}`).post('/mcp').set('X-CH-Key', KEY)
+    .set('Accept', 'application/json, text/event-stream').send({jsonrpc: '2.0', id: Date.now(), method, params}).then((r) => r.body);
+  const call = (action) => mcp('tools/call', {name: tool(MOD, action), arguments: {}}).then((b) => b.result);
+  const limitedBy = (r) => r != null && r.isError === true && r._meta != null && r._meta['countinghouse/code'] === 'RATE_LIMIT_EXCEEDED';
+  // (the key's balance, read under the store lock: one key, so the ledger's one record)
+  const {withStoreLock} = require('../../lib/store/json-file');
+  const balance = () => withStoreLock(store, () => {
+    let m = {};
+    try { m = JSON.parse(fs.readFileSync(path.join(store, 'metering.json'), 'utf8')); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+    return Object.values(m).reduce((n, r) => n + r.balance, 0);
+  });
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  before(async () => {
+    dir = tmpTrees.mkdtemp('ch-usage-29-');
+    store = path.join(dir, 'store');
+    const auth = path.join(dir, 'auth.json');
+    fs.writeFileSync(auth, JSON.stringify({[KEY]: {userName: 'k', devices: ['*']}}), {mode: 0o600});
+    server = await startServer(PORT, ['--workerThread', '--store', 'local', '--storePath', store, '--moduleDataPath', path.join(dir, 'module_data'),
+      '--authConfigPath', auth, '--usageDir', path.join(dir, 'usage'), '--meter', '--mcpToolCallCost', '1', '--apiKeyRateLimit', '2',
+      '--loadModule', writeModule(dir, MOD, {answered: 'module.exports = async () => ({output: {ok: true}});\n'})]);
+    await waitFor(async () => {
+      const listed = await mcp('tools/list', {});
+      return listed.result != null && listed.result.tools.some((t) => t.name === tool(MOD, 'declared'));
+    }, 30000, 'the probe to be listed');
+  });
+  after(() => {
+    stopServer(server);
+  });
+
+  it('the refused result is today\'s, by value', async () => {
+    await sleep(1100);
+    assert.deepStrictEqual(await call('declared'), {content: [{type: 'text', text: 'PROBE_NOT_FOUND: no such run'}], isError: true,
+      _meta: {'countinghouse/code': 'PROBE_NOT_FOUND', 'countinghouse/kind': 'caller'}});
+  });
+
+  // (an error result is never charged, gateway.js: the same for both, nothing; an answer shows the meter is on)
+  it('a refusal and the module\'s own failure change the balance alike: neither is charged, where an answer is', async () => {
+    const change = async (action, charged) => {
+      await sleep(1100);
+      const was = balance();
+      const r = await call(action);
+      assert.ok(!limitedBy(r), JSON.stringify(r));
+      assert.strictEqual(r.isError, action !== 'answered', JSON.stringify(r));
+      if (charged) await waitFor(async () => balance() !== was, 10000, `${action}'s charge`);
+      // (and nothing after it: a charge is written at once, fire and forget)
+      await sleep(1000);
+      return balance() - was;
+    };
+    assert.strictEqual(await change('answered', true), -1, 'the meter is on: an answer is charged its cost');
+    const refused = await change('declared', false);
+    const failed = await change('undeclared', false);
+    assert.deepStrictEqual([refused, failed], [0, 0]);
+  });
+
+  it('the per-key limit counts a refusal as it counts a failure: two in its second, and the next is limited', async () => {
+    // (the window is one second: two calls at once, then a third; a third that ran over the
+    // second is tried again, never taken as passing)
+    for (const pair of [['declared', 'declared'], ['undeclared', 'undeclared'], ['declared', 'undeclared']]) {
+      let limited = false;
+      for (let tries = 0; tries < 5 && !limited; tries++) {
+        await sleep(1100);
+        const t0 = Date.now();
+        const first = await Promise.all(pair.map(call));
+        assert.ok(!first.some(limitedBy), `${pair}: ${JSON.stringify(first)}`);
+        const third = await call('declared');
+        if (limitedBy(third)) limited = true;
+        else assert.ok(Date.now() - t0 >= 1000, `${pair}: a third call within the second was not limited: ${JSON.stringify(third)}`);
+      }
+      assert.ok(limited, `${pair}: never limited in five tries`);
+    }
   });
 });
