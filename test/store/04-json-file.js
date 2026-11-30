@@ -55,6 +55,66 @@ function child(script) {
 describe('store 04: the persisted maps (LM1 B2)', function() {
   this.timeout(60000);
 
+  // (under Node's permission model, --hardened's: a Node whose model refuses
+  // fsync (24.21) refused every write of the store; a write opened for
+  // synchronous I/O needs no fsync call)
+  it('under the permission model, write granted to the store only: an update and a flush are written', () => {
+    const c = fs.constants;
+    if (c.O_DSYNC == null && c.O_SYNC == null) return;
+    const dir = tmpStore();
+    const file = path.join(dir, 'm.json');
+    const script = `const {openJsonFile} = require(${JSON.stringify(MOD)});
+      const f = openJsonFile(${JSON.stringify(file)});
+      // (the first billed call's probe, inside the store's own grant)
+      let probed = 'unset';
+      require(${JSON.stringify(MOD)}).probeWrite(${JSON.stringify(dir)}, (e) => { probed = e == null ? null : (e.code || e.message); });
+      if (probed !== null) { console.log(JSON.stringify({err: 'probe ' + probed})); process.exit(0); }
+      f.update('k', (v) => ({n: (v == null ? 0 : v.n) + 1}), (err) => {
+        if (err != null) { console.log(JSON.stringify({err: err.code || err.message})); process.exit(0); }
+        f.set('j', {m: 2});
+        try { f.flush(); } catch (e) { console.log(JSON.stringify({err: e.code || e.message})); process.exit(0); }
+        f.close();
+        console.log(JSON.stringify({ok: true}));
+      });`;
+    const r = spawnSync(process.execPath, ['--permission', '--allow-fs-read=*', `--allow-fs-write=${dir}`, '-e', script], {cwd: ROOT, encoding: 'utf8', timeout: 30000});
+    const out = JSON.parse(r.stdout.trim().split('\n').filter((l) => l.startsWith('{')).pop() || '{}');
+    assert.deepStrictEqual(out, {ok: true}, r.stdout + r.stderr.slice(-800));
+    assert.deepStrictEqual(JSON.parse(fs.readFileSync(file, 'utf8')), {k: {n: 1}, j: {m: 2}});
+    assert.deepStrictEqual(fs.readdirSync(dir).filter((f) => f.includes('.tmp-')), []);
+    fs.rmSync(dir, {recursive: true, force: true});
+  });
+
+  // (a probe file left by a process that ended between its write and its
+  // unlink: removed at the next probe in the directory -- a file only, by
+  // name, its process gone; never a link, a directory, or a live process's)
+  it('probeWrite: proves the directory, leaves nothing; sweeps a gone process\'s probe file, never a link, a directory or a live process\'s', () => {
+    const dir = tmpStore();
+    const dead = spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], {encoding: 'utf8'}).stdout.trim();
+    fs.writeFileSync(path.join(dir, `.write-probe-${dead}`), '{}');
+    fs.mkdirSync(path.join(dir, '.write-probe-1'));
+    const other = path.join(dir, 'kept.json');
+    fs.writeFileSync(other, '{}');
+    const linkName = `.write-probe-${Number(dead) + 1}`;
+    let linked = true;
+    try { fs.symlinkSync(other, path.join(dir, linkName)); } catch (e) { linked = false; }
+    const live = `.write-probe-${process.ppid}`;
+    fs.writeFileSync(path.join(dir, live), '{}');
+    let answer = 'unset';
+    require(MOD).probeWrite(dir, (e) => { answer = e; });
+    assert.strictEqual(answer, null);
+    const left = fs.readdirSync(dir).sort();
+    assert.ok(!left.includes(`.write-probe-${dead}`), 'the gone process\'s probe file removed');
+    assert.ok(!left.includes(`.write-probe-${process.pid}`), 'its own probe file removed');
+    assert.ok(left.includes('.write-probe-1') && fs.statSync(path.join(dir, '.write-probe-1')).isDirectory(), 'a directory kept');
+    assert.ok(left.includes(live), 'a live process\'s kept');
+    if (linked && !fs.existsSync(path.join(dir, linkName))) {
+      // (a link whose pid happens to be gone: never followed, never removed)
+      assert.fail('a link was removed');
+    }
+    assert.ok(fs.existsSync(other), 'the link\'s target untouched');
+    fs.rmSync(dir, {recursive: true, force: true});
+  });
+
   it('round-trips, and leaves no temp file', () => {
     const dir = tmpStore();
     const file = path.join(dir, 'm.json');
