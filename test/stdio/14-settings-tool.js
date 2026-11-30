@@ -38,7 +38,7 @@ describe('stdio 14: countinghouse_settings', () => {
     return err;
   };
 
-  before(() => { saved = {requestTimeout: options.requestTimeout, maxOutputBytes: options.maxOutputBytes, moduleSandbox: options.moduleSandbox}; });
+  before(() => { saved = {requestTimeout: options.requestTimeout, maxOutputBytes: options.maxOutputBytes, moduleSandbox: options.moduleSandbox, autoUpgrade: options.autoUpgrade}; });
   after(() => Object.assign(options, saved));
   beforeEach(() => {
     home = tmpDirs.mkdtemp('ch-settings-');
@@ -53,7 +53,7 @@ describe('stdio 14: countinghouse_settings', () => {
     // the runtime on its defaults at each case's start, whatever the case
     // before (or a file run before this one, #285) left: a cap's value is
     // what the runtime runs with
-    Object.assign(options, {maxOutputBytes: 16 * MiB, requestTimeout: 30000, moduleSandbox: 'enforce'});
+    Object.assign(options, {maxOutputBytes: 16 * MiB, requestTimeout: 30000, moduleSandbox: 'enforce', autoUpgrade: null});
   });
 
   // (the row says the mode this runtime runs, as a cap's says its value; the file's beside it, as
@@ -85,6 +85,54 @@ describe('stdio 14: countinghouse_settings', () => {
     const line = history()[0]; assert.strictEqual(Object.prototype.hasOwnProperty.call(line, 'change'), false); assert.strictEqual(line.new, stored().moduleSandbox);
     // (again: the file has it already, nothing more is written or recorded)
     await tool.set('moduleSandbox', 'enforce'); assert.strictEqual(history().length, 1);
+  });
+
+  // autoUpgrade is ch-local's to run: the value the tool shows is the one ch-local gave this runtime at its start
+  // (--autoUpgrade: on only once ch-local has told the user, the ceiling applied), the file's beside it where the two differ.
+  // A runtime given none (a bare runtime) shows the default, off.
+  it('get: autoUpgrade is the value ch-local gave the runtime, the file\'s stored beside it where they differ; given none, off', async () => {
+    const row = async () => (await tool.get()).settings.find((x) => x.name === 'autoUpgrade');
+    const of = (r) => ({value: r.value, stored: r.stored, has: Object.prototype.hasOwnProperty.call(r, 'stored')});
+    assert.deepStrictEqual(of(await row()), {value: 'off', stored: undefined, has: false});
+    options.autoUpgrade = true; assert.deepStrictEqual(of(await row()), {value: 'on', stored: undefined, has: false});
+    fs.writeFileSync(file, JSON.stringify({version: 1, values: {autoUpgrade: false}}));   // (a terminal change, for the next start)
+    assert.deepStrictEqual(of(await row()), {value: 'on', stored: 'off', has: true});
+    options.autoUpgrade = false; assert.deepStrictEqual(of(await row()), {value: 'off', stored: undefined, has: false});
+  });
+
+  // (--autoUpgrade, as --moduleQuestions: on or off, the last of a repeated one; none given, null (the tool's default, off);
+  // any other value stops the start (framework.js) and until then reads as none given: never on by a value it could not read)
+  it('--autoUpgrade: on or off, the last of a repeated one; none given, null; any other value refused, read as none given', () => {
+    try {
+      options.setOptions({workerThread: false});
+      assert.deepStrictEqual([options.autoUpgrade, options.autoUpgradeInvalid], [null, null]);
+      for (const [v, want] of [['on', true], [true, true], ['true', true], ['off', false], [false, false], ['false', false], [['on', 'off'], false], [['off', 'on'], true]]) {
+        options.setOptions({workerThread: false, autoUpgrade: v});
+        assert.deepStrictEqual([options.autoUpgrade, options.autoUpgradeInvalid], [want, null], JSON.stringify(v));
+      }
+      for (const v of ['yes', 'OFF', '', 0, 1]) {
+        options.setOptions({workerThread: false, autoUpgrade: v});
+        assert.deepStrictEqual([options.autoUpgrade, options.autoUpgradeInvalid], [null, {name: 'autoUpgrade', value: v, what: 'on or off'}], String(v));
+      }
+    } finally {
+      options.setOptions({workerThread: false});
+    }
+  });
+
+  // (and set judges it from what it was given, as get shows it: on is no change, off a tightening that is written even though off
+  // is the bare default (ch-local reads nothing stored as on), and on from a stored off the loosening, from a terminal only)
+  it('set: autoUpgrade given on, nothing stored: on changes nothing, off is written, on from the stored off loosens a guard', async () => {
+    options.autoUpgrade = true;
+    assert.deepStrictEqual(core(await tool.set('autoUpgrade', 'on')), {name: 'autoUpgrade', old: 'on', new: 'on', applies: 'next start'});
+    assert.strictEqual(fs.existsSync(file), false, 'nothing written');
+    assert.strictEqual(fs.existsSync(path.join(home, 'history.jsonl')), false, 'nothing recorded');
+    assert.deepStrictEqual(core(await tool.set('autoUpgrade', 'off')), {name: 'autoUpgrade', old: 'on', new: 'off', applies: 'next start'});
+    assert.strictEqual(stored().autoUpgrade, false);
+    assert.deepStrictEqual(history().map((h) => [h.setting, h.old, h.new]), [['autoUpgrade', true, false]]);
+    // (the next start: ch-local reads the stored off and gives off)
+    options.autoUpgrade = false;
+    await refused(tool.set('autoUpgrade', 'on'), 'SETTING_LOOSENS_A_GUARD');
+    assert.strictEqual(stored().autoUpgrade, false);
   });
 
   // (ch-local's record is read once a get, so the rows and the notice say the same of it, even while ch-local rewrites it)
@@ -498,6 +546,21 @@ describe('stdio 14: countinghouse_settings', () => {
   describe('the operator\'s ceiling', () => {
     const withCeiling = (c) => require('../../lib/settings-tool').create({mm: NO_MODULES, file, ceiling: () => c});
     const trusted = (ceiling) => ({state: 'trusted', file: '/etc/countinghouse/ceiling.json', ceiling: Object.assign({forbid: [], conversation: true}, ceiling)});
+
+    // (forbidden: what runs is off, whatever was given or stored, and the row's bounds hold off only, as a ceiling lowers a cap's)
+    it('autoUpgrade forbidden by the ceiling is off, whatever was given or stored; its bounds are off only', async () => {
+      const t = withCeiling(trusted({forbid: ['autoUpgrade']}));
+      const row = async () => (await t.get()).settings.find((x) => x.name === 'autoUpgrade');
+      fs.writeFileSync(file, JSON.stringify({version: 1, values: {autoUpgrade: true}}));
+      for (const given of [null, true, false]) {
+        options.autoUpgrade = given;
+        const r = await row();
+        assert.deepStrictEqual([r.value, r.bounds], ['off', {enum: ['off']}], `given ${given}`);
+      }
+      // (not forbidden: the bounds both)
+      const free = (await withCeiling(trusted({})).get()).settings.find((x) => x.name === 'autoUpgrade');
+      assert.deepStrictEqual(free.bounds, {enum: ['on', 'off']});
+    });
 
     it('a ceiling that cannot be trusted refuses every loosening, naming the file and why; tightening still works', async () => {
       const t = withCeiling({state: 'untrusted', file: '/etc/countinghouse/ceiling.json', problem: 'the file is not owned by root'});

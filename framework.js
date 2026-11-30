@@ -144,6 +144,12 @@ if (options.moduleQuestionsInvalid != null) {
     JSON.stringify(String(options.moduleQuestionsInvalid.value)) + ')');
   process.exit(2);
 }
+// --autoUpgrade (what ch-local runs; the settings tool shows it): on or off, and nothing else
+if (options.autoUpgradeInvalid != null) {
+  console.error('--' + options.autoUpgradeInvalid.name + ' must be ' + options.autoUpgradeInvalid.what + ' (got ' +
+    JSON.stringify(String(options.autoUpgradeInvalid.value)) + ')');
+  process.exit(2);
+}
 // MCP completeness M5: the result store's limits.
 if (options.resourceLimitInvalid != null) {
   console.error('--' + options.resourceLimitInvalid.name + ' must be ' + options.resourceLimitInvalid.what + ' (got ' +
