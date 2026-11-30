@@ -1,8 +1,9 @@
 'use strict';
 // B-shutdown-usage, on a running server: a task's pass and a direct
-// tools/call both still running when the server is stopped -- SIGTERM (exit
-// 143) or SIGINT (exit 0, as before) -- each leave a cancelled Out record in
-// the usage directory, on either job runner (the local store's, BullMQ's).
+// tools/call both still running when the server is stopped at once -- a
+// second SIGTERM (exit 143) or SIGINT (exit 0) during the drain the first
+// began -- each leave a cancelled Out record in the usage directory, on
+// either job runner (the local store's, BullMQ's).
 // POSIX signals: not on Windows, where a signal ends a process outright.
 const assert = require('assert');
 const fs = require('fs');
@@ -69,11 +70,25 @@ const posix = process.platform === 'win32' ? describe.skip : describe;
     };
     const exitOf = (s) => new Promise((resolve) => (s.exitCode != null || s.signalCode != null ? resolve({code: s.exitCode, signal: s.signalCode}) : s.once('exit', (code, signal) => resolve({code, signal}))));
 
+    // the stop drains first (lib/shutdown.js): the calls still open at the
+    // exit are those a second signal cuts -- it exits at once
+    const drainingSaid = (s) => new Promise((resolve) => {
+      const look = () => (/stopping: draining/.test(s.output) ? resolve(true) : null);
+      s.stdout.on('data', look);
+      s.stderr.on('data', look);
+      s.once('exit', () => resolve(false));
+      look();
+    });
     for (const [signal, code] of [['SIGTERM', 143], ['SIGINT', 0]]) {
-      it(`${signal}: exits ${code}, and both calls are recorded cancelled`, async () => {
+      it(`${signal} twice: exits ${code}, and both calls are recorded cancelled`, async () => {
         const dir = tmp.mkdtemp('ch-usage-27-');
         const s = await start(dir);
         await hold();
+        process.kill(s.pid, signal);
+        assert.ok(await drainingSaid(s), s.output.slice(-800));
+        // (past the repeat window, inside which a signal is the same stop
+        // forwarded and joins the drain: lib/shutdown.js)
+        await new Promise((resolve) => setTimeout(resolve, 2500));
         process.kill(s.pid, signal);
         const ended = await exitOf(s);
         assert.deepStrictEqual(ended, {code, signal: null}, s.output.slice(-1500));

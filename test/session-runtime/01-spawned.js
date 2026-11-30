@@ -136,6 +136,27 @@ describe('session-runtime 01: the runtime on --sessionSocket, spawned', function
     fs.rmSync(home, {recursive: true, force: true});
   });
 
+  // (a pin, from the medium on the drain: an idle session attached never
+  // holds a stop to the calls' bound, past ch-local's kill grace -- the
+  // listener's drain closes a settled connection with no call in flight at
+  // once, lib/session-transport/listener.js closeIfDrained, so the stop's
+  // wait for the sessions ends with their calls)
+  it('a stop with an idle session attached ends once the calls have, not at the calls\' bound', async() => {
+    r = runtime(home, ['--loadModule', scenario(home), '--requestTimeout', '60']);
+    const secret = await listening(r);
+    assert.ok(secret != null, `no secret: ${r.err.slice(-2000)}`);
+    const a = await shim.session(r.socket, secret);
+    assert.ok(a.welcome != null, JSON.stringify(a.refused));
+    r.child.kill('SIGTERM');
+    // (the calls' bound is 61 s here; with nothing running the stop needs only
+    // the charges' wait and the written pause)
+    await until(async() => r.code !== undefined, 20000);
+    assert.notStrictEqual(r.code, undefined, `still running 20 s after SIGTERM: ${r.err.slice(-1500)}`);
+    // (the drain's own line, wherever the logger writes it)
+    assert.match(r.out + r.err, /stopping: draining/);
+    a.c.end();
+  });
+
   it('writes a new secret at 0600 before it listens, and serves an MCP session over the socket', async() => {
     r = runtime(home, ['--loadModule', scenario(home)]);
     const secret = await listening(r);

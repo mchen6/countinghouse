@@ -27,7 +27,7 @@ new port adds its row here in the same PR, so the next allocation is a diff.
 | 9834–9839 | B (2026-11-27): validation 38, sandbox 73, auth 64 and 65 |
 | 9834–9839 | B (2026-11-27): validation 38, sandbox 73, auth 64 |
 | 9834–9839 | B (2026-11-27): validation 38, sandbox 73, auth 64 and 65 |
-| 9840–9849 | B (2026-11-27): questions 09 |
+| 9840–9849 | B (2026-11-27): questions 09; metering 07 (9843, 9844) |
 | 10840–10849 | C: run-local with CH_TEST_PORT_BASE=10840, its servers and its private Redis (10849) (2026-11-16) |
 
 ## By file
@@ -133,6 +133,7 @@ one) as well as the ports it binds.
 | `test/mcp-contract/37-task-notifications.js` | 9671, 9672, 9673 |
 | `test/mcp-contract/capture-error-shape.js` | 9658–9659 |
 | `test/mcp-contract/capture-tools-list.js` | 9530 |
+| `test/metering/07-exit-drains-and-bills.js` | 9843, 9844 |
 | `test/module-authoring/03-authoring-tools-gating.js` | 9550–9552 |
 | `test/module-authoring/04-authoring-loop.js` | 9550, 9552–9554 |
 | `test/module-loading/01-load-failure-diagnostics.js` | 9571–9573 |
