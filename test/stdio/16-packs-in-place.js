@@ -111,7 +111,18 @@ describe('stdio 16: packs loaded, unloaded and reloaded in place', function() {
     const r = await io.control({type: 'load', name: 'ch-pack-two', dirs: dirsOf(two)});
     assert.strictEqual(r.ok, true, `${JSON.stringify(r)}\n${io.err.slice(-2000)}`);
     assert.deepStrictEqual(r.tools, ['tool_two']);
+    // (what the load kept, not loaded by it: the part ch-pack-one holds -- so
+    // ch-local never records new code for a module that kept its old one)
+    // (each named by the directory main spawned it from, its real path: main's own record, never a package.json a module
+    // can rewrite -- the Reviewer's high review of #627, 3)
+    const real = (d) => fs.realpathSync.native(d);
+    const sharedDir = real(path.join(home, 'packs', 'ch-pack-one', '1.0.0', 'node_modules', 'ch-step-shared'));
+    assert.deepStrictEqual(r.kept, [{name: 'ch-step-shared', dir: sharedDir, heldBy: 'ch-pack-one'}]);
     assert.ok(await until(() => changes() === before + 1), 'no list_changed');
+    // loaded already: its own code, with what the runtime holds of it (from its
+    // records), so ch-local can tell a load that happened unanswered
+    const again = await io.control({type: 'load', name: 'ch-pack-two', dirs: dirsOf(two)});
+    assert.deepStrictEqual([again.ok, again.code, again.modules], [false, 'CONTROL_LOADED_ALREADY', {'ch-pack-two': real(dirsOf(two)['ch-pack-two']), 'ch-step-shared': sharedDir}], JSON.stringify(again));
     assert.deepStrictEqual((await listed()).filter((n) => n.startsWith('tool_')).sort(), ['tool_one', 'tool_two']);
     assert.deepStrictEqual(outOf(await call('tool_two')), {version: '1.0.0', part: 'shared'});
   });
@@ -129,7 +140,8 @@ describe('stdio 16: packs loaded, unloaded and reloaded in place', function() {
     assert.deepStrictEqual((await listed()).filter((n) => n.startsWith('tool_')), ['tool_two']);
     assert.deepStrictEqual(outOf(await call('tool_two')), {version: '1.0.0', part: 'shared'});
     const again = await io.control({type: 'unload', name: 'ch-pack-one'});
-    assert.deepStrictEqual([again.ok, again.code], [false, 'CONTROL_FAILED'], 'a name not loaded');
+    assert.deepStrictEqual([again.ok, again.code], [false, 'CONTROL_NOT_LOADED'], 'a name not loaded: its own code');
+    assert.strictEqual(again.modules, undefined, 'no field but a loaded-already refusal\'s');
   });
 
   it('reload: a call running on the old version answers from it; a call after the switch answers from the new one', async () => {
