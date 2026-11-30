@@ -116,6 +116,8 @@ describe('stdio 53: the private check, from the vectors shared with ch-local', f
     assert.strictEqual(lib.noAccessList('X', none), 'X has no access list (as on a FAT32 or exFAT drive), so anyone could read or change it');
     assert.strictEqual(lib.noAccessList('X', Object.assign({}, none, {noDacl: false})), null);
     assert.strictEqual(lib.noAccessList('X', none, {directory: true}), null, 'read by the other reader: said as that');
+    assert.strictEqual(lib.noAccessList('X', Object.assign({}, none, {reader: 'directory'}), {directory: true}),
+      'X has no access list (as on a FAT32 or exFAT drive), so anyone could read or change what\'s in it', 'a folder\'s form');
     assert.strictEqual(lib.fixHint('C:\\X', none), null, 'no lines');
   });
 
@@ -155,6 +157,27 @@ describe('stdio 53: the private check, from the vectors shared with ch-local', f
       tmp.remove(root);
     }
     assert.deepStrictEqual(wrong, []);
+  });
+
+  // The two file callers' lines on a real NULL DACL: said plainly, no icacls lines (lib/private-file.js readChecked,
+  // lib/auth/private-store.js storeProblem); the Windows leg
+  (WIN ? it : it.skip)('a file with no access list is refused plainly by both file callers, with no icacls lines (the Windows leg)', () => {
+    const root = tmp.mkdtemp('ch-acl-vectors-');
+    try {
+      const me = lib.fileAcl(root).user;
+      // (the folder private, so the store's own folder check passes and the file's line is the one said)
+      icacls(root, ['/inheritance:r', '/grant:r', `*${me}:(OI)(CI)F`, '*S-1-5-18:(OI)(CI)F']);
+      const file = path.join(root, 'secret.json');
+      fs.writeFileSync(file, '{}');
+      powershell("$a = [System.IO.File]::GetAccessControl($env:CH_ACL_PATH); $a.SetSecurityDescriptorSddlForm('D:NO_ACCESS_CONTROL', 'Access'); [System.IO.File]::SetAccessControl($env:CH_ACL_PATH, $a)", file);
+      const plainLine = new RegExp(`has no access list \\(as on a FAT32 or exFAT drive\\), so anyone could read or change it; the test file must be readable by this user only`);
+      assert.throws(() => require('../../lib/private-file').readChecked(file, {what: 'the test file', form: /[\s\S]*/, formText: 'text', maxBytes: 1024,
+        refuse: (message) => new Error(message)}, {settle: false}), (e) => plainLine.test(e.message) && !/icacls/i.test(e.message));
+      const said = require('../../lib/auth/private-store').storeProblem(file, 'the test file');
+      assert.ok(said != null && plainLine.test(said) && !/icacls/i.test(said), String(said));
+    } finally {
+      tmp.remove(root);
+    }
   });
 
   tmp.hooks();
