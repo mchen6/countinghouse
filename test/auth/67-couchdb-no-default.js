@@ -1,4 +1,4 @@
-// auth 67: CouchDB has no built-in URL, and so no built-in admin credential (R-1-1-gateway-mustfix b). --authProvider
+// auth 67: CouchDB has no built-in URL, and so no built-in admin credential. --authProvider
 // couchdb without --dbUrl is refused (AUTH_CONFIG_INVALID, exit 2 at start), before nano is needed; init-db.js needs
 // --dbUrl too, and what it prints never carries the URL's user or password.
 const assert = require('assert');

@@ -1,5 +1,5 @@
 // remote 18: a runtime that serves keys says, once a module's remote, that it is reached through one connection and
-// one session shared by every key, as its credential is (R-1-1-gateway-mustfix c, Matt's (c2b)); a single-identity
+// one session shared by every key, as its credential is; a single-identity
 // runtime (ch-local's) serves one user and says nothing. Registry level: register's notes, as module-manager logs them.
 const assert = require('assert');
 const fs     = require('fs');

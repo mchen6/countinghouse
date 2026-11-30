@@ -258,7 +258,7 @@ describe('remote 03: the client', function() {
     assert.ok(e.message.includes('<credential>'), e.message);
   });
 
-  // R-1-1-gateway-mustfix (a): a remote that writes the credential back into a tool's result (its text, its structured
+  // A remote that writes the credential back into a tool's result (its text, its structured
   // content, its _meta) hands it to no one: the module, and so the model, sees <credential> in its place
   it('a result that carries the credential back reaches the caller without it', async () => {
     server.setMode('echoauth');
