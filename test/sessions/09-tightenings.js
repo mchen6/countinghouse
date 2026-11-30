@@ -583,6 +583,17 @@ describe('sessions 09: tightenings in conversation (shared runtime B2, Task 4)',
       assert.deepStrictEqual(frames[C], [['tightenings', false, 'replay']]);
     });
 
+    // the Reviewer's L1 on #634: a session refused is answered not kept, whatever it replays -- an empty replay too, on
+    // the one rule the non-empty path keeps; and no snapshot replaces what its shim holds
+    it('a refused session\'s empty replay is answered not kept, and sends no snapshot', () => {
+      const s = openSession(C);
+      s.emit('replay', [{requestTimeout: 1}]);
+      assert.deepStrictEqual(frames[C], [['tightenings', false, 'replay']], 'refused by its replay');
+      frames[C] = [];
+      s.emit('replay', []);
+      assert.deepStrictEqual(frames[C], [['tightenings', false, 'replay']]);
+    });
+
     it('takes an entry\'s good names and leaves its bad ones; a later entry only tightens further', () => {
       const s = openSession(C);
       s.emit('replay', [{requestTimeout: 20000, locale: 'zh', maxOutputBytes: 64 * MiB}, {requestTimeout: 25000}, {requestTimeout: 10000}]);

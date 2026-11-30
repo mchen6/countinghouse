@@ -441,6 +441,9 @@ describe('session-transport 02: the listener and the registry', function() {
       assert.deepStrictEqual(await a.c.json('C'), {op: 'replace', entries: [{kind: 'value', name: 'maxOutputBytes', value: 2097152}]});
       s.replace([]);
       assert.deepStrictEqual(await a.c.json('C'), {op: 'replace', entries: []});
+      // (one given no list sends nothing: never an empty replace, which would tell the shim to hold none -- the
+      // Reviewer's L2 on #634; the next frame is the tightenings below)
+      for (const notAList of [undefined, null, 'x', {entries: []}, 7]) s.replace(notAList);
       // (the answer to a replay or a restore: kept or not)
       s.tightenings(false, 'replay');
       assert.deepStrictEqual(await a.c.json('C'), {op: 'tightenings', kept: false, after: 'replay'});

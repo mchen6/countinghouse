@@ -130,14 +130,14 @@ This is the interface between A's Rust shim and the runtime's session listener (
 4. **AUTH** `{mc, resume?}`, where `mc = HMAC-SHA256(secret, "ch-client" ‖ p ‖ ns ‖ nc)` and `resume` is the last WELCOME's `resumeToken`, if the shim has one.
 5. **The runtime checks `mc`** in constant time, then answers WELCOME, or REFUSED and closes.
 
-A HELLO whose `protocol` the runtime doesn't speak gets REFUSED `{code: "PROTOCOL", supported: [1]}`.
+A HELLO whose `protocol` the runtime doesn't speak gets REFUSED `{code: "PROTOCOL", supported: [2]}`.
 
 **REFUSED codes:**
 
 | Code | When | The shim then |
 |---|---|---|
 | `BAD_PROOF` | `mc` didn't match | re-reads `daemon.json` and the secret and retries within the 20 s (a restart race); after that, says the runtime refused it |
-| `PROTOCOL` | unsupported `protocol` | stops; says the shim and the runtime are different releases |
+| `PROTOCOL` | unsupported `protocol` | before a checked PROVE (the peer proved nothing, so it may be a squatter): keeps retrying and answers each request meanwhile that the runtime and the session are different releases, naming the restart; never ends the session for it |
 
 **Before a PROVE checks, the shim trusts nothing from the runtime.** The only frame it accepts in place of PROVE is REFUSED with code `PROTOCOL`. It shows fixed text of its own for it ("this shim and the runtime are different releases") and never the frame's `message`, since an unproven peer could be anyone. Any other frame, or any other code, before a checked PROVE is treated as a wrong `ms`: re-read the files and retry.
 | `RESUME_REFUSED` | the token is unknown or used, or its session is still connected | opens a new session (AUTH without `resume`, on a new connection) and replays its records |

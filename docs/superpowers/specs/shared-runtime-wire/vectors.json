@@ -3885,6 +3885,11 @@
     "rule": "exact apart from the id, which is the request's own",
     "json": "{\"jsonrpc\":\"2.0\",\"id\":7,\"error\":{\"code\":-32603,\"message\":\"countinghouse's runtime restarted before answering; the call may have run\",\"data\":{\"countinghouse/code\":\"RUNTIME_RESTARTED\",\"retryable\":true,\"mayHaveRun\":true}}}"
   },
+  "recordsBounds": {
+    "maxEntries": 64,
+    "maxBytes": 16384,
+    "rule": "the shim keeps at most maxEntries entries and maxBytes of them in all, the oldest going first; an entry, or a replace, past them keeps what was held and marks it lost (never looser)"
+  },
   "cases": [
     {
       "name": "a replay answered not kept",
@@ -3909,7 +3914,7 @@
     {
       "name": "a shim of protocol 1 (before replace)",
       "given": "HELLO with protocol 1",
-      "expect": "the runtime answers REFUSED PROTOCOL (handshake.refusedCodes.PROTOCOL) before any session, and counts it in protocol-refusals.json beside its socket; a protocol-2 shim ends its session with one clear error naming the restart, never retrying"
+      "expect": "the runtime answers REFUSED PROTOCOL (handshake.refusedCodes.PROTOCOL) before any session, and counts it in protocol-refusals.json in its run directory; a protocol-2 shim refused PROTOCOL before a checked PROVE keeps retrying (the peer proved nothing, so it may be a squatter: never a reason to end the session) and answers each request meanwhile that the runtime and the session are different releases, naming the restart"
     },
     {
       "name": "until a replay is judged, the runtime only adds",

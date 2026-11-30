@@ -37,6 +37,29 @@ describe('session-transport 12: protocol refusals counted for status', () => {
     assert.strictEqual(refusals.read(dir).count, refusals.MAX_COUNT);
   });
 
+  // the Reviewer's L6 on #634: flushes one after another (each reads, adds and writes the file), and the temp file made
+  // new, never through a link already there
+  it('two flushes at once lose no count: the second waits for the first', async() => {
+    const dir = tmp.mkdtemp('ch-st12-');
+    for (let i = 0; i < 3; i++) refusals.note(dir, Date.UTC(2026, 10, 30, 10, 0, i));
+    const first = refusals.flush();
+    for (let i = 0; i < 2; i++) refusals.note(dir, Date.UTC(2026, 10, 30, 10, 1, i));
+    const second = refusals.flush();
+    await Promise.all([first, second]);
+    assert.strictEqual(refusals.read(dir).count, 5);
+  });
+
+  (process.platform === 'win32' ? it.skip : it)('a link at the temp file\'s name is never written through', async() => {
+    const dir = tmp.mkdtemp('ch-st12-');
+    const outside = tmp.mkdtemp('ch-st12-');
+    const target = path.join(outside, 'target');
+    fs.writeFileSync(target, 'untouched');
+    fs.symlinkSync(target, path.join(dir, `${refusals.FILE}.${process.pid}.tmp`));
+    refusals.note(dir);
+    await refusals.flush();
+    assert.strictEqual(fs.readFileSync(target, 'utf8'), 'untouched');
+  });
+
   it('a directory it cannot write to is skipped, never thrown', async() => {
     const missing = path.join(tmp.mkdtemp('ch-st12-'), 'gone', 'deeper');
     refusals.note(missing);
