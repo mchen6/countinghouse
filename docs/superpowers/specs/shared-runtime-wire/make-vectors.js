@@ -138,6 +138,8 @@ const out = {
     record: C({op: 'record', entry: {kind: 'value', name: 'maxOutputBytes', value: 1048576}}),
     forget: C({op: 'forget'}),
     replay: C({op: 'replay', entries: [{kind: 'value', name: 'maxOutputBytes', value: 1048576}]}),
+    // a session's record as the runtime sends it, with its decline state beside the caps (R-window-miss-declines)
+    recordDeclines: Object.assign(C({op: 'record', entry: {requestTimeout: 20000, declines: {locks: ['enabled'], formsLeft: 2, unanswered: ['module']}}}), {rule: 'opaque to the shim: kept and replayed as sent, byte for byte, within its record bounds; the runtime alone reads declines'}),
     // the runtime's answer to a replay, or after a restore: kept, every
     // tightening given back (or already at least as tight); not kept, one
     // that can't be: the shim refuses the session, and the runtime refuses
@@ -567,6 +569,8 @@ const out = {
   cases: [
     {name: 'a replay answered not kept', given: 'the shim replays its record after a runtime restart; the runtime answers tighteningsLostReplay, then forget and record', expect: 'the shim keeps the record it is sent (the lost entry is in it), answers every held and later request with SESSION_TIGHTENINGS_LOST, attaches no more, and exits non-zero when stdin ends; the runtime answers that session\'s requests SESSION_TIGHTENINGS_LOST too, and sends tighteningsLostReplay again at each attach and to a second shim for the same session id'},
     {name: 'a shim that ignores the tightenings answer, across two runtime restarts', given: 'a shim from before the tightenings op replays its record at each restart; an entry in it is one the runtime\'s bounds refuse now', expect: 'each runtime answers not kept and refuses the session\'s requests; its snapshot keeps the lost entry in the shim\'s record, so the second restart judges it again and refuses again'},
+    {name: 'a replayed record holding declines', given: 'a session misses its reconnect window; its shim opens a new session and replays the record it holds, {requestTimeout, declines: {locks, formsLeft, unanswered}}', expect: 'the runtime answers tighteningsKept; the new session holds every lock and unanswered kind the record names, with its own beside them, and the fewer forms left of the two; a higher formsLeft gives no form back'},
+    {name: 'a replayed record whose declines is malformed', given: 'a replayed entry whose declines is not an object, has a key other than locks, formsLeft and unanswered, names an unknown kind, repeats a kind or names one in both lists, has a list that is not an array, or a formsLeft that is not a whole number from 0 to the forms a start has', expect: 'the runtime answers tighteningsLostReplay and refuses the session SESSION_TIGHTENINGS_LOST, its calls stopped, as for a malformed cap'},
     {name: 'a PROVE whose ms is wrong', given: 'HELLO sent; PROVE arrives with ms = msHex with its first byte xor 0x01', expect: 'the shim closes the connection, sends no AUTH and relays no client byte'},
     {name: 'a frame over its kind\'s cap', given: 'any frame whose length field exceeds the cap (handshake 4096, C 65536, M as WELCOME says)', expect: 'the receiver closes without reading the payload'},
     {name: 'an unknown kind byte', given: 'a frame of kind "Z"', expect: 'the receiver closes the connection'},

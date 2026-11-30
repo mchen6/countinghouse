@@ -312,6 +312,11 @@
       "json": "{\"op\":\"replay\",\"entries\":[{\"kind\":\"value\",\"name\":\"maxOutputBytes\",\"value\":1048576}]}",
       "hex": "43000000547b226f70223a227265706c6179222c22656e7472696573223a5b7b226b696e64223a2276616c7565222c226e616d65223a226d61784f75747075744279746573222c2276616c7565223a313034383537367d5d7d"
     },
+    "recordDeclines": {
+      "json": "{\"op\":\"record\",\"entry\":{\"requestTimeout\":20000,\"declines\":{\"locks\":[\"enabled\"],\"formsLeft\":2,\"unanswered\":[\"module\"]}}}",
+      "hex": "43000000777b226f70223a227265636f7264222c22656e747279223a7b227265717565737454696d656f7574223a32303030302c226465636c696e6573223a7b226c6f636b73223a5b22656e61626c6564225d2c22666f726d734c656674223a322c22756e616e737765726564223a5b226d6f64756c65225d7d7d7d",
+      "rule": "opaque to the shim: kept and replayed as sent, byte for byte, within its record bounds; the runtime alone reads declines"
+    },
     "tighteningsKept": {
       "json": "{\"op\":\"tightenings\",\"kept\":true,\"after\":\"replay\"}",
       "hex": "43000000317b226f70223a227469676874656e696e6773222c226b657074223a747275652c226166746572223a227265706c6179227d",
@@ -3879,6 +3884,16 @@
       "name": "a shim that ignores the tightenings answer, across two runtime restarts",
       "given": "a shim from before the tightenings op replays its record at each restart; an entry in it is one the runtime's bounds refuse now",
       "expect": "each runtime answers not kept and refuses the session's requests; its snapshot keeps the lost entry in the shim's record, so the second restart judges it again and refuses again"
+    },
+    {
+      "name": "a replayed record holding declines",
+      "given": "a session misses its reconnect window; its shim opens a new session and replays the record it holds, {requestTimeout, declines: {locks, formsLeft, unanswered}}",
+      "expect": "the runtime answers tighteningsKept; the new session holds every lock and unanswered kind the record names, with its own beside them, and the fewer forms left of the two; a higher formsLeft gives no form back"
+    },
+    {
+      "name": "a replayed record whose declines is malformed",
+      "given": "a replayed entry whose declines is not an object, has a key other than locks, formsLeft and unanswered, names an unknown kind, repeats a kind or names one in both lists, has a list that is not an array, or a formsLeft that is not a whole number from 0 to the forms a start has",
+      "expect": "the runtime answers tighteningsLostReplay and refuses the session SESSION_TIGHTENINGS_LOST, its calls stopped, as for a malformed cap"
     },
     {
       "name": "a PROVE whose ms is wrong",
