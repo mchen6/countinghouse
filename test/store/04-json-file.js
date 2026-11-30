@@ -20,6 +20,33 @@ function tmpStore() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'ch-store-04-'));
 }
 
+// The announcements in a store (#150): each process's own file, all in its
+// name, .lock.waiting.<pid>-<startId>-<since>; its freshness, `at`, the
+// file's mtime.
+const announcements = (dir) => fs.readdirSync(dir).map((n) => /^\.lock\.waiting\.(\d+)-([tm]-?\d+)-(-?\d+)$/.exec(n)).filter((m) => m != null).map((m) => {
+  try { return {pid: Number(m[1]), startId: m[2], since: Number(m[3]), at: fs.statSync(path.join(dir, m[0])).mtimeMs}; } catch (e) { return null; }
+}).filter((w) => w != null);
+const announceAs = (dir, pid, ageMs, startId, since = Date.now() - ageMs) => {
+  const file = path.join(dir, `.lock.waiting.${pid}-${startId}-${since}`);
+  const at = Date.now() - ageMs;
+  fs.writeFileSync(file, '');
+  fs.utimesSync(file, at / 1000, at / 1000);
+};
+// a process's start as an announcement records it: on Linux its start in
+// clock ticks since boot (/proc), else a stand-in (only a process's own pid
+// is compared there)
+const startIdOf = (pid) => {
+  if (process.platform !== 'linux') return 'm1';
+  const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+  return `t${stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19]}`;
+};
+// a live process, with its startId
+async function sleeperProcess() {
+  const p = spawn(process.execPath, ['-e', 'process.stdout.write("up"); setTimeout(() => {}, 20000)'], {stdio: ['ignore', 'pipe', 'ignore']});
+  await new Promise((resolve) => p.stdout.once('data', resolve));
+  return {pid: p.pid, startId: startIdOf(p.pid), kill: () => p.kill()};
+}
+
 function child(script) {
   return spawnSync(process.execPath, ['-e', `const {openJsonFile, withStoreLock, flushAllOnExit} = require(${JSON.stringify(MOD)});\n${script}`],
     {cwd: ROOT, encoding: 'utf8', timeout: 30000});
@@ -190,9 +217,9 @@ describe('store 04: the persisted maps (LM1 B2)', function() {
 describe('store 04: the review of B2', function() {
   this.timeout(60000);
 
-  it('takes over a lock carrying this pid from an earlier start', () => {
+  it('takes over a lock carrying this pid that this module did not write (no start recorded)', () => {
     const dir = tmpStore();
-    fs.writeFileSync(path.join(dir, '.lock'), JSON.stringify({pid: process.pid, startMs: 1, at: Date.now()}));
+    fs.writeFileSync(path.join(dir, '.lock'), JSON.stringify({pid: process.pid, at: Date.now()}));
     const f = openJsonFile(path.join(dir, 'm.json'));
     f.set('k', 1);
     f.flush();
@@ -399,35 +426,127 @@ describe('store 04: the review of B2', function() {
 // the waiter has it (measured in holds, not the wall clock: below).
 describe('store 04: a waiter is not starved (#150)', function() {
   this.timeout(60000);
+  const annTmp = require('../helpers/test-tmp').forFile(['ch-store04-ann-']);
+
+  // Windows refuses a rename onto a file another process has open (or is
+  // deleting), and a busy store's announcement is read on every attempt: an
+  // announcement made by renaming over the file could then never land, and
+  // nothing kept the waiter's turn (store 04's hammer starved on Windows CI).
+  // Here a rename onto an existing file fails as it can on Windows, an old
+  // announcement is already there, and the waiter's must land anyway.
+  it('a waiter\'s announcement is made and renewed with no rename at all, as Windows needs (a rename onto an existing file fails here)', async () => {
+    const dir = annTmp.mkdtemp('ch-store04-ann-');
+    const sleeper = await sleeperProcess();
+    // (a file at the name one shared announcement once had: a rename onto it fails here, as on Windows)
+    fs.writeFileSync(path.join(dir, '.lock.waiting'), JSON.stringify({pid: sleeper.pid, startMs: 1, at: Date.now() - 60000}));
+    // the holder keeps the lock until it sees this process's announcement made and then renewed (its mtime
+    // advanced), bounded at 10 s; an announcement of the one shared file's kind, by this process, counts too
+    const holder = spawn(process.execPath, ['-e', `
+      const fs = require('fs'); const path = require('path');
+      const {withStoreLock} = require(${JSON.stringify(MOD)});
+      const dir = ${JSON.stringify(dir)}; const parent = process.argv[1];
+      const oldKind = () => { try { return JSON.parse(fs.readFileSync(path.join(dir, '.lock.waiting'), 'utf8')).pid === Number(parent); } catch (e) { return false; } };
+      withStoreLock(dir, () => {
+        process.stdout.write('held\\n');
+        let first = null; let renewed = false;
+        const until = Date.now() + 10000;
+        while (Date.now() < until && !renewed) {
+          if (oldKind()) { renewed = true; break; }
+          const own = fs.readdirSync(dir).find((n) => n.startsWith('.lock.waiting.' + parent + '-'));
+          if (own != null) { try { const m = fs.statSync(path.join(dir, own)).mtimeMs; if (first == null) first = m; else if (m > first) renewed = true; } catch (e) { /* re-made meanwhile */ } }
+        }
+        process.stdout.write(renewed ? 'seen' : 'not seen');
+      });
+    `, String(process.pid)], {stdio: ['ignore', 'pipe', 'ignore']});
+    let out = '';
+    holder.stdout.on('data', (c) => { out += c; });
+    // (its output all read: 'close', which follows its last data, where 'exit' may come first)
+    const closed = new Promise((resolve) => holder.once('close', resolve));
+    const rename = fs.renameSync;
+    try {
+      await new Promise((resolve, reject) => {
+        const until = Date.now() + 10000;
+        const check = () => (out.includes('held') ? resolve() : (Date.now() > until ? reject(new Error(`the holder never held the lock (${out})`)) : setTimeout(check, 10)));
+        check();
+      });
+      fs.renameSync = function(from, to) {
+        if (fs.existsSync(to)) throw Object.assign(new Error(`EPERM: operation not permitted, rename '${from}' -> '${to}'`), {code: 'EPERM'});
+        return rename.apply(this, arguments);
+      };
+      // (the holder keeps the lock past this wait when no announcement lands: then this wait fails, and so does the case)
+      try { withStoreLock(dir, () => {}, 12000); } catch (e) { /* its outcome is the holder's */ }
+    } finally {
+      fs.renameSync = rename;
+      sleeper.kill();
+      if (holder.exitCode == null) setTimeout(() => holder.kill(), 12000).unref();
+    }
+    await closed;
+    assert.ok(out.endsWith('seen') && !out.endsWith('not seen'), `the waiter's announcement was never made and renewed (${out.trim()})`);
+  });
 
   // The mechanism, deterministically: an announced waiter is yielded to.
-  it('a fresh announcement by another live waiter is yielded to; a dead or old one is not', () => {
-    const dir = tmpStore();
-    const sleeper = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 20000)'], {stdio: 'ignore'});
+  it('a fresh announcement by another live waiter is yielded to; a dead, old or future-dated one is not (on an injected clock)', async () => {
+    const {waiterAhead, readWaiters, ANNOUNCE_FRESH_MS} = require(MOD).forTests;
+    const dir = annTmp.mkdtemp('ch-store04-ann-');
+    const sleeper = await sleeperProcess();
     try {
-      const announce = (pid, ageMs) => fs.writeFileSync(path.join(dir, '.lock.waiting'),
-        JSON.stringify({pid: pid, startMs: 1, at: Date.now() - ageMs}));
-      // a live waiter that announced 1700 ms ago: yielded to until it is 2 s old
-      announce(sleeper.pid, 1700);
       const t = Date.now();
-      withStoreLock(dir, () => {});
-      assert.strictEqual(withStoreLock.waited, true, 'did not yield');
-      assert.ok(Date.now() - t >= 200, `yielded only ${Date.now() - t} ms`);
-      // a dead one, and an old one, are not
+      announceAs(dir, sleeper.pid, 0, sleeper.startId);
+      const at = announcements(dir)[0].at;
+      assert.strictEqual(waiterAhead(dir, readWaiters(dir), at).pid, sleeper.pid, 'not yielded to while fresh');
+      assert.strictEqual(waiterAhead(dir, readWaiters(dir), at + ANNOUNCE_FRESH_MS + 1), null, 'yielded to an old announcement');
+      assert.strictEqual(waiterAhead(dir, readWaiters(dir), at - 1000), null, 'yielded to an announcement from the future');
+      // (a file just made, dated a fraction ahead of Date.now()'s whole milliseconds: fresh)
+      assert.strictEqual(waiterAhead(dir, readWaiters(dir), at - 1).pid, sleeper.pid, 'not yielded to an announcement made just now');
+      // a dead process's: gone at the next read, never yielded to
       const gone = spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], {encoding: 'utf8'});
-      announce(Number(gone.stdout), 0);
-      withStoreLock(dir, () => {});
-      assert.strictEqual(withStoreLock.waited, false, 'yielded to a dead waiter');
-      announce(sleeper.pid, 5000);
-      withStoreLock(dir, () => {});
-      assert.strictEqual(withStoreLock.waited, false, 'yielded to an old announcement');
-      // one dated in the future (a clock stepped back since): not fresh
-      announce(sleeper.pid, -60000);
-      withStoreLock(dir, () => {});
-      assert.strictEqual(withStoreLock.waited, false, 'yielded to an announcement from the future');
+      announceAs(dir, Number(gone.stdout), 0, 'm1', t - 10000);
+      assert.strictEqual(waiterAhead(dir, readWaiters(dir), at).pid, sleeper.pid, 'the oldest is a dead one');
+      assert.ok(!announcements(dir).some((w) => w.pid === Number(gone.stdout)), 'a dead process\'s announcement was left');
     } finally {
       sleeper.kill();
     }
+  });
+
+  // Windows (and every system) reuses pids: a new process given a dead
+  // waiter's pid is not that waiter. Where its start can be read (Linux),
+  // one whose start differs from the announcement's is dead: its file goes,
+  // and it is not yielded to; elsewhere it is left, and yielded to only
+  // while fresh, as a live one.
+  (process.platform === 'linux' ? it : it.skip)('a live process announced with another start time (a reused pid) is dead: its file is removed, never yielded to', async () => {
+    const {waiterAhead, readWaiters} = require(MOD).forTests;
+    const dir = annTmp.mkdtemp('ch-store04-ann-');
+    const sleeper = await sleeperProcess();
+    try {
+      announceAs(dir, sleeper.pid, 0, `t${Number(sleeper.startId.slice(1)) - 100}`);
+      assert.deepStrictEqual(readWaiters(dir), [], 'a reused pid was read as its old process');
+      assert.deepStrictEqual(announcements(dir), [], 'its file was left');
+      // (its own start: alive, yielded to while fresh, its file kept)
+      announceAs(dir, sleeper.pid, 0, sleeper.startId);
+      const at = announcements(dir)[0].at;
+      assert.strictEqual(waiterAhead(dir, readWaiters(dir), at).pid, sleeper.pid, 'not yielded to');
+      assert.strictEqual(announcements(dir).length, 1, 'a live process\'s file was removed');
+    } finally {
+      sleeper.kill();
+    }
+  });
+
+  it('a dead process\'s announcement goes (its pid and start are in its name); this process\'s own pid with another start is dead too', () => {
+    const dir = tmpStore();
+    const gone = spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], {encoding: 'utf8'});
+    announceAs(dir, Number(gone.stdout), 0, 'm1');
+    // (this process's pid, recorded by an earlier process given it: another start)
+    announceAs(dir, process.pid, 0, process.platform === 'linux' ? 't1' : 'm1');
+    withStoreLock(dir, () => {});
+    assert.strictEqual(withStoreLock.waited, false, 'yielded to a dead announcement');
+    assert.deepStrictEqual(fs.readdirSync(dir).filter((n) => n.startsWith('.lock.waiting.')), [], 'a dead announcement was left');
+  });
+
+  it('update()\'s failure says what its last attempt found too', () => {
+    const {busyError} = require(MOD);
+    const dir = tmpStore();
+    const err = busyError({busy: true, refused: null, yieldedTo: 4242, heldBy: null}, dir, `the store lock under ${dir} stayed busy for 10000 ms`, 10000);
+    assert.strictEqual(err.message, `the store lock under ${dir} stayed busy for 10000 ms (it yielded to a waiting process (pid 4242))`);
   });
 
   it('a waiter announces itself while the lock is busy, and withdraws once it has the lock', async () => {
@@ -441,13 +560,13 @@ describe('store 04: a waiter is not starved (#150)', function() {
     const f = openJsonFile(file);
     let seen = null;
     const probe = setInterval(() => {
-      try { seen = seen || JSON.parse(fs.readFileSync(path.join(dir, '.lock.waiting'), 'utf8')); } catch (e) { /* not yet */ }
+      seen = seen || announcements(dir).find((w) => w.pid === process.pid) || null;
     }, 20);
     await new Promise((resolve, reject) => f.update('k', () => 1, (err) => (err ? reject(err) : resolve())));
     clearInterval(probe);
     f.close();
     assert.ok(seen != null && seen.pid === process.pid, `no announcement seen: ${JSON.stringify(seen)}`);
-    assert.ok(!fs.existsSync(path.join(dir, '.lock.waiting')), 'the announcement was left behind');
+    assert.deepStrictEqual(announcements(dir).filter((w) => w.pid === process.pid), [], 'the announcement was left behind');
   });
 
   // the review of #160: an announcement is withdrawn on every way out of a
@@ -462,8 +581,8 @@ describe('store 04: a waiter is not starved (#150)', function() {
     let calls = 0;
     const realWrite = fs.writeFileSync;
     fs.writeFileSync = function(file, ...rest) {
-      // the second attempt at the lock file fails with an I/O error
-      if (String(file).endsWith(`${path.sep}.lock`) && ++calls === 2) throw Object.assign(new Error('EIO: i/o error'), {code: 'EIO'});
+      // its first making of the lock, once the holder has let go (none is made while the lock is there), fails with an I/O error
+      if (/^\.lock(\..*\.tmp)?$/.test(path.basename(String(file))) && ++calls === 1) throw Object.assign(new Error('EIO: i/o error'), {code: 'EIO'});
       return realWrite.call(this, file, ...rest);
     };
     try {
@@ -471,7 +590,7 @@ describe('store 04: a waiter is not starved (#150)', function() {
     } finally {
       fs.writeFileSync = realWrite;
     }
-    assert.ok(!fs.existsSync(path.join(dir, '.lock.waiting')), 'the announcement was left behind');
+    assert.deepStrictEqual(announcements(dir).filter((w) => w.pid === process.pid), [], 'the announcement was left behind');
     await new Promise((resolve) => holder.on('exit', resolve));
   });
 
@@ -481,12 +600,50 @@ describe('store 04: a waiter is not starved (#150)', function() {
   // LOCK_WAIT_MS against an announcement a child kept renewing depended on
   // the renewal's timing, and on Windows a rename over the file while it
   // is read can fail: flaky on #165's CI.)
-  it('a wait that ends yielding to a waiter names the waiter, not a holder', () => {
+  // The failure a wait ends with says what its last attempt found, never a
+  // state read again afterwards (store 04's hammer on Windows CI threw "held
+  // by pid unknown" after a wait it had spent yielding: by then the waiter
+  // had the lock and had withdrawn).
+  it('a wait\'s failure names what its last attempt found: the waiter it yielded to, or the lock\'s holder', () => {
     const {busyError} = require(MOD);
     const dir = tmpStore();
-    const sleeper = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 20000)'], {stdio: 'ignore'});
+    // (nothing in the store any more: no lock, no announcement)
+    assert.match(busyError({busy: true, refused: null, yieldedTo: 4242, heldBy: null}, dir).message, /yielded to a waiting process \(pid 4242\)/);
+    assert.match(busyError({busy: true, refused: null, yieldedTo: null, heldBy: 4343}, dir).message, /held by pid 4343/);
+  });
+
+  // Every sentence a wait's failure can say, word for word.
+  it('a wait\'s failure, every form of it, word for word', () => {
+    const {busyError} = require(MOD);
+    const dir = annTmp.mkdtemp('ch-store04-ann-');
+    const lockFile = path.join(dir, '.lock');
+    const attempt = (why) => Object.assign({busy: true, refused: null, yieldedTo: null, heldBy: null}, why);
+    const otherwise = `the store lock under ${dir} stayed busy for 10000 ms`;
+    // with update()'s own wording
+    assert.strictEqual(busyError(attempt({yieldedTo: 4242}), dir, otherwise, 10000).message, `${otherwise} (it yielded to a waiting process (pid 4242))`);
+    assert.strictEqual(busyError(attempt({heldBy: 4343}), dir, otherwise, 10000).message, `${otherwise} (it is held by pid 4343)`);
+    assert.strictEqual(busyError(attempt({heldBy: 'unknown'}), dir, otherwise, 10000).message, `${otherwise} (it is held by a process not yet readable in the lock)`);
+    assert.strictEqual(busyError(attempt({ownLeft: true}), dir, otherwise, 10000).message, `${otherwise} (it is this process's own lock, left behind because it couldn't be removed)`);
+    // without it
+    assert.strictEqual(busyError(attempt({yieldedTo: 4242}), dir).message, `the store lock ${lockFile} was yielded to a waiting process (pid 4242) for 2000 ms`);
+    assert.strictEqual(busyError(attempt({heldBy: 4343}), dir).message, `the store lock ${lockFile} is held by pid 4343`);
+    assert.strictEqual(busyError(attempt({heldBy: 'unknown'}), dir).message, `the store lock ${lockFile} is held by a process not yet readable in it`);
+    assert.strictEqual(busyError(attempt({ownLeft: true}), dir).message, `the store lock ${lockFile} is this process's own, left behind because it couldn't be removed (another program may have had it open); any process may take it over 120 s after it was taken: retry after that`);
+    // refused (Windows): the refusal's own words and code, the lock named
+    const refused = Object.assign(new Error(`EPERM: operation not permitted, open '${lockFile}'`), {code: 'EPERM'});
+    const err = busyError(attempt({refused}), dir, otherwise, 500);
+    assert.strictEqual(err.message, `EPERM: operation not permitted, open '${lockFile}' (the store lock ${lockFile} was still refused after 500 ms)`);
+    assert.strictEqual(err.code, 'EPERM');
+    assert.strictEqual(err.path, lockFile);
+    assert.strictEqual(busyError(attempt({refused}), dir).message, `EPERM: operation not permitted, open '${lockFile}' (the store lock ${lockFile} was still refused after 2000 ms)`);
+  });
+
+  it('a wait that ends yielding to a waiter names the waiter, not a holder', async () => {
+    const {busyError} = require(MOD);
+    const dir = tmpStore();
+    const sleeper = await sleeperProcess();
     try {
-      fs.writeFileSync(path.join(dir, '.lock.waiting'), JSON.stringify({pid: sleeper.pid, startMs: 1, at: Date.now()}));
+      announceAs(dir, sleeper.pid, 0, sleeper.startId);
       const err = busyError({busy: true, refused: null}, dir);
       assert.ok(err.message.includes(String(sleeper.pid)), err.message);
       assert.doesNotMatch(err.message, /held by pid unknown/);
@@ -501,7 +658,7 @@ describe('store 04: a waiter is not starved (#150)', function() {
   // working), and a late retry timer lets a hammer whose own announcement
   // the waiter yielded to take the lock freely until the waiter's next
   // attempt, as designed. What the announcement promises is load-free: once
-  // the waiter has announced (the rename onto .lock.waiting), the other
+  // the waiter has announced (its own announcement file created), the other
   // process begins at most one more hold -- one already past its yield
   // check -- before the waiter has the lock. The hammer logs when each hold
   // begins, the waiter when it announced and when it got the lock (inside
@@ -544,10 +701,11 @@ describe('store 04: a waiter is not starved (#150)', function() {
     const waiter = run(`
       const fs = require('fs');
       let announced = null;
-      const rename = fs.renameSync;
-      fs.renameSync = function(from, to) {
-        const r = rename.apply(this, arguments);
-        if (String(to).endsWith('.lock.waiting') && announced == null) announced = monotonic();
+      // (the moment it announced: its own announcement file created, exclusively)
+      const write = fs.writeFileSync;
+      fs.writeFileSync = function(file, data, opts) {
+        const r = write.apply(this, arguments);
+        if (String(file).includes('.lock.waiting.') && opts != null && opts.flag === 'wx' && announced == null) announced = monotonic();
         return r;
       };
       const f = openJsonFile(${JSON.stringify(file)});
@@ -574,6 +732,477 @@ describe('store 04: a waiter is not starved (#150)', function() {
     assert.ok(Math.max(...after) <= 3, `once announced, an update waited through ${Math.max(...after)} of the other process's holds (${JSON.stringify(after)})`);
     assert.strictEqual(JSON.parse(fs.readFileSync(file, 'utf8')).n, 40);
   });
+
+  // An announcement left idle (a waiter stopped, or a reused pid's) is
+  // outlasted within every synchronous wait: its freshness window is under
+  // LOCK_WAIT_MS, so a flush (and so close and the exit's flush) still writes.
+  it('an announcement made once and left idle never makes a synchronous wait run out: it outlasts it and gets the lock', async () => {
+    const dir = annTmp.mkdtemp('ch-store04-ann-');
+    const sleeper = await sleeperProcess();
+    try {
+      const {waiterAhead, readWaiters, ANNOUNCE_FRESH_MS, ANNOUNCE_RENEW_MS, LOCK_WAIT_MS} = require(MOD).forTests;
+      // (by the windows: idle, it is ignored well inside any wait, renewing or not)
+      assert.ok(ANNOUNCE_FRESH_MS + ANNOUNCE_RENEW_MS < LOCK_WAIT_MS, 'an idle announcement can outlast a synchronous wait');
+      announceAs(dir, sleeper.pid, 0, sleeper.startId);
+      const at = announcements(dir)[0].at;
+      assert.strictEqual(waiterAhead(dir, readWaiters(dir), at + LOCK_WAIT_MS - ANNOUNCE_RENEW_MS), null, 'still yielded to near a wait\'s end');
+      // (and end to end: a wait that began with it fresh gets the lock)
+      assert.doesNotThrow(() => withStoreLock(dir, () => {}));
+      assert.strictEqual(withStoreLock.waited, true, 'it was yielded to first, while fresh');
+    } finally {
+      sleeper.kill();
+    }
+  });
+
+  it('a process\'s overlapping waits: its file is made again with the next oldest when the oldest ends, the old one removed', () => {
+    const {waitBegan, waitEnded, announce} = require(MOD).forTests;
+    const dir = annTmp.mkdtemp('ch-store04-ann-');
+    const first = waitBegan(dir);
+    announce(dir);
+    const second = Object.assign(waitBegan(dir), {});
+    // (the later wait's start, made later than the first's for sure)
+    second.since = first.since + 5;
+    announce(dir);
+    assert.deepStrictEqual(announcements(dir).map((w) => w.since), [first.since]);
+    waitEnded(dir, first);
+    assert.deepStrictEqual(announcements(dir).map((w) => w.since), [second.since], 'first place kept past the oldest wait\'s end');
+    waitEnded(dir, second);
+    assert.deepStrictEqual(announcements(dir), [], 'withdrawn with the last wait');
+  });
+
+  it('a file of this process\'s own left at a first wait goes (a leftover of an earlier process given its pid and start)', () => {
+    const {waitBegan, waitEnded, START_ID} = require(MOD).forTests;
+    const dir = annTmp.mkdtemp('ch-store04-ann-');
+    announceAs(dir, process.pid, 0, START_ID, 1);
+    assert.strictEqual(announcements(dir).filter((w) => w.pid === process.pid).length, 1);
+    const w = waitBegan(dir);
+    assert.deepStrictEqual(announcements(dir).filter((x) => x.pid === process.pid), [], 'the leftover kept its place');
+    waitEnded(dir, w);
+  });
+
+  it('a file of this process\'s own left by a refused withdraw goes when it next starts to wait (never its place reused)', () => {
+    const {waitBegan, waitEnded, announce} = require(MOD).forTests;
+    const dir = annTmp.mkdtemp('ch-store04-ann-');
+    // (a first wait on the store: its leftovers looked for, then a file made)
+    const first = waitBegan(dir);
+    announce(dir);
+    assert.strictEqual(announcements(dir).length, 1);
+    // its withdraw refused, as on Windows when another process has the file open
+    const unlink = fs.unlinkSync;
+    fs.unlinkSync = function(target) {
+      if (path.basename(String(target)).startsWith(`.lock.waiting.${process.pid}-`)) throw Object.assign(new Error('EPERM: operation not permitted, unlink'), {code: 'EPERM'});
+      return unlink.apply(this, arguments);
+    };
+    try { waitEnded(dir, first); } finally { fs.unlinkSync = unlink; }
+    assert.strictEqual(announcements(dir).length, 1, 'the refusal was not set up');
+    const second = waitBegan(dir);
+    assert.deepStrictEqual(announcements(dir), [], 'the leftover kept its place at the next wait');
+    waitEnded(dir, second);
+  });
+
+  it('a wait on a store not made yet is one wait from its start: its announcement is made once the store is (one key, its real path)', () => {
+    const {waitBegan, waitEnded, announce} = require(MOD).forTests;
+    const dir = annTmp.mkdtemp('ch-store04-ann-');
+    const link = `${dir}-link`;
+    fs.symlinkSync(dir, link, process.platform === 'win32' ? 'junction' : 'dir');
+    try {
+      const store = path.join(link, 'not-yet');
+      const w = waitBegan(store);
+      announce(store);
+      assert.strictEqual(announcements(path.join(dir, 'not-yet')).length, 1, 'never announced');
+      waitEnded(store, w);
+      assert.deepStrictEqual(announcements(path.join(dir, 'not-yet')), []);
+    } finally {
+      fs.unlinkSync(link);
+    }
+  });
+
+  it('two spellings of one store are one: a wait ending under one spelling never withdraws a wait still running under the other', () => {
+    const {waitBegan, waitEnded, announce} = require(MOD).forTests;
+    const dir = annTmp.mkdtemp('ch-store04-ann-');
+    const link = `${dir}-link`;
+    fs.symlinkSync(dir, link, process.platform === 'win32' ? 'junction' : 'dir');
+    try {
+      const a = waitBegan(dir);
+      announce(dir);
+      const b = waitBegan(link + path.sep);
+      waitEnded(link + path.sep, b);
+      assert.strictEqual(announcements(dir).filter((w) => w.pid === process.pid).length, 1, 'withdrawn under another spelling');
+      waitEnded(dir, a);
+      assert.deepStrictEqual(announcements(dir), []);
+    } finally {
+      fs.unlinkSync(link);
+    }
+  });
+
+  // A wait backing off from a refused rename (Windows: a reader has the file
+  // open) isn't contending for the lock: it keeps its since, but is left out
+  // of its process's announcement and renews nothing there, so it reserves
+  // nothing while it backs off.
+  // (this process's fresh announcements in a store)
+  const ownFresh = (dir) => announcements(dir).filter((w) => w.pid === process.pid && require(MOD).forTests.fresh(w));
+  it('a backing-off wait is left out of its process\'s announcement: another of its waits still contending announces its own since', () => {
+    const {waitBegan, waitEnded, announce, retire} = require(MOD).forTests;
+    const dir = annTmp.mkdtemp('ch-store04-ann-');
+    const a = waitBegan(dir);
+    const b = waitBegan(dir);
+    b.since = a.since + 5;
+    announce(dir, a);
+    announce(dir, b);
+    assert.deepStrictEqual(ownFresh(dir).map((w) => w.since), [a.since]);
+    const aFile = path.join(dir, `.lock.waiting.${process.pid}-${require(MOD).forTests.START_ID}-${a.since}`);
+    const aId = fs.lstatSync(aFile, {bigint: true}).ino;
+    retire(dir, a);
+    assert.deepStrictEqual(ownFresh(dir).map((w) => w.since), [b.since], 'a backing-off wait kept first place, or a contending one lost its announcement');
+    assert.ok(fs.existsSync(aFile), 'the backing-off wait\'s file was removed (made again at its next attempt)');
+    // (contending again at its next busy attempt: its since back, on the same file)
+    announce(dir, a);
+    assert.deepStrictEqual(ownFresh(dir).map((w) => w.since), [a.since]);
+    assert.strictEqual(fs.lstatSync(aFile, {bigint: true}).ino, aId, 'its file was made again, not touched');
+    // (backing off again, then ending while the other contends: its kept file goes)
+    retire(dir, a);
+    waitEnded(dir, a);
+    assert.deepStrictEqual(announcements(dir).map((w) => w.since), [b.since], 'the ended wait\'s kept file was left');
+    waitEnded(dir, b);
+    assert.deepStrictEqual(announcements(dir), []);
+  });
+
+  it('a backing-off wait\'s file is dated in the past and kept, and touched again at its next busy attempt (one name never removed and made again)', () => {
+    const {waitBegan, waitEnded, announce, retire} = require(MOD).forTests;
+    const dir = annTmp.mkdtemp('ch-store04-ann-');
+    const a = waitBegan(dir);
+    announce(dir, a);
+    const name = fs.readdirSync(dir).find((n) => n.startsWith(`.lock.waiting.${process.pid}-`));
+    const ino = fs.lstatSync(path.join(dir, name), {bigint: true}).ino;
+    retire(dir, a);
+    assert.ok(fs.existsSync(path.join(dir, name)), 'its file was removed');
+    assert.deepStrictEqual(ownFresh(dir), [], 'its file is still fresh');
+    announce(dir, a);
+    assert.strictEqual(ownFresh(dir).length, 1, 'not announced again');
+    // (its file id: an inode, or on Windows the file index)
+    assert.strictEqual(fs.lstatSync(path.join(dir, name), {bigint: true}).ino, ino, 'made again, not touched');
+    waitEnded(dir, a);
+  });
+
+  it('an ended wait\'s file goes when it ends, while its process\'s other waits all back off', () => {
+    const {waitBegan, waitEnded, announce, retire} = require(MOD).forTests;
+    const dir = annTmp.mkdtemp('ch-store04-ann-');
+    const a = waitBegan(dir);
+    const b = waitBegan(dir);
+    b.since = a.since + 5;
+    announce(dir, a);
+    retire(dir, b);
+    waitEnded(dir, a);
+    assert.deepStrictEqual(announcements(dir).map((w) => w.since), [], 'the ended wait\'s file was left');
+    waitEnded(dir, b);
+  });
+
+  it('the last wait to end removes every file its process made in the store, even with none announced at the end', () => {
+    const {waitBegan, waitEnded, announce, retire} = require(MOD).forTests;
+    const dir = annTmp.mkdtemp('ch-store04-ann-');
+    const a = waitBegan(dir);
+    const b = waitBegan(dir);
+    b.since = a.since + 5;
+    announce(dir, a);
+    // (a backs off: b announced, a's file kept dated; b ends first: its own file goes, none announced)
+    retire(dir, a);
+    announce(dir, b);
+    waitEnded(dir, b);
+    assert.strictEqual(announcements(dir).length, 1, 'a\'s kept file is not there');
+    waitEnded(dir, a);
+    assert.deepStrictEqual(announcements(dir), [], 'a kept file outlived its process\'s waits');
+  });
+
+  it('a backing-off wait whose file was removed from outside: nothing announced, nothing left at the end', () => {
+    const {waitBegan, waitEnded, announce, retire, START_ID} = require(MOD).forTests;
+    const dir = annTmp.mkdtemp('ch-store04-ann-');
+    const a = waitBegan(dir);
+    let ended = false;
+    try {
+      announce(dir, a);
+      fs.unlinkSync(path.join(dir, `.lock.waiting.${process.pid}-${START_ID}-${a.since}`));
+      // (dating it fails: it is gone, and taken as gone)
+      retire(dir, a);
+      assert.deepStrictEqual(announcements(dir), []);
+      // (contending again: made anew, under its own since)
+      announce(dir, a);
+      assert.deepStrictEqual(ownFresh(dir).map((w) => w.since), [a.since], 'its file was not made anew under its since');
+      ended = true;
+      waitEnded(dir, a);
+      assert.deepStrictEqual(announcements(dir), []);
+    } finally {
+      if (!ended) waitEnded(dir, a);
+    }
+  });
+
+  it('a synchronous wait announces its own since alone, never an older one of its process\'s waits that can\'t run meanwhile', async () => {
+    const {waitBegan, waitEnded, announce} = require(MOD).forTests;
+    const dir = annTmp.mkdtemp('ch-store04-ann-');
+    const sleeper = await sleeperProcess();
+    const lockFile = path.join(dir, '.lock');
+    const readdir = fs.readdirSync;
+    const seen = [];
+    let older = null;
+    try {
+      // (another wait of this process, older, announced: an update() that can't run while the synchronous wait blocks)
+      older = waitBegan(dir);
+      older.since -= 1000;
+      announce(dir, older);
+      fs.writeFileSync(lockFile, JSON.stringify({pid: sleeper.pid, startMs: 1, at: Date.now()}));
+      // its announcements as each attempt reads them
+      let inner = false;
+      fs.readdirSync = function(target) {
+        const names = readdir.apply(this, arguments);
+        if (!inner && String(target) === dir) { inner = true; try { for (const w of ownFresh(dir)) seen.push(w.since); } finally { inner = false; } }
+        return names;
+      };
+      assert.throws(() => withStoreLock(dir, () => {}, 200));
+    } finally {
+      fs.readdirSync = readdir;
+      try { fs.unlinkSync(lockFile); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+      sleeper.kill();
+      if (older != null) waitEnded(dir, older);
+    }
+    const during = seen.filter((since) => since !== older.since);
+    assert.ok(during.length > 0, 'the synchronous wait never announced its own since');
+    assert.ok(seen.slice(seen.indexOf(during[0])).every((since) => since !== older.since), `it announced the older wait's since: ${JSON.stringify(seen)}`);
+  });
+
+  describe('the backoff, a rename refused as on Windows (on every system)', () => {
+    // (the refusal taken as Windows takes it, and fs.renameSync's stub, set
+    // and restored around each case; each case says what is refused)
+    const rename = fs.renameSync;
+    const refusing = {files: [], refuse: () => false, seen: () => {}};
+    before(() => require(MOD).forTests.refuseAsWindows(true));
+    after(() => require(MOD).forTests.refuseAsWindows(false));
+    beforeEach(() => {
+      Object.assign(refusing, {files: [], refuse: () => false, seen: () => {}});
+      fs.renameSync = (from, to) => {
+        if (refusing.files.includes(String(to)) && refusing.refuse()) {
+          refusing.seen();
+          throw Object.assign(new Error(`EPERM: operation not permitted, rename '${from}' -> '${to}'`), {code: 'EPERM', syscall: 'rename'});
+        }
+        return rename(from, to);
+      };
+    });
+    afterEach(() => { fs.renameSync = rename; });
+    const updated = (f, key) => new Promise((resolve, reject) => f.update(key, (n) => (n || 0) + 1, (err) => (err ? reject(err) : resolve())));
+    // A holder of the lock in another process until it sees this process's
+    // announcement (so this process's wait announced), bounded at 10 s; it
+    // is killed on every way out of the wait for it.
+    async function heldTillAnnounced(dir) {
+      const holder = spawn(process.execPath, ['-e', `
+        const fs = require('fs');
+        const {withStoreLock} = require(${JSON.stringify(MOD)});
+        withStoreLock(${JSON.stringify(dir)}, () => {
+          process.stdout.write('held');
+          const until = Date.now() + 10000;
+          let seen = false;
+          while (Date.now() < until && !seen) seen = fs.readdirSync(${JSON.stringify(dir)}).some((n) => n.startsWith('.lock.waiting.' + process.argv[1] + '-'));
+          process.stdout.write(seen ? ';seen' : ';not seen');
+        });
+      `, String(process.pid)], {stdio: ['ignore', 'pipe', 'ignore']});
+      holder.out = '';
+      holder.stdout.on('data', (c) => { holder.out += c; });
+      // (its output all read: 'close', which follows its last data, where 'exit' may come first)
+      holder.closed = new Promise((resolve) => holder.once('close', resolve));
+      try {
+        await new Promise((resolve, reject) => {
+          const timer = setTimeout(() => reject(new Error('the holder never held the lock')), 10000);
+          holder.stdout.once('data', () => { clearTimeout(timer); resolve(); });
+          holder.once('exit', () => { clearTimeout(timer); reject(new Error('the holder ended before it held the lock')); });
+        });
+      } catch (e) {
+        holder.kill();
+        throw e;
+      }
+      return holder;
+    }
+
+    it('update(): a wait that announced, then had its rename refused, leaves no fresh announcement through the backoff; it keeps its since, and its next busy attempt announces that again', async () => {
+      const dir = annTmp.mkdtemp('ch-store04-ann-');
+      const file = path.join(dir, 'm.json');
+      const lockFile = path.join(dir, '.lock');
+      const sleeper = await sleeperProcess();
+      let holder;
+      try { holder = await heldTillAnnounced(dir); } catch (e) { sleeper.kill(); throw e; }
+      const f = openJsonFile(file);
+      // its announcements as seen, by busy phase: the first while the holder
+      // holds; the second while a lock planted at its first refusal (a live
+      // process's) holds, let go once it is seen announced again
+      const phases = [[], []];
+      let planted = false;
+      const probe = setInterval(() => {
+        const own = ownFresh(dir);
+        if (!planted) { for (const w of own) phases[0].push(w.since); return; }
+        if (own.length > 0 && fs.existsSync(lockFile)) { for (const w of own) phases[1].push(w.since); fs.unlinkSync(lockFile); }
+      }, 1);
+      let refusals = 0;
+      const freshInBackoff = [];
+      Object.assign(refusing, {files: [file], refuse: () => refusals < 4, seen: () => {
+        if (++refusals > 1) freshInBackoff.push(ownFresh(dir).length);
+        if (refusals === 1) { planted = true; fs.writeFileSync(lockFile, JSON.stringify({pid: sleeper.pid, startMs: 1, at: Date.now()})); }
+      }});
+      try {
+        await updated(f, 'k');
+      } finally {
+        clearInterval(probe);
+        f.close();
+        sleeper.kill();
+        if (holder.exitCode == null) holder.kill();
+      }
+      assert.ok(holder.out.endsWith(';seen'), `it never waited and announced while the holder held (${holder.out})`);
+      assert.strictEqual(refusals, 4, 'the rename was not refused as set up');
+      assert.ok(phases[0].length > 0 && phases[1].length > 0, `not announced in both busy phases: ${JSON.stringify(phases)}`);
+      assert.strictEqual(new Set([...phases[0], ...phases[1]]).size, 1, `its since changed across the backoff: ${JSON.stringify(phases)}`);
+      // (refusals 3 and 4 come after the second busy phase: none fresh there either)
+      assert.deepStrictEqual(freshInBackoff.slice(1), [0, 0], 'its announcement was fresh through a backoff');
+    });
+
+    it('flush(): a wait that announced, then had its rename refused, leaves no fresh announcement through the backoff', async () => {
+      const dir = annTmp.mkdtemp('ch-store04-ann-');
+      const file = path.join(dir, 'm.json');
+      const f = openJsonFile(file);
+      // (busy first, so it waits and announces, then takes the lock and is refused)
+      const holder = await heldTillAnnounced(dir);
+      // (set once the holder holds, so the scheduled write can't take the change before the flush)
+      f.set('k', 1);
+      let refusals = 0;
+      const freshInBackoff = [];
+      Object.assign(refusing, {files: [file], refuse: () => refusals < 3, seen: () => { if (++refusals > 1) freshInBackoff.push(ownFresh(dir).length); }});
+      try {
+        f.flush();
+      } finally {
+        f.close();
+      }
+      await holder.closed;
+      assert.ok(holder.out.endsWith(';seen'), `it never waited and announced while the holder held (${holder.out})`);
+      assert.strictEqual(refusals, 3, 'the rename was not refused as set up');
+      assert.deepStrictEqual(freshInBackoff, [0, 0], 'its announcement was fresh through a backoff');
+    });
+
+    it('a refused flush() never keeps its process\'s file fresh for its other waits (they can\'t run until it returns): another process\'s synchronous wait gets the lock', async () => {
+      const dir = annTmp.mkdtemp('ch-store04-ann-');
+      const lockFile = path.join(dir, '.lock');
+      const uFile = path.join(dir, 'u.json');
+      const mFile = path.join(dir, 'm.json');
+      const sleeper = await sleeperProcess();
+      const fu = openJsonFile(uFile);
+      const fm = openJsonFile(mFile);
+      let waiter = null;
+      let out = '';
+      let done = false;
+      let refusals = 0;
+      Object.assign(refusing, {files: [mFile], refuse: () => !done, seen: () => { refusals++; }});
+      try {
+        // the lock held by a live process, so an update() of this process waits and announces
+        fs.writeFileSync(lockFile, JSON.stringify({pid: sleeper.pid, startMs: 1, at: Date.now()}));
+        const pending = updated(fu, 'k');
+        assert.strictEqual(ownFresh(dir).length, 1, 'the update() did not announce');
+        // another process's synchronous wait begins (it yields to that announcement)
+        waiter = spawn(process.execPath, ['-e', `
+          const {withStoreLock} = require(${JSON.stringify(MOD)});
+          process.stdout.write('up;');
+          try { withStoreLock(${JSON.stringify(dir)}, () => {}); process.stdout.write('ok'); } catch (e) { process.stdout.write('threw: ' + e.message); }
+        `], {stdio: ['ignore', 'pipe', 'ignore']});
+        const ended = new Promise((resolve) => waiter.once('close', resolve));
+        waiter.stdout.on('data', (c) => { out += c; });
+        // (begun and yielding: its own announcement seen, bounded)
+        await new Promise((resolve, reject) => {
+          const until = Date.now() + 10000;
+          const check = () => {
+            try {
+              if (fs.readdirSync(dir).some((n) => n.startsWith(`.lock.waiting.${waiter.pid}-`))) return resolve();
+            } catch (e) {
+              return reject(e);
+            }
+            return Date.now() > until ? reject(new Error(`the waiter never announced (${out})`)) : setTimeout(check, 2);
+          };
+          check();
+        });
+        // the lock let go, and at once a flush whose rename is refused for its whole wait, the
+        // update() still waiting (its retry can't run until the flush returns)
+        fs.unlinkSync(lockFile);
+        fm.set('k', 1);
+        fm.flush();
+        done = true;
+        await new Promise((resolve) => { const timer = setTimeout(resolve, 10000); ended.then(() => { clearTimeout(timer); resolve(); }); });
+        await pending;
+      } finally {
+        done = true;
+        if (waiter != null && waiter.exitCode == null && waiter.signalCode == null) waiter.kill();
+        try { fs.unlinkSync(lockFile); } catch (e) { /* gone */ }
+        sleeper.kill();
+        fu.close();
+        fm.close();
+      }
+      assert.ok(refusals > 1, `the flush's rename was not refused as set up (${refusals})`);
+      assert.strictEqual(out, 'up;ok', `the other process's wait ran out: ${out}`);
+    });
+
+    it('overlapping update()s whose renames are refused never keep this process\'s announcement fresh', async () => {
+      const dir = annTmp.mkdtemp('ch-store04-ann-');
+      const files = ['a.json', 'b.json', 'c.json'].map((n) => path.join(dir, n));
+      const maps = files.map((file) => openJsonFile(file));
+      // (refused until all three have begun and a dozen refusals were seen: by count, not by a clock)
+      let begun = 0;
+      let refusals = 0;
+      let fresh = 0;
+      Object.assign(refusing, {files, refuse: () => begun < files.length || refusals < 12, seen: () => { refusals++; fresh += ownFresh(dir).length; }});
+      try {
+        const all = [];
+        for (const m of maps) { all.push(updated(m, 'k')); begun++; await new Promise((resolve) => setTimeout(resolve, 100)); }
+        await Promise.all(all);
+      } finally {
+        for (const m of maps) m.close();
+      }
+      assert.ok(refusals >= 12, `the renames were not refused as set up (${refusals})`);
+      assert.strictEqual(fresh, 0, 'a backing-off wait kept this process\'s announcement fresh');
+    });
+
+    it('update()s backing off from refused renames never make another process\'s synchronous wait run out', async () => {
+      const dir = annTmp.mkdtemp('ch-store04-ann-');
+      // refused update()s begin every 250 ms (refused charges, as a busy runtime makes them), two before
+      // another process's synchronous wait (a flush's, an exit's: its 2 s) and on until it has ended, bounded at 15 s
+      const until = Date.now() + 15000;
+      const maps = [];
+      const all = [];
+      let refusals = 0;
+      let over = false;
+      Object.assign(refusing, {files: [], refuse: () => !over && Date.now() < until, seen: () => { refusals++; }});
+      const begin = () => {
+        const file = path.join(dir, `m${maps.length}.json`);
+        refusing.files.push(file);
+        const m = openJsonFile(file);
+        maps.push(m);
+        all.push(updated(m, 'k'));
+        return new Promise((resolve) => setTimeout(resolve, 250));
+      };
+      await begin();
+      await begin();
+      const before = refusals;
+      const waiter = spawn(process.execPath, ['-e', `
+        const {withStoreLock} = require(${JSON.stringify(MOD)});
+        process.stdout.write('up;');
+        try { withStoreLock(${JSON.stringify(dir)}, () => {}); process.stdout.write('ok'); } catch (e) { process.stdout.write('threw: ' + e.message); }
+      `], {stdio: ['ignore', 'pipe', 'ignore']});
+      let out = '';
+      waiter.stdout.on('data', (c) => { out += c; });
+      const ended = new Promise((resolve) => waiter.once('close', resolve));
+      ended.then(() => { over = true; });
+      try {
+        while (!over && Date.now() < until) await begin();
+        await ended;
+        await Promise.all(all);
+      } finally {
+        if (waiter.exitCode == null && waiter.signalCode == null) waiter.kill();
+        for (const m of maps) m.close();
+      }
+      assert.ok(before >= 2, `the renames were not refused before the other process's wait (${before})`);
+      assert.strictEqual(out, 'up;ok', `the other process's wait ran out: ${out}`);
+    });
+  });
+  annTmp.hooks();
 });
 
 // B-storelock: the lock is fair under load (a waiter's longest wait was one
@@ -611,7 +1240,7 @@ describe('store 04: update() outlasts a live holder\'s slow hold (B-storelock)',
     });
   };
   const exited = (p) => new Promise((resolve) => (p.exitCode != null ? resolve() : p.once('exit', resolve)));
-  const announcement = (dir) => { try { return JSON.parse(fs.readFileSync(path.join(dir, '.lock.waiting'), 'utf8')); } catch (e) { return null; } };
+  const announcement = (dir) => announcements(dir)[0] || null;
   // until check() holds, polling (bounded)
   async function until(check, ms) {
     const end = Date.now() + ms;
@@ -632,11 +1261,11 @@ describe('store 04: update() outlasts a live holder\'s slow hold (B-storelock)',
     try {
       assert.ok(await until(() => announcement(dir) != null, 5000), 'the waiter never announced');
       // the waiter waits on; past the old wait, and past an announcement's
-      // own freshness (2 s), it has renewed it: another process still yields
+      // own freshness (ANNOUNCE_FRESH_MS), it has renewed it: another process still yields
       await new Promise((resolve) => setTimeout(resolve, PAST_OLD_WAIT_MS));
       const w = announcement(dir);
       assert.ok(w != null && w.pid === process.pid, `the announcement: ${JSON.stringify(w)}`);
-      assert.ok(Date.now() - w.at < 2000, `the announcement is ${Date.now() - w.at} ms old: no longer yielded to`);
+      assert.ok(Date.now() - w.at < require(MOD).forTests.ANNOUNCE_FRESH_MS, `the announcement is ${Date.now() - w.at} ms old: no longer yielded to`);
       fs.writeFileSync(path.join(dir, 'let-go'), '');
       assert.strictEqual(await done, 1);
       assert.strictEqual(ranAfterHold, true, 'update() ran while the lock was held');
@@ -1536,7 +2165,7 @@ describe('store 04: a corrupt file is copied aside and replaced under the lock, 
     assert.deepStrictEqual([onDisk(file).counter.v, onDisk(file).other.v], ['57', 'x']);
   });
 
-  it('metering: a call is refused before it runs while the ledger is corrupt and this process never saw it whole (LEDGER_CORRUPT, not retryable, from the gate and from checkBalance)', async () => {
+  it('metering: a charged call is refused before it runs while the ledger is corrupt and this process never saw it whole (LEDGER_CORRUPT, not retryable, from the billed gate and from checkBalance); an uncharged one is served', async () => {
     const dir = lockedDirs.mkdtemp('ch-store-04-locked-');
     const LocalMeteringProvider = require('../../lib/metering/local-provider');
     const file = path.join(dir, 'metering.json');
@@ -1544,12 +2173,14 @@ describe('store 04: a corrupt file is copied aside and replaced under the lock, 
     const known = openJsonFile(file, {debounceMs: 60000});
     fs.writeFileSync(file, '{"broken": ');
     const fresh = new LocalMeteringProvider({meter: true, storePath: dir});
-    const gate = () => new Promise((resolve) => fresh.rateLimit(`k-${require('crypto').randomBytes(8).toString('hex')}`, (err, r) => resolve({err, r})));
+    const gate = (billed = true) => new Promise((resolve) => fresh.rateLimit(`k-${require('crypto').randomBytes(8).toString('hex')}`, (err, r) => resolve({err, r}), {billed}));
     let before = null;
     let after = null;
     let balance = null;
+    let uncharged = null;
     try {
       before = await gate();
+      uncharged = await gate(false);
       balance = await new Promise((resolve) => fresh.checkBalance(`k-${require('crypto').randomBytes(8).toString('hex')}`, (err, r) => resolve({err, r})));
       known.reload(); known.flush();
       after = await gate();
@@ -1558,6 +2189,7 @@ describe('store 04: a corrupt file is copied aside and replaced under the lock, 
     }
     assert.deepStrictEqual(before.err && [before.err.code, require('../../lib/error-catalogue').CODES[before.err.code].retryable], ['LEDGER_CORRUPT', false]);
     assert.deepStrictEqual(balance.err && balance.err.code, 'LEDGER_CORRUPT', 'checkBalance answers the same');
+    assert.deepStrictEqual(uncharged, {err: null, r: {limited: false}}, 'an uncharged call is not refused for the ledger');
     assert.deepStrictEqual(after, {err: null, r: {limited: false}});
   });
 
@@ -1755,6 +2387,8 @@ describe('store 04: a corrupt file is copied aside and replaced under the lock, 
     const LocalMeteringProvider = require('../../lib/metering/local-provider');
     const apiKey = `k-${require('crypto').randomBytes(8).toString('hex')}`;
     const ask = (p, m, ...a) => new Promise((resolve) => p[m](apiKey, ...a, (err, r) => resolve(err != null ? {err: err.code} : {r})));
+    // the gate of a charged call (billed: its charge asked first) and of one nothing charges
+    const gate = (p, billed = true) => new Promise((resolve) => p.rateLimit(apiKey, (err, r) => resolve(err != null ? {err: err.code} : {r}), {billed}));
     const ledger = (dir) => {
       const file = path.join(dir, 'metering.json');
       fs.writeFileSync(file, JSON.stringify({[meterId(apiKey)]: {balance: 10, toolPriceRecord: {t: {count: 2}}}}));
@@ -1831,9 +2465,10 @@ describe('store 04: a corrupt file is copied aside and replaced under the lock, 
       try {
         unreadable = file;
         assert.deepStrictEqual(await ask(p, 'checkBalance'), {err: 'LEDGER_UNREADABLE'});
-        assert.deepStrictEqual(await ask(p, 'rateLimit'), {err: 'LEDGER_UNREADABLE'});
+        assert.deepStrictEqual(await gate(p), {err: 'LEDGER_UNREADABLE'});
+        assert.deepStrictEqual(await gate(p, false), {r: {limited: false}}, 'an uncharged call is not refused for the ledger');
         unreadable = null;
-        assert.deepStrictEqual(await ask(p, 'rateLimit'), {r: {limited: false}});
+        assert.deepStrictEqual(await gate(p), {r: {limited: false}});
         assert.deepStrictEqual(await ask(p, 'checkBalance'), {r: {balance: 10}});
       } finally { p.close(); }
     });
@@ -1844,23 +2479,27 @@ describe('store 04: a corrupt file is copied aside and replaced under the lock, 
       const p = new LocalMeteringProvider({meter: true, storePath: dir});
       try {
         unreadable = file;
-        assert.deepStrictEqual(await ask(p, 'rateLimit'), {r: {limited: false}});
+        assert.deepStrictEqual(await gate(p), {r: {limited: false}});
         assert.deepStrictEqual(await ask(p, 'recordCall', 't', 5), {err: 'EACCES'});
-        assert.deepStrictEqual(await ask(p, 'rateLimit'), {err: 'LEDGER_UNREADABLE'});
+        assert.deepStrictEqual(await gate(p), {err: 'LEDGER_UNREADABLE'});
       } finally { p.close(); }
     });
 
-    it('unknown, corrupt: the gate and the balance refuse LEDGER_CORRUPT, a charge ECORRUPT', async () => {
+    it('unknown, corrupt: the billed gate and the balance refuse LEDGER_CORRUPT, a charge ECORRUPT; an uncharged call is served and its charge of 0 skipped: the file byte for byte as it was', async () => {
       const dir = lockedDirs.mkdtemp('ch-store-04-locked-');
       const file = ledger(dir);
       fs.writeFileSync(file, '{"broken": ');
       const p = new LocalMeteringProvider({meter: true, storePath: dir});
       try {
-        assert.deepStrictEqual(await ask(p, 'rateLimit'), {err: 'LEDGER_CORRUPT'});
+        assert.deepStrictEqual(await gate(p), {err: 'LEDGER_CORRUPT'});
         assert.deepStrictEqual(await ask(p, 'checkBalance'), {err: 'LEDGER_CORRUPT'});
         assert.deepStrictEqual(await ask(p, 'recordCall', 't', 5), {err: 'ECORRUPT'});
+        assert.deepStrictEqual(await gate(p, false), {r: {limited: false}}, 'an uncharged call is not refused for the ledger');
+        assert.deepStrictEqual(await ask(p, 'recordCall', 't', 0), {r: {tool: 't', charged: 0, balance: null}}, 'a charge of 0 is skipped, never attempted');
+        assert.deepStrictEqual(await ask(p, 'recordCall', 't', -5), {err: 'ECORRUPT'}, 'a credit is no charge of 0: it fails as it did');
+        assert.deepStrictEqual(await ask(p, 'recordCall', 't', null), {err: 'ECORRUPT'}, 'a cost that is not the number 0 fails as it did');
       } finally { p.close(); }
-      assert.strictEqual(fs.readFileSync(file, 'utf8'), '{"broken": ');
+      assert.ok(fs.readFileSync(file).equals(Buffer.from('{"broken": ')), 'the file was changed');
     });
 
     it('unknown, unreadable: the gate and the balance refuse LEDGER_UNREADABLE', async () => {
@@ -1870,8 +2509,23 @@ describe('store 04: a corrupt file is copied aside and replaced under the lock, 
       const p = new LocalMeteringProvider({meter: true, storePath: dir});
       try {
         unreadable = file;
-        assert.deepStrictEqual(await ask(p, 'rateLimit'), {err: 'LEDGER_UNREADABLE'});
+        assert.deepStrictEqual(await gate(p), {err: 'LEDGER_UNREADABLE'});
         assert.deepStrictEqual(await ask(p, 'checkBalance'), {err: 'LEDGER_UNREADABLE'});
+        assert.deepStrictEqual(await gate(p, false), {r: {limited: false}}, 'an uncharged call is not refused for the ledger');
+      } finally { p.close(); }
+    });
+
+    it('a charge of 0 reads an unreadable ledger again first: readable again, it is used again (its free-call count taken)', async () => {
+      const dir = lockedDirs.mkdtemp('ch-store-04-locked-');
+      const file = ledger(dir);
+      const p = new LocalMeteringProvider({meter: true, storePath: dir});
+      try {
+        unreadable = file;
+        // (a read that fails: a balance request's)
+        assert.deepStrictEqual(await ask(p, 'checkBalance'), {err: 'LEDGER_UNREADABLE'});
+        assert.deepStrictEqual(await ask(p, 'recordCall', 't', 0), {r: {tool: 't', charged: 0, balance: null}}, 'still unreadable: skipped');
+        unreadable = null;
+        assert.deepStrictEqual(await ask(p, 'recordCall', 't', 0), {r: {tool: 't', charged: 0, balance: 10, remainingFreeCalls: 1}});
       } finally { p.close(); }
     });
 
@@ -2088,4 +2742,1594 @@ describe('store 04: a write that stops short', function() {
   });
 
   shortDirs.hooks();
+});
+
+// A release refused (Windows: another program, an antivirus or an indexer,
+// has the lock file open without letting it be deleted) is retried; one
+// still refused never leaves this process reading its own lock as held for
+// the rest of its life. Another thread's lock in this process is live. A
+// wait's deadline is kept by a monotonic clock, never moved by a step of the
+// wall clock.
+describe('store 04: the lock\'s release, its holder in this process, and its deadlines', function() {
+  this.timeout(60000);
+  const relTmp = require('../helpers/test-tmp').forFile(['ch-store04-rel-']);
+  const unlink = fs.unlinkSync;
+  // fs.unlinkSync of a store's .lock refused (EPERM, as Windows refuses it) while refuse() says so
+  const refusing = {refuse: () => false, count: 0, refuseRead: () => false, code: 'EPERM'};
+  const readFile = fs.readFileSync;
+  before(() => require(MOD).forTests.refuseAsWindows(true));
+  after(() => require(MOD).forTests.refuseAsWindows(false));
+  beforeEach(() => {
+    Object.assign(refusing, {refuse: () => false, count: 0, refuseRead: () => false, code: 'EPERM'});
+    // (a read of a store's .lock refused as Windows refuses an open of a file another program holds)
+    fs.readFileSync = function(target) {
+      if (path.basename(String(target)) === '.lock' && refusing.refuseRead()) {
+        refusing.count++;
+        throw Object.assign(new Error(`EPERM: operation not permitted, open '${target}'`), {code: 'EPERM', syscall: 'open'});
+      }
+      return readFile.apply(this, arguments);
+    };
+    fs.unlinkSync = (target) => {
+      if (path.basename(String(target)) === '.lock' && refusing.refuse()) {
+        refusing.count++;
+        throw Object.assign(new Error(`${refusing.code}: refused, unlink '${target}'`), {code: refusing.code, syscall: 'unlink'});
+      }
+      return unlink(target);
+    };
+  });
+  afterEach(() => { fs.unlinkSync = unlink; fs.readFileSync = readFile; require(MOD).forTests.stopReleases(); require(MOD).forTests.releaseTimes(null); require(MOD).forTests.clock(null); });
+  // (attempts at a takeover counted, by its exclusive create, until stop())
+  const countTakeovers = () => {
+    const write = fs.writeFileSync;
+    const c = {count: 0, stop: () => { fs.writeFileSync = write; }};
+    fs.writeFileSync = function(target, data, opts) {
+      if (path.basename(String(target)).startsWith('.lock.takeover.')) c.count++;
+      return write.apply(this, arguments);
+    };
+    return c;
+  };
+  // (the event loop blocked for `ms`, as a synchronous stretch of the process blocks it)
+  const blockFor = (ms) => { const t = Date.now() + ms; while (Date.now() < t) { /* blocked */ } };
+  const gone = async (file, ms = 5000) => {
+    const until = Date.now() + ms;
+    while (fs.existsSync(file) && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 5));
+    return !fs.existsSync(file);
+  };
+
+  it('a release refused once is retried by a timer: the lock goes without another attempt', async () => {
+    const dir = relTmp.mkdtemp('ch-store04-rel-');
+    let releases = 0;
+    refusing.refuse = () => releases === 1 && refusing.count === 0;
+    withStoreLock(dir, () => { releases++; });
+    assert.strictEqual(refusing.count, 1, 'the release was not refused as set up');
+    // (bounded on what is observable: the lock file gone)
+    const until = Date.now() + 5000;
+    while (fs.existsSync(path.join(dir, '.lock')) && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.ok(!fs.existsSync(path.join(dir, '.lock')), 'the refused release was never tried again');
+  });
+
+  it('a release refused once is tried again by this process\'s next attempt (a synchronous wait, while which no timer runs): it takes the lock at once', () => {
+    const dir = relTmp.mkdtemp('ch-store04-rel-');
+    let releases = 0;
+    refusing.refuse = () => releases === 1 && refusing.count === 0;
+    withStoreLock(dir, () => { releases++; });
+    assert.strictEqual(refusing.count, 1, 'the release was not refused as set up');
+    assert.doesNotThrow(() => withStoreLock(dir, () => {}, 200));
+    assert.strictEqual(withStoreLock.waited, false, 'it waited for its own released lock');
+  });
+
+  it('a release refused to the end: never stale while it retries; then no longer held, its own lock is taken over', async () => {
+    const dir = relTmp.mkdtemp('ch-store04-rel-');
+    let refuse = false;
+    refusing.refuse = () => refuse;
+    withStoreLock(dir, () => { refuse = true; });
+    // (while its release still retries: busy, the lock not taken over)
+    assert.throws(() => withStoreLock(dir, () => {}, 50), /was still refused/);
+    assert.ok(fs.existsSync(path.join(dir, '.lock')), 'its lock was taken over while its release still retried');
+    assert.strictEqual(require(MOD).forTests.holds(dir), true, 'no longer held while its release still retries');
+    // (its retries spent: no longer held, bounded on what is observable)
+    const until = Date.now() + 5000;
+    while (require(MOD).forTests.holds(dir) && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.strictEqual(require(MOD).forTests.holds(dir), false, 'still held after its retries');
+    assert.ok(refusing.count > 2, `the release was not retried (${refusing.count})`);
+    assert.ok(fs.existsSync(path.join(dir, '.lock')), 'the lock went though every removal was refused');
+    refuse = false;
+    // (its next wait: its own lock, no longer held, stale at once; never read as held for its life)
+    assert.doesNotThrow(() => withStoreLock(dir, () => {}, 500));
+  });
+
+  it('an update()\'s refused release never blocks the event loop', async () => {
+    const dir = relTmp.mkdtemp('ch-store04-rel-');
+    const f = openJsonFile(path.join(dir, 'm.json'));
+    let refuse = true;
+    refusing.refuse = () => refuse;
+    try {
+      // (answered while its release still retries: it never waited for them)
+      const heldAtAnswer = await new Promise((resolve, reject) => f.update('k', () => 1, (err) => (err ? reject(err) : resolve(require(MOD).forTests.holds(dir)))));
+      assert.ok(refusing.count >= 1, 'the release was not refused as set up');
+      assert.strictEqual(heldAtAnswer, true, 'the update answered only once its release\'s retries were over: it waited for them');
+    } finally {
+      refuse = false;
+      f.close();
+    }
+  });
+
+  it('a lock another copy of the store module in this process holds (another thread\'s) is live: never taken over as an earlier start\'s', () => {
+    const {START_ID} = require(MOD).forTests;
+    const dir = relTmp.mkdtemp('ch-store04-rel-');
+    // (as another thread's copy would write it: its own timeOrigin, this process's start, its own instance)
+    fs.writeFileSync(path.join(dir, '.lock'), JSON.stringify({pid: process.pid, startId: START_ID, instance: 'another', at: Date.now()}));
+    assert.throws(() => withStoreLock(dir, () => {}, 200), /is held by pid/);
+    assert.ok(fs.existsSync(path.join(dir, '.lock')), 'another copy\'s live lock was taken over');
+  });
+
+  it('a second copy of the store module loaded in this thread finds the first copy\'s held lock busy: never taken over', () => {
+    const dir = relTmp.mkdtemp('ch-store04-rel-');
+    // (a copy loaded again, as clearing require's cache would load it: its own state; it opens no store,
+    // and its own test switch is off)
+    const key = require.resolve(MOD);
+    const saved = require.cache[key];
+    delete require.cache[key];
+    let other;
+    try { other = require(MOD); } finally { require.cache[key] = saved; }
+    assert.notStrictEqual(other, require(MOD), 'not a second copy');
+    let inside = null;
+    withStoreLock(dir, () => {
+      try { other.withStoreLock(dir, () => {}, 100); inside = 'taken'; } catch (e) { inside = e.message; }
+    });
+    assert.match(String(inside), /is held by pid/, `the second copy took the first copy's held lock (${inside})`);
+  });
+
+  (process.platform === 'linux' ? it : it.skip)('a lock this process\'s pid held at an earlier start, told exactly (Linux), is stale at once', () => {
+    const dir = relTmp.mkdtemp('ch-store04-rel-');
+    fs.writeFileSync(path.join(dir, '.lock'), JSON.stringify({pid: process.pid, startId: 't1', instance: 'earlier', at: Date.now()}));
+    assert.doesNotThrow(() => withStoreLock(dir, () => {}, 200));
+  });
+
+  it('no two of this copy\'s locks are the same content, whatever the clock (each acquisition counted)', () => {
+    const dir = relTmp.mkdtemp('ch-store04-rel-');
+    const now = Date.now;
+    const frozen = now();
+    const seen = [];
+    Date.now = () => frozen;
+    try {
+      withStoreLock(dir, () => { seen.push(fs.readFileSync(path.join(dir, '.lock'), 'utf8')); });
+      withStoreLock(dir, () => { seen.push(fs.readFileSync(path.join(dir, '.lock'), 'utf8')); });
+    } finally {
+      Date.now = now;
+    }
+    assert.notStrictEqual(seen[0], seen[1], 'two acquisitions in one millisecond wrote the same lock');
+  });
+
+  it('the store lock (no option) still takes a live holder\'s lock over once it is older than a live holder\'s may be', async () => {
+    const dir = relTmp.mkdtemp('ch-store04-rel-');
+    const sleeper = await sleeperProcess();
+    try {
+      fs.writeFileSync(path.join(dir, '.lock'), JSON.stringify({pid: sleeper.pid, startId: sleeper.startId, instance: 'aa', n: 1, at: Date.now() - 130000}));
+      assert.doesNotThrow(() => withStoreLock(dir, () => {}, 500));
+    } finally {
+      sleeper.kill();
+    }
+  });
+
+  it('a lock with this process\'s pid, another copy\'s, whose start is in ms (never trusted to tell an earlier process) is live', () => {
+    const dir = relTmp.mkdtemp('ch-store04-rel-');
+    fs.writeFileSync(path.join(dir, '.lock'), JSON.stringify({pid: process.pid, startId: 'm1', instance: 'another', at: Date.now()}));
+    assert.throws(() => withStoreLock(dir, () => {}, 200), /is held by pid/);
+    assert.ok(fs.existsSync(path.join(dir, '.lock')), 'a live lock was taken over by its start in ms');
+  });
+
+  it('a release whose read of the lock is refused is retried as a refused removal is', async () => {
+    const dir = relTmp.mkdtemp('ch-store04-rel-');
+    let releases = 0;
+    refusing.refuseRead = () => releases === 1 && refusing.count === 0;
+    withStoreLock(dir, () => { releases++; });
+    assert.strictEqual(refusing.count, 1, 'the read was not refused as set up');
+    assert.ok(await gone(path.join(dir, '.lock')), 'a release whose read was refused was never tried again');
+  });
+
+  it('a release refused past its retries: the file still goes once the other program lets go, with no attempt of this process\'s', async () => {
+    const dir = relTmp.mkdtemp('ch-store04-rel-');
+    let refuse = false;
+    refusing.refuse = () => refuse;
+    withStoreLock(dir, () => { refuse = true; });
+    // (its retries spent: no longer held)
+    const until = Date.now() + 5000;
+    while (require(MOD).forTests.holds(dir) && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.strictEqual(require(MOD).forTests.holds(dir), false, 'still held after its retries');
+    assert.ok(fs.existsSync(path.join(dir, '.lock')), 'the lock went though every removal was refused');
+    refuse = false;
+    assert.ok(await gone(path.join(dir, '.lock')), 'the leftover lock stayed for other processes to wait out');
+  });
+
+  it('a sharing violation (EBUSY) held through the takeover of its own lock: busy, never thrown', async () => {
+    const dir = relTmp.mkdtemp('ch-store04-rel-');
+    require(MOD).forTests.releaseTimes({retryMs: 50, cleanupMs: 60000});
+    refusing.code = 'EBUSY';
+    let refuse = false;
+    refusing.refuse = () => refuse;
+    withStoreLock(dir, () => { refuse = true; });
+    const until = Date.now() + 5000;
+    while (require(MOD).forTests.holds(dir) && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.strictEqual(require(MOD).forTests.holds(dir), false, 'still held after its retries');
+    // (its own lock, no longer held: its takeover's removal refused too)
+    assert.throws(() => withStoreLock(dir, () => {}, 100), /was still refused after 100 ms/);
+    refuse = false;
+  });
+
+  it('the cleanup is armed when an attempt, not the timer, ends the retries: the file goes once the other program lets go', async () => {
+    const dir = relTmp.mkdtemp('ch-store04-rel-');
+    require(MOD).forTests.releaseTimes({retryMs: 50, cleanupMs: 60000});
+    let refuse = false;
+    refusing.refuse = () => refuse;
+    withStoreLock(dir, () => { refuse = true; });
+    // (no timer runs: the retries' time passes, and an attempt ends them)
+    blockFor(120);
+    assert.throws(() => withStoreLock(dir, () => {}, 30), /was still refused/);
+    assert.strictEqual(require(MOD).forTests.holds(dir), false, 'still held after its retries');
+    refuse = false;
+    assert.ok(await gone(path.join(dir, '.lock')), 'the cleanup was never armed: the leftover lock stayed');
+  });
+
+  it('the cleanup never removes a lock that is not exactly this acquisition\'s', async () => {
+    const dir = relTmp.mkdtemp('ch-store04-rel-');
+    require(MOD).forTests.releaseTimes({retryMs: 50, cleanupMs: 60000});
+    let refuse = false;
+    refusing.refuse = () => refuse;
+    withStoreLock(dir, () => { refuse = true; });
+    const until = Date.now() + 5000;
+    while (require(MOD).forTests.holds(dir) && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 5));
+    // (another holder's lock in its place)
+    const theirs = JSON.stringify({pid: process.pid, startId: 'm1', instance: 'another', n: 1, at: Date.now()});
+    fs.writeFileSync(path.join(dir, '.lock'), theirs);
+    refuse = false;
+    // (several of the cleanup's ticks, backing off to 1 s: 2.5 s)
+    await new Promise((resolve) => setTimeout(resolve, 2500));
+    assert.strictEqual(fs.readFileSync(path.join(dir, '.lock'), 'utf8'), theirs, 'the cleanup removed a lock that was not its own');
+  });
+
+  it('an access denied creating the lock (EACCES) is thrown as it is, never taken for a busy lock', () => {
+    const dir = relTmp.mkdtemp('ch-store04-rel-');
+    const write = fs.writeFileSync;
+    fs.writeFileSync = function(target, data, opts) {
+      // (making the lock: its temporary file first, or the lock itself where no link is made)
+      if (/^\.lock(\..*\.tmp)?$/.test(path.basename(String(target))) && opts != null && opts.flag === 'wx') throw Object.assign(new Error(`EACCES: permission denied, open '${target}'`), {code: 'EACCES', syscall: 'open'});
+      return write.apply(this, arguments);
+    };
+    try {
+      assert.throws(() => withStoreLock(dir, () => {}, 200), (e) => e.code === 'EACCES' && !/was still refused/.test(e.message));
+    } finally {
+      fs.writeFileSync = write;
+    }
+  });
+
+  it('a cleanup whose takeover throws tries again at its next tick: the lock goes once it no longer throws', async () => {
+    const dir = relTmp.mkdtemp('ch-store04-rel-');
+    require(MOD).forTests.releaseTimes({retryMs: 50, cleanupMs: 60000});
+    let refuse = false;
+    refusing.refuse = () => refuse;
+    withStoreLock(dir, () => { refuse = true; });
+    const until = Date.now() + 5000;
+    while (require(MOD).forTests.holds(dir) && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 2));
+    // (its takeover's create failing, not a refusal, for three ticks)
+    const write = fs.writeFileSync;
+    let thrown = 0;
+    fs.writeFileSync = function(target, data, opts) {
+      if (path.basename(String(target)).startsWith('.lock.takeover.') && thrown < 3) { thrown++; throw Object.assign(new Error(`EIO: i/o error, open '${target}'`), {code: 'EIO', syscall: 'open'}); }
+      return write.apply(this, arguments);
+    };
+    refuse = false;
+    try {
+      assert.ok(await gone(path.join(dir, '.lock')), `the cleanup stopped at a thrown takeover (${thrown} thrown)`);
+    } finally {
+      fs.writeFileSync = write;
+    }
+    assert.strictEqual(thrown, 3, 'the takeover did not throw as set up');
+  });
+
+  it('creating the lock refused EPERM (a delete pending, or Windows\' access denied) is a refusal: the wait ends saying it was still refused', () => {
+    const dir = relTmp.mkdtemp('ch-store04-rel-');
+    const write = fs.writeFileSync;
+    fs.writeFileSync = function(target, data, opts) {
+      if (/^\.lock(\..*\.tmp)?$/.test(path.basename(String(target))) && opts != null && opts.flag === 'wx') throw Object.assign(new Error(`EPERM: operation not permitted, open '${target}'`), {code: 'EPERM', syscall: 'open'});
+      return write.apply(this, arguments);
+    };
+    try {
+      assert.throws(() => withStoreLock(dir, () => {}, 100), /EPERM: operation not permitted, open .* \(the store lock .* was still refused after 100 ms\)/);
+    } finally {
+      fs.writeFileSync = write;
+    }
+  });
+
+  it('the cleanup removes only through the takeover\'s exclusion: another live taker\'s intent in place, it removes nothing', async () => {
+    const dir = relTmp.mkdtemp('ch-store04-rel-');
+    const sleeper = await sleeperProcess();
+    require(MOD).forTests.releaseTimes({retryMs: 50, cleanupMs: 60000});
+    let refuse = false;
+    refusing.refuse = () => refuse;
+    withStoreLock(dir, () => { refuse = true; });
+    const until = Date.now() + 5000;
+    while (require(MOD).forTests.holds(dir) && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 5));
+    // (another live taker's intent, in a takeover of its own)
+    const takeover = path.join(dir, `.lock.takeover.${sleeper.pid}-${sleeper.startId}-aa-1-${Date.now()}`);
+    fs.writeFileSync(takeover, '424242');
+    refuse = false;
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 2500));
+    } finally {
+      sleeper.kill();
+    }
+    assert.ok(fs.existsSync(path.join(dir, '.lock')), 'the cleanup removed the lock past another\'s takeover');
+    assert.strictEqual(fs.readFileSync(takeover, 'utf8'), '424242', 'the cleanup touched another\'s takeover');
+    // (the cleanup was ticking all along: the other taker gone, the lock goes)
+    unlink(takeover);
+    assert.ok(await gone(path.join(dir, '.lock')), 'the cleanup was not running');
+  });
+
+  it('the cleanup\'s time runs from the release: a lock held long (short of the point others may take it for stale) still gets its cleanup', async () => {
+    const dir = relTmp.mkdtemp('ch-store04-rel-');
+    require(MOD).forTests.releaseTimes({retryMs: 50, cleanupMs: 1500});
+    let refuse = false;
+    refusing.refuse = () => refuse;
+    // (held 1.7 s: longer than the cleanup's time, which leaves the cleanup ticks well inside it after the release)
+    withStoreLock(dir, () => { refuse = true; blockFor(1700); });
+    const until = Date.now() + 5000;
+    while (require(MOD).forTests.holds(dir) && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 2));
+    assert.strictEqual(require(MOD).forTests.holds(dir), false, 'still held after its retries');
+    refuse = false;
+    assert.ok(await gone(path.join(dir, '.lock'), 2000), 'no cleanup after a long hold: its time ran from the acquisition');
+  });
+
+  it('the cleanup never runs once other processes may take the lock for stale (by the monotonic clock): past that point it removes nothing', async () => {
+    const dir = relTmp.mkdtemp('ch-store04-rel-');
+    require(MOD).forTests.releaseTimes({retryMs: 50, cleanupMs: 60000, staleCapMs: 5000});
+    let refuse = false;
+    refusing.refuse = () => refuse;
+    // (released before the point, refused through its retries: its cleanup armed)
+    withStoreLock(dir, () => { refuse = true; });
+    const until = Date.now() + 5000;
+    while (require(MOD).forTests.holds(dir) && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 2));
+    assert.strictEqual(require(MOD).forTests.holds(dir), false, 'still held after its retries');
+    // (the point then passes by the monotonic clock alone)
+    require(MOD).forTests.clock({mono: 20000});
+    refuse = false;
+    const takeovers = countTakeovers();
+    const ticked = require(MOD).forTests.ticks();
+    try {
+      // (bounded on what is observable: a tick of the cleanup's run)
+      const until2 = Date.now() + 5000;
+      while (require(MOD).forTests.ticks() === ticked && Date.now() < until2) await new Promise((resolve) => setTimeout(resolve, 5));
+    } finally {
+      takeovers.stop();
+    }
+    assert.ok(require(MOD).forTests.ticks() > ticked, 'no tick of the cleanup ran');
+    assert.strictEqual(takeovers.count, 0, `the cleanup attempted ${takeovers.count} takeover(s) past the point`);
+    assert.ok(fs.existsSync(path.join(dir, '.lock')), 'the cleanup removed a lock other processes may already be taking over');
+  });
+  it('the point others may take the lock for stale is also told by the wall clock (it runs on through a suspend): past it, the cleanup removes nothing', async () => {
+    const dir = relTmp.mkdtemp('ch-store04-rel-');
+    require(MOD).forTests.releaseTimes({retryMs: 50, cleanupMs: 60000});
+    let refuse = false;
+    refusing.refuse = () => refuse;
+    withStoreLock(dir, () => { refuse = true; });
+    const until = Date.now() + 5000;
+    while (require(MOD).forTests.holds(dir) && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 2));
+    // (the machine slept 200 s: the wall clock moved on, the monotonic one did not)
+    require(MOD).forTests.clock({wall: 200000});
+    refuse = false;
+    const takeovers = countTakeovers();
+    const ticked = require(MOD).forTests.ticks();
+    try {
+      // (bounded on what is observable: a tick of the cleanup's run)
+      const until2 = Date.now() + 5000;
+      while (require(MOD).forTests.ticks() === ticked && Date.now() < until2) await new Promise((resolve) => setTimeout(resolve, 5));
+    } finally {
+      takeovers.stop();
+    }
+    assert.ok(require(MOD).forTests.ticks() > ticked, 'no tick of the cleanup ran');
+    assert.strictEqual(takeovers.count, 0, `the cleanup attempted ${takeovers.count} takeover(s) past the point by the wall clock`);
+    assert.ok(fs.existsSync(path.join(dir, '.lock')), 'the cleanup removed a lock other processes may already be taking over');
+  });
+
+  it('this copy\'s own lock, not held, past the point others may take it for stale: judged as theirs, never taken over at once', async () => {
+    const dir = relTmp.mkdtemp('ch-store04-rel-');
+    require(MOD).forTests.releaseTimes({retryMs: 50, cleanupMs: 60000});
+    let refuse = false;
+    refusing.refuse = () => refuse;
+    withStoreLock(dir, () => { refuse = true; });
+    const until = Date.now() + 5000;
+    while (require(MOD).forTests.holds(dir) && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 2));
+    require(MOD).forTests.stopReleases();
+    refuse = false;
+    // (115 s on: past the point, short of the 120 s every process takes a live holder's lock at)
+    require(MOD).forTests.clock({wall: 115000});
+    assert.throws(() => withStoreLock(dir, () => {}, 100), {message: `the store lock ${path.join(dir, '.lock')} is this process's own, left behind because it couldn't be removed (another program may have had it open); any process may take it over 120 s after it was taken: retry after that`});
+    assert.ok(fs.existsSync(path.join(dir, '.lock')), 'its own lock was taken over past the point');
+  });
+
+  it('a release\'s retries past the point others may take the lock for stale remove nothing', async () => {
+    const dir = relTmp.mkdtemp('ch-store04-rel-');
+    // (the point shortened to 5 s after the acquisition; the retries' time 1 s)
+    require(MOD).forTests.releaseTimes({retryMs: 1000, cleanupMs: 60000, staleCapMs: 5000});
+    let refuse = false;
+    refusing.refuse = () => refuse;
+    // (released before the point, refused; the point then passes while it retries)
+    withStoreLock(dir, () => { refuse = true; });
+    require(MOD).forTests.clock({mono: 20000});
+    refuse = false;
+    // (bounded on what is observable: no longer held, its retries over)
+    const until = Date.now() + 5000;
+    while (require(MOD).forTests.holds(dir) && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.strictEqual(require(MOD).forTests.holds(dir), false, 'still held');
+    assert.ok(fs.existsSync(path.join(dir, '.lock')), 'a retry removed the lock past the point');
+  });
+
+  it('a release past the point others may take the lock for stale removes it under the takeover\'s exclusion (it is freed as soon as it can be)', () => {
+    const dir = relTmp.mkdtemp('ch-store04-rel-');
+    require(MOD).forTests.releaseTimes({retryMs: 500, cleanupMs: 60000, staleCapMs: 5000});
+    const takeovers = countTakeovers();
+    try {
+      // (its release lands past the point, by the monotonic clock moved on inside the hold)
+      withStoreLock(dir, () => { require(MOD).forTests.clock({mono: 20000}); });
+    } finally {
+      takeovers.stop();
+    }
+    assert.ok(takeovers.count >= 1, 'the release past the point was not done under the takeover\'s exclusion');
+    assert.ok(!fs.existsSync(path.join(dir, '.lock')), 'the release past the point left the lock though it could be removed');
+  });
+
+  it('a release past the point, refused: the lock stays, and this copy says it is its own, left behind', () => {
+    const dir = relTmp.mkdtemp('ch-store04-rel-');
+    require(MOD).forTests.releaseTimes({retryMs: 500, cleanupMs: 60000, staleCapMs: 5000});
+    refusing.refuse = () => true;
+    try {
+      withStoreLock(dir, () => { require(MOD).forTests.clock({mono: 20000}); });
+      assert.ok(fs.existsSync(path.join(dir, '.lock')), 'the lock went though its removal was refused');
+      assert.strictEqual(require(MOD).forTests.holds(dir), false, 'still held');
+      assert.throws(() => withStoreLock(dir, () => {}, 50), {message: `the store lock ${path.join(dir, '.lock')} is this process's own, left behind because it couldn't be removed (another program may have had it open); any process may take it over 120 s after it was taken: retry after that`});
+    } finally {
+      refusing.refuse = () => false;
+    }
+  });
+
+  it('a lock this copy holds now is never said as left behind (an attempt nested in its hold)', () => {
+    const dir = relTmp.mkdtemp('ch-store04-rel-');
+    let inner = null;
+    withStoreLock(dir, () => {
+      try { withStoreLock(dir, () => {}, 50); inner = 'taken'; } catch (e) { inner = e.message; }
+    });
+    assert.strictEqual(inner, `the store lock ${path.join(dir, '.lock')} is held by pid ${process.pid}`);
+  });
+
+  it('the point others may take the lock for stale is one test for this copy\'s release and for its own lock left behind (the monotonic clock past it, the wall clock not)', () => {
+    const dir = relTmp.mkdtemp('ch-store04-rel-');
+    require(MOD).forTests.releaseTimes({retryMs: 50, cleanupMs: 60000, staleCapMs: 5000});
+    let refuse = false;
+    refusing.refuse = () => refuse;
+    withStoreLock(dir, () => { refuse = true; });
+    refuse = false;
+    // (the monotonic clock past the point, the wall clock stepped back 2 s: its age by the wall clock is under it)
+    require(MOD).forTests.clock({mono: 20000, wall: -2000});
+    assert.throws(() => withStoreLock(dir, () => {}, 50), {message: `the store lock ${path.join(dir, '.lock')} is this process's own, left behind because it couldn't be removed (another program may have had it open); any process may take it over 120 s after it was taken: retry after that`});
+    assert.ok(fs.existsSync(path.join(dir, '.lock')), 'its own lock was taken over past the point by the monotonic clock');
+  });
+
+  it('the cleanup checks its time before it removes anything: with none left, it makes no attempt', async () => {
+    const dir = relTmp.mkdtemp('ch-store04-rel-');
+    require(MOD).forTests.releaseTimes({retryMs: 50, cleanupMs: 0});
+    let refuse = false;
+    refusing.refuse = () => refuse;
+    withStoreLock(dir, () => { refuse = true; });
+    const until = Date.now() + 5000;
+    while (require(MOD).forTests.holds(dir) && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 2));
+    const after = refusing.count;
+    // (its cleanup's ticks, had it any: past a second, backing off from where its retries left)
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+    assert.strictEqual(refusing.count, after, `the cleanup tried a removal past its time (${after} -> ${refusing.count})`);
+    refuse = false;
+  });
+  // update()'s deadlines, busy and refused, under a wall clock stepped back 12 s
+  const steppedBack12 = (fn) => {
+    const now = Date.now;
+    let calls = 0;
+    Date.now = () => now() - (++calls > 1 ? 12000 : 0);
+    return fn().finally(() => { Date.now = now; });
+  };
+  it('update() waiting for a busy lock ends at its deadline though the wall clock steps back meanwhile', async () => {
+    const dir = relTmp.mkdtemp('ch-store04-rel-');
+    const sleeper = await sleeperProcess();
+    const f = openJsonFile(path.join(dir, 'm.json'));
+    try {
+      fs.writeFileSync(path.join(dir, '.lock'), JSON.stringify({pid: sleeper.pid, startId: 'm1', instance: 'x', n: 1, at: Date.now()}));
+      const began = performance.now();
+      const err = await steppedBack12(() => new Promise((resolve) => f.update('k', () => 1, resolve)));
+      const took = performance.now() - began;
+      assert.ok(err instanceof Error, 'it never failed');
+      assert.ok(took > 8000 && took < 16000, `update()'s 10 s wait took ${Math.round(took)} ms: moved by the wall clock`);
+    } finally {
+      try { unlink(path.join(dir, '.lock')); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+      f.close();
+      sleeper.kill();
+    }
+  });
+
+  it('update() whose rename is refused ends at its deadline though the wall clock steps back meanwhile', async () => {
+    const dir = relTmp.mkdtemp('ch-store04-rel-');
+    const file = path.join(dir, 'm.json');
+    const f = openJsonFile(file);
+    const rename = fs.renameSync;
+    fs.renameSync = (from, to) => {
+      if (String(to) === file) throw Object.assign(new Error(`EPERM: operation not permitted, rename '${from}' -> '${to}'`), {code: 'EPERM', syscall: 'rename'});
+      return rename(from, to);
+    };
+    try {
+      const began = performance.now();
+      const err = await steppedBack12(() => new Promise((resolve) => f.update('k', () => 1, resolve)));
+      const took = performance.now() - began;
+      assert.ok(err instanceof Error && err.code === 'EPERM', `it never failed with the refusal (${err})`);
+      assert.ok(took > 8000 && took < 16000, `update()'s 10 s wait took ${Math.round(took)} ms: moved by the wall clock`);
+    } finally {
+      fs.renameSync = rename;
+      f.close();
+    }
+  });
+
+  // (the wall clock stepped back 3 s after the wait began; the wait still ends on time)
+  const steppedBack = (fn) => {
+    const now = Date.now;
+    let calls = 0;
+    Date.now = () => now() - (++calls > 1 ? 3000 : 0);
+    try { return fn(); } finally { Date.now = now; }
+  };
+  it('a synchronous wait ends at its deadline though the wall clock steps back meanwhile', async () => {
+    const dir = relTmp.mkdtemp('ch-store04-rel-');
+    const sleeper = await sleeperProcess();
+    try {
+      fs.writeFileSync(path.join(dir, '.lock'), JSON.stringify({pid: sleeper.pid, startMs: 1, at: Date.now()}));
+      const began = performance.now();
+      assert.throws(() => steppedBack(() => withStoreLock(dir, () => {}, 300)), /is held by pid/);
+      const took = performance.now() - began;
+      assert.ok(took < 2000, `the wait took ${Math.round(took)} ms for a 300 ms deadline: moved by the wall clock`);
+    } finally {
+      sleeper.kill();
+    }
+  });
+
+  it('a flush ends its wait at its deadline though the wall clock steps back meanwhile', async () => {
+    const dir = relTmp.mkdtemp('ch-store04-rel-');
+    const sleeper = await sleeperProcess();
+    const f = openJsonFile(path.join(dir, 'm.json'));
+    try {
+      f.set('k', 1);
+      fs.writeFileSync(path.join(dir, '.lock'), JSON.stringify({pid: sleeper.pid, startMs: 1, at: Date.now()}));
+      const began = performance.now();
+      steppedBack(() => f.flush());
+      const took = performance.now() - began;
+      assert.ok(took < 4000, `the flush waited ${Math.round(took)} ms for its 2000 ms: moved by the wall clock`);
+    } finally {
+      try { unlink(path.join(dir, '.lock')); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+      f.close();
+      sleeper.kill();
+    }
+  });
+  relTmp.hooks();
+});
+
+// The takeover's own exclusion (E): two processes must never both be in a
+// takeover at once, so never both hold the lock. Before, a takeover file
+// left behind was broken by its path (stat, then unlink), and a process
+// stalled between those two calls could remove another's fresh one. Here
+// the original interleaving, with unmodified store code in real processes:
+// the only change is a stall (a pause between two consecutive filesystem
+// calls of one process, as preemption or a GC pause makes) at each point,
+// waited for only where the code reaches it.
+describe('store 04: the takeover\'s exclusion', function() {
+  this.timeout(60000);
+  const exTmp = require('../helpers/test-tmp').forFile(['ch-store04-ex-']);
+  const ROLE = `
+    const fs = require('fs'); const path = require('path');
+    const [MOD, DIR, ROLE] = process.argv.slice(1);
+    const sig = (n) => path.join(DIR, 'sig.' + n);
+    const sl = new Int32Array(new SharedArrayBuffer(4));
+    const waitFor = (n, ms = 20000) => { const t = Date.now() + ms; while (!fs.existsSync(sig(n))) { if (Date.now() > t) throw new Error('timed out waiting for ' + n); Atomics.wait(sl, 0, 0, 2); } };
+    const say = (n) => fs.writeFileSync(sig(n), String(process.pid));
+    const realUnlink = fs.unlinkSync, realWrite = fs.writeFileSync, realRead = fs.readFileSync;
+    let paused = false, inSection = false;
+    const takeoverName = (t) => path.basename(String(t)).startsWith('.lock.takeover');
+    if (ROLE === 'B') {
+      // B: a stall between its judgement of a takeover file left behind and its removal of one
+      fs.unlinkSync = function(t) { if (!paused && takeoverName(t)) { paused = true; say('B-paused'); waitFor('B-go'); } return realUnlink.apply(this, arguments); };
+    } else {
+      // A: a stall inside its takeover, after it has read the lock it found stale
+      fs.writeFileSync = function(t, d, o) { const r = realWrite.apply(this, arguments); if (takeoverName(t) && o && o.flag === 'wx') inSection = true; return r; };
+      fs.readFileSync = function(t) { const r = realRead.apply(this, arguments); if (inSection && !paused && path.basename(String(t)) === '.lock') { paused = true; say('A-paused'); waitFor('A-go'); } return r; };
+    }
+    const {withStoreLock} = require(MOD);
+    const marker = path.join(DIR, 'holder.marker');
+    let result = 'alone';
+    withStoreLock(DIR, () => {
+      try { realWrite(marker, String(process.pid), {flag: 'wx'}); } catch (e) { if (e.code === 'EEXIST') result = 'two holders'; else throw e; }
+      say(ROLE + '-holding');
+      if (ROLE === 'B') waitFor('B-release');
+      if (result === 'alone') realUnlink(marker);
+    }, 30000);
+    say(ROLE + '-done');
+    process.stdout.write(result);
+  `;
+  const sigOf = (dir, n) => path.join(dir, `sig.${n}`);
+  const seen = (dir, ...names) => names.some((n) => fs.existsSync(sigOf(dir, n)));
+  const until = async (dir, names, ms = 15000) => {
+    const end = Date.now() + ms;
+    while (!seen(dir, ...names) && Date.now() < end) await new Promise((resolve) => setTimeout(resolve, 2));
+    return seen(dir, ...names);
+  };
+
+  it('a takeover left behind, two stalls at the points that broke it: never two holders', async () => {
+    const dir = exTmp.mkdtemp('ch-store04-ex-');
+    const dead = Number(spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], {encoding: 'utf8'}).stdout);
+    // (a holder that died, and a takeover a taker left 20 s ago: it crashed, or its removal was refused)
+    fs.writeFileSync(path.join(dir, '.lock'), JSON.stringify({pid: dead, at: Date.now()}));
+    fs.writeFileSync(path.join(dir, '.lock.takeover'), '1');
+    const old = (Date.now() - 20000) / 1000;
+    fs.utimesSync(path.join(dir, '.lock.takeover'), old, old);
+    const kids = [];
+    const run = (role) => {
+      const k = spawn(process.execPath, ['-e', ROLE, MOD, dir, role], {stdio: ['ignore', 'pipe', 'pipe']});
+      kids.push(k);
+      let out = '', err = '';
+      k.stdout.on('data', (c) => { out += c; });
+      k.stderr.on('data', (c) => { err += c; });
+      return new Promise((resolve) => k.on('close', (code) => resolve({role, code, out, err})));
+    };
+    const say = (n) => fs.writeFileSync(sigOf(dir, n), 'go');
+    try {
+      const b = run('B');
+      await until(dir, ['B-paused', 'B-holding', 'B-done']);
+      const a = run('A');
+      await until(dir, ['A-paused', 'A-holding', 'A-done'], 5000);
+      say('B-go');
+      await until(dir, ['B-holding', 'B-done']);
+      say('A-go');
+      // (A holds now, or waits for B's hold)
+      await until(dir, ['A-holding', 'A-done'], 2000);
+      say('B-release');
+      const results = await Promise.all([b, a]);
+      for (const r of results) assert.strictEqual(r.code, 0, `${r.role} failed: ${r.err}`);
+      assert.deepStrictEqual(results.map((r) => `${r.role}: ${r.out}`), ['B: alone', 'A: alone'], 'two processes held the store lock at once');
+    } finally {
+      for (const k of kids) if (k.exitCode == null && k.signalCode == null) k.kill();
+    }
+  });
+
+  // Two takers, each stalled after making its intent and after listing:
+  // whatever the order of their steps, at most one goes on into a takeover.
+  const TAKER = `
+    const fs = require('fs'); const path = require('path');
+    const [MOD, DIR, ROLE] = process.argv.slice(1);
+    const sig = (n) => path.join(DIR, 'sig.' + n);
+    const sl = new Int32Array(new SharedArrayBuffer(4));
+    const waitFor = (n, ms = 20000) => { const t = Date.now() + ms; while (!fs.existsSync(sig(n))) { if (Date.now() > t) throw new Error('timed out waiting for ' + n); Atomics.wait(sl, 0, 0, 2); } };
+    const say = (n) => fs.writeFileSync(sig(n), String(process.pid));
+    const realWrite = fs.writeFileSync, realReaddir = fs.readdirSync, realRead = fs.readFileSync, realUnlink = fs.unlinkSync;
+    let made = false, listed = false, first = true, own = null;
+    // (its own first intent withdrawn without going on -- never another's removed: what it did there is over)
+    fs.unlinkSync = function(t) { if (first && own != null && path.basename(String(t)) === own) { first = false; say(ROLE + '-backed'); } return realUnlink.apply(this, arguments); };
+    fs.writeFileSync = function(t, d, o) { const r = realWrite.apply(this, arguments); if (first && own == null && path.basename(String(t)).startsWith('.lock.takeover.') && o && o.flag === 'wx') { own = path.basename(String(t)); made = true; say(ROLE + '-made'); waitFor(ROLE + '-list'); } return r; };
+    fs.readdirSync = function(t) { const r = realReaddir.apply(this, arguments); if (first && made && !listed) { listed = true; say(ROLE + '-listed'); waitFor(ROLE + '-enter'); } return r; };
+    // (in its takeover: held there until let go, so two entries can only be two inside at once)
+    fs.readFileSync = function(t) { const r = realRead.apply(this, arguments); if (first && listed && path.basename(String(t)) === '.lock') { first = false; say(ROLE + '-entered'); try { waitFor(ROLE + '-leave', 5000); } catch (e) { /* let go by its bound */ } } return r; };
+    const {withStoreLock} = require(MOD);
+    try { withStoreLock(DIR, () => {}, 3000); } catch (e) { /* busy: what it did on its first intent is what counts */ }
+    first = false;
+    say(ROLE + '-done');
+  `;
+  const orders = {
+    'X makes, Y makes, X lists, Y lists': ['X-make', 'Y-make', 'X-list', 'Y-list'],
+    'X makes, X lists, Y makes, Y lists': ['X-make', 'X-list', 'Y-make', 'Y-list'],
+    'X makes, Y makes, Y lists, X lists': ['X-make', 'Y-make', 'Y-list', 'X-list']
+  };
+  for (const [label, steps] of Object.entries(orders)) {
+    it(`two takers (${label}): at most one goes on into a takeover`, async () => {
+      const dir = exTmp.mkdtemp('ch-store04-ex-');
+      const dead = Number(spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], {encoding: 'utf8'}).stdout);
+      fs.writeFileSync(path.join(dir, '.lock'), JSON.stringify({pid: dead, at: Date.now()}));
+      const kids = {};
+      const done = [];
+      const start = (role) => {
+        const k = spawn(process.execPath, ['-e', TAKER, MOD, dir, role], {stdio: ['ignore', 'ignore', 'pipe']});
+        let err = '';
+        k.stderr.on('data', (c) => { err += c; });
+        kids[role] = k;
+        done.push(new Promise((resolve) => k.on('close', (code) => resolve({role, code, err}))));
+      };
+      const say = (n) => fs.writeFileSync(sigOf(dir, n), 'go');
+      try {
+        for (const step of steps) {
+          const [role, what] = step.split('-');
+          if (what === 'make') { start(role); assert.ok(await until(dir, [`${role}-made`]), `${role} never made its intent`); }
+          else { say(`${role}-list`); assert.ok(await until(dir, [`${role}-listed`]), `${role} never listed`); }
+        }
+        say('X-enter');
+        say('Y-enter');
+        // (each, its first intent over: in its takeover, held there, or backed off -- a bounded wait on what each says)
+        for (const r of ['X', 'Y']) assert.ok(await until(dir, [`${r}-entered`, `${r}-backed`], 10000), `${r} neither went on nor backed off`);
+        const inside = ['X', 'Y'].filter((r) => fs.existsSync(sigOf(dir, `${r}-entered`)));
+        say('X-leave');
+        say('Y-leave');
+        const results = await Promise.all(done);
+        for (const r of results) assert.strictEqual(r.code, 0, `${r.role} failed: ${r.err}`);
+        assert.ok(inside.length <= 1, `both were in a takeover at once: ${inside}`);
+        if (label === 'X makes, X lists, Y makes, Y lists') assert.deepStrictEqual(inside, ['X'], 'the taker that listed first, alone, did not go on');
+      } finally {
+        for (const k of Object.values(kids)) if (k.exitCode == null && k.signalCode == null) k.kill();
+      }
+    });
+  }
+
+  const deadPid = () => Number(spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], {encoding: 'utf8'}).stdout);
+  const plantDeadLock = (dir) => fs.writeFileSync(path.join(dir, '.lock'), JSON.stringify({pid: deadPid(), at: Date.now()}));
+  const intents = (dir) => fs.readdirSync(dir).filter((n) => n.startsWith('.lock.takeover.'));
+
+  it('a dead taker\'s intent is ignored, and removed', () => {
+    const dir = exTmp.mkdtemp('ch-store04-ex-');
+    plantDeadLock(dir);
+    fs.writeFileSync(path.join(dir, `.lock.takeover.${deadPid()}-${process.platform === 'linux' ? 't1' : 'm1'}-aa-1-${Date.now()}`), '');
+    assert.doesNotThrow(() => withStoreLock(dir, () => {}, 500));
+    assert.deepStrictEqual(intents(dir), [], 'a dead taker\'s intent was left');
+  });
+
+  it('a live taker\'s intent is respected (busy) until it is older than a live holder\'s lock may be; then ignored', async () => {
+    const dir = exTmp.mkdtemp('ch-store04-ex-');
+    const sleeper = await sleeperProcess();
+    try {
+      plantDeadLock(dir);
+      fs.writeFileSync(path.join(dir, `.lock.takeover.${sleeper.pid}-${sleeper.startId}-aa-1-${Date.now()}`), '');
+      assert.throws(() => withStoreLock(dir, () => {}, 200), /held by a process not yet readable|is held by pid|yielded/);
+      assert.ok(fs.existsSync(path.join(dir, '.lock')), 'taken over past a live taker\'s intent');
+      require(MOD).forTests.clock({wall: 121000});
+      assert.doesNotThrow(() => withStoreLock(dir, () => {}, 500));
+    } finally {
+      require(MOD).forTests.clock(null);
+      sleeper.kill();
+    }
+  });
+
+  it('an intent dated further in the future than a live holder\'s time (a clock stepped back that far) does not count', async () => {
+    const dir = exTmp.mkdtemp('ch-store04-ex-');
+    const sleeper = await sleeperProcess();
+    try {
+      plantDeadLock(dir);
+      // (made before the clock stepped back 200 s: its at and its mtime both that far ahead)
+      const ahead = Date.now() + 200000;
+      const file = path.join(dir, `.lock.takeover.${sleeper.pid}-${sleeper.startId}-aa-1-${ahead}`);
+      fs.writeFileSync(file, '');
+      fs.utimesSync(file, ahead / 1000, ahead / 1000);
+      assert.doesNotThrow(() => withStoreLock(dir, () => {}, 500));
+    } finally {
+      sleeper.kill();
+    }
+  });
+
+  it('a live taker\'s intent dated in the past still counts while its name says it is fresh (a date never stands for a withdrawal)', async () => {
+    const dir = exTmp.mkdtemp('ch-store04-ex-');
+    const sleeper = await sleeperProcess();
+    try {
+      plantDeadLock(dir);
+      const file = path.join(dir, `.lock.takeover.${sleeper.pid}-${sleeper.startId}-aa-1-${Date.now()}`);
+      fs.writeFileSync(file, '');
+      fs.utimesSync(file, 0, 0);
+      assert.throws(() => withStoreLock(dir, () => {}, 200), /is held by pid|not yet readable/);
+      assert.ok(fs.existsSync(file), 'a live intent dated in the past was removed');
+    } finally {
+      sleeper.kill();
+    }
+  });
+  // (a second copy of the module, its own instance: another taker in this process)
+  const otherCopy = () => {
+    const key = require.resolve(MOD);
+    const saved = require.cache[key];
+    delete require.cache[key];
+    try { return require(MOD); } finally { require.cache[key] = saved; }
+  };
+  it('a withdrawal refused: the intent counts, and another taker waits (never two takers)', () => {
+    const dir = exTmp.mkdtemp('ch-store04-ex-');
+    plantDeadLock(dir);
+    const unlink = fs.unlinkSync;
+    fs.unlinkSync = function(t) { if (path.basename(String(t)).startsWith('.lock.takeover.')) throw Object.assign(new Error('EPERM: operation not permitted, unlink'), {code: 'EPERM', syscall: 'unlink'}); return unlink.apply(this, arguments); };
+    try {
+      withStoreLock(dir, () => {}, 500);
+    } finally {
+      fs.unlinkSync = unlink;
+    }
+    assert.strictEqual(intents(dir).length, 1, 'the refused withdrawal was not set up');
+    // (another copy, another taker, on a stale lock again)
+    try {
+      plantDeadLock(dir);
+      assert.throws(() => otherCopy().withStoreLock(dir, () => {}, 200), /is held by pid|not yet readable/, 'another taker went on past a live intent');
+    } finally {
+      require(MOD).forTests.stopReleases();
+    }
+  });
+  it('a withdrawal refused: this copy removes the intent at its next takeover', () => {
+    const dir = exTmp.mkdtemp('ch-store04-ex-');
+    plantDeadLock(dir);
+    const unlink = fs.unlinkSync;
+    fs.unlinkSync = function(t) { if (path.basename(String(t)).startsWith('.lock.takeover.')) throw Object.assign(new Error('EPERM: operation not permitted, unlink'), {code: 'EPERM', syscall: 'unlink'}); return unlink.apply(this, arguments); };
+    try {
+      withStoreLock(dir, () => {}, 500);
+    } finally {
+      fs.unlinkSync = unlink;
+    }
+    assert.strictEqual(intents(dir).length, 1, 'the refusal was not set up');
+    try {
+      plantDeadLock(dir);
+      assert.doesNotThrow(() => withStoreLock(dir, () => {}, 500));
+      assert.deepStrictEqual(intents(dir), [], 'this copy\'s leftover intent stayed');
+    } finally {
+      require(MOD).forTests.stopReleases();
+    }
+  });
+  it('making the intent refused (Windows) is a refusal: the wait ends saying it was still refused', () => {
+    const dir = exTmp.mkdtemp('ch-store04-ex-');
+    plantDeadLock(dir);
+    require(MOD).forTests.refuseAsWindows(true);
+    const write = fs.writeFileSync;
+    fs.writeFileSync = function(t, d, o) { if (path.basename(String(t)).startsWith('.lock.takeover.') && o && o.flag === 'wx') throw Object.assign(new Error(`EPERM: operation not permitted, open '${t}'`), {code: 'EPERM', syscall: 'open'}); return write.apply(this, arguments); };
+    try {
+      assert.throws(() => withStoreLock(dir, () => {}, 100), /was still refused after 100 ms/);
+    } finally {
+      fs.writeFileSync = write;
+      require(MOD).forTests.refuseAsWindows(false);
+    }
+  });
+
+  it('another copy\'s intent in this process counts, whatever its start in ms (never read as an earlier process\'s)', () => {
+    const dir = exTmp.mkdtemp('ch-store04-ex-');
+    plantDeadLock(dir);
+    fs.writeFileSync(path.join(dir, `.lock.takeover.${process.pid}-m1-bb-1-${Date.now()}`), '');
+    assert.throws(() => withStoreLock(dir, () => {}, 200));
+    assert.strictEqual(intents(dir).length, 1, 'another copy\'s live intent was removed');
+  });
+
+  it('an intent dated in the future (up to a live holder\'s time ahead) counts; one whose stat fails for any reason but its being gone counts', async () => {
+    const dir = exTmp.mkdtemp('ch-store04-ex-');
+    const sleeper = await sleeperProcess();
+    try {
+      plantDeadLock(dir);
+      // (made before the clock stepped back 60 s: its at and its mtime both ahead)
+      const ahead = Date.now() + 60000;
+      const future = `.lock.takeover.${sleeper.pid}-${sleeper.startId}-aa-1-${ahead}`;
+      fs.writeFileSync(path.join(dir, future), '');
+      fs.utimesSync(path.join(dir, future), ahead / 1000, ahead / 1000);
+      assert.throws(() => withStoreLock(dir, () => {}, 200), 'went on past an intent dated in the future');
+      fs.unlinkSync(path.join(dir, future));
+      const unsure = `.lock.takeover.${sleeper.pid}-${sleeper.startId}-aa-2-${Date.now()}`;
+      fs.writeFileSync(path.join(dir, unsure), '');
+      const lstat = fs.lstatSync;
+      fs.lstatSync = function(t) { if (path.basename(String(t)) === unsure) throw Object.assign(new Error('EPERM: operation not permitted, lstat'), {code: 'EPERM'}); return lstat.apply(this, arguments); };
+      try {
+        assert.throws(() => withStoreLock(dir, () => {}, 200), 'went on past an intent it could not stat');
+      } finally {
+        fs.lstatSync = lstat;
+      }
+    } finally {
+      sleeper.kill();
+    }
+  });
+
+  it('a withdrawal refused: a timer removes the intent once it can, with no takeover of this copy\'s', async () => {
+    const dir = exTmp.mkdtemp('ch-store04-ex-');
+    plantDeadLock(dir);
+    let refuse = true;
+    const unlink2 = fs.unlinkSync;
+    fs.unlinkSync = function(t) { if (refuse && path.basename(String(t)).startsWith('.lock.takeover.')) throw Object.assign(new Error('EPERM: operation not permitted, unlink'), {code: 'EPERM', syscall: 'unlink'}); return unlink2.apply(this, arguments); };
+    try {
+      withStoreLock(dir, () => {}, 500);
+      assert.strictEqual(intents(dir).length, 1, 'the refusal was not set up');
+      refuse = false;
+      const end = Date.now() + 5000;
+      while (intents(dir).length > 0 && Date.now() < end) await new Promise((resolve) => setTimeout(resolve, 20));
+      assert.deepStrictEqual(intents(dir), [], 'the intent left behind was never tried again');
+    } finally {
+      fs.unlinkSync = unlink2;
+      require(MOD).forTests.stopReleases();
+    }
+  });
+  it('a taker in its takeover past the point others may take its intent for gone removes nothing', () => {
+    const dir = exTmp.mkdtemp('ch-store04-ex-');
+    plantDeadLock(dir);
+    const before = fs.readFileSync(path.join(dir, '.lock'), 'utf8');
+    // (stalled in its takeover, after reading the lock again: the clock moves past the point)
+    const read = fs.readFileSync;
+    let inTakeover = false, stalled = false;
+    const write = fs.writeFileSync;
+    // (only the stalled taker's own takeover: none after it, so what it did is all that happened)
+    fs.writeFileSync = function(t, d, o) {
+      const intent = path.basename(String(t)).startsWith('.lock.takeover.') && o && o.flag === 'wx';
+      if (intent && stalled) throw Object.assign(new Error('no takeover after the stalled one, in this case'), {code: 'ECASE'});
+      const r = write.apply(this, arguments);
+      if (intent) inTakeover = true;
+      return r;
+    };
+    fs.readFileSync = function(t) { const r = read.apply(this, arguments); if (inTakeover && path.basename(String(t)) === '.lock') { inTakeover = false; stalled = true; require(MOD).forTests.clock({mono: 200000}); } return r; };
+    try {
+      assert.throws(() => withStoreLock(dir, () => {}, 100));
+    } finally {
+      fs.readFileSync = read;
+      fs.writeFileSync = write;
+      require(MOD).forTests.clock(null);
+    }
+    assert.strictEqual(fs.readFileSync(path.join(dir, '.lock'), 'utf8'), before, 'a taker stalled past the point removed the lock');
+  });
+
+  // (stalled in its takeover after reading the lock again, while `move` moves a clock; no takeover after)
+  const stalledTakeover = (dir, move) => {
+    const read = fs.readFileSync, write = fs.writeFileSync;
+    let inTakeover = false, stalled = false;
+    fs.writeFileSync = function(t, d, o) {
+      const intent = path.basename(String(t)).startsWith('.lock.takeover.') && o && o.flag === 'wx';
+      if (intent && stalled) throw Object.assign(new Error('no takeover after the stalled one, in this case'), {code: 'ECASE'});
+      const r = write.apply(this, arguments);
+      if (intent) inTakeover = true;
+      return r;
+    };
+    fs.readFileSync = function(t) { const r = read.apply(this, arguments); if (inTakeover && path.basename(String(t)) === '.lock') { inTakeover = false; stalled = true; move(); } return r; };
+    try {
+      assert.throws(() => withStoreLock(dir, () => {}, 100));
+    } finally {
+      fs.readFileSync = read;
+      fs.writeFileSync = write;
+      require(MOD).forTests.clock(null);
+    }
+  };
+  for (const [label, wall] of [['stepped back', -200000], ['stepped on', 200000]]) {
+    it(`a taker in its takeover while the wall clock is ${label} past the point removes nothing`, () => {
+      const dir = exTmp.mkdtemp('ch-store04-ex-');
+      plantDeadLock(dir);
+      const before = fs.readFileSync(path.join(dir, '.lock'), 'utf8');
+      stalledTakeover(dir, () => require(MOD).forTests.clock({wall}));
+      assert.strictEqual(fs.readFileSync(path.join(dir, '.lock'), 'utf8'), before, `a taker with the wall clock ${label} removed the lock`);
+    });
+  }
+
+  (process.platform === 'linux' ? it : it.skip)('an intent with this process\'s pid and another start, told exactly (Linux), is an earlier process\'s: dead, ignored, removed', () => {
+    const dir = exTmp.mkdtemp('ch-store04-ex-');
+    plantDeadLock(dir);
+    fs.writeFileSync(path.join(dir, `.lock.takeover.${process.pid}-t1-bb-1-${Date.now()}`), '');
+    assert.doesNotThrow(() => withStoreLock(dir, () => {}, 500));
+    assert.deepStrictEqual(intents(dir), [], 'an earlier process\'s intent was left');
+  });
+
+  it('a release past the point backs off behind another live taker\'s intent: the lock stays, removed by nothing of this copy\'s', async () => {
+    const dir = exTmp.mkdtemp('ch-store04-ex-');
+    const sleeper = await sleeperProcess();
+    require(MOD).forTests.releaseTimes({retryMs: 50, cleanupMs: 60000, staleCapMs: 5000});
+    try {
+      fs.writeFileSync(path.join(dir, `.lock.takeover.${sleeper.pid}-${sleeper.startId}-aa-1-${Date.now()}`), '');
+      // (its release lands past the point, by the monotonic clock moved on inside the hold)
+      withStoreLock(dir, () => { require(MOD).forTests.clock({mono: 20000}); });
+      assert.ok(fs.existsSync(path.join(dir, '.lock')), 'the release past the point removed the lock past another\'s live intent');
+    } finally {
+      require(MOD).forTests.clock(null);
+      require(MOD).forTests.releaseTimes(null);
+      require(MOD).forTests.stopReleases();
+      sleeper.kill();
+    }
+  });
+
+  it('an intent whose name this copy can\'t read counts while its file is a live holder\'s age, and not after', () => {
+    const dir = exTmp.mkdtemp('ch-store04-ex-');
+    plantDeadLock(dir);
+    const odd = path.join(dir, '.lock.takeover.v2-another-format');
+    fs.writeFileSync(odd, '');
+    assert.throws(() => withStoreLock(dir, () => {}, 200), /is held by pid|not yet readable/, 'went on past an intent it could not read');
+    const hourAgo = (Date.now() - 3600 * 1000) / 1000;
+    fs.utimesSync(odd, hourAgo, hourAgo);
+    assert.doesNotThrow(() => withStoreLock(dir, () => {}, 500));
+  });
+
+  it('an intent made on a machine whose clock reads before 2000 (no clock yet set) is never read as withdrawn', async () => {
+    const dir = exTmp.mkdtemp('ch-store04-ex-');
+    const sleeper = await sleeperProcess();
+    // (this machine's clock at 1985, the taker's too: its at and its mtime both then)
+    const shift = Date.parse('1985-06-01T00:00:00Z') - Date.now();
+    require(MOD).forTests.clock({wall: shift});
+    try {
+      plantDeadLock(dir);
+      const at = Date.now() + shift;
+      const file = path.join(dir, `.lock.takeover.${sleeper.pid}-${sleeper.startId}-aa-1-${at}`);
+      fs.writeFileSync(file, '');
+      fs.utimesSync(file, at / 1000, at / 1000);
+      assert.throws(() => withStoreLock(dir, () => {}, 200), /is held by pid|not yet readable/, 'took a live intent made before 2000 for withdrawn');
+      assert.ok(fs.existsSync(file) && fs.existsSync(path.join(dir, '.lock')), 'the live intent or the lock went');
+      fs.unlinkSync(file);
+    } finally {
+      require(MOD).forTests.clock(null);
+      require(MOD).forTests.stopReleases();
+      sleeper.kill();
+    }
+  });
+
+  it('on a clock before 1970 a stale lock is still taken over (the intent\'s time in its name as read, signed)', () => {
+    const dir = exTmp.mkdtemp('ch-store04-ex-');
+    plantDeadLock(dir);
+    require(MOD).forTests.clock({wall: -Date.now() - 1000000});
+    try {
+      assert.doesNotThrow(() => withStoreLock(dir, () => {}, 500));
+    } finally {
+      require(MOD).forTests.clock(null);
+    }
+  });
+
+  it('on a clock before 1970 another live taker\'s intent still keeps a taker out (its time, signed, judged as read)', async () => {
+    const dir = exTmp.mkdtemp('ch-store04-ex-');
+    const sleeper = await sleeperProcess();
+    const shift = -Date.now() - 1000000;
+    require(MOD).forTests.clock({wall: shift});
+    try {
+      plantDeadLock(dir);
+      const at = Math.round(Date.now() + shift);
+      fs.writeFileSync(path.join(dir, `.lock.takeover.${sleeper.pid}-${sleeper.startId}-aa-1-${at}`), '');
+      assert.throws(() => withStoreLock(dir, () => {}, 200), /is held by pid|not yet readable/, 'another taker\'s live intent was not counted on a clock before 1970');
+      assert.strictEqual(intents(dir).length, 1, 'another taker\'s live intent was removed');
+    } finally {
+      require(MOD).forTests.clock(null);
+      require(MOD).forTests.stopReleases();
+      sleeper.kill();
+    }
+  });
+
+  it('an intent whose taker\'s start is in ms before 1970 (its start negative) is still read: a live one counts', async () => {
+    const dir = exTmp.mkdtemp('ch-store04-ex-');
+    const sleeper = await sleeperProcess();
+    try {
+      plantDeadLock(dir);
+      // (another process, its start in ms and negative, as off Linux on a clock before 1970: alive by its pid;
+      // its file dated past a live holder's age, so only its name, read, can make it count)
+      const file = path.join(dir, `.lock.takeover.${sleeper.pid}-m-5000-aa-1-${Date.now()}`);
+      fs.writeFileSync(file, '');
+      const old = (Date.now() - 3600 * 1000) / 1000;
+      fs.utimesSync(file, old, old);
+      assert.throws(() => withStoreLock(dir, () => {}, 200), /is held by pid|not yet readable/, 'a live intent with a negative start was not counted');
+    } finally {
+      sleeper.kill();
+    }
+  });
+
+  it('a listing that lacks the taker\'s own intent (a stale listing) is not trusted: no takeover on it', () => {
+    const dir = exTmp.mkdtemp('ch-store04-ex-');
+    plantDeadLock(dir);
+    const before = fs.readFileSync(path.join(dir, '.lock'), 'utf8');
+    const readdir = fs.readdirSync;
+    // (the store's listings, every one, made without any takeover intent in them)
+    fs.readdirSync = function(t) { const r = readdir.apply(this, arguments); return String(t) === dir ? r.filter((n) => !n.startsWith('.lock.takeover.')) : r; };
+    try {
+      assert.throws(() => withStoreLock(dir, () => {}, 100));
+    } finally {
+      fs.readdirSync = readdir;
+    }
+    assert.strictEqual(fs.readFileSync(path.join(dir, '.lock'), 'utf8'), before, 'a takeover went on from a listing without its own intent');
+  });
+
+  it('a waiter\'s announcement made on a clock before 1970 (its since negative) is still read', async () => {
+    const {readWaiters} = require(MOD).forTests;
+    const dir = exTmp.mkdtemp('ch-store04-ex-');
+    const sleeper = await sleeperProcess();
+    try {
+      fs.writeFileSync(path.join(dir, `.lock.waiting.${sleeper.pid}-${sleeper.startId}--5000`), '');
+      assert.deepStrictEqual(readWaiters(dir).map((w) => [w.pid, w.since]), [[sleeper.pid, -5000]]);
+    } finally {
+      sleeper.kill();
+    }
+  });
+
+  it('an intent stamped behind this process\'s clock (a network or shared mount) still counts', async () => {
+    const dir = exTmp.mkdtemp('ch-store04-ex-');
+    const sleeper = await sleeperProcess();
+    try {
+      plantDeadLock(dir);
+      const file = path.join(dir, `.lock.takeover.${sleeper.pid}-${sleeper.startId}-aa-1-${Date.now()}`);
+      fs.writeFileSync(file, '');
+      const behind = (Date.now() - 30000) / 1000;
+      fs.utimesSync(file, behind, behind);
+      assert.throws(() => withStoreLock(dir, () => {}, 200), /is held by pid|not yet readable/, 'took a live intent stamped behind for withdrawn');
+    } finally {
+      sleeper.kill();
+    }
+  });
+  exTmp.hooks();
+});
+
+// The lock's creation: a lock is never seen empty. Before, it was made by an
+// exclusive open and then a write, and an empty lock older than STALE_MS is
+// stale: a creator stalled between the two was taken over, then wrote its
+// content into the file removed under it and went on holding. Here that
+// interleaving, with real processes: the creator's create made of the same
+// two system calls with a stall between them (its effect, the empty file's
+// age, made at once), waited for only where the code reaches it.
+describe('store 04: the lock\'s creation', function() {
+  this.timeout(60000);
+  const crTmp = require('../helpers/test-tmp').forFile(['ch-store04-cr-']);
+  const CREATOR = `
+    const fs = require('fs'); const path = require('path');
+    const [MOD, DIR] = process.argv.slice(1);
+    const sig = (n) => path.join(DIR, 'sig.' + n);
+    const sl = new Int32Array(new SharedArrayBuffer(4));
+    const waitFor = (n, ms = 20000) => { const t = Date.now() + ms; while (!fs.existsSync(sig(n))) { if (Date.now() > t) throw new Error('timed out waiting for ' + n); Atomics.wait(sl, 0, 0, 2); } };
+    const say = (n) => fs.writeFileSync(sig(n), String(process.pid));
+    const realWrite = fs.writeFileSync;
+    let stalled = false;
+    // (its exclusive create of the lock: the open, a stall, then the write)
+    fs.writeFileSync = function(t, d, o) {
+      if (!stalled && path.basename(String(t)) === '.lock' && o && o.flag === 'wx') {
+        stalled = true;
+        const fd = fs.openSync(t, 'wx', o.mode);
+        say('C-opened'); waitFor('C-go');
+        try { fs.writeSync(fd, d); } finally { fs.closeSync(fd); }
+        return;
+      }
+      return realWrite.apply(this, arguments);
+    };
+    // (found the lock there, after its stall: says so, so the test needn't wait a fixed time)
+    const realLstat = fs.lstatSync;
+    fs.lstatSync = function(t) { const r = realLstat.apply(this, arguments); if (stalled && path.basename(String(t)) === '.lock') say('C-busy'); return r; };
+    const {withStoreLock} = require(MOD);
+    const marker = path.join(DIR, 'holder.marker');
+    let result = 'alone';
+    withStoreLock(DIR, () => {
+      try { realWrite(marker, String(process.pid), {flag: 'wx'}); } catch (e) { if (e.code === 'EEXIST') result = 'two holders'; else throw e; }
+      say('C-holding');
+      waitFor('C-release');
+      if (result === 'alone') fs.unlinkSync(marker);
+    }, 30000);
+    process.stdout.write(result);
+  `;
+  const TAKER = `
+    const fs = require('fs'); const path = require('path');
+    const [MOD, DIR] = process.argv.slice(1);
+    const sig = (n) => path.join(DIR, 'sig.' + n);
+    const sl = new Int32Array(new SharedArrayBuffer(4));
+    const waitFor = (n, ms = 20000) => { const t = Date.now() + ms; while (!fs.existsSync(sig(n))) { if (Date.now() > t) throw new Error('timed out waiting for ' + n); Atomics.wait(sl, 0, 0, 2); } };
+    const say = (n) => fs.writeFileSync(sig(n), String(process.pid));
+    // (found the lock there: says so)
+    const realLstat = fs.lstatSync;
+    fs.lstatSync = function(t) { const r = realLstat.apply(this, arguments); if (path.basename(String(t)) === '.lock') say('T-busy'); return r; };
+    const {withStoreLock} = require(MOD);
+    const marker = path.join(DIR, 'holder.marker');
+    let result = 'alone';
+    withStoreLock(DIR, () => {
+      try { fs.writeFileSync(marker, String(process.pid), {flag: 'wx'}); } catch (e) { if (e.code === 'EEXIST') result = 'two holders'; else throw e; }
+      say('T-holding');
+      waitFor('T-release');
+      if (result === 'alone') fs.unlinkSync(marker);
+    }, 30000);
+    process.stdout.write(result);
+  `;
+  const sigOf = (dir, n) => path.join(dir, `sig.${n}`);
+  const until = async (dir, names, ms = 15000) => {
+    const end = Date.now() + ms;
+    const seen = () => names.some((n) => fs.existsSync(sigOf(dir, n)));
+    while (!seen() && Date.now() < end) await new Promise((resolve) => setTimeout(resolve, 2));
+    return seen();
+  };
+
+  it('a creator stalled between making the lock and writing it: never two holders', async () => {
+    const dir = crTmp.mkdtemp('ch-store04-cr-');
+    const kids = [];
+    const run = (role, script) => {
+      const k = spawn(process.execPath, ['-e', script, MOD, dir], {stdio: ['ignore', 'pipe', 'pipe']});
+      kids.push(k);
+      let out = '', err = '';
+      k.stdout.on('data', (c) => { out += c; });
+      k.stderr.on('data', (c) => { err += c; });
+      return new Promise((resolve) => k.on('close', (code) => resolve({role, code, out, err})));
+    };
+    const say = (n) => fs.writeFileSync(sigOf(dir, n), 'go');
+    try {
+      const c = run('C', CREATOR);
+      const opened = await until(dir, ['C-opened', 'C-holding']);
+      assert.ok(opened, 'the creator never made the lock');
+      // (its stall, 20 s, made at once: the empty lock as old as that stall would leave it)
+      if (fs.existsSync(sigOf(dir, 'C-opened')) && !fs.existsSync(sigOf(dir, 'C-holding'))) {
+        const old = (Date.now() - 20000) / 1000;
+        fs.utimesSync(path.join(dir, '.lock'), old, old);
+      }
+      const t = run('T', TAKER);
+      assert.ok(await until(dir, ['T-holding', 'T-busy']), 'the taker neither held nor found the lock held');
+      // (the creator resumes while the taker holds: it holds too, or waits)
+      say('C-go');
+      assert.ok(await until(dir, ['C-holding', 'C-busy']), 'the creator neither held nor found the lock held');
+      say('T-release');
+      await until(dir, ['C-holding']);
+      say('C-release');
+      const results = await Promise.all([c, t]);
+      for (const r of results) assert.strictEqual(r.code, 0, `${r.role} failed: ${r.err}`);
+      assert.deepStrictEqual(results.map((r) => `${r.role}: ${r.out}`), ['C: alone', 'T: alone'], 'two processes held the store lock at once');
+    } finally {
+      for (const k of kids) if (k.exitCode == null && k.signalCode == null) k.kill();
+    }
+  });
+
+  const crIntents = (dir, re) => fs.readdirSync(dir).filter((n) => re.test(n));
+  const TMP = /^\.lock\..*\.tmp$/;
+
+  it('the lock is made with its content whole: its temporary file goes, and nothing empty is ever the lock', () => {
+    const dir = crTmp.mkdtemp('ch-store04-cr-');
+    const seen = [];
+    const link = fs.linkSync;
+    fs.linkSync = function(from, to) { seen.push(fs.readFileSync(from, 'utf8')); return link.apply(this, arguments); };
+    try {
+      withStoreLock(dir, () => { assert.ok(JSON.parse(fs.readFileSync(path.join(dir, '.lock'), 'utf8')).pid === process.pid, 'the lock is not this process\'s'); });
+    } finally {
+      fs.linkSync = link;
+    }
+    assert.strictEqual(seen.length, 1, 'the lock was not linked into place');
+    assert.ok(seen[0].length > 0, 'an empty file was linked as the lock');
+    assert.deepStrictEqual(crIntents(dir, TMP), [], 'its temporary file stayed');
+  });
+
+  it('where the filesystem makes no hard links (ENOTSUP), the lock is made as before', () => {
+    const dir = crTmp.mkdtemp('ch-store04-cr-');
+    const link = fs.linkSync;
+    fs.linkSync = () => { throw Object.assign(new Error('ENOTSUP: operation not supported on socket, link'), {code: 'ENOTSUP', syscall: 'link'}); };
+    try {
+      let held = null;
+      withStoreLock(dir, () => { held = JSON.parse(fs.readFileSync(path.join(dir, '.lock'), 'utf8')).pid; });
+      assert.strictEqual(held, process.pid);
+    } finally {
+      fs.linkSync = link;
+    }
+    assert.deepStrictEqual(crIntents(dir, TMP), [], 'its temporary file stayed');
+  });
+
+  it('a temporary file whose removal was refused is removed at the next attempt', () => {
+    const dir = crTmp.mkdtemp('ch-store04-cr-');
+    const unlink = fs.unlinkSync;
+    let refused = 0;
+    fs.unlinkSync = function(t) { if (TMP.test(path.basename(String(t))) && refused === 0) { refused++; throw Object.assign(new Error('EPERM: operation not permitted, unlink'), {code: 'EPERM', syscall: 'unlink'}); } return unlink.apply(this, arguments); };
+    try {
+      withStoreLock(dir, () => {});
+      assert.strictEqual(refused, 1, 'the removal was not refused as set up');
+      assert.strictEqual(crIntents(dir, TMP).length, 1, 'no temporary file was left');
+      withStoreLock(dir, () => {});
+      assert.deepStrictEqual(crIntents(dir, TMP), [], 'the left temporary file was never removed');
+    } finally {
+      fs.unlinkSync = unlink;
+    }
+  });
+
+  it('a dead process\'s temporary lock file is removed by the next reader', () => {
+    const dir = crTmp.mkdtemp('ch-store04-cr-');
+    const dead = Number(spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], {encoding: 'utf8'}).stdout);
+    const name = `.lock.${dead}-${process.platform === 'linux' ? 't1' : 'm1'}-aa-1.tmp`;
+    fs.writeFileSync(path.join(dir, name), '{}');
+    withStoreLock(dir, () => {});
+    assert.ok(!fs.existsSync(path.join(dir, name)), 'a dead process\'s temporary lock file stayed');
+  });
+
+  it('a link refused (Windows: a lock name still being deleted) is a refusal: the wait ends saying it was still refused, never the old create', () => {
+    const dir = crTmp.mkdtemp('ch-store04-cr-');
+    const store = require(MOD).forTests;
+    store.refuseAsWindows(true);
+    const link = fs.linkSync;
+    let fellBack = false;
+    const write = fs.writeFileSync;
+    // (a link to the lock's name refused, as a name still being deleted; a link elsewhere, the probe's, made)
+    fs.linkSync = function(from, to) { if (path.basename(String(to)) === '.lock') throw Object.assign(new Error(`EPERM: operation not permitted, link '${from}' -> '${to}'`), {code: 'EPERM', syscall: 'link'}); return link.apply(this, arguments); };
+    fs.writeFileSync = function(t, d, o) { if (path.basename(String(t)) === '.lock' && o && o.flag === 'wx') fellBack = true; return write.apply(this, arguments); };
+    try {
+      assert.throws(() => withStoreLock(dir, () => {}, 100), /EPERM: operation not permitted, link .* \(the store lock .* was still refused after 100 ms\)/);
+    } finally {
+      fs.linkSync = link;
+      fs.writeFileSync = write;
+      store.refuseAsWindows(false);
+    }
+    assert.strictEqual(fellBack, false, 'a refused link fell back to the create that can leave an empty lock');
+  });
+
+  it('a link that fails for another reason is thrown, never the old create', () => {
+    const dir = crTmp.mkdtemp('ch-store04-cr-');
+    const link = fs.linkSync;
+    fs.linkSync = () => { throw Object.assign(new Error('EIO: i/o error, link'), {code: 'EIO', syscall: 'link'}); };
+    try {
+      assert.throws(() => withStoreLock(dir, () => {}, 100), /EIO/);
+    } finally {
+      fs.linkSync = link;
+    }
+    assert.ok(!fs.existsSync(path.join(dir, '.lock')), 'the old create made the lock');
+  });
+
+  it('a temporary file gone before its link (another reader removed it) is made again once', () => {
+    const dir = crTmp.mkdtemp('ch-store04-cr-');
+    const link = fs.linkSync;
+    let gone = 0;
+    let fellBack = false;
+    const write = fs.writeFileSync;
+    fs.linkSync = function(from, to) { if (gone === 0) { gone++; fs.unlinkSync(from); } return link.apply(this, arguments); };
+    fs.writeFileSync = function(t, d, o) { if (path.basename(String(t)) === '.lock' && o && o.flag === 'wx') fellBack = true; return write.apply(this, arguments); };
+    try {
+      assert.doesNotThrow(() => withStoreLock(dir, () => {}, 500));
+    } finally {
+      fs.linkSync = link;
+      fs.writeFileSync = write;
+    }
+    assert.strictEqual(gone, 1);
+    assert.strictEqual(fellBack, false, 'a vanished temporary file fell back to the old create');
+  });
+
+  it('a creator stalled between writing its content and linking it into place: never two holders', async () => {
+    const dir = crTmp.mkdtemp('ch-store04-cr-');
+    const STALLED = CREATOR.replace(`fs.writeFileSync = function(t, d, o) {`, `const realLink = fs.linkSync;
+    fs.linkSync = function(from, to) { if (!stalled) { stalled = true; say('C-opened'); waitFor('C-go'); } return realLink.apply(this, arguments); };
+    fs.writeFileSync = function(t, d, o) {`);
+    assert.notStrictEqual(STALLED, CREATOR, 'the stall at the link was not set up');
+    const kids = [];
+    const run = (role, script) => {
+      const k = spawn(process.execPath, ['-e', script, MOD, dir], {stdio: ['ignore', 'pipe', 'pipe']});
+      kids.push(k);
+      let out = '', err = '';
+      k.stdout.on('data', (c) => { out += c; });
+      k.stderr.on('data', (c) => { err += c; });
+      return new Promise((resolve) => k.on('close', (code) => resolve({role, code, out, err})));
+    };
+    const say = (n) => fs.writeFileSync(sigOf(dir, n), 'go');
+    try {
+      const c = run('C', STALLED);
+      assert.ok(await until(dir, ['C-opened']), 'the creator never reached its link');
+      const t = run('T', TAKER);
+      assert.ok(await until(dir, ['T-holding', 'T-busy']), 'the taker neither held nor found the lock held');
+      say('C-go');
+      assert.ok(await until(dir, ['C-holding', 'C-busy']), 'the creator neither held nor found the lock held');
+      say('T-release');
+      await until(dir, ['C-holding']);
+      say('C-release');
+      const results = await Promise.all([c, t]);
+      for (const r of results) assert.strictEqual(r.code, 0, `${r.role} failed: ${r.err}`);
+      assert.deepStrictEqual(results.map((r) => `${r.role}: ${r.out}`), ['C: alone', 'T: alone'], 'two processes held the store lock at once');
+    } finally {
+      for (const k of kids) if (k.exitCode == null && k.signalCode == null) k.kill();
+    }
+  });
+
+  it('on a store made read-only, a temporary file never made is never tracked (no growing list to retry)', () => {
+    const dir = crTmp.mkdtemp('ch-store04-cr-');
+    const write = fs.writeFileSync, unlink = fs.unlinkSync;
+    fs.writeFileSync = function(t, d, o) { if (TMP.test(path.basename(String(t)))) throw Object.assign(new Error(`EROFS: read-only file system, open '${t}'`), {code: 'EROFS', syscall: 'open'}); return write.apply(this, arguments); };
+    fs.unlinkSync = function(t) { if (TMP.test(path.basename(String(t)))) throw Object.assign(new Error('EROFS: read-only file system, unlink'), {code: 'EROFS', syscall: 'unlink'}); return unlink.apply(this, arguments); };
+    try {
+      for (let k = 0; k < 3; k++) assert.throws(() => withStoreLock(dir, () => {}, 50), /EROFS/);
+    } finally {
+      fs.writeFileSync = write;
+      fs.unlinkSync = unlink;
+    }
+    assert.deepStrictEqual(require(MOD).forTests.leftTmps(), [], 'a temporary file never made was tracked');
+  });
+
+  it('a temporary file made and then not written is removed, nothing left', () => {
+    const dir = crTmp.mkdtemp('ch-store04-cr-');
+    const write = fs.writeFileSync;
+    fs.writeFileSync = function(t, d, o) { if (TMP.test(path.basename(String(t)))) { write.call(this, t, '', o); throw Object.assign(new Error('ENOSPC: no space left on device, write'), {code: 'ENOSPC', syscall: 'write'}); } return write.apply(this, arguments); };
+    try {
+      assert.throws(() => withStoreLock(dir, () => {}, 50), /ENOSPC/);
+    } finally {
+      fs.writeFileSync = write;
+    }
+    assert.deepStrictEqual(crIntents(dir, TMP), [], 'a temporary file stayed');
+  });
+
+  it('once a link has been made in a store, a link answered "unsupported" there is thrown, never the old create', () => {
+    const dir = crTmp.mkdtemp('ch-store04-cr-');
+    withStoreLock(dir, () => {});
+    const link = fs.linkSync;
+    fs.linkSync = () => { throw Object.assign(new Error('EOPNOTSUPP: operation not supported, link'), {code: 'EOPNOTSUPP', syscall: 'link'}); };
+    try {
+      assert.throws(() => withStoreLock(dir, () => {}, 50), /EOPNOTSUPP/);
+    } finally {
+      fs.linkSync = link;
+    }
+  });
+
+  for (const code of ['EPERM', 'EISDIR']) {
+    it(`a filesystem that makes no hard links, answering ${code} (${code === 'EPERM' ? 'FAT, off Windows' : 'FAT, as Windows says it'}), gets the lock made as before`, () => {
+      const dir = crTmp.mkdtemp('ch-store04-cr-');
+      const link = fs.linkSync;
+      fs.linkSync = () => { throw Object.assign(new Error(`${code}: link`), {code, syscall: 'link'}); };
+      try {
+        let held = null;
+        withStoreLock(dir, () => { held = JSON.parse(fs.readFileSync(path.join(dir, '.lock'), 'utf8')).pid; });
+        assert.strictEqual(held, process.pid);
+      } finally {
+        fs.linkSync = link;
+      }
+    });
+  }
+
+  it('on Windows, a link refused EPERM where links can\'t be made at all (the probe refused too): the lock made as before', () => {
+    const dir = crTmp.mkdtemp('ch-store04-cr-');
+    const store = require(MOD).forTests;
+    store.refuseAsWindows(true);
+    const link = fs.linkSync;
+    fs.linkSync = (from, to) => { throw Object.assign(new Error(`EPERM: operation not permitted, link '${from}' -> '${to}'`), {code: 'EPERM', syscall: 'link'}); };
+    try {
+      let held = null;
+      withStoreLock(dir, () => { held = JSON.parse(fs.readFileSync(path.join(dir, '.lock'), 'utf8')).pid; });
+      assert.strictEqual(held, process.pid);
+    } finally {
+      fs.linkSync = link;
+      store.refuseAsWindows(false);
+    }
+  });
+
+  it('a link made but answered "exists" (a network filesystem\'s lost reply): taken back under the exclusion, never read as another\'s', () => {
+    const dir = crTmp.mkdtemp('ch-store04-cr-');
+    const link = fs.linkSync;
+    let lost = 0;
+    fs.linkSync = function(from, to) { const r = link.apply(this, arguments); if (lost === 0 && path.basename(String(to)) === '.lock') { lost++; throw Object.assign(new Error('EEXIST: file already exists, link'), {code: 'EEXIST', syscall: 'link'}); } return r; };
+    try {
+      assert.doesNotThrow(() => withStoreLock(dir, () => {}, 500));
+    } finally {
+      fs.linkSync = link;
+    }
+    assert.strictEqual(lost, 1);
+  });
+
+  it('a busy lock costs one call: no temporary file is made while the lock is there', async () => {
+    const dir = crTmp.mkdtemp('ch-store04-cr-');
+    const sleeper = await sleeperProcess();
+    const write = fs.writeFileSync;
+    let made = 0;
+    fs.writeFileSync = function(t, d, o) { if (TMP.test(path.basename(String(t)))) made++; return write.apply(this, arguments); };
+    try {
+      write(path.join(dir, '.lock'), JSON.stringify({pid: sleeper.pid, startId: sleeper.startId, instance: 'aa', n: 1, at: Date.now()}));
+      assert.throws(() => withStoreLock(dir, () => {}, 100), /is held by pid/);
+    } finally {
+      fs.writeFileSync = write;
+      sleeper.kill();
+    }
+    assert.strictEqual(made, 0, `${made} temporary file(s) made while the lock was there`);
+  });
+
+  it('a lock already stale when it is linked (its maker stalled past the point) is removed under the takeover\'s exclusion, and a later attempt makes a fresh one', () => {
+    const dir = crTmp.mkdtemp('ch-store04-cr-');
+    const link = fs.linkSync, write = fs.writeFileSync;
+    let links = 0, takeovers = 0;
+    // (its maker stalled past the point at its first link: the wall clock moved on 200 s there)
+    fs.linkSync = function(from, to) { if (path.basename(String(to)) === '.lock' && ++links === 1) require(MOD).forTests.clock({wall: 200000}); return link.apply(this, arguments); };
+    fs.writeFileSync = function(t, d, o) { if (path.basename(String(t)).startsWith('.lock.takeover.')) takeovers++; return write.apply(this, arguments); };
+    try {
+      assert.doesNotThrow(() => withStoreLock(dir, () => {}, 2000));
+    } finally {
+      fs.linkSync = link;
+      fs.writeFileSync = write;
+      require(MOD).forTests.clock(null);
+    }
+    assert.ok(links >= 2, 'a lock stale at its birth was kept');
+    assert.ok(takeovers >= 1, 'the stale lock was removed outside the takeover\'s exclusion');
+  });
+
+  it('a live process\'s temporary lock file survives a reader', async () => {
+    const dir = crTmp.mkdtemp('ch-store04-cr-');
+    const sleeper = await sleeperProcess();
+    try {
+      const name = `.lock.${sleeper.pid}-${sleeper.startId}-aa-1.tmp`;
+      fs.writeFileSync(path.join(dir, name), '{}');
+      withStoreLock(dir, () => {});
+      assert.ok(fs.existsSync(path.join(dir, name)), 'a live process\'s temporary lock file was removed');
+    } finally {
+      sleeper.kill();
+    }
+  });
+
+  it('a store found to make no links is tried again after a while: until then no temporary file is made; a link that works moves it back', () => {
+    const dir = crTmp.mkdtemp('ch-store04-cr-');
+    const link = fs.linkSync, write = fs.writeFileSync;
+    let unsupported = true, made = 0, links = 0;
+    fs.linkSync = function(from, to) { links++; if (unsupported) throw Object.assign(new Error('ENOTSUP: link'), {code: 'ENOTSUP', syscall: 'link'}); return link.apply(this, arguments); };
+    fs.writeFileSync = function(t, d, o) { if (TMP.test(path.basename(String(t)))) made++; return write.apply(this, arguments); };
+    try {
+      withStoreLock(dir, () => {});
+      const madeFirst = made;
+      withStoreLock(dir, () => {});
+      assert.strictEqual(made, madeFirst, 'a temporary file was made in a store found to make no links');
+      unsupported = false;
+      require(MOD).forTests.clock({mono: 61000});
+      const linksBefore = links;
+      withStoreLock(dir, () => {});
+      assert.ok(links > linksBefore, 'no link was tried again after a while');
+    } finally {
+      fs.linkSync = link;
+      fs.writeFileSync = write;
+      require(MOD).forTests.clock(null);
+    }
+  });
+
+  it('a temporary name found taken twice in a row fails saying so, word for word', () => {
+    const dir = crTmp.mkdtemp('ch-store04-cr-');
+    const write = fs.writeFileSync;
+    let last = null;
+    fs.writeFileSync = function(t, d, o) { if (TMP.test(path.basename(String(t))) && o && o.flag === 'wx') { last = String(t); throw Object.assign(new Error(`EEXIST: file already exists, open '${t}'`), {code: 'EEXIST', syscall: 'open'}); } return write.apply(this, arguments); };
+    try {
+      assert.throws(() => withStoreLock(dir, () => {}, 100), (e) => e.code === 'ELOCKTMP' && e.message === `the store lock's temporary file ${last} was already there twice in a row; if no countinghouse process is running, remove it and try again`);
+    } finally {
+      fs.writeFileSync = write;
+    }
+  });
+
+  it('the probe\'s file, its removal refused, is tracked and removed later', () => {
+    const dir = crTmp.mkdtemp('ch-store04-cr-');
+    const store = require(MOD).forTests;
+    store.refuseAsWindows(true);
+    const link = fs.linkSync, unlink = fs.unlinkSync;
+    let refuseProbe = true;
+    fs.linkSync = function(from, to) { if (path.basename(String(to)) === '.lock') throw Object.assign(new Error('EPERM: operation not permitted, link'), {code: 'EPERM', syscall: 'link'}); return link.apply(this, arguments); };
+    fs.unlinkSync = function(t) { if (refuseProbe && String(t).endsWith('.probe')) throw Object.assign(new Error('EPERM: operation not permitted, unlink'), {code: 'EPERM', syscall: 'unlink'}); return unlink.apply(this, arguments); };
+    try {
+      assert.throws(() => withStoreLock(dir, () => {}, 50), /was still refused/);
+      assert.ok(store.leftTmps().some((f) => f.endsWith('.probe')), 'the probe\'s file was not tracked');
+      refuseProbe = false;
+      fs.linkSync = link;
+      withStoreLock(dir, () => {});
+      assert.ok(!store.leftTmps().some((f) => f.endsWith('.probe')) && !fs.readdirSync(dir).some((n) => n.endsWith('.probe')), 'the probe\'s file stayed');
+    } finally {
+      fs.linkSync = link;
+      fs.unlinkSync = unlink;
+      store.refuseAsWindows(false);
+      store.stopReleases();
+    }
+  });
+
+  it('a link refused as a sharing violation (EBUSY: a scanner has the temporary file open) is a refusal: busy, tried again', () => {
+    const dir = crTmp.mkdtemp('ch-store04-cr-');
+    const store = require(MOD).forTests;
+    store.refuseAsWindows(true);
+    const link = fs.linkSync;
+    fs.linkSync = () => { throw Object.assign(new Error('EBUSY: resource busy or locked, link'), {code: 'EBUSY', syscall: 'link'}); };
+    try {
+      assert.throws(() => withStoreLock(dir, () => {}, 100), /EBUSY: resource busy or locked, link \(the store lock .* was still refused after 100 ms\)/);
+    } finally {
+      fs.linkSync = link;
+      store.refuseAsWindows(false);
+    }
+  });
+
+  it('a store found to make no links is said once, word for word, and not again when its link is tried again', () => {
+    const dir = crTmp.mkdtemp('ch-store04-cr-');
+    const logger = require(path.join(ROOT, 'lib', 'logger'));
+    const realW = logger.W;
+    const logged = [];
+    logger.W = (line) => { logged.push(String(line)); };
+    const link = fs.linkSync;
+    fs.linkSync = () => { throw Object.assign(new Error('ENOTSUP: link'), {code: 'ENOTSUP', syscall: 'link'}); };
+    try {
+      withStoreLock(dir, () => {});
+      withStoreLock(dir, () => {});
+      require(MOD).forTests.clock({mono: 61000});
+      withStoreLock(dir, () => {});
+    } finally {
+      fs.linkSync = link;
+      logger.W = realW;
+      require(MOD).forTests.clock(null);
+    }
+    const said = logged.filter((l) => l.includes('hard links'));
+    assert.deepStrictEqual(said, [`local store: ${dir} is on a filesystem that can't make hard links, so its lock is taken the old way there, which isn't safe against two processes at once; move the store to a filesystem that supports hard links (NTFS, ext4, APFS)`]);
+  });
+
+  for (const code of ['EXDEV', 'EACCES']) {
+    it(`a link refused ${code} (${code === 'EXDEV' ? 'some union filesystems' : 'a security profile'}) fails with that error: never the old create, no lock left`, () => {
+      const dir = crTmp.mkdtemp('ch-store04-cr-');
+      const link = fs.linkSync, write = fs.writeFileSync;
+      let fellBack = false;
+      fs.linkSync = () => { throw Object.assign(new Error(`${code}: link`), {code, syscall: 'link'}); };
+      fs.writeFileSync = function(t, d, o) { if (path.basename(String(t)) === '.lock' && o && o.flag === 'wx') fellBack = true; return write.apply(this, arguments); };
+      try {
+        assert.throws(() => withStoreLock(dir, () => {}, 100), (e) => e.code === code);
+      } finally {
+        fs.linkSync = link;
+        fs.writeFileSync = write;
+      }
+      assert.strictEqual(fellBack, false, `a link refused ${code} fell back to the old create`);
+      assert.ok(!fs.existsSync(path.join(dir, '.lock')), 'a lock was left');
+    });
+  }
+  crTmp.hooks();
 });

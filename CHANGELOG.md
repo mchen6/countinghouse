@@ -10,6 +10,8 @@ the auth config.
 
 ## 8.0.0
 
+- A pause of the main thread no longer counts as a validator's stall: a check that was answered meanwhile passes, with no strike against its module.
+- A call whose validator stopped or missed its deadline is refused, even when no validator can be started in its place; before, such a call could wait for its own time limit instead.
 - A call that reaches a runtime while it is still starting, before its module's composition check is decided (a shared runtime lists a module while its parts still load), is now held until the check is decided, for at most 25 s and 2 s inside its request timer, then sent with the module's verdict. It used to be sent at once and fail with `DEVICE_INVOKE_EXCEPTION` once its handler's `ctx.call` ran; a task created in that window failed the same way. Past the bound it answers `CTX_CALL_NOT_READY` (retryable), never sent. A held call whose module fails its check, ends, or is turned off meanwhile is never sent: over MCP it gets the answer a new call would get then, and on the REST routes the route's one answer for a device the caller can't use (`MODULE_NOT_LISTED`, 404). A cancelled or timed-out held call is never sent either.
 - `CTX_CALL_NOT_READY` now reads "Not ready yet: the runtime is still checking a module this call needs, so the call to it was not run; retry in a few seconds."
 - The answer to a tool a caller can't use now ends "; countinghouse_overview shows what is installed here and which tools you can use", the same words for every caller (the code, -32602, is unchanged).
@@ -17,8 +19,14 @@ the auth config.
 - The runtime, its shipped packages and its docs are in English only. `--locale` and the `locale` setting are removed: passing `--locale` has no effect, and every message is in English. `echo-device-client-module`'s service and action are now `x` and `API`; its tool name is unchanged.
 - A shared runtime's 2025-11-25 session now hears `notifications/tools/list_changed`, as a `--stdio` client does: declared on its `initialize`, and sent once it has listed, whenever the tool set changes (it may leave that session's list the same, which costs one re-list). Claude Code (2.1.330) falls back to 2025-11-25 when its 3 s `server/discover` probe times out. A slow cold start of the shared runtime does that; a fast one doesn't. A session on 2025-11-25 never heard a tool added or removed.
 - A 2025-11-25 client of a `--stdio` runtime or of a shared runtime's session is now told `notifications/prompts/list_changed` and `notifications/resources/list_changed` too, declared on its `initialize` (`capabilities.prompts.listChanged`, `capabilities.resources.listChanged`): once it has listed its prompts or its resources, when that list changes. Before, a cold start's client listed its prompts before the packs had loaded, so the packs' prompts never reached its menu. A client that goes on in 2026-07-28 after its initialize is told none of these unasked, its tools' included.
+- In a shared runtime, a notice told to every session (a module that stopped, a module's settings changed, a start-time warning) now also reaches a session that joins later, with a later tool result: the runtime keeps this run's newest 5 of each kind, up to 64 kinds, from the last 24 hours (a module loaded again clears its own), each led by "Earlier, before this session joined (<time>):", or after a runtime restart "After a runtime restart, before this session resumed (<time>):". When kept notices had to be let go, one line says how many earlier notices are not shown. Before, a session that joined later never heard them.
 - `countinghouse_usage_report` in a session's own runtime (ch-local's per-session profile) covers that session's calls since its runtime started, not every earlier session's: as on the shared runtime, each session's usage is its own. `countinghouse-usage --usageDir <dir>` still covers every session that writes there.
 - `countinghouse_overview` names each local store file that is corrupt and that this runtime holds no copy of, in a new `store` field, with what is refused and, under ch-local, the command that says what to do. It is shown only to an admin or in the user's own runtime, and `metering.json` only with `--meter`.
+- A call that fails as a crash or an untyped failure (`DEVICE_INVOKE_EXCEPTION`, `DEVICE_INVOKE_FAIL`) after the runtime refused one of its calls to another module or a remote service now says so in one more sentence, with that refusal's code (a refusal about another module's state, such as one that was unloaded, reads DEVICE_NOT_FOUND; the runtime's log keeps the exact code): "Before it failed, the runtime refused its call to another module: DEVICE_NOT_FOUND." It never names the other module and never repeats the module's own text. It also covers a refusal further down, of a call made by a module it called, even if that module still answered; such a refusal reads DEVICE_NOT_FOUND (the runtime's log keeps the exact code). A later call by the failing module that the runtime lets through clears it, so the sentence names the most recent refusal before the failure; when calls run at the same time, it names one of their refusals. A task run (a task-augmented `tools/call` or a job) adds the same sentence.
+- A call that fails as a crash, an untyped failure or a runtime error is now logged at error level without `--debug`, one line each: "a call failed: <module>/<action>: <code> (the module crashed | the module failed | a runtime error)", ending with the runtime's refusal before it when there was one. At most 5 lines per tool in 10 minutes, then one line saying how many more were left out since when. A module's own error answers are not logged, nor any input or module text. Task runs are logged the same way.
+- A runtime that met a Redis that was closing as it first connected could spin its main thread at full CPU and stop answering; it now fails the commands it had queued and keeps answering.
+- A store write now writes the whole new content before it replaces the file, so a full disk never truncates a store file: the file keeps what it held; a change to settings or stored data is written once a write can, and a usage charge that can't be written is reported as failed.
+- Local store: on a filesystem that refuses hard links with EXDEV (some union filesystems) or EACCES (a security profile), taking the store lock now fails with that error instead of falling back to the old way, which wasn't safe against two processes taking the lock at once.
 
 
 ### Changed — a billed call runs only while its charge can be recorded
@@ -27,8 +35,9 @@ the auth config.
   invoke-action, a job's run, a hop) is refused retryably before it runs
   while its charge can't be recorded: `LEDGER_UNREACHABLE` (Redis can't be
   reached, or just failed a charge) and `LEDGER_UNWRITABLE` (a local
-  ledger's write just failed), 503 with Retry-After 5 s and "retry shortly"
-  in the text. Before, with Redis down a billed call ran and was never
+  ledger's write just failed). Over MCP a refused tools/call is a tool error
+  result carrying the code; an HTTP answer is 503 with Retry-After 5 s;
+  either way the text ends "retry shortly". Before, with Redis down a billed call ran and was never
   charged. An unbilled call is limited in memory and served, as before.
 - One key whose own usage record can't be charged (of the wrong type, a
   free-call record that isn't JSON, or a balance that isn't a number Redis
@@ -886,6 +895,12 @@ configuration). None of it is available to a hosted server.
   (its permissions, a link that loops) is refused first with the new
   `MODULE_DATA_UNREADABLE`, with nothing removed. A failed registry removal (`REMOVE_MODULE_INFO_FAIL`) now
   says the keys may already be deleted.
+- An uninstall that fails at its last step, removing the module's data
+  directory (a full or read-only disk, its permissions), now answers
+  `MODULE_DATA_NOT_REMOVED`, naming the directory and the error code; the
+  directory is kept, perhaps only in part, and uninstalling again finishes
+  it. Before, it gave an uncatalogued error and left the data without a
+  registry entry.
 
 ### Added — `ctx.usage()`: the current call's counts so far
 
@@ -1567,8 +1582,9 @@ configuration). None of it is available to a hosted server.
   their first connect (at most 2 s; a server started with Redis down still
   answers), then fail a command at once while disconnected, reconnect with
   at most 1 s between attempts for as long as it takes, and each rate-limit
-  check has a 500 ms deadline. During an outage calls are served and not
-  charged.
+  check has a 500 ms deadline. During an outage a billed call is refused
+  before it runs (`LEDGER_UNREACHABLE`, retryable), and a call that costs
+  nothing is served.
 
 ### Fixed — `--hardened` refuses `--modulePath X` beside `--moduleDataPath X_data` clearly
 

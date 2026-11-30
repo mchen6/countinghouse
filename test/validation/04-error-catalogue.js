@@ -27,6 +27,31 @@ describe('validation 04: the error catalogue (logger-design §5.3)', () => {
   const {CODES} = require('../../lib/error-catalogue');
   const text = sources().map((f) => fs.readFileSync(f, 'utf8')).join('\n');
 
+  // A notice told before a session joined, as that session reads it, and the
+  // one line saying how many were let go (lib/notices.js, standing notices):
+  // word for word (test/sessions/38)
+  it('the standing notices\' words', () => {
+    const {standingWords} = require('../../lib/notices');
+    assert.strictEqual(standingWords.earlier(Date.parse('2026-11-28T12:00:00.000Z'), 'a notice'), 'Earlier, before this session joined (2026-11-28T12:00:00.000Z): a notice');
+    assert.strictEqual(standingWords.resumed(Date.parse('2026-11-28T12:00:00.000Z'), 'a notice'), 'After a runtime restart, before this session resumed (2026-11-28T12:00:00.000Z): a notice');
+    assert.strictEqual(standingWords.dropped(1), '1 earlier notice from this run is not shown here: a session that joins later is given only the newest (5 of each kind, up to 64 kinds, from the last 24 hours)');
+    assert.strictEqual(standingWords.dropped(3), '3 earlier notices from this run are not shown here: a session that joins later is given only the newest (5 of each kind, up to 64 kinds, from the last 24 hours)');
+  });
+
+  // The sentence a no-form settings answer gains when the asking session's own lower value is why the terminal
+  // command it names would not move it (lib/settings-tool.js withOwnLower): business's words, word for word. The
+  // answers' codes and catalogue texts are unchanged; this is appended only in that case (test/sessions/10).
+  it('the own-lower sentence: business\'s words', () => {
+    assert.deepStrictEqual(require('../../lib/settings-tool').OWN_LOWER, {
+      lead: 'This session keeps its own lower value ({current}), so that command alone won\'t change {name} here: ',
+      restart: 'after it, restart your client to get a session with the new value.',
+      ask: 'after it, ask again here to raise this session\'s value too.',
+      paused: 'after it, ask again here once the pause on new questions ends (at most 30 minutes), or restart your client.',
+      restartRuntime: 'after it, run `{restart}` so the shared runtime starts with the new value, then restart your client: this session keeps its own lower value across that restart.',
+      restartRuntimeShort: 'after it, run `{restart}`, then restart your client: this session keeps its own lower value across that restart.'
+    });
+  });
+
   // M6 (#413 rev 3 section 11): a module, never a pack, in the texts
   it('names a module, never a pack: the section 11 texts', () => {
     assert.strictEqual(CODES.PART_MISSING.en, 'A module this one calls is not installed or not available, so it was not loaded');
