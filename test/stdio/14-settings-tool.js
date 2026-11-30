@@ -103,6 +103,8 @@ describe('stdio 14: countinghouse_settings', () => {
   // (--autoUpgrade, as --moduleQuestions: on or off, the last of a repeated one; none given, null (the tool's default, off);
   // any other value stops the start (framework.js) and until then reads as none given: never on by a value it could not read)
   it('--autoUpgrade: on or off, the last of a repeated one; none given, null; any other value refused, read as none given', () => {
+    // (every option restored after, as it was: setOptions resets them all)
+    const was = options.getOptions();
     try {
       options.setOptions({workerThread: false});
       assert.deepStrictEqual([options.autoUpgrade, options.autoUpgradeInvalid], [null, null]);
@@ -114,8 +116,12 @@ describe('stdio 14: countinghouse_settings', () => {
         options.setOptions({workerThread: false, autoUpgrade: v});
         assert.deepStrictEqual([options.autoUpgrade, options.autoUpgradeInvalid], [null, {name: 'autoUpgrade', value: v, what: 'on or off'}], String(v));
       }
+      // (a round trip through getOptions keeps what was given)
+      options.setOptions({workerThread: false, autoUpgrade: 'on'});
+      options.setOptions(options.getOptions());
+      assert.deepStrictEqual([options.autoUpgrade, options.autoUpgradeInvalid], [true, null]);
     } finally {
-      options.setOptions({workerThread: false});
+      options.setOptions(was);
     }
   });
 
@@ -131,6 +137,18 @@ describe('stdio 14: countinghouse_settings', () => {
     assert.deepStrictEqual(history().map((h) => [h.setting, h.old, h.new]), [['autoUpgrade', true, false]]);
     // (the next start: ch-local reads the stored off and gives off)
     options.autoUpgrade = false;
+    await refused(tool.set('autoUpgrade', 'on'), 'SETTING_LOOSENS_A_GUARD');
+    assert.strictEqual(stored().autoUpgrade, false);
+  });
+
+  // (the medium on autoUpgrade's start value: a change is judged from the file's value where one is stored -- a terminal
+  // change this start is for the next -- and only with nothing stored from what was given; never as a change "this start",
+  // which a runtime can't make)
+  it('set: autoUpgrade given on, the file storing off: off changes nothing; on from the stored off loosens a guard', async () => {
+    options.autoUpgrade = true;
+    fs.writeFileSync(file, JSON.stringify({version: 1, values: {autoUpgrade: false}}));
+    assert.deepStrictEqual(core(await tool.set('autoUpgrade', 'off')), {name: 'autoUpgrade', old: 'off', new: 'off', applies: 'next start'});
+    assert.strictEqual(fs.existsSync(path.join(home, 'history.jsonl')), false, 'nothing recorded');
     await refused(tool.set('autoUpgrade', 'on'), 'SETTING_LOOSENS_A_GUARD');
     assert.strictEqual(stored().autoUpgrade, false);
   });
@@ -560,6 +578,19 @@ describe('stdio 14: countinghouse_settings', () => {
       // (not forbidden: the bounds both)
       const free = (await withCeiling(trusted({})).get()).settings.find((x) => x.name === 'autoUpgrade');
       assert.deepStrictEqual(free.bounds, {enum: ['on', 'off']});
+    });
+
+    // (and set judges it as get shows it: forbidden, on is refused by the ceiling though the file stores on; an untrusted
+    // ceiling shows it off too, fail-closed -- the medium on autoUpgrade's start value)
+    it('autoUpgrade forbidden, the file storing on: set on is the ceiling\'s refusal; the stored on shown beside; untrusted shows off', async () => {
+      fs.writeFileSync(file, JSON.stringify({version: 1, values: {autoUpgrade: true}}));
+      options.autoUpgrade = true;
+      const t = withCeiling(trusted({forbid: ['autoUpgrade']}));
+      await refused(t.set('autoUpgrade', 'on'), 'SETTING_FORBIDDEN_BY_CEILING');
+      const r = (await t.get()).settings.find((x) => x.name === 'autoUpgrade');
+      assert.deepStrictEqual([r.value, r.stored], ['off', 'on']);
+      const u = withCeiling({state: 'untrusted', file: '/etc/countinghouse/ceiling.json', problem: 'the file is not owned by root'});
+      assert.strictEqual((await u.get()).settings.find((x) => x.name === 'autoUpgrade').value, 'off');
     });
 
     it('a ceiling that cannot be trusted refuses every loosening, naming the file and why; tightening still works', async () => {
