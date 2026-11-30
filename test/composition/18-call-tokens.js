@@ -723,6 +723,22 @@ describe('composition 18: the token store and the peer path\'s checks (unit)', f
       await sleep(1300);
     });
 
+    it('(d) a ledger the store can\'t read: the worker is told the catalogue\'s words and code, never the store\'s message or the ledger\'s path', async () => {
+      CHUtil.ci = {recordCall: (key, tool, cost, cb) => cb(Object.assign(new Error('EACCES: permission denied, open \'/home/someone.invalid/.countinghouse/metering.json\''), {code: 'LEDGER_UNREADABLE'}))};
+      announce(9, tokens().issue(ENTRY(caller.workerId)));
+      meter(9, 'm9');
+      await sleep(100);
+      assert.ok(served('m9'), JSON.stringify(callee.replies));
+      bill(replyTo('m9').token, 'b9');
+      await sleep(50);
+      const r = replyTo('b9');
+      assert.ok(r != null && !refused(r), JSON.stringify(r));
+      assert.strictEqual(r.errCode, 'LEDGER_UNREADABLE');
+      assert.strictEqual(r.errMsg, new (require('../../lib/countinghouse-error').CountinghouseError)('LEDGER_UNREADABLE').message);
+      assert.ok(!JSON.stringify(callee.replies).includes('metering.json') && !JSON.stringify(caller.results).includes('metering.json'), JSON.stringify(r));
+      await sleep(1300);
+    });
+
     it('(d) Redis down: a valid token still serves (the deduction fails open), an invalid one does not', async () => {
       CHUtil.ci = {recordCall: (key, tool, cost, cb) => cb(new Error('connect ECONNREFUSED 127.0.0.1:6379'))};
       announce(7, tokens().issue(ENTRY(caller.workerId)));
@@ -734,6 +750,9 @@ describe('composition 18: the token store and the peer path\'s checks (unit)', f
       bill(replyTo('m7').token, 'b7');
       await sleep(50);
       assert.ok(replyTo('b7') != null && !refused(replyTo('b7')) && replyTo('b7').errMsg != null, `the deduction's failure, not a refusal: ${JSON.stringify(replyTo('b7'))}`);
+      // (said by its code's form, never the store's message: no address reaches a worker)
+      assert.strictEqual(replyTo('b7').errMsg, 'metering unavailable');
+      assert.ok(!JSON.stringify(callee.replies).includes('6379') && !JSON.stringify(caller.results).includes('6379'), JSON.stringify(replyTo('b7')));
       assert.strictEqual(replyTo('m8'), undefined, 'refused before the announcement bound');
       await sleep(1300);
       assert.ok(refused(replyTo('m8')), JSON.stringify(callee.replies));
