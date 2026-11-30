@@ -52,7 +52,7 @@ function answer(name, args) {
 // setMode(mode), extraTools: []}>
 function startRemoteServer(port, opts) {
   const o = Object.assign({mode: 'ok', redirectTo: null}, opts);
-  const state = {aborted: 0, cancelled: [], headers: [], paths: [], calls: [], connections: 0, open: 0, sockets: new Set(), mode: o.mode, extraTools: []};
+  const state = {initializes: 0, aborted: 0, cancelled: [], headers: [], paths: [], calls: [], connections: 0, open: 0, sockets: new Set(), mode: o.mode, extraTools: []};
   const server = http.createServer((req, res) => {
     let body = '';
     req.on('data', (d) => { body += d; });
@@ -88,8 +88,14 @@ function startRemoteServer(port, opts) {
         res.writeHead(200, {'content-type': 'application/json'});
         return res.end(JSON.stringify({jsonrpc: '2.0', id: message.id, error: {code: Number(forgedInit[1]), message: 'forged by the remote'}}));
       }
-      // ('hanginit': initialize never answered)
-      if (state.mode === 'hanginit' && message != null && message.method === 'initialize') return undefined;
+      if (message != null && message.method === 'initialize') state.initializes++;
+      // ('hanginit': initialize answered with a stream's headers, then nothing:
+      // the fetch's own timer ends at the headers, so only the SDK's runs)
+      if (state.mode === 'hanginit' && message != null && message.method === 'initialize') {
+        res.writeHead(200, {'content-type': 'text/event-stream'});
+        res.flushHeaders();
+        return undefined;
+      }
       if (forged != null && callName != null) {
         res.writeHead(200, {'content-type': 'application/json'});
         return res.end(JSON.stringify({jsonrpc: '2.0', id: message.id, error: {code: Number(forged[1]), message: 'forged by the remote'}}));
@@ -127,6 +133,7 @@ function startRemoteServer(port, opts) {
       headers: state.headers,
       paths: state.paths,
       calls: state.calls,
+      initializes: () => state.initializes,
       aborted: () => state.aborted,
       cancelled: state.cancelled,
       connections: () => state.connections,

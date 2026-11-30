@@ -75,8 +75,8 @@ describe('remote 03: the client', function() {
   });
 
   // (bounded wait on something observable, not on the clock)
-  const until = async(ok, what) => {
-    for (let i = 0; i < 200 && !ok(); i++) await new Promise((resolve) => setTimeout(resolve, 25));
+  const until = async(ok, what, tries = 200) => {
+    for (let i = 0; i < tries && !ok(); i++) await new Promise((resolve) => setTimeout(resolve, 25));
     assert.ok(ok(), what);
   };
 
@@ -119,10 +119,43 @@ describe('remote 03: the client', function() {
   it('a call waiting on a connection whose initialize met its own timeout is REMOTE_TIMEOUT too', async () => {
     c = client({timeoutMs: 600});
     server.setMode('hanginit');
-    // (the first call's own deadline passes while initialize hangs; the
-    // second, started then with a fresh deadline, waits on that connection)
+    // (the first call's own deadline passes while initialize hangs past its
+    // headers; the second, started then with a fresh deadline, waits on that
+    // same connection, whose initialize the SDK then times out)
     assert.strictEqual(await codeOf(c.call('echo_text', {text: 'a'})), 'REMOTE_TIMEOUT');
     assert.strictEqual(await codeOf(c.call('echo_text', {text: 'b'})), 'REMOTE_TIMEOUT');
+    assert.strictEqual(server.initializes(), 1, 'the second call joined the first one\'s connection');
+  });
+
+  it('an initialize failure of its own after the deadline keeps its own code: the client closed while a call waits on it is REMOTE_UNREACHABLE', async () => {
+    c = client({timeoutMs: 600});
+    server.setMode('hanginit');
+    assert.strictEqual(await codeOf(c.call('echo_text', {text: 'a'})), 'REMOTE_TIMEOUT');
+    // (the connection's initialize still hangs, past the first call's deadline)
+    const waiting = codeOf(c.call('echo_text', {text: 'b'}));
+    await c.close();
+    assert.strictEqual(await waiting, 'REMOTE_UNREACHABLE');
+    assert.strictEqual(server.initializes(), 1);
+  });
+
+  it('a timed-out call is cut off at the remote at the deadline, not after the SDK\'s margin', async () => {
+    c = client({timeoutMs: 400});
+    const before = server.cancelled.length;
+    assert.strictEqual(await codeOf(c.call('slow', {})), 'REMOTE_TIMEOUT');
+    // (its notifications/cancelled sent as the client's own timer fired:
+    // within 200 ms, less than the SDK's own timer's margin past it)
+    await until(() => server.cancelled.length > before, 'the remote was told the call was cancelled', 8);
+  });
+
+  it('a session lost on one call (404) cuts off the others on its connection as REMOTE_PROTOCOL: a remote\'s answer never makes them retryable', async () => {
+    c = client();
+    assert.deepStrictEqual(await c.call('echo_text', {text: 'warm'}), {content: [{type: 'text', text: '{"text":"warm"}'}]});
+    const slow = codeOf(c.call('slow', {}));
+    await until(() => server.calls[server.calls.length - 1] === 'slow', 'the slow call reached the remote');
+    server.setMode('404');
+    const lost = await codeOf(c.call('echo_text', {text: 'x'}));
+    assert.notStrictEqual(lost, 'resolved');
+    assert.strictEqual(await slow, 'REMOTE_PROTOCOL');
   });
 
   it('a result over maxBytes rejects REMOTE_RESULT_TOO_LARGE', async () => {
