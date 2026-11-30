@@ -274,6 +274,34 @@ describe('sessions 09: tightenings in conversation (shared runtime B2, Task 4)',
     assert.deepStrictEqual(frames[A], [['forget'], ['record', {requestTimeout: 20000}]]);
   });
 
+  // (the Reviewer's Fable high on #592, 3) at an attach, what the shim should
+  // hold may not be judgeable (a default that can't be read): the latch on a
+  // client's "no" still runs, and an override that can't be judged is
+  // recorded, as the tighter reading
+  it('an attach whose snapshot can\'t judge a loosening still latches a "no", and records the override', async () => {
+    const confirm = require('../../lib/settings-confirm');
+    const latchWas = confirm.latch;
+    const defaultWas = settings.defaultNow;
+    const latched = [];
+    try {
+      // (a loosening needs a usable ceiling: none set, as in sessions 11; reset by beforeEach)
+      settings.configure({ceiling: () => ({state: 'none'})});
+      settings.set(A, 'maxOutputBytes', 16 * MiB, {loosening: true, over: 8 * MiB});
+      confirm.latch = (id, why) => latched.push(id);
+      settings.defaultNow = () => { throw new Error('the default can\'t be read'); };
+      const s = sources[A];
+      s.emit('detach');
+      s.client = {status: 'ok', conditions: 'no', repo: null};
+      frames[A].length = 0;
+      s.emit('attach');
+      assert.deepStrictEqual(latched, [A], 'latched');
+      assert.deepStrictEqual(frames[A], [['forget'], ['record', {maxOutputBytes: 16 * MiB}]], 'recorded when in doubt');
+    } finally {
+      confirm.latch = latchWas;
+      settings.defaultNow = defaultWas;
+    }
+  });
+
   // (the final pass's gateway part, A5: a tightening is never refused, the
   // budget included; past it the session's tightenings are one line and a
   // count, so the shared tail stays bounded)
