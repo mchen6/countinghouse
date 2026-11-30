@@ -86,6 +86,9 @@ const posix = process.platform === 'win32' ? describe.skip : describe;
         await hold();
         process.kill(s.pid, signal);
         assert.ok(await drainingSaid(s), s.output.slice(-800));
+        // (past the repeat window, inside which a signal is the same stop
+        // forwarded and joins the drain: lib/shutdown.js)
+        await new Promise((resolve) => setTimeout(resolve, 2500));
         process.kill(s.pid, signal);
         const ended = await exitOf(s);
         assert.deepStrictEqual(ended, {code, signal: null}, s.output.slice(-1500));

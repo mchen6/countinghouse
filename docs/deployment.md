@@ -289,9 +289,10 @@ it), SIGINT (Ctrl-C), or SIGTERM on Linux and macOS. On Windows a kill
 the writes since the last scheduled one are lost there: up to about half a
 second of metering and five seconds of `ctx.redis` data.
 
-A clean stop drains first. SIGINT, SIGTERM, `POST /shutdown` (answered
-`202 {"ok": true, "draining": true}` first) and stdin closing each stop
-taking new work: a new call, task, job or stored result's read is answered
+A clean stop drains first. SIGINT, SIGTERM, Ctrl+Break (SIGBREAK) on
+Windows, `POST /shutdown` (answered `202 {"ok": true, "draining": true}`
+first) and stdin closing each begin it. The runtime keeps accepting
+connections, but refuses new work: a new call, task, job or stored result's read is answered
 `RUNTIME_BUSY` (retryable), after it is counted against its key's rate
 limit, and never runs; a job runner takes no new job (under Redis a job
 fetched as the stop began goes back to waiting, for the next start). The stop
@@ -302,8 +303,17 @@ process exits. What is still running or pending at a bound is logged (a
 charge by its key's fingerprint, never the key) and goes unbilled: a task's
 pass longer than that bound (a `--jobTimeout` longer than
 `--requestTimeout`) is cut there, and under Redis BullMQ runs it again
-later. A second signal exits at once; a stop begun without one (stdin's
-end, `/shutdown`) is joined by the first. With the default `--requestTimeout`, a stop takes at
+later. A second signal exits at once, first writing to stderr what it
+leaves: the calls still running and each charge not yet written (by its
+key's fingerprint and the tool). A repeat within two seconds is the same
+stop, not a second signal: `--hardened`'s launcher forwards the signal to
+the runtime in its process group, so a terminal's Ctrl-C or a service
+manager's stop reaches it twice. A stop begun without a signal (stdin's
+end, `/shutdown`) is joined by the first. SIGHUP keeps its default and ends
+the process without a drain, so a server under `nohup` survives its
+terminal; send SIGTERM instead. On Windows, closing the console gives the
+process about ten seconds before Windows ends it, so `POST /shutdown` is the
+clean stop there. With the default `--requestTimeout`, a stop takes at
 most about 42 seconds, within systemd's default `TimeoutStopSec` of 90.
 
 A clean stop also ends, in the usage records, every call still running at
