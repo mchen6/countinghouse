@@ -83,9 +83,9 @@ describe('session-transport 02: the listener and the registry', function() {
 
     it('refuses another protocol, naming the supported ones', async() => {
       await start();
-      const a = await shim.attach(sock, secret, {protocol: 2});
+      const a = await shim.attach(sock, secret, {protocol: 1});
       assert.strictEqual(a.refused.code, 'PROTOCOL');
-      assert.deepStrictEqual(a.refused.supported, [1]);
+      assert.deepStrictEqual(a.refused.supported, [2]);
     });
 
     it('closes a connection that sends more than 512 bytes before a complete HELLO', async() => {
@@ -117,7 +117,7 @@ describe('session-transport 02: the listener and the registry', function() {
       // the first, in its handshake: HELLO sent, PROVE back
       const first = await shim.connect(sock);
       const nc = handshake.newChallenge();
-      first.send('H', {protocol: 1, nc: nc.toString('base64')});
+      first.send('H', {protocol: 2, nc: nc.toString('base64')});
       const prove = await first.json('P');
       assert.ok(prove != null, 'PROVE');
       const conns = [];
@@ -125,16 +125,16 @@ describe('session-transport 02: the listener and the registry', function() {
       const newest = await shim.connect(sock);
       assert.ok(await until(() => conns[0].closed(), 2000), 'the oldest silent one is evicted');
       // (taken: its HELLO answered)
-      newest.send('H', {protocol: 1, nc: handshake.newChallenge().toString('base64')});
+      newest.send('H', {protocol: 2, nc: handshake.newChallenge().toString('base64')});
       assert.ok(await newest.json('P') != null, 'the new one is taken');
       // the one in its handshake completes it
       const ns = Buffer.from(prove.ns, 'base64');
-      first.send('A', {mc: handshake.clientMac(secret, 1, ns, nc).toString('base64')});
+      first.send('A', {mc: handshake.clientMac(secret, 2, ns, nc).toString('base64')});
       const w = await first.next(null);
       assert.strictEqual(w != null ? w.kind : null, 'W', 'welcomed');
       // its slot is free: a new one is taken -- its HELLO answered
       const later = await shim.connect(sock);
-      later.send('H', {protocol: 1, nc: handshake.newChallenge().toString('base64')});
+      later.send('H', {protocol: 2, nc: handshake.newChallenge().toString('base64')});
       assert.ok(await later.json('P') != null, 'taken once there is room');
       for (const c of conns.concat([first, later, newest])) c.end();
     });
@@ -145,7 +145,7 @@ describe('session-transport 02: the listener and the registry', function() {
       for (let i = 0; i < 64; i++) {
         // (bytes the server has read: its HELLO answered with PROVE)
         const c = await shim.connect(sock);
-        c.send('H', {protocol: 1, nc: handshake.newChallenge().toString('base64')});
+        c.send('H', {protocol: 2, nc: handshake.newChallenge().toString('base64')});
         assert.ok(await c.json('P') != null, `PROVE ${i}`);
         conns.push(c);
       }
@@ -171,7 +171,7 @@ describe('session-transport 02: the listener and the registry', function() {
       const conns = [];
       for (let i = 0; i < 63; i++) {
         const c = await shim.connect(sock);
-        c.send('H', {protocol: 1, nc: handshake.newChallenge().toString('base64')});
+        c.send('H', {protocol: 2, nc: handshake.newChallenge().toString('base64')});
         assert.ok(await c.json('P') != null, `PROVE ${i}`);
         conns.push(c);
       }
@@ -195,7 +195,7 @@ describe('session-transport 02: the listener and the registry', function() {
       const newest = await shim.connect(sock);
       // (the refused one was still in its grace as the 65th was accepted)
       assert.ok(await until(() => at.aliveAt65 != null, 2000) && at.aliveAt65 === true, 'the refused one still held at the 65th');
-      newest.send('H', {protocol: 1, nc: handshake.newChallenge().toString('base64')});
+      newest.send('H', {protocol: 2, nc: handshake.newChallenge().toString('base64')});
       // (taken only by evicting the refused one: every other was read; a
       // half-open client sees no close of its own, so that is the proof)
       assert.ok(await newest.json('P') != null, 'the new one is taken, the refused one evicted');
@@ -431,14 +431,19 @@ describe('session-transport 02: the listener and the registry', function() {
       assert.strictEqual(require('../../lib/session-transport/registry').ASK_TIMEOUT_MS, 12000);
     });
 
-    it('s.record and s.forget send their control frames; a replay is emitted', async() => {
+    it('s.record and s.replace send their control frames; a replay is emitted', async() => {
       await start();
       const a = await shim.session(sock, secret);
       const s = opened[0];
       s.record({kind: 'value', name: 'maxOutputBytes', value: 1048576});
       assert.deepStrictEqual(await a.c.json('C'), {op: 'record', entry: {kind: 'value', name: 'maxOutputBytes', value: 1048576}});
-      s.forget();
-      assert.deepStrictEqual(await a.c.json('C'), {op: 'forget'});
+      s.replace([{kind: 'value', name: 'maxOutputBytes', value: 2097152}]);
+      assert.deepStrictEqual(await a.c.json('C'), {op: 'replace', entries: [{kind: 'value', name: 'maxOutputBytes', value: 2097152}]});
+      s.replace([]);
+      assert.deepStrictEqual(await a.c.json('C'), {op: 'replace', entries: []});
+      // (one given no list sends nothing: never an empty replace, which would tell the shim to hold none -- the
+      // Reviewer's L2 on #634; the next frame is the tightenings below)
+      for (const notAList of [undefined, null, 'x', {entries: []}, 7]) s.replace(notAList);
       // (the answer to a replay or a restore: kept or not)
       s.tightenings(false, 'replay');
       assert.deepStrictEqual(await a.c.json('C'), {op: 'tightenings', kept: false, after: 'replay'});
