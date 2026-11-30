@@ -133,7 +133,7 @@ describe('metering 05: a billed call runs only while its charge can be recorded'
         assert.strictEqual((await charge(provider)).err.code, 'ELOCKLOST');
         assert.strictEqual(provider._chargeMark.marked(), true);
         const ledger = path.join(storePath, 'metering.json');
-        assert.deepStrictEqual(logged.filter(([, l]) => l.includes('could not be written')), [['E', `the usage ledger at ${ledger} could not be written (ELOCKLOST): another holder took over the store lock; the charge was not recorded and the call is refused; retry shortly`]]);
+        assert.deepStrictEqual(logged.filter(([, l]) => l.includes('could not be written')), [['E', `the usage ledger at ${ledger} could not be written (ELOCKLOST): another holder took over the store lock before this charge was written, so it wasn't recorded; charged calls are refused until a write succeeds`]]);
       } finally {
         provider.file.update = update;
       }

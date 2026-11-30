@@ -139,6 +139,81 @@ describe('store 04: a write whose lock was taken over before it was put down', f
     } finally { fs.readFileSync = real; forTests.refuseAsWindows(false); f.close(); }
   });
 
+  it('Windows: a read of the lock refused for the whole check is a lost hold (never taken for held): the write is made again', async () => {
+    const dir = lostTmp.mkdtemp('ch-store04-lost-'); const file = path.join(dir, 'm.json'); const lock = path.join(dir, '.lock');
+    const f = openJsonFile(file);
+    const real = fs.readFileSync;
+    let refusing = false;
+    let checks = 0;
+    forTests.refuseAsWindows(true);
+    try {
+      // (the first check's read refused, and refused past its 250 ms: a delete pending, a scanner's handle. The monotonic
+      // clock moved past the check's window at that refusal stands for the reads refused all that time; the reads after it,
+      // the release's included, are not refused)
+      forTests.beforePutDown(() => { checks++; refusing = checks === 1; });
+      fs.readFileSync = function(p, ...rest) {
+        if (refusing && String(p) === lock) {
+          refusing = false;
+          forTests.clock({mono: 1000});
+          throw Object.assign(new Error(`EPERM: operation not permitted, open '${p}'`), {code: 'EPERM', syscall: 'open', path: String(p)});
+        }
+        return real.call(this, p, ...rest);
+      };
+      const got = await new Promise((resolve) => f.update('a', () => 'A', (err, value) => resolve({err, value})));
+      assert.strictEqual(got.err, null, got.err && got.err.message);
+      assert.strictEqual(checks, 2, 'the refused check counts as lost: the write is made again under a new hold');
+      assert.deepStrictEqual(JSON.parse(real.call(fs, file, 'utf8')), {a: 'A'});
+    } finally { fs.readFileSync = real; forTests.refuseAsWindows(false); f.close(); }
+  });
+
+  it('a hold past the cap is lost before its rename, the lock still its own (another process may take it any moment)', async () => {
+    const dir = lostTmp.mkdtemp('ch-store04-lost-'); const file = path.join(dir, 'm.json');
+    const f = openJsonFile(file);
+    try {
+      let checks = 0;
+      // (the first hold stalls past the cap by the wall clock; the second is taken after the jump, so is fresh)
+      forTests.beforePutDown(() => { checks++; if (checks === 1) forTests.clock({wall: 121000}); });
+      const got = await new Promise((resolve) => f.update('a', () => 'A', (err, value) => resolve({err, value})));
+      assert.strictEqual(got.err, null, got.err && got.err.message);
+      assert.strictEqual(checks, 2, 'past the cap: lost, made again');
+      assert.deepStrictEqual(JSON.parse(fs.readFileSync(file, 'utf8')), {a: 'A'});
+    } finally { f.close(); }
+  });
+
+  it('the scheduled write (kv.json): lost before its rename, never put down over the taker\'s; made again on it', async () => {
+    const dir = lostTmp.mkdtemp('ch-store04-lost-'); const file = path.join(dir, 'kv.json'); const lock = path.join(dir, '.lock');
+    const f = openJsonFile(file);
+    try {
+      let checks = 0;
+      forTests.beforePutDown(() => { checks++; if (checks === 1) { fs.unlinkSync(lock); fs.writeFileSync(file, JSON.stringify({b: 'B'})); } });
+      f.set('a', 'A');
+      assert.ok(await until(() => { try { return JSON.parse(fs.readFileSync(file, 'utf8')).a === 'A'; } catch (e) { return false; } }), 'the scheduled write was made again');
+      assert.ok(checks >= 2);
+      assert.deepStrictEqual(JSON.parse(fs.readFileSync(file, 'utf8')), {b: 'B', a: 'A'}, 'the taker\'s write kept');
+    } finally { f.close(); }
+  });
+
+  it('a release past the cap, the taker\'s lock in place (wall +121 s): the taker\'s lock is left', () => {
+    const dir = lostTmp.mkdtemp('ch-store04-lost-'); const lock = path.join(dir, '.lock');
+    const live = sleeper();
+    try {
+      const theirs = takerLock(live.pid);
+      withStoreLock(dir, () => { forTests.clock({wall: 121000}); fs.writeFileSync(lock, theirs); });
+      assert.strictEqual(fs.readFileSync(lock, 'utf8'), theirs, 'the release removed the taker\'s lock');
+    } finally { live.kill('SIGKILL'); }
+  });
+
+  it('assertHeld: its own hold passes; no hold, or a hold taken over, is ELOCKLOST', () => {
+    const {assertHeld} = require(MOD);
+    const dir = lostTmp.mkdtemp('ch-store04-lost-'); const lock = path.join(dir, '.lock');
+    assert.throws(() => assertHeld(dir), {code: 'ELOCKLOST'});
+    withStoreLock(dir, () => {
+      assertHeld(dir);
+      fs.unlinkSync(lock);
+      assert.throws(() => assertHeld(dir), {code: 'ELOCKLOST'});
+    });
+  });
+
   lostTmp.hooks();
 });
 
@@ -2880,11 +2955,12 @@ describe('store 04: a write that stops short', function() {
   // is open) go through `write`; every other write (the log, the lock file,
   // an fd number reused after the temp file closed) is left alone
   function stubTempWrites(file, write) {
-    const tempName = `${file}.tmp-${process.pid}`;
+    // (the temp file: <file>.tmp-<pid>-<instance>, the instance this copy of the module's own)
+    const tempName = `${file}.tmp-${process.pid}-`;
     const temp = new Set();
     fs.openSync = function(p, ...rest) {
       const fd = real.openSync.call(fs, p, ...rest);
-      if (String(p) === tempName) temp.add(fd);
+      if (String(p).startsWith(tempName)) temp.add(fd);
       return fd;
     };
     fs.closeSync = function(fd) {
@@ -2932,7 +3008,7 @@ describe('store 04: a write that stops short', function() {
       assert.deepStrictEqual(fs.readdirSync(path.dirname(file)).filter((f) => f.includes('.tmp-')), []);
       const lines = logged.filter((l) => l.includes('not written'));
       assert.strictEqual(lines.length, 1, JSON.stringify(logged));
-      assert.ok(lines[0].includes(`writing ${file}.tmp-${process.pid} stopped after 0 of `), lines[0]);
+      assert.ok(lines[0].includes(`writing ${file}.tmp-${process.pid}-`) && / stopped after 0 of /.test(lines[0]), lines[0]);
       assert.ok(!lines[0].includes('held-value-b'), lines[0]);
       a.close();
       assert.deepStrictEqual(JSON.parse(fs.readFileSync(file, 'utf8')), {a: 1, b: 'held-value-b'});
