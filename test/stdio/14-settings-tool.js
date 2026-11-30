@@ -209,7 +209,7 @@ describe('stdio 14: countinghouse_settings', () => {
     fs.writeFileSync(path.join(home, 'modules.json'), '{"modules": ');
     const got = await tool.get();
     assert.strictEqual(got.notice, 'The list of installed packs could not be read, so their on/off settings are not listed: run `ch-local status` in your own terminal.');
-    assert.deepStrictEqual(got.settings.map((x) => x.name), ['maxOutputBytes', 'requestTimeout', 'moduleSandbox', 'autoUpgrade', 'upgradeCheck']);
+    assert.deepStrictEqual(got.settings.map((x) => x.name), ['maxOutputBytes', 'requestTimeout', 'moduleSandbox', 'autoUpgrade', 'upgradeCheck', 'confirmAtTerminal']);
     // (a record that reads: no notice, the rows back)
     fs.writeFileSync(path.join(home, 'modules.json'), JSON.stringify({modules: {[SC]: {version: '1.0.0', role: 'scenario'}}, packs: {p0: {modules: {[SC]: '1.0.0'}}}}));
     const again = await tool.get();
@@ -369,6 +369,23 @@ describe('stdio 14: countinghouse_settings', () => {
     assert.deepStrictEqual(history().filter((h) => h.setting === 'autoUpgrade').map((h) => [h.change, h.count]), [['refused, terminal only', undefined], ['refused, terminal only, asked again', 3]]);
     // off is never a value
     await refused(tool.set('moduleSandbox', 'off'), 'SETTING_OUT_OF_BOUNDS');
+  });
+
+  // ch-local's confirmAtTerminal (lib/confirm-rule.js there): whether its weakening changes are confirmed at a
+  // terminal. Off is a loosening, from a terminal only, never from conversation; on is a tightening, never refused
+  it('confirmAtTerminal: listed on by default; off is a terminal\'s only; on is never refused', async () => {
+    const row = (await tool.get()).settings.find((s) => s.name === 'confirmAtTerminal');
+    assert.deepStrictEqual(row, {name: 'confirmAtTerminal', value: 'on', default: 'on', bounds: {enum: ['on', 'off']}, guarding: true, applies: 'now'});
+    const err = await refused(tool.set('confirmAtTerminal', 'off'), 'SETTING_LOOSENS_A_GUARD');
+    assert.match(err.message, /Changing confirmAtTerminal to off would loosen a guarding setting, which can only be done from a terminal.*run `ch-local settings set confirmAtTerminal off`/);
+    assert.ok(!fs.existsSync(file));
+    assert.deepStrictEqual(history().map((h) => [h.setting, h.change]), [['confirmAtTerminal', 'refused, terminal only']]);
+    // (turned off at a terminal, as ch-local records it: the tool turns it back on, a tightening, recorded as its own change)
+    fs.writeFileSync(file, JSON.stringify({version: 1, values: {confirmAtTerminal: false}}));
+    assert.deepStrictEqual(core(await tool.set('confirmAtTerminal', 'on')), {name: 'confirmAtTerminal', old: 'off', new: 'on', applies: 'now'});
+    assert.strictEqual(stored().confirmAtTerminal, true);
+    const line = history().pop();
+    assert.deepStrictEqual([line.by, line.setting, line.old, line.new, line.loosened, line.change], ['settings tool', 'confirmAtTerminal', false, true, undefined, undefined]);
   });
 
   it('a value equal to the current one changes nothing and records nothing', async () => {
