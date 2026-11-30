@@ -594,6 +594,23 @@ var mm = new ModuleManager();
 // Throwaway directories of validations a crash interrupted (review R1-4).
 if (options.workerThread === true) mm.sweepValidateRoot();
 
+// The billing journal (lib/metering/journal.js): a charge lost after its call
+// ran is kept in <own dir>/billing-journal and settled once the ledger takes
+// it (lib/metering/settler.js). Only where charges are recorded (Redis, or
+// --store local --meter) and a call is charged (--mcpToolCallCost): a
+// runtime that charges nothing has nothing to keep, and makes no directory.
+function startBillingJournal() {
+  if (!(options.mcpToolCallCost > 0)) return;
+  if (options.store === 'local' && options.meter !== true) return;
+  const provider = require('./lib/store').getStore().metering;
+  require('./lib/metering/journal').configure({
+    dir: require('path').join(require('./lib/private-file').ownDir(options), 'billing-journal'),
+    serverId: require('./lib/server-id').get(),
+    provider: provider
+  });
+  require('./lib/metering/settler').start(provider);
+}
+
 // Serving starts once the id index is built (identityReady above): the
 // RouteManager listens from its constructor. A provider that cannot answer
 // at startup is a configuration error, like AUTH_CONFIG_INVALID: exit 2.
@@ -601,6 +618,7 @@ function serve() {
   // The store's clients that used to be made when their files loaded (the
   // device log, the API log), made at start as before (lib/store.js).
   require('./lib/store').getStore().open();
+  startBillingJournal();
 
   var routeManager = new RouteManager(mm);
 

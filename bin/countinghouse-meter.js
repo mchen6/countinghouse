@@ -18,10 +18,11 @@
 // (it would sit in the shell history and the process list) or a prompt.
 // The record is written under the key's fingerprint (lib/key-fingerprint.js
 // meterId), the way the runtime looks it up, in either store, and the key's
-// free-call counts (toolPriceRecord) are kept; the command prints that
-// fingerprint, never the key. Run it with the runtime stopped or running:
-// the local write takes the store lock and merges by key, as the runtime's
-// do; the Redis one sets one field of the key's hash.
+// free-call counts (toolPriceRecord) and the record's other fields are
+// kept; the command prints that fingerprint, never the key. Run it with the
+// runtime stopped or running: the local write takes the store lock and
+// merges by key, as the runtime's do; the Redis one sets one field of the
+// key's hash.
 'use strict';
 
 const path = require('path');
@@ -78,9 +79,14 @@ if (store === 'local') {
   // that fails (a lock that stayed busy, a directory it can't write) is said
   // and exits 2, never a success line over nothing written. set() and close()
   // logged a failed flush and rescheduled it, and close cleared the retry
-  // (the final pass's gateway part, A8). Its free-call counts kept.
-  file.update(id, (current) => ({balance: balance,
-    toolPriceRecord: (current != null && current.toolPriceRecord != null) ? current.toolPriceRecord : {}}), (err) => {
+  // (the final pass's gateway part, A8). Its free-call counts kept, and
+  // every other field of the record (the billing journal's settled:<source>
+  // marks, lib/metering/local-provider.js settleOwed), as Redis's HSET of
+  // one field keeps them.
+  file.update(id, (current) => {
+    const kept = (current != null && typeof(current) === 'object' && !Array.isArray(current)) ? current : {};
+    return Object.assign({}, kept, {balance: balance, toolPriceRecord: kept.toolPriceRecord != null ? kept.toolPriceRecord : {}});
+  }, (err) => {
     file.close();
     // (the error's code only: a path can name the operator's directories)
     // (a corrupt ledger this command never saw whole: never replaced by it,
