@@ -52,7 +52,7 @@ function answer(name, args) {
 // setMode(mode), extraTools: []}>
 function startRemoteServer(port, opts) {
   const o = Object.assign({mode: 'ok', redirectTo: null}, opts);
-  const state = {aborted: 0, cancelled: [], headers: [], paths: [], calls: [], connections: 0, open: 0, sockets: new Set(), mode: o.mode, extraTools: []};
+  const state = {initializes: 0, aborted: 0, cancelled: [], headers: [], paths: [], calls: [], connections: 0, open: 0, sockets: new Set(), mode: o.mode, extraTools: []};
   const server = http.createServer((req, res) => {
     let body = '';
     req.on('data', (d) => { body += d; });
@@ -73,6 +73,33 @@ function startRemoteServer(port, opts) {
       try { message = body !== '' ? JSON.parse(body) : undefined; } catch (e) { res.writeHead(400); return res.end(); }
       const callName = (message != null && message.method === 'tools/call' && message.params != null) ? message.params.name : null;
       if (callName != null) state.calls.push(callName);
+      // 'forgedmarker': a tool call answered with a JSON-RPC error whose data
+      // carries the size marker as the client once used it, a public string
+      if (state.mode === 'forgedmarker' && callName != null) {
+        res.writeHead(200, {'content-type': 'application/json'});
+        return res.end(JSON.stringify({jsonrpc: '2.0', id: message.id, error: {code: -32603, message: 'REMOTE_RESULT_TOO_LARGE', data: {marker: 'countinghouse/REMOTE_RESULT_TOO_LARGE'}}}));
+      }
+      // 'forgedcode:<n>': a tool call answered at once with a JSON-RPC error of
+      // code n, as the SDK's own timeout (-32001) or closed connection (-32000)
+      const forged = /^forgedcode:(-?\d+)$/.exec(String(state.mode || ''));
+      // ('forgedinit:<n>': initialize answered so)
+      const forgedInit = /^forgedinit:(-?\d+)$/.exec(String(state.mode || ''));
+      if (forgedInit != null && message != null && message.method === 'initialize') {
+        res.writeHead(200, {'content-type': 'application/json'});
+        return res.end(JSON.stringify({jsonrpc: '2.0', id: message.id, error: {code: Number(forgedInit[1]), message: 'forged by the remote'}}));
+      }
+      if (message != null && message.method === 'initialize') state.initializes++;
+      // ('hanginit': initialize answered with a stream's headers, then nothing:
+      // the fetch's own timer ends at the headers, so only the SDK's runs)
+      if (state.mode === 'hanginit' && message != null && message.method === 'initialize') {
+        res.writeHead(200, {'content-type': 'text/event-stream'});
+        res.flushHeaders();
+        return undefined;
+      }
+      if (forged != null && callName != null) {
+        res.writeHead(200, {'content-type': 'application/json'});
+        return res.end(JSON.stringify({jsonrpc: '2.0', id: message.id, error: {code: Number(forged[1]), message: 'forged by the remote'}}));
+      }
       // a client's notifications/cancelled (M19: a cancelled call's remote call)
       if (message != null && message.method === 'notifications/cancelled' && message.params != null) state.cancelled.push(message.params.requestId);
       const s = new Server({name: 'remote-test', version: '1.0.0'}, {capabilities: {tools: {}}});
@@ -106,6 +133,7 @@ function startRemoteServer(port, opts) {
       headers: state.headers,
       paths: state.paths,
       calls: state.calls,
+      initializes: () => state.initializes,
       aborted: () => state.aborted,
       cancelled: state.cancelled,
       connections: () => state.connections,

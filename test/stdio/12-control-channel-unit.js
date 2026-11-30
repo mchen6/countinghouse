@@ -2,7 +2,7 @@
 // requests are answered by id, one at a time and in order; an unknown type,
 // a request not served yet and a handler's failure each answer ok: false.
 const assert = require('assert');
-const {start} = require('../../lib/control-channel');
+const {start, refusal} = require('../../lib/control-channel');
 
 describe('stdio 12: the control channel, server-free', () => {
   function channel(handlers) {
@@ -38,9 +38,15 @@ describe('stdio 12: the control channel, server-free', () => {
     assert.strictEqual(cc.tell({type: 'session-gone', session: 'x'}), false, 'no channel: nothing sent');
   });
 
-  it('says ready, unasked and once, as soon as it listens', () => {
+  // (with the codes it speaks, from its own table at the moment it starts:
+  // what start reads to know this runtime's answers -- never what is on disk,
+  // which an upgrade may have changed under a runtime still running)
+  it('says ready, unasked and once, as soon as it listens, naming the codes it speaks', () => {
     const {all} = channel({});
-    assert.deepStrictEqual(all, [{type: 'ready'}]);
+    const {CONTROL_CODES} = require('../../lib/control-channel');
+    // (never the runtime's own ask results, which no answer to start carries)
+    assert.deepStrictEqual(all, [{type: 'ready', codes: Object.keys(CONTROL_CODES).filter((c) => !['CONTROL_NO_ANSWER', 'CONTROL_NONE'].includes(c)).sort()}]);
+    assert.ok(all[0].codes.includes('CONTROL_LOADED_ALREADY') && all[0].codes.every((c) => /^CONTROL_[A-Z0-9_]+$/.test(c)) && all[0].codes.length <= 64);
   });
 
   it('answers each request by its id; unknown, not served and failing requests answer ok: false with their codes', async () => {
@@ -76,6 +82,123 @@ describe('stdio 12: the control channel, server-free', () => {
     ask({id: 7, type: 'set', name: 'requestTimeout', value: 20});
     await settled();
     assert.deepStrictEqual(sent, [{value: 1, id: 7, ok: true}]);
+  });
+
+  // The fields an answer may carry beside {id, ok, code, message}, by name
+  // and type (lib/control-channel.js REFUSAL_FIELDS and OK_FIELDS): a refusal's only its
+  // code's own, each checked; a load's `kept`, checked. ch-local reads them
+  // to tell what the runtime holds (the readd leftovers, M1 and M2).
+  it('a refusal carries only its code\'s own fields, each of its type; anything else on the error is dropped', async () => {
+    const {ask, sent, settled} = channel({load: async (m) => {
+      throw Object.assign(refusal(m.code, `${m.name} is loaded already; reload it`), {secret: 'never sent', controlFields: m.fields});
+    }});
+    // (each module by the directory it runs from: the Reviewer's high review of #627, 3)
+    const held = {'@t/one': '/m/one', '@t/part': '/m/node_modules/@t/part'};
+    ask({id: 1, type: 'load', name: 'one', code: 'CONTROL_LOADED_ALREADY', fields: {modules: held, other: 'x'}});
+    ask({id: 2, type: 'load', name: 'one', code: 'CONTROL_FAILED', fields: {modules: held}});
+    ask({id: 3, type: 'load', name: 'one', code: 'CONTROL_LOADED_ALREADY', fields: {modules: {'@t/one': 7}}});
+    ask({id: 4, type: 'load', name: 'one', code: 'CONTROL_LOADED_ALREADY', fields: {modules: Object.fromEntries(Array.from({length: 300}, (x, i) => [`m${i}`, `/m/m${i}`]))}});
+    ask({id: 5, type: 'load', name: 'one', code: 'CONTROL_LOADED_ALREADY', fields: {modules: ['@t/one']}});
+    ask({id: 6, type: 'load', name: 'one', code: 'CONTROL_LOADED_ALREADY', fields: {modules: {'@t/one': '1.0.0'}}});
+    ask({id: 7, type: 'load', name: 'one', code: 'CONTROL_LOADED_ALREADY', fields: {modules: {'@t/one': '/m/one\u202e'}}});
+    ask({id: 8, type: 'load', name: 'one', code: 'CONTROL_LOADED_ALREADY', fields: {modules: {'@t/o ne': '/m/one'}}});
+    await settled();
+    assert.deepStrictEqual(Object.keys(sent[0]).sort(), ['code', 'id', 'message', 'modules', 'ok']);
+    assert.deepStrictEqual(sent[0].modules, held);
+    assert.deepStrictEqual(Object.keys(sent[1]).sort(), ['code', 'id', 'message', 'ok'], 'another code: no field of the loaded-already one');
+    // (its own field failing its check: never sent without it, as if not given -- the refusal says it)
+    for (const [i, why] of [[2, 'a dir not a string'], [3, 'past the bound'], [4, 'not a map'], [5, 'a version, not a dir'], [6, 'a hidden character'], [7, 'a name with a space']]) {
+      assert.deepStrictEqual([sent[i].ok, sent[i].code, sent[i].message, sent[i].modules], [false, 'CONTROL_NOT_KNOWN', 'CONTROL_LOADED_ALREADY: its modules could not be vouched for', undefined], why);
+    }
+  });
+
+  it('a load\'s kept goes when it is a bounded list of {name, dir, heldBy}; otherwise the load is not confirmed', async () => {
+    const {ask, sent, settled} = channel({load: async (m) => ({modules: ['@t/one', '@t/part'], kept: m.kept})});
+    const k = {name: '@t/part', dir: '/m/node_modules/@t/part', heldBy: '@t/other'};
+    ask({id: 1, type: 'load', name: 'one', kept: [k, {name: '@t/lone', dir: '/m/lone', heldBy: null}]});
+    ask({id: 2, type: 'load', name: 'one', kept: []});
+    ask({id: 3, type: 'load', name: 'one', kept: ['@t/part']});
+    ask({id: 4, type: 'load', name: 'one', kept: [{...k, dir: 7}]});
+    ask({id: 5, type: 'load', name: 'one', kept: Array.from({length: 300}, (x, i) => ({...k, name: `m${i}`}))});
+    ask({id: 6, type: 'load', name: 'one', kept: [{...k, extra: 'x'}]});
+    ask({id: 7, type: 'load', name: 'one', kept: [{...k, heldBy: 7}]});
+    ask({id: 8, type: 'load', name: 'one', kept: [{name: '@t/part', version: '1.0.0', heldBy: null}]});
+    ask({id: 9, type: 'load', name: 'one', kept: [{...k, dir: 'relative/part'}]});
+    ask({id: 10, type: 'load', name: 'one', kept: [{...k, dir: '/m/part\u0007'}]});
+    await settled();
+    assert.deepStrictEqual(sent.slice(0, 2).map((m) => [m.ok, m.kept]), [[true, [k, {name: '@t/lone', dir: '/m/lone', heldBy: null}]], [true, []]]);
+    // (an answer the runtime can't vouch for: ch-local never takes it as loaded)
+    for (const m of sent.slice(2)) assert.deepStrictEqual([m.ok, m.code], [false, 'CONTROL_NOT_KNOWN'], JSON.stringify(m));
+  });
+
+  // (the review's nits: a module operation's ok answer is exactly its own fields, each checked -- tools are tool names, a
+  // module's to choose)
+  it('a load\'s, reload\'s or unload\'s ok answer is its own fields only, each checked; another field is dropped', async () => {
+    const {ask, sent, settled} = channel({load: async (m) => m.answer, unload: async (m) => m.answer});
+    ask({id: 1, type: 'load', name: 'one', answer: {tools: ['tool_one', 'tool_two'], kept: [], secret: 'x'}});
+    ask({id: 2, type: 'unload', name: 'one', answer: {tools: [], modules: ['x']}});
+    ask({id: 3, type: 'load', name: 'one', answer: {tools: ['Tool One']}});
+    ask({id: 4, type: 'load', name: 'one', answer: {tools: 'tool_one'}});
+    ask({id: 5, type: 'load', name: 'one', answer: {tools: ['t'.repeat(200)]}});
+    await settled();
+    assert.deepStrictEqual(sent.slice(0, 2), [{id: 1, ok: true, tools: ['tool_one', 'tool_two'], kept: []}, {id: 2, ok: true, tools: []}]);
+    for (const m of sent.slice(2)) assert.deepStrictEqual([m.ok, m.code], [false, 'CONTROL_NOT_KNOWN'], JSON.stringify(m));
+  });
+
+  // The Reviewer's high review of #627, 1: a failed load's error can be rebuilt
+  // on main from a worker's reply and rethrown, so a module could choose the
+  // answer's code. A CONTROL_* code, and its fields, only for an error this
+  // thread's refusal() made; any other code only in the catalogue's shape and
+  // never a CONTROL_* one; else CONTROL_FAILED.
+  it('a CONTROL_* code is the channel\'s own refusal\'s only: one on any other error is CONTROL_FAILED, its fields dropped', async () => {
+    const {ask, sent, settled} = channel({load: async (m) => {
+      if (m.branded) throw refusal(m.code, 'refused');
+      throw Object.assign(new Error('a worker said so'), {code: m.code, controlFields: {modules: {'@t/one': '/m/one'}}});
+    }});
+    ask({id: 1, type: 'load', name: 'one', code: 'CONTROL_BUSY', branded: true});
+    ask({id: 2, type: 'load', name: 'one', code: 'CONTROL_BUSY'});
+    ask({id: 3, type: 'load', name: 'one', code: 'CONTROL_LOADED_ALREADY'});
+    ask({id: 4, type: 'load', name: 'one', code: 'CONTROL_NO_ANSWER'});
+    ask({id: 5, type: 'load', name: 'one', code: 'PART_VERSION_CONFLICT'});
+    ask({id: 6, type: 'load', name: 'one', code: 'not a code'});
+    ask({id: 7, type: 'load', name: 'one', code: 'X'.repeat(80)});
+    await settled();
+    assert.deepStrictEqual(sent.map((m) => [m.id, m.code, m.modules]), [[1, 'CONTROL_BUSY', undefined], [2, 'CONTROL_FAILED', undefined], [3, 'CONTROL_FAILED', undefined],
+      [4, 'CONTROL_FAILED', undefined], [5, 'PART_VERSION_CONFLICT', undefined], [6, 'CONTROL_FAILED', undefined], [7, 'CONTROL_FAILED', undefined]]);
+  });
+
+  // Every CONTROL_* code lib/ names is in the channel's own table, with its
+  // meaning and fix; every entry is named (validation 04 does this for the
+  // client catalogue, which these never enter).
+  it('every CONTROL_* code is in the channel\'s own table, and every entry is one lib/ names', () => {
+    const fs = require('fs');
+    const path = require('path');
+    const {CONTROL_CODES} = require('../../lib/control-channel');
+    const files = [];
+    (function walk(d) { for (const e of fs.readdirSync(d, {withFileTypes: true})) { const p = path.join(d, e.name); if (e.isDirectory()) walk(p); else if (e.name.endsWith('.js')) files.push(p); } })(path.join(__dirname, '..', '..', 'lib'));
+    const text = files.map((f) => fs.readFileSync(f, 'utf8')).join('\n');
+    const named = new Set([...text.matchAll(/['"`](CONTROL_[A-Z0-9_]+)['"`]/g)].map((m) => m[1]));
+    assert.ok(named.size >= 10, `premise: ${named.size} codes`);
+    assert.deepStrictEqual([...named].filter((c) => !Object.prototype.hasOwnProperty.call(CONTROL_CODES, c)).sort(), [], 'each in the table');
+    assert.deepStrictEqual(Object.keys(CONTROL_CODES).filter((c) => !named.has(c)).sort(), [], 'each named in lib/');
+    for (const [c, e] of Object.entries(CONTROL_CODES)) assert.ok(typeof(e.means) === 'string' && e.means !== '' && typeof(e.fix) === 'string' && e.fix !== '', c);
+  });
+
+  // ... and no client error is made with one, and the client catalogue holds
+  // none (the codes are internal to start and the runtime). This checks the
+  // client error paths only: a control refusal is a plain Error from
+  // modules-in-place's refusal(), reached through lib/module-control.js.
+  it('no client error is made with a CONTROL_* code, and the client catalogue holds none', () => {
+    const fs = require('fs');
+    const path = require('path');
+    const {CODES} = require('../../lib/error-catalogue');
+    assert.deepStrictEqual(Object.keys(CODES).filter((c) => c.startsWith('CONTROL_')), []);
+    const files = [];
+    (function walk(d) { for (const e of fs.readdirSync(d, {withFileTypes: true})) { const p = path.join(d, e.name); if (e.isDirectory()) walk(p); else if (e.name.endsWith('.js')) files.push(p); } })(path.join(__dirname, '..', '..', 'lib'));
+    for (const f of files) {
+      const src = fs.readFileSync(f, 'utf8');
+      assert.ok(!/(?:new CountinghouseError|CountinghouseError\.(?:create|withFields))\(\s*['"`]CONTROL_/.test(src), `${path.relative(path.join(__dirname, '..', '..'), f)} makes a client error with a CONTROL_ code`);
+    }
   });
 });
 
@@ -115,5 +238,71 @@ describe('stdio 12b: the runtime asks ch-local (part 3 P2, Task 4)', () => {
     const req = sent.find((m) => m.type === 'may-elicit');
     deliver({id: req.id, ok: false, code: 'CONTROL_UNKNOWN'});
     assert.strictEqual((await p).code, 'CONTROL_UNKNOWN');
+  });
+});
+
+// The Reviewer's high review of #627, 2: CONTROL_NOT_LOADED tells ch-local nothing runs, so it is answered only when
+// the name is in neither the module map nor the supervisor's records. A unit with no record whose module still serves
+// (the start's expansion threw, say) answers CONTROL_FAILED, never "not loaded".
+describe('stdio 12: not loaded means nothing runs', () => {
+  const inPlace = require('../../lib/modules-in-place');
+  const mmWith = ({modules = {}, recorded = () => null} = {}) => ({modules, packsInPlace: new Map(), supervisor: {recorded}, startPlan: null});
+  const codeOf = async (p) => { try { await p; return 'answered'; } catch (e) { return e.code; } };
+  // (an unload of one with no record that serves unloads what runs: a turn-off is never refused -- sessions 19)
+  it('an unload: NOT_LOADED for a name nothing holds', async () => {
+    assert.strictEqual(await codeOf(inPlace.unloadPack(mmWith(), {type: 'unload', name: 'ch-pack-gone'})), 'CONTROL_NOT_LOADED');
+  });
+  it('a reload naming one: the same rule', async () => {
+    assert.strictEqual(await codeOf(inPlace.reloadPack(mmWith(), {type: 'reload', names: ['ch-pack-gone'], dirs: {}})), 'CONTROL_NOT_LOADED');
+    assert.strictEqual(await codeOf(inPlace.reloadPack(mmWith({modules: {'ch-pack-live': {modulePath: '/m/live'}}}), {type: 'reload', names: ['ch-pack-live'], dirs: {}})), 'CONTROL_FAILED');
+  });
+});
+
+// The shared wire vectors' controlAnswers (docs/superpowers/specs/shared-runtime-wire/vectors.json), which ch-local
+// reads too: the codes ready names are these, an accepted answer goes out as it is, an unvouched one is
+// CONTROL_NOT_KNOWN.
+describe('stdio 12: control answers, as the shared wire vectors give them', () => {
+  const V = require('../../docs/superpowers/specs/shared-runtime-wire/vectors.json').controlAnswers;
+  const {start: startChannel, CONTROL_CODES} = require('../../lib/control-channel');
+  const run = async (handler, msg) => {
+    let listener = null;
+    const sent = [];
+    startChannel({load: handler, unload: handler}, {on: (fn) => { listener = fn; }, off: () => {}, send: (m) => sent.push(m)});
+    listener(msg);
+    await new Promise((r) => setTimeout(r, 30));
+    return sent.filter((m) => m.type !== 'ready');
+  };
+  it('a name is checked by the one package rule, the vectors\' pattern', () => {
+    const P = require('../../docs/superpowers/specs/shared-runtime-wire/vectors.json').moduleMessages.packagePattern;
+    assert.strictEqual(require('../../lib/remote/credentials').isPackage.toString().includes('PACKAGE'), true);
+    const {keptList} = require('../../lib/control-channel');
+    for (const name of ['@countinghouse/ch-step-x', 'ch-pack-y', 'Bad Name', '@x/', '-ok', 'UPPER']) {
+      assert.strictEqual(keptList([{name, dir: '/m/x', heldBy: null}]), new RegExp(P).test(name), name);
+    }
+  });
+  it('ready\'s codes are the vectors\' codes', async () => {
+    let listener = null;
+    const sent = [];
+    startChannel({}, {on: (fn) => { listener = fn; }, off: () => {}, send: (m) => sent.push(m)});
+    assert.ok(listener != null);
+    assert.deepStrictEqual(sent[0].codes, V.codes);
+    assert.deepStrictEqual(V.codes, Object.keys(CONTROL_CODES).filter((c) => CONTROL_CODES[c].ask !== true).sort());
+  });
+  it('each accepted answer goes out as the vectors give it; each unvouched one is CONTROL_NOT_KNOWN', async () => {
+    for (const {why, answer} of V.accepted) {
+      const type = answer.tools != null && answer.kept === undefined ? 'unload' : 'load';
+      const handler = answer.ok
+        ? async () => ({tools: answer.tools, ...(answer.kept !== undefined ? {kept: answer.kept} : {})})
+        : async () => { throw Object.assign(refusal(answer.code, answer.message), {controlFields: {modules: answer.modules}}); };
+      const [out] = await run(handler, {id: answer.id, type, name: 'x'});
+      assert.deepStrictEqual(out, answer, why);
+    }
+    for (const {why, fields, modules} of V.unvouched) {
+      const handler = modules != null
+        ? async () => { throw Object.assign(refusal('CONTROL_LOADED_ALREADY', 'loaded already'), {controlFields: {modules}}); }
+        : async () => fields;
+      const [out] = await run(handler, {id: 9, type: 'load', name: 'x'});
+      assert.deepStrictEqual([out.ok, out.code], [false, 'CONTROL_NOT_KNOWN'], why);
+    }
   });
 });

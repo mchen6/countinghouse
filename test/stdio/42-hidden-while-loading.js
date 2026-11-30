@@ -89,7 +89,7 @@ describe('stdio 42: a module going on or off is hidden (M4 Task 1)', function() 
     // the part (still in the map) stays hidden (the hop, peer-channel and
     // job paths' refusal of a hidden module: sessions 35's bridge cases)
     const again = await io.control({type: 'load', name: 'ch-pack-kept', dirs: dirsOf(path.join(home, 'packs', 'ch-pack-kept', '1.0.0', 'node_modules', 'ch-pack-kept'))});
-    assert.deepStrictEqual([again.ok, again.code], [false, 'CONTROL_FAILED'], JSON.stringify(again));
+    assert.deepStrictEqual([again.ok, again.code], [false, 'CONTROL_STILL_UNLOADING'], JSON.stringify(again));
     assert.ok(/^ch-step-kept is still being unloaded, until countinghouse restarts$/.test(again.message), again.message);
   });
 });
