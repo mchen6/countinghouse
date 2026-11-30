@@ -163,7 +163,7 @@ describe('session-transport 04: the run directory on Windows (C2)', function() {
   const USER = 'S-1-5-21-1000000000-1000000000-1000000000-1001';
   const FULL = 2032127;
   const ace = (sid, rights = FULL, extra = {}) => Object.assign({sid, rights, type: 'Allow', inheritOnly: false}, extra);
-  const priv = () => ({user: USER, owner: USER, otherAces: false, rules: [ace(USER), ace('S-1-5-18')]});
+  const priv = () => ({user: USER, owner: USER, otherAces: false, reader: 'directory', rules: [ace(USER), ace('S-1-5-18')]});
   const PIPE = '\\\\.\\pipe\\countinghouse-0123456789abcdef0123456789abcdef';
   let home;
   let daemon;
@@ -242,7 +242,8 @@ describe('session-transport 04: the run directory on Windows (C2)', function() {
     assert.match(String(runDir.runDirProblem(daemon, {platform: 'win32', acls: acls([direct, priv()])})), /accessible by S-1-3-0/);
     // a file's inherit-only rules flow nowhere: skipped, as before
     const {privateProblem} = require('../../lib/win-acl');
-    assert.strictEqual(privateProblem('the secret', flows), null);
+    // (the secret is a file: read by the file reader)
+    assert.strictEqual(privateProblem('the secret', Object.assign({}, flows, {reader: 'file'})), null);
     assert.match(String(privateProblem('a directory', flows, {directory: true})), /inherit.*S-1-1-0/);
   });
 

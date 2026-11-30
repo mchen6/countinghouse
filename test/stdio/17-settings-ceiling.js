@@ -100,9 +100,11 @@ describe('stdio 17: the operator\'s ceiling (part 3, section 4)', () => {
     assert.match(win({dir: {owner: ADMINS, rules: ok.rules}, file: ok}).problem, /its directory has an access rule other than a plain allow or deny, or its rules could not all be read/);
     // an inherit-only grant does not apply to the object; a deny only restricts
     assert.strictEqual(win({dir: {owner: ADMINS, otherAces: false, rules: ok.rules.concat([{sid: USERS, rights: 2, type: 'Allow', inheritOnly: true}, {sid: USERS, rights: 2, type: 'Deny', inheritOnly: false}])}, file: ok}).state, 'trusted');
-    assert.match(win(null).problem, /ACL could not be read/);
+    assert.match(win(null).problem, /access list could not be read/);
+    // (no access list at all, as on a FAT32 or exFAT drive: said plainly)
+    assert.strictEqual(aclProblem('the file', {owner: ADMINS, otherAces: true, noDacl: true, rules: []}), 'the file has no access list (as on a FAT32 or exFAT drive)');
     assert.match(readCeiling({platform: 'win32', programData: 'C:\\ProgramData', fs: fakeFs({'C:\\ProgramData\\countinghouse': {dir: true}, 'C:\\ProgramData\\countinghouse\\ceiling.json': {text: GOOD}}),
-      acl: () => { const e = new Error('spawn powershell.exe ENOENT'); e.code = 'ENOENT'; throw e; }}).problem, /ACL could not be read \(ENOENT\)/);
+      acl: () => { const e = new Error('spawn powershell.exe ENOENT'); e.code = 'ENOENT'; throw e; }}).problem, /access list could not be read \(ENOENT\)/);
     assert.match(win({dir: ok, file: ok}, {'C:\\ProgramData\\countinghouse\\ceiling.json': {link: true}}).problem, /symbolic link/);
     assert.match(aclProblem('x', {owner: ADMINS, otherAces: false, rules: [{sid: USERS, rights: 'many', type: 'Allow'}]}), /could not be read/);
     // no file, in a directory a user owns: fails closed
@@ -145,7 +147,7 @@ describe('stdio 17: the operator\'s ceiling (part 3, section 4)', () => {
       const r = readCeiling({file});
       if (process.getuid != null && process.getuid() === 0) return;   // root writes a root-owned file
       assert.strictEqual(r.state, 'untrusted', JSON.stringify(r));
-      assert.match(r.problem, process.platform === 'win32' ? /owned by|writable by|ACL could not be read/ : /not owned by root|writable/);
+      assert.match(r.problem, process.platform === 'win32' ? /owned by|writable by|access list could not be read/ : /not owned by root|writable/);
       // no file in a directory this user made: untrusted (the user could remove an operator's file); no directory: none
       assert.strictEqual(readCeiling({file: path.join(dir, 'missing.json')}).state, 'untrusted');
       assert.deepStrictEqual(readCeiling({file: path.join(dir, 'nope', 'missing.json')}), {state: 'none'});
