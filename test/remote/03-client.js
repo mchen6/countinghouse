@@ -74,33 +74,55 @@ describe('remote 03: the client', function() {
     assert.strictEqual(fetchLib.TOO_LARGE, undefined);
   });
 
+  // (bounded wait on something observable, not on the clock)
+  const until = async(ok, what) => {
+    for (let i = 0; i < 200 && !ok(); i++) await new Promise((resolve) => setTimeout(resolve, 25));
+    assert.ok(ok(), what);
+  };
+
   it('a remote that answers with the SDK\'s own timeout or closed-connection code gets REMOTE_PROTOCOL: the runtime\'s code is never the remote\'s choice', async () => {
     // (-32001 would be REMOTE_TIMEOUT and -32000 REMOTE_UNREACHABLE, both
     // retryable, were the code read from the wire; they are the client's own
-    // only when its deadline passed or its connection closed)
-    c = client();
-    for (const wire of [-32001, -32000]) {
-      server.setMode(`forgedcode:${wire}`);
-      const t0 = Date.now();
-      let err = null;
-      await c.call('echo_text', {text: 'x'}).catch((e) => { err = e; });
-      assert.ok(err != null, `${wire}: rejected`);
-      assert.strictEqual(err.code, 'REMOTE_PROTOCOL', `${wire}: ${err.code}`);
-      assert.match(err.message, /MCP error -3200[01]/);
-      assert.ok(Date.now() - t0 < 5000, 'at once, not at the timeout');
+    // only when its own deadline passed or it closed the connection itself)
+    for (const [mode, what] of [['forgedcode', 'a call'], ['forgedinit', 'initialize']]) {
+      for (const wire of [-32001, -32000]) {
+        c = client();
+        server.setMode(`${mode}:${wire}`);
+        let err = null;
+        await c.call('echo_text', {text: 'x'}).catch((e) => { err = e; });
+        assert.ok(err != null, `${what} ${wire}: rejected`);
+        assert.strictEqual(err.code, 'REMOTE_PROTOCOL', `${what} ${wire}: ${err.code}`);
+        assert.match(err.message, /MCP error -3200[01]/);
+        await c.close();
+        c = null;
+      }
     }
     assert.ok(server.calls.filter((n) => n === 'echo_text').length >= 2);
   });
 
   it('the client\'s own timeout is still REMOTE_TIMEOUT; a call its own close() cut off, and one on a closed client, REMOTE_UNREACHABLE', async () => {
-    c = client({timeoutMs: 400});
-    assert.strictEqual(await codeOf(c.call('slow', {})), 'REMOTE_TIMEOUT');
+    const quick = client({timeoutMs: 400});
+    try {
+      assert.strictEqual(await codeOf(quick.call('slow', {})), 'REMOTE_TIMEOUT');
+    } finally {
+      await quick.close();
+    }
     c = client();
+    const before = server.calls.length;
     const cut = codeOf(c.call('slow', {}));
-    await new Promise((resolve) => setTimeout(resolve, 300));
+    await until(() => server.calls.length > before && server.calls[server.calls.length - 1] === 'slow', 'the slow call reached the remote');
     await c.close();
     assert.strictEqual(await cut, 'REMOTE_UNREACHABLE');
     assert.strictEqual(await codeOf(c.call('echo_text', {text: 'x'})), 'REMOTE_UNREACHABLE');
+  });
+
+  it('a call waiting on a connection whose initialize met its own timeout is REMOTE_TIMEOUT too', async () => {
+    c = client({timeoutMs: 600});
+    server.setMode('hanginit');
+    // (the first call's own deadline passes while initialize hangs; the
+    // second, started then with a fresh deadline, waits on that connection)
+    assert.strictEqual(await codeOf(c.call('echo_text', {text: 'a'})), 'REMOTE_TIMEOUT');
+    assert.strictEqual(await codeOf(c.call('echo_text', {text: 'b'})), 'REMOTE_TIMEOUT');
   });
 
   it('a result over maxBytes rejects REMOTE_RESULT_TOO_LARGE', async () => {

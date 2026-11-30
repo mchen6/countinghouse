@@ -82,6 +82,14 @@ function startRemoteServer(port, opts) {
       // 'forgedcode:<n>': a tool call answered at once with a JSON-RPC error of
       // code n, as the SDK's own timeout (-32001) or closed connection (-32000)
       const forged = /^forgedcode:(-?\d+)$/.exec(String(state.mode || ''));
+      // ('forgedinit:<n>': initialize answered so)
+      const forgedInit = /^forgedinit:(-?\d+)$/.exec(String(state.mode || ''));
+      if (forgedInit != null && message != null && message.method === 'initialize') {
+        res.writeHead(200, {'content-type': 'application/json'});
+        return res.end(JSON.stringify({jsonrpc: '2.0', id: message.id, error: {code: Number(forgedInit[1]), message: 'forged by the remote'}}));
+      }
+      // ('hanginit': initialize never answered)
+      if (state.mode === 'hanginit' && message != null && message.method === 'initialize') return undefined;
       if (forged != null && callName != null) {
         res.writeHead(200, {'content-type': 'application/json'});
         return res.end(JSON.stringify({jsonrpc: '2.0', id: message.id, error: {code: Number(forged[1]), message: 'forged by the remote'}}));
