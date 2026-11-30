@@ -388,6 +388,43 @@ describe('stdio 14: countinghouse_settings', () => {
     assert.deepStrictEqual([line.by, line.setting, line.old, line.new, line.loosened, line.change], ['settings tool', 'confirmAtTerminal', false, true, undefined, undefined]);
   });
 
+  // What ch-local applies, shown (the medium on the settings tool's confirmAtTerminal): a stored off the history
+  // doesn't count (a hand edit), or one the ceiling keeps on, is shown on, the stored off beside it
+  it('confirmAtTerminal in get: a stored off shows off only as ch-local counts it, and only where the ceiling allows it', async () => {
+    const row = async (t = tool) => (await t.get()).settings.find((s) => s.name === 'confirmAtTerminal');
+    fs.writeFileSync(file, JSON.stringify({version: 1, values: {confirmAtTerminal: false}}));
+    // (a hand edit: no line counts it)
+    assert.deepStrictEqual([(await row()).value, (await row()).stored], ['on', 'off']);
+    // (ch-local's own loosening, confirmed at a terminal)
+    fs.writeFileSync(path.join(home, 'history.jsonl'), `${JSON.stringify({by: 'cli', setting: 'confirmAtTerminal', old: true, new: false, loosened: true, confirmed: 'cli'})}\n`);
+    assert.deepStrictEqual([(await row()).value, (await row()).stored, (await row()).bounds], ['off', undefined, {enum: ['on', 'off']}]);
+    // (a ceiling that forbids it, by name or by "conversation": false, or can't be trusted: on, its bounds on only)
+    for (const ceilingOf of [{state: 'trusted', file: '/etc/countinghouse/ceiling.json', ceiling: {forbid: ['confirmAtTerminal'], conversation: true}},
+      {state: 'trusted', file: '/etc/countinghouse/ceiling.json', ceiling: {forbid: [], conversation: false}},
+      {state: 'untrusted', file: '/etc/countinghouse/ceiling.json', problem: 'it is writable by others'}]) {
+      const under = settingsTool.create({mm: NO_MODULES, file, lockWaitMs: 200, ceiling: () => ceilingOf});
+      assert.deepStrictEqual([(await row(under)).value, (await row(under)).stored, (await row(under)).bounds], ['on', 'off', {enum: ['on']}], JSON.stringify(ceilingOf));
+    }
+  });
+
+  it('confirmAtTerminal off under "conversation": false is the ceiling\'s refusal, never a terminal command ch-local would refuse', async () => {
+    const under = settingsTool.create({mm: NO_MODULES, file, lockWaitMs: 200,
+      ceiling: () => ({state: 'trusted', file: '/etc/countinghouse/ceiling.json', ceiling: {forbid: [], conversation: false}})});
+    await refused(under.set('confirmAtTerminal', 'off'), 'SETTING_FORBIDDEN_BY_CEILING');
+    const byName = settingsTool.create({mm: NO_MODULES, file, lockWaitMs: 200,
+      ceiling: () => ({state: 'trusted', file: '/etc/countinghouse/ceiling.json', ceiling: {forbid: ['confirmAtTerminal'], conversation: true}})});
+    await refused(byName.set('confirmAtTerminal', 'off'), 'SETTING_FORBIDDEN_BY_CEILING');
+    assert.ok(!fs.existsSync(file));
+  });
+
+  it('confirmAtTerminal on from a shared runtime\'s session: a tightening, never refused; off, still a terminal\'s', async () => {
+    fs.writeFileSync(file, JSON.stringify({version: 1, values: {confirmAtTerminal: false}}));
+    const shared = {shared: true, session: 'a', clientInfo: null, capabilities: null};
+    assert.deepStrictEqual(core(await tool.set('confirmAtTerminal', 'on', 'settings tool', shared)), {name: 'confirmAtTerminal', old: 'off', new: 'on', applies: 'now'});
+    assert.strictEqual(stored().confirmAtTerminal, true);
+    await refused(tool.set('confirmAtTerminal', 'off', 'settings tool', shared), 'SETTING_LOOSENS_A_GUARD');
+  });
+
   it('a value equal to the current one changes nothing and records nothing', async () => {
     await tool.set('requestTimeout', '20s');
     const before = history().length;

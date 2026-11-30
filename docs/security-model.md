@@ -954,7 +954,7 @@ conversation or the `ch-local` command, with an optional, machine-wide file:
 
 ```json
 {"version": 1, "maxOutputBytes": 16777216, "requestTimeout": 60000,
- "forbid": ["moduleSandbox", "autoUpgrade"],
+ "forbid": ["moduleSandbox", "autoUpgrade", "confirmAtTerminal"],
  "modules": ["@countinghouse/ch-pack-ci-failure-triage", "@countinghouse/ch-access-github"],
  "conversation": false}
 ```
