@@ -183,10 +183,31 @@ describe('stdio 17: the operator\'s ceiling (part 3, section 4)', () => {
       const r = readCeiling({file});
       if (process.getuid != null && process.getuid() === 0) return;   // root writes a root-owned file
       assert.strictEqual(r.state, 'untrusted', JSON.stringify(r));
-      assert.match(r.problem, process.platform === 'win32' ? /owned by|writable by|access list could not be read/ : /not owned by root|writable/);
+      // (Windows: an owner or writer refused, or PowerShell failing -- "could not be read (<code>)"; never a reading refused by
+      // its shape, which a real reading of a file this test wrote must not be)
+      assert.match(r.problem, process.platform === 'win32' ? /owned by|writable by|its access list could not be read \(/ : /not owned by root|writable/);
       // no file in a directory this user made: untrusted (the user could remove an operator's file); no directory: none
       assert.strictEqual(readCeiling({file: path.join(dir, 'missing.json')}).state, 'untrusted');
       assert.deepStrictEqual(readCeiling({file: path.join(dir, 'nope', 'missing.json')}), {state: 'none'});
+    } finally {
+      fs.rmSync(dir, {recursive: true, force: true});
+    }
+  });
+
+  // (Windows: a folder an operator made, owned by Administrators and written only by them and SYSTEM, holding no ceiling
+  // file yet: none, by the real reader. Taking ownership needs an elevated runner, as CI's is; elsewhere it is skipped)
+  (process.platform === 'win32' ? it : it.skip)('Windows: an operator-made folder with no ceiling file yet is none', function() {
+    this.timeout(30000);
+    const icacls = (p, args) => require('child_process').execFileSync(path.win32.join(require('../../lib/settings-ceiling').windowsDir(), 'System32', 'icacls.exe'), [p, ...args], {windowsHide: true});
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-ceiling-op-'));
+    try {
+      try {
+        icacls(dir, ['/setowner', `*${ADMINS}`]);
+      } catch (e) {
+        this.skip();   // (not elevated: an ordinary user can't give a folder to Administrators)
+      }
+      icacls(dir, ['/inheritance:r', '/grant:r', `*${ADMINS}:(OI)(CI)F`, '*S-1-5-18:(OI)(CI)F']);
+      assert.deepStrictEqual(readCeiling({file: path.join(dir, 'ceiling.json')}), {state: 'none'});
     } finally {
       fs.rmSync(dir, {recursive: true, force: true});
     }
