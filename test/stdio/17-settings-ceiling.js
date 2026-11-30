@@ -89,9 +89,9 @@ describe('stdio 17: the operator\'s ceiling (part 3, section 4)', () => {
   // A malformed reading (never what ACL_FN gives) fails closed, as lib/win-acl.js privateProblem refuses it: never trusted
   it('Windows: a malformed reading of the ceiling\'s folder or file fails closed, never trusted', () => {
     const own = [{sid: ADMINS, rights: 2032127, type: 'Allow', inheritOnly: false}];
-    const base = (more) => ({owner: ADMINS, otherAces: false, rules: own.concat(more)});
-    assert.strictEqual(aclProblem('x', {owner: ADMINS, otherAces: false}), 'x\'s access list could not be read', 'rules not given');
-    assert.strictEqual(aclProblem('x', {owner: ADMINS, otherAces: false, rules: null}), 'x\'s access list could not be read', 'rules null');
+    const base = (more) => ({owner: ADMINS, otherAces: false, reader: 'file', rules: own.concat(more)});
+    assert.strictEqual(aclProblem('x', {owner: ADMINS, otherAces: false, reader: 'file'}), 'x\'s access list could not be read', 'rules not given');
+    assert.strictEqual(aclProblem('x', {owner: ADMINS, otherAces: false, reader: 'file', rules: null}), 'x\'s access list could not be read', 'rules null');
     for (const rights of [null, '', 0.5, 2 ** 32 + 2, -(2 ** 32), '2', undefined]) {
       assert.strictEqual(aclProblem('x', base([{sid: USERS, rights, type: 'Allow', inheritOnly: false}])), 'x has an access rule that could not be read', `allow, rights ${JSON.stringify(rights)}`);
       assert.strictEqual(aclProblem('x', base([{sid: USERS, rights, type: 'Deny', inheritOnly: false}])), 'x has an access rule that could not be read', `deny, rights ${JSON.stringify(rights)}`);
@@ -101,14 +101,29 @@ describe('stdio 17: the operator\'s ceiling (part 3, section 4)', () => {
     }
     // (a type other than Allow or Deny is refused, inherit-only or not)
     assert.strictEqual(aclProblem('x', base([{sid: USERS, rights: 2, type: 'AllowCallback', inheritOnly: true}])), 'x has an access rule of type AllowCallback');
+    // (an inherit-only Allow is still skipped: it is no grant on the object itself)
+    assert.strictEqual(aclProblem('x', base([{sid: USERS, rights: 2, type: 'Allow', inheritOnly: true}])), null);
+    // (the reader: not said, or the other one than the kind expected, is refused)
+    for (const reader of [undefined, null, '', 'Directory']) {
+      const a = base([]);
+      if (reader === undefined) delete a.reader; else a.reader = reader;
+      assert.strictEqual(aclProblem('x', a), 'x\'s access list could not be read', `reader ${JSON.stringify(reader)}`);
+    }
+    assert.strictEqual(aclProblem('the file', Object.assign(base([]), {reader: 'directory'})), 'the file was read as a folder, not as the file it should be');
+    assert.strictEqual(aclProblem('its directory', base([]), {directory: true}), 'its directory was read as a file, not as the folder it should be');
+    assert.strictEqual(aclProblem('its directory', Object.assign(base([]), {reader: 'directory'}), {directory: true}), null);
     // (-1, every right, as .NET gives a NULL DACL's stand-in rule, stays a grant; one rule given as an object is that rule)
     assert.strictEqual(aclProblem('x', base([{sid: USERS, rights: -1, type: 'Allow', inheritOnly: false}])), 'x is writable by S-1-5-32-545');
-    assert.strictEqual(aclProblem('x', {owner: ADMINS, otherAces: false, rules: {sid: USERS, rights: 2, type: 'Allow', inheritOnly: false}}), 'x is writable by S-1-5-32-545');
+    assert.strictEqual(aclProblem('x', {owner: ADMINS, otherAces: false, reader: 'file', rules: {sid: USERS, rights: 2, type: 'Allow', inheritOnly: false}}), 'x is writable by S-1-5-32-545');
   });
+
+  // (a stubbed reading as ACL_FN gives it: each with the reader its kind takes, unless the case says one)
+  const stamp = (a, reader) => (a != null && typeof a === 'object' && !('reader' in a) ? Object.assign({reader}, a) : a);
+  const stamped = (acl) => (acl == null ? acl : {dir: stamp(acl.dir, 'directory'), file: stamp(acl.file, 'file')});
 
   it('Windows: owner and every write grant by well-known SID; anything else fails closed', () => {
     const win = (acl, entries = {}) => readCeiling({platform: 'win32', programData: 'C:\\ProgramData',
-      fs: fakeFs(Object.assign({'C:\\ProgramData\\countinghouse': {dir: true}, 'C:\\ProgramData\\countinghouse\\ceiling.json': {text: GOOD}}, entries)), acl: () => acl});
+      fs: fakeFs(Object.assign({'C:\\ProgramData\\countinghouse': {dir: true}, 'C:\\ProgramData\\countinghouse\\ceiling.json': {text: GOOD}}, entries)), acl: () => stamped(acl)});
     const ok = {owner: ADMINS, otherAces: false, rules: [{sid: ADMINS, rights: 2032127, type: 'Allow', inheritOnly: false}, {sid: SYSTEM, rights: 2032127, type: 'Allow', inheritOnly: false},
       {sid: USERS, rights: 1179817, type: 'Allow', inheritOnly: false}]};   // Users: ReadAndExecute
     assert.strictEqual(win({dir: ok, file: ok}).state, 'trusted');
@@ -122,15 +137,15 @@ describe('stdio 17: the operator\'s ceiling (part 3, section 4)', () => {
     assert.strictEqual(win({dir: {owner: ADMINS, otherAces: false, rules: ok.rules.concat([{sid: USERS, rights: 2, type: 'Allow', inheritOnly: true}, {sid: USERS, rights: 2, type: 'Deny', inheritOnly: false}])}, file: ok}).state, 'trusted');
     assert.match(win(null).problem, /access list could not be read/);
     // (no access list at all, as on a FAT32 or exFAT drive: said plainly)
-    assert.strictEqual(aclProblem('the file', {owner: ADMINS, otherAces: true, noDacl: true, rules: []}), 'the file has no access list (as on a FAT32 or exFAT drive)');
-    assert.strictEqual(aclProblem('its directory', {owner: '', otherAces: true, noDacl: true, rules: []}), 'its directory has no access list (as on a FAT32 or exFAT drive)', 'whoever it names as owner');
+    assert.strictEqual(aclProblem('the file', {owner: ADMINS, otherAces: true, noDacl: true, reader: 'file', rules: []}), 'the file has no access list (as on a FAT32 or exFAT drive)');
+    assert.strictEqual(aclProblem('its directory', {owner: '', otherAces: true, noDacl: true, reader: 'directory', rules: []}, {directory: true}), 'its directory has no access list (as on a FAT32 or exFAT drive)', 'whoever it names as owner');
     assert.match(readCeiling({platform: 'win32', programData: 'C:\\ProgramData', fs: fakeFs({'C:\\ProgramData\\countinghouse': {dir: true}, 'C:\\ProgramData\\countinghouse\\ceiling.json': {text: GOOD}}),
       acl: () => { const e = new Error('spawn powershell.exe ENOENT'); e.code = 'ENOENT'; throw e; }}).problem, /access list could not be read \(ENOENT\)/);
     assert.match(win({dir: ok, file: ok}, {'C:\\ProgramData\\countinghouse\\ceiling.json': {link: true}}).problem, /symbolic link/);
-    assert.match(aclProblem('x', {owner: ADMINS, otherAces: false, rules: [{sid: USERS, rights: 'many', type: 'Allow'}]}), /could not be read/);
+    assert.match(aclProblem('x', {owner: ADMINS, otherAces: false, reader: 'file', rules: [{sid: USERS, rights: 'many', type: 'Allow'}]}), /could not be read/);
     // no file, in a directory a user owns: fails closed
     const userDir = {owner: 'S-1-5-21-1-2-3-1001', otherAces: false, rules: ok.rules};
-    assert.match(readCeiling({platform: 'win32', programData: 'C:\\ProgramData', fs: fakeFs({'C:\\ProgramData\\countinghouse': {dir: true}}), acl: () => ({dir: userDir, file: userDir})}).problem,
+    assert.match(readCeiling({platform: 'win32', programData: 'C:\\ProgramData', fs: fakeFs({'C:\\ProgramData\\countinghouse': {dir: true}}), acl: () => stamped({dir: userDir, file: userDir})}).problem,
       /its directory is owned by S-1-5-21-1-2-3-1001, not Administrators, SYSTEM or TrustedInstaller/);
   });
 
