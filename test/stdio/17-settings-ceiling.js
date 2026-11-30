@@ -86,6 +86,26 @@ describe('stdio 17: the operator\'s ceiling (part 3, section 4)', () => {
     assert.deepStrictEqual(parse('{"version": 1, "modules": ["@countinghouse/ch-access-github", "ch-step-x"]}').ceiling.modules, ['@countinghouse/ch-access-github', 'ch-step-x']);
   });
 
+  // A malformed reading (never what ACL_FN gives) fails closed, as lib/win-acl.js privateProblem refuses it: never trusted
+  it('Windows: a malformed reading of the ceiling\'s folder or file fails closed, never trusted', () => {
+    const own = [{sid: ADMINS, rights: 2032127, type: 'Allow', inheritOnly: false}];
+    const base = (more) => ({owner: ADMINS, otherAces: false, rules: own.concat(more)});
+    assert.strictEqual(aclProblem('x', {owner: ADMINS, otherAces: false}), 'x\'s access list could not be read', 'rules not given');
+    assert.strictEqual(aclProblem('x', {owner: ADMINS, otherAces: false, rules: null}), 'x\'s access list could not be read', 'rules null');
+    for (const rights of [null, '', 0.5, 2 ** 32 + 2, -(2 ** 32), '2', undefined]) {
+      assert.strictEqual(aclProblem('x', base([{sid: USERS, rights, type: 'Allow', inheritOnly: false}])), 'x has an access rule that could not be read', `allow, rights ${JSON.stringify(rights)}`);
+      assert.strictEqual(aclProblem('x', base([{sid: USERS, rights, type: 'Deny', inheritOnly: false}])), 'x has an access rule that could not be read', `deny, rights ${JSON.stringify(rights)}`);
+    }
+    for (const sid of ['', 'Users', 7]) {
+      assert.strictEqual(aclProblem('x', base([{sid, rights: 1179817, type: 'Allow', inheritOnly: false}])), 'x has an access rule that could not be read', `sid ${JSON.stringify(sid)}`);
+    }
+    // (a type other than Allow or Deny is refused, inherit-only or not)
+    assert.strictEqual(aclProblem('x', base([{sid: USERS, rights: 2, type: 'AllowCallback', inheritOnly: true}])), 'x has an access rule of type AllowCallback');
+    // (-1, every right, as .NET gives a NULL DACL's stand-in rule, stays a grant; one rule given as an object is that rule)
+    assert.strictEqual(aclProblem('x', base([{sid: USERS, rights: -1, type: 'Allow', inheritOnly: false}])), 'x is writable by S-1-5-32-545');
+    assert.strictEqual(aclProblem('x', {owner: ADMINS, otherAces: false, rules: {sid: USERS, rights: 2, type: 'Allow', inheritOnly: false}}), 'x is writable by S-1-5-32-545');
+  });
+
   it('Windows: owner and every write grant by well-known SID; anything else fails closed', () => {
     const win = (acl, entries = {}) => readCeiling({platform: 'win32', programData: 'C:\\ProgramData',
       fs: fakeFs(Object.assign({'C:\\ProgramData\\countinghouse': {dir: true}, 'C:\\ProgramData\\countinghouse\\ceiling.json': {text: GOOD}}, entries)), acl: () => acl});
