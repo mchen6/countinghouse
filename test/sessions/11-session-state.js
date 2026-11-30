@@ -35,7 +35,7 @@ describe('sessions 11: a session\'s state across a runtime restart (shared runti
     s.connected = true;
     s.notify = () => {};
     s.record = () => {};
-    s.forget = () => {};
+    s.replace = () => {};
     s.tightenings = (kept, after) => { (s.answers = s.answers || []).push([kept, after]); };
     s.askConditions = async () => Object.assign({}, s.client);
     sources[id] = s;
@@ -288,7 +288,7 @@ describe('sessions 11: a session\'s state across a runtime restart (shared runti
       try {
         // (announced with no client frame yet: sessions.get answers null)
         const a = new EventEmitter();
-        Object.assign(a, {id: A, client: null, connected: true, notify: () => {}, record: () => {}, forget: () => {}, tightenings: () => {}, askConditions: async () => null});
+        Object.assign(a, {id: A, client: null, connected: true, notify: () => {}, record: () => {}, replace: () => {}, tightenings: () => {}, askConditions: async () => null});
         sources[A] = a;
         reg.emit('session', a);
         assert.strictEqual(sessions.get(A), null, 'the state the finding names');
@@ -330,7 +330,7 @@ describe('sessions 11: a session\'s state across a runtime restart (shared runti
         s.connected = true;
         s.notify = () => {};
         s.record = () => {};
-        s.forget = () => {};
+        s.replace = () => {};
         s.tightenings = (kept, after) => order.push(['answer', kept, after]);
         s.askConditions = async () => { order.push(['ask']); return Object.assign({}, s.client); };
         sources[A] = s;
@@ -360,7 +360,7 @@ describe('sessions 11: a session\'s state across a runtime restart (shared runti
       const a = openSession(A);
       const order = [];
       a.tightenings = (kept, after) => order.push(['answer', kept, after]);
-      a.forget = () => order.push(['forget']);
+      a.replace = (entries) => order.push(['replace', entries]);
       a.emit('detach');
       sessions.tighteningsLost(A, 'restore');
       assert.deepStrictEqual(order, [], 'nothing while detached');
@@ -385,7 +385,7 @@ describe('sessions 11: a session\'s state across a runtime restart (shared runti
         s.connected = true;
         s.notify = () => {};
         s.record = (entry) => frames[id].push(['record', entry]);
-        s.forget = () => frames[id].push(['forget']);
+        s.replace = (entries) => frames[id].push(['replace', entries]);
         s.askConditions = async () => Object.assign({}, s.client);
         sources[id] = s;
         reg.emit('session', s);
@@ -404,7 +404,7 @@ describe('sessions 11: a session\'s state across a runtime restart (shared runti
       // sends nothing new for an unchanged snapshot
       openHeard(D);
       assert.deepStrictEqual(frames[D].slice(-1), [['record', {requestTimeout: 20000}]], 'the restored tightening, at once, added');
-      assert.ok(!frames[D].some((f) => f[0] === 'forget'), 'no forget before a replay is judged');
+      assert.ok(!frames[D].some((f) => f[0] === 'replace'), 'nothing replaced before a replay is judged');
       const heard = frames[D].length;
       sessions.defaultsChanged();
       await sessionState.whenApplied(D);
@@ -433,14 +433,15 @@ describe('sessions 11: a session\'s state across a runtime restart (shared runti
       s.connected = true;
       s.notify = () => {};
       s.record = (entry) => frames.push(['record', entry]);
-      s.forget = () => frames.push(['forget']);
+      s.replace = (entries) => frames.push(['replace', entries]);
       s.askConditions = () => asked;
       sources[C] = s;
       reg.emit('session', s);
       await new Promise((r) => setImmediate(r));
       frames.length = 0;
       settings.set(C, 'requestTimeout', 20000);
-      assert.deepStrictEqual(frames, [['forget'], ['record', {requestTimeout: 20000}]], 'sent while the ask is still open');
+      // (its replay not judged yet: the runtime only adds -- the review's 1 on the atomic replace)
+      assert.deepStrictEqual(frames, [['record', {requestTimeout: 20000}]], 'sent while the ask is still open, only adding');
       answer(Object.assign({}, s.client));
       await sessionState.whenApplied(C);
     });
@@ -659,7 +660,7 @@ describe('sessions 11: a session\'s state across a runtime restart (shared runti
         [C]: async () => { throw new Error('the shim is gone'); }, [D]: async () => ({status: 'ok', conditions: null, repo: null})};
       for (const id of [A, B, C, D]) {
         const s = new EventEmitter();
-        Object.assign(s, {id, client: {status: 'ok', conditions: 'yes', repo: null}, connected: true, notify() {}, record() {}, forget() {}, askConditions: answers[id]});
+        Object.assign(s, {id, client: {status: 'ok', conditions: 'yes', repo: null}, connected: true, notify() {}, record() {}, replace() {}, askConditions: answers[id]});
         sources[id] = s;
         reg.emit('session', s);
         await sessionState.whenApplied(id);
@@ -683,7 +684,7 @@ describe('sessions 11: a session\'s state across a runtime restart (shared runti
       sessions.importTable(table([row(A, {overrides: [loosen('maxOutputBytes', 32 * MiB, 16 * MiB)]}), row(B, {overrides: [loosen('requestTimeout', 60000, 30000)]})]));
       // A tightens for itself while its shim is asked
       const a = new EventEmitter();
-      Object.assign(a, {id: A, client: {status: 'ok', conditions: 'yes', repo: null}, connected: true, notify() {}, record() {}, forget() {},
+      Object.assign(a, {id: A, client: {status: 'ok', conditions: 'yes', repo: null}, connected: true, notify() {}, record() {}, replace() {},
         askConditions: async () => { settings.set(A, 'maxOutputBytes', 4 * MiB); return {status: 'ok', conditions: 'yes', repo: null}; }});
       sources[A] = a;
       reg.emit('session', a);
@@ -691,7 +692,7 @@ describe('sessions 11: a session\'s state across a runtime restart (shared runti
       assert.strictEqual(settings.effective(A, 'maxOutputBytes'), 4 * MiB, 'its own 4 MiB stands');
       // B's client says no in a frame of its own while it is asked, then answers yes: N1's "no" is final
       const b = new EventEmitter();
-      Object.assign(b, {id: B, client: {status: 'ok', conditions: 'yes', repo: null}, connected: true, notify() {}, record() {}, forget() {},
+      Object.assign(b, {id: B, client: {status: 'ok', conditions: 'yes', repo: null}, connected: true, notify() {}, record() {}, replace() {},
         askConditions: async () => { b.emit('client', {status: 'ok', conditions: 'no', repo: null}); return {status: 'ok', conditions: 'yes', repo: null}; }});
       sources[B] = b;
       reg.emit('session', b);
@@ -715,7 +716,7 @@ describe('sessions 11: a session\'s state across a runtime restart (shared runti
         'this session\'s settings were restored after a runtime restart']);
       // B's client gives no answer at all
       const b = new EventEmitter();
-      Object.assign(b, {id: B, client: {status: 'ok', conditions: 'yes', repo: null}, connected: true, notify() {}, record() {}, forget() {},
+      Object.assign(b, {id: B, client: {status: 'ok', conditions: 'yes', repo: null}, connected: true, notify() {}, record() {}, replace() {},
         askConditions: async () => { throw new Error('no answer'); }});
       sources[B] = b;
       reg.emit('session', b);
@@ -730,7 +731,7 @@ describe('sessions 11: a session\'s state across a runtime restart (shared runti
       sessions.importTable(table([row(A, {overrides: [loosen('maxOutputBytes', 32 * MiB, 16 * MiB)], locks: ['maxOutputBytes', 'enabled', 'requestTimeout'], formsLeft: 1})]));
       // its client answers yes, then says no in a frame of its own while the validators grow
       const a = new EventEmitter();
-      Object.assign(a, {id: A, client: {status: 'ok', conditions: 'yes', repo: null}, connected: true, notify() {}, record() {}, forget() {},
+      Object.assign(a, {id: A, client: {status: 'ok', conditions: 'yes', repo: null}, connected: true, notify() {}, record() {}, replace() {},
         askConditions: async () => ({status: 'ok', conditions: 'yes', repo: null})});
       sessionState.configure({tell: (m) => { told.push(JSON.parse(JSON.stringify(m))); return true; },
         growValidators: async () => { a.emit('client', {status: 'ok', conditions: 'no', repo: null}); }});
