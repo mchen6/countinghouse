@@ -10,7 +10,7 @@ cross-worker calls going forward (see "Retired numbers" at the end).
 
 All three benchmark tables below were re-measured together on 2026-10-26, on
 a 2-vCPU VMware guest (Intel Core i7-6600U @ 2.60 GHz, 7.2 GB), Node v24.21.0, at commit `3d9599d`, otherwise idle, with three independent runs per script (`--runs 3`).
-Raw output: [`perf/results/2026-10-26/`](https://github.com/mchen6/countinghouse/blob/master/perf/results/2026-10-26/README.md).
+Raw output: [`perf/results/2026-10-26/`](https://github.com/mchen6/countinghouse/blob/v8.0.0/perf/results/2026-10-26/README.md).
 
 ## The problem
 
@@ -420,13 +420,13 @@ Fastest strategy per payload size: 1KB=structuredClone, 100KB=structuredClone, 1
 #### log-triage, 2026-10-26: withdrawn
 
 The 2026-10-26 log-triage run
-([`perf/results/2026-10-26/log-triage.md`](https://github.com/mchen6/countinghouse/blob/master/perf/results/2026-10-26/log-triage.md))
+([`perf/results/2026-10-26/log-triage.md`](https://github.com/mchen6/countinghouse/blob/v8.0.0/perf/results/2026-10-26/log-triage.md))
 measured "runtime adds" against an in-process baseline that ran the handlers
 one file after another, while the composite runs each file's chain
 concurrently; on two CPUs that baseline ran high and the runtime's share came
 out low. Its log-triage figures were replaced on 2026-10-27 by a run with a
 baseline scheduled like the composite
-([`perf/results/2026-10-27/`](https://github.com/mchen6/countinghouse/blob/master/perf/results/2026-10-27/README.md)).
+([`perf/results/2026-10-27/`](https://github.com/mchen6/countinghouse/blob/v8.0.0/perf/results/2026-10-27/README.md)).
 The raw output stays in the repository; its tables are not repeated here.
 
 #### log-triage, 2026-10-07, one vCPU, Node 24.21.0, countinghouse 7.1.0 (`cb68765`)

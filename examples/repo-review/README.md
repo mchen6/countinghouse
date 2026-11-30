@@ -218,7 +218,7 @@ call to the composite.
 The report below is copy-pasted from a real run: 2026-10-26, commit `92b17cd`,
 a 2-vCPU VMware guest (Intel i7-6600U), Node v24.21.0, module sandbox `audit`
 (raw output in
-[`perf/results/2026-10-26/`](https://github.com/mchen6/countinghouse/blob/master/perf/results/2026-10-26/repo-review-token-comparison.md)).
+[`perf/results/2026-10-26/`](https://github.com/mchen6/countinghouse/blob/v8.0.0/perf/results/2026-10-26/repo-review-token-comparison.md)).
 The script generates its own
 summary from the measured numbers; nothing in this section is hand-written, and
 nothing here may be edited by hand — re-run the script and paste again.
