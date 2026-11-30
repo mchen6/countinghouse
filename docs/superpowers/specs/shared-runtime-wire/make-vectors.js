@@ -205,8 +205,14 @@ const out = {
     stderr: 'the shared runtime failed (<reason>), and this session\'s tightened settings can\'t move to a runtime of its own: restart the session'
   },
   sessionTighteningsLostAnswer: {
-    rule: 'exact apart from the id: a session refused because the shim lost one of its tightenings (a record it could not keep, so a new session cannot be given it back); each held and later request gets it, then the shim exits non-zero. A mid-session failure, and a session told to run its own runtime, keep sessionCantFallBackAnswer (its words, the shared runtime failed, reused knowingly for the second: the action is the same)',
-    json: '{"jsonrpc":"2.0","id":7,"error":{"code":-32603,"message":"countinghouse couldn\'t keep the settings this session tightened, so the session stops: restart it","data":{"countinghouse/code":"SESSION_TIGHTENINGS_LOST","retryable":false}}}',
+    // (countinghouse's error catalogue row, word for word: the runtime's own
+    // refusal of such a session, lib/sessions.js refusedAnswer, gives these
+    // bytes too, one cause one answer; test/session-transport/01 and
+    // test/sessions/09 pin both)
+    rule: 'exact apart from the id, from either side: the shim gives it to a session it refuses because it lost one of its tightenings (a record it could not keep, so a new session cannot be given it back), each held and later request, then exits non-zero; the runtime gives it to every request of a session whose replay or restore it answered not kept. A mid-session failure, and a session told to run its own runtime, keep sessionCantFallBackAnswer (its words, the shared runtime failed, reused knowingly for the second: the action is the same)',
+    json: JSON.stringify({jsonrpc: '2.0', id: 7, error: {code: -32603,
+      message: 'this session\'s own limits (a lower output cap or timeout it set) could not be confirmed after the runtime restarted, so its requests are refused rather than run with looser limits; start a new session (restart your client, or open a new conversation)',
+      data: {'countinghouse/code': 'SESSION_TIGHTENINGS_LOST', 'countinghouse/kind': 'runtime'}}}),
     stderr: 'ch-shim: the runtime couldn\'t resume this session, and a setting this session tightened couldn\'t be kept, so the session stops: restart it'
   },
   secretFiles: {

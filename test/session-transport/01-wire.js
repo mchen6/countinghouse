@@ -44,7 +44,12 @@ describe('sessions 01: the wire (contract 2)', () => {
   it('the answer to a session that lost its tightenings is in these words, exact apart from the id', () => {
     const v = V.sessionTighteningsLostAnswer;
     assert.ok(v != null, 'the vector is there');
-    assert.strictEqual(v.json, '{"jsonrpc":"2.0","id":7,"error":{"code":-32603,"message":"countinghouse couldn\'t keep the settings this session tightened, so the session stops: restart it","data":{"countinghouse/code":"SESSION_TIGHTENINGS_LOST","retryable":false}}}');
+    // (the runtime's error catalogue's row, word for word: one cause, one
+    // answer, whichever side refuses; sessions 09 pins the runtime's bytes)
+    assert.strictEqual(v.json, '{"jsonrpc":"2.0","id":7,"error":{"code":-32603,"message":"this session\'s own limits (a lower output cap or timeout it set) could not be confirmed after the runtime restarted, so its requests are refused rather than run with looser limits; start a new session (restart your client, or open a new conversation)","data":{"countinghouse/code":"SESSION_TIGHTENINGS_LOST","countinghouse/kind":"runtime"}}}');
+    const {CODES} = require('../../lib/error-catalogue');
+    assert.strictEqual(JSON.parse(v.json).error.message, CODES.SESSION_TIGHTENINGS_LOST.en);
+    assert.strictEqual(JSON.parse(v.json).error.data['countinghouse/kind'], CODES.SESSION_TIGHTENINGS_LOST.kind);
     assert.strictEqual(JSON.parse(v.json).error.data['countinghouse/code'], 'SESSION_TIGHTENINGS_LOST');
     assert.strictEqual(v.stderr, 'ch-shim: the runtime couldn\'t resume this session, and a setting this session tightened couldn\'t be kept, so the session stops: restart it');
     // (SESSION_CANT_FALL_BACK stays for a mid-session failure and a session

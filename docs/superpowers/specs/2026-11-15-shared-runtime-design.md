@@ -621,7 +621,7 @@ A daemon that gave up says so in `<home>/run/daemon/failed.json`, so the shims f
     2. then sends the lines it held, then relays stdin as it comes.
 
     The per-session runtime needs nothing new. The replay, and dropping its answer, are the shim's.
-- **Vectors** (`failedJson`, `sessionCantFallBackAnswer` and, for a lost record, `sessionTighteningsLostAnswer` in `shared-runtime-wire/make-vectors.js`): valid at both edges (`at` = now − 600 000 and now + 60 000); stale (now − 600 001); future (now + 60 001); an extra key; a missing key; `at` as a string; `at` as a float; `signal` `"KILL"` without `SIG`; a duplicate key. Plus the cases: a mid-session fallback with a record is refused; one without replays `initialize` first.
+- **Vectors** (`failedJson`, `sessionCantFallBackAnswer` and, for a lost tightening (the shim's refusal or the runtime's, the same bytes), `sessionTighteningsLostAnswer` in `shared-runtime-wire/make-vectors.js`): valid at both edges (`at` = now − 600 000 and now + 60 000); stale (now − 600 001); future (now + 60 001); an extra key; a missing key; `at` as a string; `at` as a float; `signal` `"KILL"` without `SIG`; a duplicate key. Plus the cases: a mid-session fallback with a record is refused; one without replays `initialize` first.
 
 ## 7. Windows and macOS
 
