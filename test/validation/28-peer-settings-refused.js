@@ -95,8 +95,11 @@ describe('validation 28: a peer match to a module whose required setting is unse
     assert.strictEqual(forged[0].errCode, 'DEVICE_INVOKE_EXCEPTION', JSON.stringify(forged[0]));
   });
 
-  it('any other error goes on as the callee\'s own bytes', () => {
+  // (the re-check on #593, N3, moved on purpose: a code outside the catalogue with no module origin is the module's failure,
+  // as on a routed hop -- never its text crossing as the runtime's; a module's own error, origin module, still goes on as
+  // its bytes: composition 27)
+  it('a code outside the catalogue, with no module origin, is the module\'s failure: DEVICE_INVOKE_EXCEPTION', () => {
     const results = billWith('SOME_MODULE_CODE', 'its own');
-    assert.ok(results[0].errorBuffer instanceof ArrayBuffer);
+    assert.strictEqual(results[0].errCode, 'DEVICE_INVOKE_EXCEPTION', JSON.stringify(results[0]));
   });
 });
