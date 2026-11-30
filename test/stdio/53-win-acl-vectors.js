@@ -10,6 +10,7 @@ const os = require('os');
 const path = require('path');
 const {execFileSync} = require('child_process');
 const lib = require('../../lib/win-acl');
+const tmp = require('../helpers/test-tmp').forFile(['ch-acl-vectors-'], {base: os.tmpdir()});
 
 const FIXTURE = path.join(__dirname, '..', 'fixtures', 'win-acl-vectors.json');
 const VECTORS = JSON.parse(fs.readFileSync(FIXTURE, 'utf8'));
@@ -104,6 +105,8 @@ describe('stdio 53: the private check, from the vectors shared with ch-local', f
     assert.notStrictEqual(lib.fixHint('C:\\X', open('file')), null, 'a file read as one');
     assert.strictEqual(lib.fixHint('C:\\X', Object.assign(open('file'), {noDacl: true, otherAces: true})), null, 'no DACL: no lines can put one there');
     assert.strictEqual(lib.fixHint('C:\\X', Object.assign(open('file'), {rules: undefined})), null, 'rules not given');
+    assert.strictEqual(lib.fixHint('C:\\X', Object.assign(open('file'), {user: ''})), null, 'a user not a SID');
+    assert.strictEqual(lib.fixHint('C:\\X', Object.assign(open('file'), {rules: [{sid: 'Everyone', rights: 1, type: 'Allow'}]})), null, 'a rule not read');
   });
 
   it('a file with no access list at all is said plainly (noAccessList), and only then', () => {
@@ -125,7 +128,7 @@ describe('stdio 53: the private check, from the vectors shared with ch-local', f
 
   (WIN ? it : it.skip)('every windows case, made with icacls and read by fileAcl (the Windows leg)', () => {
     assert.strictEqual(VECTORS.windows.length, 7);
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-acl-vectors-'));
+    const root = tmp.mkdtemp('ch-acl-vectors-');
     // (every case runs, and every mismatch is said at the end: one CI round shows them all)
     const wrong = [];
     try {
@@ -149,8 +152,10 @@ describe('stdio 53: the private check, from the vectors shared with ch-local', f
         if (acl.reader !== (c.dir ? 'directory' : 'file')) wrong.push(`${c.name}: reader is ${JSON.stringify(acl.reader)}`);
       });
     } finally {
-      fs.rmSync(root, {recursive: true, force: true});
+      tmp.remove(root);
     }
     assert.deepStrictEqual(wrong, []);
   });
+
+  tmp.hooks();
 });

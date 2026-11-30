@@ -103,6 +103,7 @@ describe('stdio 17: the operator\'s ceiling (part 3, section 4)', () => {
     assert.match(win(null).problem, /access list could not be read/);
     // (no access list at all, as on a FAT32 or exFAT drive: said plainly)
     assert.strictEqual(aclProblem('the file', {owner: ADMINS, otherAces: true, noDacl: true, rules: []}), 'the file has no access list (as on a FAT32 or exFAT drive)');
+    assert.strictEqual(aclProblem('its directory', {owner: '', otherAces: true, noDacl: true, rules: []}), 'its directory has no access list (as on a FAT32 or exFAT drive)', 'whoever it names as owner');
     assert.match(readCeiling({platform: 'win32', programData: 'C:\\ProgramData', fs: fakeFs({'C:\\ProgramData\\countinghouse': {dir: true}, 'C:\\ProgramData\\countinghouse\\ceiling.json': {text: GOOD}}),
       acl: () => { const e = new Error('spawn powershell.exe ENOENT'); e.code = 'ENOENT'; throw e; }}).problem, /access list could not be read \(ENOENT\)/);
     assert.match(win({dir: ok, file: ok}, {'C:\\ProgramData\\countinghouse\\ceiling.json': {link: true}}).problem, /symbolic link/);
