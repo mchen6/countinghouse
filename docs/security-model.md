@@ -954,7 +954,7 @@ conversation or the `ch-local` command, with an optional, machine-wide file:
 
 ```json
 {"version": 1, "maxOutputBytes": 16777216, "requestTimeout": 60000,
- "forbid": ["moduleSandbox", "autoUpgrade"],
+ "forbid": ["moduleSandbox", "autoUpgrade", "confirmAtTerminal"],
  "modules": ["@countinghouse/ch-pack-ci-failure-triage", "@countinghouse/ch-access-github"],
  "conversation": false}
 ```
@@ -962,14 +962,16 @@ conversation or the `ch-local` command, with an optional, machine-wide file:
 Every key but `version` is optional: `maxOutputBytes` and `requestTimeout`
 lower the hard bounds (`requestTimeout` in whole seconds, as milliseconds:
 the runtime takes seconds, so any other value fails closed); `forbid`
-refuses loosening the sandbox or turning automatic upgrades on; `modules`
+refuses loosening the sandbox, turning automatic upgrades on, or turning
+`confirmAtTerminal` off (ch-local's confirmations kept at a terminal); `modules`
 is the operator's list of modules by package name, parts included: when
 present, only those ever load, at start, in place and on install, whatever
 `settings.json` or the history say, and installing another is refused (a
 ceiling that still holds `packs`, the list before it, is not trusted: it
 says to list each module under `modules`); `"conversation": false` refuses every
 loosening asked for in conversation, so no dialog is ever shown and each
-ends at the terminal command (below). A value above it is
+ends at the terminal command (below); ch-local reads it as forbidding
+`confirmAtTerminal` off too. A value above it is
 `SETTING_ABOVE_CEILING`, a loosening it forbids `SETTING_FORBIDDEN_BY_CEILING`.
 A tightening of the value the runtime runs with is never refused by it. A
 change that only lowers a stored value, and is still above both the ceiling
