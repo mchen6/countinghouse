@@ -169,8 +169,8 @@ describe('stdio 53: the private check, from the vectors shared with ch-local', f
       icacls(root, ['/inheritance:r', '/grant:r', `*${me}:(OI)(CI)F`, '*S-1-5-18:(OI)(CI)F']);
       const file = path.join(root, 'secret.json');
       fs.writeFileSync(file, '{}');
-      // (owned by this user, so the missing access list is the only problem: an admin runner's files are owned by
-      // Administrators, which a refusal's kind takes as another owner)
+      // (owned by this user, so the missing access list is the only problem; an admin runner's files are owned by
+      // Administrators, which the refusal's kind takes as one's own, as the start's check does)
       icacls(file, ['/setowner', `*${me}`]);
       assert.strictEqual(lib.fileAcl(file).owner, me);
       powershell("$a = [System.IO.File]::GetAccessControl($env:CH_ACL_PATH); $a.SetSecurityDescriptorSddlForm('D:NO_ACCESS_CONTROL', 'Access'); [System.IO.File]::SetAccessControl($env:CH_ACL_PATH, $a)", file);
@@ -181,6 +181,38 @@ describe('stdio 53: the private check, from the vectors shared with ch-local', f
       const said = require('../../lib/auth/private-store').storeProblem(file, 'the test file');
       assert.ok(said != null && plainLine.test(said) && !/icacls/i.test(said), String(said));
     } finally {
+      tmp.remove(root);
+    }
+  });
+
+  // A reload reads past a real 'acl' refusal (others may only read the auth file) as the file it refused, on Windows,
+  // whose change time and file index must hold between the two opens; and refuses one that holds other bytes. The
+  // file's owner left as the runner made it (Administrators on an admin runner: one's own, as the start's check
+  // takes it). The Windows leg
+  (WIN ? it : it.skip)('a reload reads past a real read-only grant as the file refused, and refuses other bytes (the Windows leg)', () => {
+    const root = tmp.mkdtemp('ch-acl-vectors-');
+    const FileAuthProvider = require('../../lib/auth/file-provider');
+    const privateFile = require('../../lib/private-file');
+    const real = privateFile.readChecked;
+    try {
+      const me = lib.fileAcl(root).user;
+      icacls(root, ['/inheritance:r', '/grant:r', `*${me}:(OI)(CI)F`, '*S-1-5-18:(OI)(CI)F']);
+      const file = path.join(root, 'auth.json');
+      fs.writeFileSync(file, JSON.stringify({'k-one-0123456789': {userName: 'u1', devices: ['*']}}));
+      icacls(file, ['/grant', '*S-1-1-0:(R)']);
+      const ok = FileAuthProvider.prototype._readChecked.call({configPath: file});
+      assert.strictEqual(ok.verified, false, JSON.stringify(ok.why));
+      assert.ok(ok.config['k-one-0123456789'] != null);
+      // (the identity the read past is given says other bytes: refused)
+      let calls = 0;
+      privateFile.readChecked = function(f, spec, opts) {
+        calls++;
+        if (calls === 2 && spec != null && spec.sameAs != null) spec = Object.assign({}, spec, {sameAs: Object.assign({}, spec.sameAs, {sha256: '0'.repeat(64)})});
+        return real.call(this, f, spec, opts);
+      };
+      assert.throws(() => FileAuthProvider.prototype._readChecked.call({configPath: file}), /was changed or replaced between its check and its read: reload again/);
+    } finally {
+      privateFile.readChecked = real;
       tmp.remove(root);
     }
   });
@@ -198,8 +230,8 @@ describe('stdio 53: the private check, from the vectors shared with ch-local', f
       for (const [grant, kind] of [['(W)', 'acl-w'], ['(R)', 'acl']]) {
         const file = path.join(root, `secret-${kind}.json`);
         fs.writeFileSync(file, '{"ok":1}');
-        // (owned by this user, so the grant under test is the only problem: an admin runner's files are owned by
-        // Administrators, which the refusal's kind takes as another owner, ahead of the grant)
+        // (owned by this user, so the grant under test is the only problem; an admin runner's files are owned by
+        // Administrators, which the refusal's kind takes as one's own, as the start's check does)
         icacls(file, ['/setowner', `*${me}`]);
         assert.strictEqual(lib.fileAcl(file).owner, me);
         icacls(file, ['/grant', `*S-1-1-0:${grant}`]);

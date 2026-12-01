@@ -43,6 +43,42 @@ describe('auth 70: an unchecked reload tightens only, warns once, and reads only
     });
   });
 
+  // (the same, end to end: a real 0644 file, read past by the real check, never a stubbed answer)
+  it('POSIX: a real file others may read: a reload reads it unchecked, refuses what adds, applies what only removes', function(done) {
+    if (process.platform === 'win32' || (process.getuid && process.getuid() === 0)) return this.skip();
+    const dir = tmp.mkdtemp('ch-auth-70-');
+    const file = path.join(dir, 'auth.json');
+    fs.writeFileSync(file, JSON.stringify({'k-one-0123456789': {userName: 'u1', devices: ['dev-a']}, 'k-new-0123456789': {userName: 'u2', devices: ['*']}}));
+    fs.chmodSync(file, 0o644);
+    const p = Object.create(FileAuthProvider.prototype);
+    p.configPath = file;
+    p.config = {'k-one-0123456789': {userName: 'u1', devices: ['dev-a', 'dev-b']}};
+    p.reload((err, r) => {
+      assert.ifError(err);
+      assert.strictEqual(r.ok, false, 'the new key refused');
+      assert.deepStrictEqual(p.config, {'k-one-0123456789': {userName: 'u1', devices: ['dev-a']}}, 'only what removes applied');
+      assert.strictEqual(warned.filter((l) => l.includes('not verified')).length, 1, warned.join('\n'));
+      done();
+    });
+  });
+
+  // (the identity, a hash of the whole file, is taken only where a read past may follow: 'mode' or 'acl', of a
+  // size-bounded spec; never for a refusal no read passes, and never unbounded)
+  it('POSIX: a refusal carries its file\'s identity only for mode or acl, of a size-bounded spec', function() {
+    if (process.platform === 'win32' || (process.getuid && process.getuid() === 0)) this.skip();
+    const dir = tmp.mkdtemp('ch-auth-70-');
+    const file = path.join(dir, 'f.json');
+    fs.writeFileSync(file, '{}');
+    const refusal = (mode, spec) => {
+      fs.chmodSync(file, mode);
+      try { privateFile.readChecked(file, Object.assign({what: 'f', form: /[\s\S]*/, formText: 'text', refuse: (m, kind) => Object.assign(new Error(m), {kind})}, spec), {settle: false}); } catch (e) { return e; }
+      return null;
+    };
+    assert.strictEqual(typeof refusal(0o644, {maxBytes: 1024}).fileId.sha256, 'string', 'mode, bounded');
+    assert.strictEqual(refusal(0o644, {}).fileId, undefined, 'mode, unbounded');
+    assert.strictEqual(refusal(0o666, {maxBytes: 1024}).fileId, undefined, 'mode-w');
+  });
+
   it('a reload not verified that only removes: applied', (done) => {
     const p = Object.create(FileAuthProvider.prototype);
     p.configPath = '/x/auth.json';
@@ -85,6 +121,19 @@ describe('auth 70: an unchecked reload tightens only, warns once, and reads only
       return real.call(this, f, spec, opts);
     };
     assert.throws(() => FileAuthProvider.prototype._readChecked.call({configPath: file}), /was changed or replaced between its check and its read: reload again/);
+    // (each field of the identity counts: a change time, or a birth time, other than the refused file's is refused -- the
+    // identity the read is given says so here, as the same inode number is not had again on every file system)
+    for (const field of ['ctimeNs', 'birthtimeNs']) {
+      privateFile.readChecked = real;
+      calls = 0;
+      write(file, {'k-one-0123456789': {userName: 'u1', devices: ['*']}});
+      privateFile.readChecked = function(f, spec, opts) {
+        calls++;
+        if (calls === 2 && spec != null && spec.sameAs != null) spec = Object.assign({}, spec, {sameAs: Object.assign({}, spec.sameAs, {[field]: spec.sameAs[field] + 1n})});
+        return real.call(this, f, spec, opts);
+      };
+      assert.throws(() => FileAuthProvider.prototype._readChecked.call({configPath: file}), /was changed or replaced between its check and its read: reload again/, field);
+    }
     // (a file that only the same times could not tell apart -- had again within one clock tick -- holds other bytes: refused
     // by them; here the identity the read is given says other bytes)
     privateFile.readChecked = real;
