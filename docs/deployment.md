@@ -273,7 +273,11 @@ metering (`metering.json` with `--meter`; without it calls are counted in
 memory and none is refused), a module's `ctx.redis` data (`kv.json`), and
 jobs and MCP tasks in an in-process runner. `--redisUrl` with
 `--store local` is refused ("choose one"). Several runtime processes may
-share one store directory: every write is locked and merged by key.
+share one store directory: every write is locked and merged by key. They
+must run on one host and in one PID namespace: the lock judges whether its
+holder is alive by its process id and start time, so a store shared across
+hosts (a network filesystem) or across PID namespaces (containers sharing a
+volume) can take a live holder's lock for a dead one's.
 
 What local mode does not keep: jobs and tasks live in memory only, so a
 restart forgets them (`tasks/get` for a task from an earlier process
