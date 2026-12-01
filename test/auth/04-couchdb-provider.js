@@ -13,8 +13,8 @@ describe('auth 04: CouchDBAuthProvider (skips without a reachable CouchDB instan
   let provider;
 
   before(function(done) {
-    // (a local CouchDB's development login, built at run time: no user:password URL literal in the source)
-    const dbUrl = process.env.COUCHDB_TEST_URL || `http://admin:${'12345678'}@127.0.0.1:5984`;
+    // (no fixed password anywhere: a run's own, made now; a real run gives COUCHDB_TEST_URL)
+    const dbUrl = process.env.COUCHDB_TEST_URL || `http://admin:${require('crypto').randomBytes(12).toString('hex')}@127.0.0.1:5984`;
 
     try {
       provider = new CouchDBAuthProvider({dbUrl: dbUrl});

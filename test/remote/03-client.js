@@ -14,7 +14,7 @@ const TOKEN = `ghp_${'A'.repeat(36)}`;
 const remote = (port) => parseRemotes({countinghouse: {remotes: [{name: 'probe', transport: 'streamable-http',
   url: `http://127.0.0.1:${port}/mcp`, headers: {'X-MCP-Toolsets': 'actions,repos'}, credential: {env: 'CH_TEST_REMOTE_TOKEN'}}]}},
 {debug: true}).remotes[0];
-const CREDENTIAL = {header: 'Authorization', value: `Bearer ${TOKEN}`, source: 'CH_TEST_REMOTE_TOKEN'};
+const CREDENTIAL = {header: 'Authorization', value: `Bearer ${TOKEN}`, scheme: 'Bearer', source: 'CH_TEST_REMOTE_TOKEN'};
 const client = (opts) => createRemoteClient(remote(PORT), CREDENTIAL, Object.assign({timeoutMs: 10000, maxBytes: 16 * 1024 * 1024, debug: true}, opts));
 const codeOf = (promise) => promise.then(() => 'resolved', (e) => {
   assert.ok(!String(e.message).includes(TOKEN) && !String(e.stack).includes(TOKEN), `the token in: ${e.message}`);
@@ -291,7 +291,7 @@ describe('remote 03: the client', function() {
   // shortest form, and never a split (the old way did one split and join a form, seven for "Bearer <token>")
   it('cleaning an answer: one replace a string at most, none for a short string, keys copied as they are', () => {
     const {cleanerFor} = require('../../lib/remote/client');
-    const {cleanDeep} = cleanerFor({header: 'Authorization', value: `Bearer ${TOKEN}`});
+    const {cleanDeep} = cleanerFor({header: 'Authorization', value: `Bearer ${TOKEN}`, scheme: 'Bearer'});
     const answer = {rows: Array.from({length: 2000}, (_, i) => ({id: `r${i}`, name: `row ${i} ${'x'.repeat(40)}`, ok: true}))};
     const realReplace = String.prototype.replace;
     const realSplit = String.prototype.split;
@@ -307,11 +307,17 @@ describe('remote 03: the client', function() {
     assert.deepStrictEqual(out, answer);
   });
 
-  it('an Authorization scheme is never taken for the credential ("Negotiate is not supported" stays as it is)', () => {
+  it('the declared scheme is never taken for the credential, on any header ("Negotiate is not supported" stays as it is)', () => {
     const {cleanerFor} = require('../../lib/remote/client');
-    const {cleanDeep, scrub} = cleanerFor({header: 'Authorization', value: `Negotiate ${TOKEN}`});
+    const {cleanDeep, scrub} = cleanerFor({header: 'Authorization', value: `Negotiate ${TOKEN}`, scheme: 'Negotiate'});
     assert.deepStrictEqual(cleanDeep({Negotiate: 'Negotiate is not supported', t: TOKEN}), {Negotiate: 'Negotiate is not supported', t: '<credential>'});
     assert.strictEqual(scrub(`Negotiate is not supported for ${TOKEN}`), 'Negotiate is not supported for <credential>');
+    // (another header with a long scheme: the scheme kept too)
+    const shared = cleanerFor({header: 'X-Auth', value: `SharedKey ${TOKEN}`, scheme: 'SharedKey'});
+    assert.deepStrictEqual(shared.cleanDeep({m: 'SharedKey is required', t: TOKEN}), {m: 'SharedKey is required', t: '<credential>'});
+    // (no scheme declared: a value of two words is the credential, each long word of it a part)
+    const two = cleanerFor({header: 'Authorization', value: 'firstword-0123 secondword-0123', scheme: ''});
+    assert.deepStrictEqual(two.cleanDeep({a: 'firstword-0123', b: 'secondword-0123'}), {a: '<credential>', b: '<credential>'});
     // (a JSON-escaped "/" in a base64 form: caught)
     const slashy = cleanerFor({header: 'X-Key', value: 'k?>?>?>?>?>?>'});
     const b64 = Buffer.from('k?>?>?>?>?>?>').toString('base64');
@@ -322,6 +328,11 @@ describe('remote 03: the client', function() {
     const raw = 'k?>?>?>?>?>?>';
     assert.strictEqual(slashy.cleanDeep({s: encodeURIComponent(raw).replace(/%[0-9A-F]{2}/g, (m) => m.toLowerCase())}).s, '<credential>');
     assert.strictEqual(slashy.cleanDeep({s: encodeURI(raw)}).s, '<credential>');
+    // (Python's quote(): every reserved character encoded but /)
+    const plus = 'k/+=?&k/+=?&k/+=';
+    const quoted = encodeURIComponent(plus).replace(/%2F/g, '/');
+    assert.ok(quoted !== encodeURI(plus) && quoted !== encodeURIComponent(plus), quoted);
+    assert.strictEqual(cleanerFor({header: 'X-Key', value: plus, scheme: ''}).cleanDeep({s: quoted}).s, '<credential>');
   });
 
   it('an answer nested too deep, or naming the credential in two keys, fails the call as a remote error', async () => {

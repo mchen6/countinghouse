@@ -48,8 +48,12 @@ describe('auth 67: CouchDB: no built-in URL or admin credential; nothing printed
   // A --dbUrl Node can't parse (a mistyped port; a password with a raw "/") is refused before anything parses it: Node's
   // own dump of such a URL prints it whole, the password included. Built at run time.
   const BAD_LINE = '--dbUrl is not a valid URL: check its port, and percent-encode any / ? # @ or : in its user and password';
+  const SCHEME_LINE = '--dbUrl must begin with http:// or https://';
   const pass = `pw${'q'.repeat(10)}`;
-  const badUrls = () => [`http://admin:${pass}@127.0.0.1:59x4`, `http://admin:ab/${pass}@127.0.0.1:5984`];
+  // (a mistyped port; a raw "/" in the password; digits then a raw "/", which parses, its password read as a path)
+  const badUrls = () => [`http://admin:${pass}@127.0.0.1:59x4`, `http://admin:ab/${pass}@127.0.0.1:5984`, `http://admin:1234/${pass}@127.0.0.1:5984`];
+  // (no "http://": "admin:" read as the scheme)
+  const noScheme = () => `admin:${pass}@127.0.0.1:5984`;
 
   it('a --dbUrl that is not a URL: init-db exits 2 with no password printed', () => {
     const script = path.join(__dirname, '..', '..', 'lib', 'couchdb-adapter', 'init-db.js');
@@ -59,16 +63,24 @@ describe('auth 67: CouchDB: no built-in URL or admin credential; nothing printed
       assert.strictEqual(r.stderr.trim(), `init-db: ${BAD_LINE}`);
       assert.ok(!(r.stdout + r.stderr).includes(pass), r.stderr);
     }
+    const r = spawnSync(process.execPath, [script, '--dbUrl', noScheme()], {encoding: 'utf8', timeout: 30000});
+    assert.strictEqual(r.status, 2, r.stderr);
+    assert.strictEqual(r.stderr.trim(), `init-db: ${SCHEME_LINE}`);
+    assert.ok(!(r.stdout + r.stderr).includes(pass), r.stderr);
   });
 
   it('a --dbUrl that is not a URL: the provider refuses it, and a start exits 2, with no password printed', () => {
     for (const url of badUrls()) {
       assert.throws(() => new CouchDBAuthProvider({dbUrl: url}), (e) => e.code === 'AUTH_CONFIG_INVALID' && e.message === BAD_LINE && !String(e.stack).includes(pass));
     }
+    assert.throws(() => new CouchDBAuthProvider({dbUrl: noScheme()}), (e) => e.code === 'AUTH_CONFIG_INVALID' && e.message === SCHEME_LINE);
     const framework = path.join(__dirname, '..', '..', 'framework.js');
-    const r = spawnSync(process.execPath, [framework, '--authProvider', 'couchdb', '--dbUrl', badUrls()[0], '--port', String(PORT), '--no-workerThread'], {encoding: 'utf8', timeout: 30000});
-    assert.strictEqual(r.status, 2, r.stderr);
-    assert.match(r.stderr, new RegExp(BAD_LINE.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')));
-    assert.ok(!(r.stdout + r.stderr).includes(pass), r.stderr);
+    // (the two that parse are the ones the start line would have logged whole)
+    for (const [url, line] of [[badUrls()[0], BAD_LINE], [badUrls()[2], BAD_LINE], [noScheme(), SCHEME_LINE]]) {
+      const r = spawnSync(process.execPath, [framework, '--authProvider', 'couchdb', '--dbUrl', url, '--port', String(PORT), '--no-workerThread'], {encoding: 'utf8', timeout: 30000});
+      assert.strictEqual(r.status, 2, r.stderr);
+      assert.ok(r.stderr.includes(line), r.stderr);
+      assert.ok(!(r.stdout + r.stderr).includes(pass), r.stderr);
+    }
   });
 });

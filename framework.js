@@ -137,9 +137,11 @@ if (options.authProvider === 'couchdb' && (typeof(options.dbUrl) !== 'string' ||
   process.exit(2);
 }
 if (options.authProvider === 'couchdb') {
-  // (never handed on unparsed: Node's own dump of a URL it can't parse prints it whole, its password included)
-  try { new URL(options.dbUrl); } catch (e) {
-    console.error('--dbUrl is not a valid URL: check its port, and percent-encode any / ? # @ or : in its user and password');
+  // (checked before anything uses or logs it: Node's own dump of a URL it can't parse prints it whole, and the start line
+  // logs one that parses with no user as it is; lib/couchdb-adapter/db-url.js)
+  const dbUrlProblem = require('./lib/couchdb-adapter/db-url').dbUrlProblem(options.dbUrl);
+  if (dbUrlProblem != null) {
+    console.error(dbUrlProblem);
     process.exit(2);
   }
 }
