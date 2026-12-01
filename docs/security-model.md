@@ -2258,6 +2258,12 @@ the main thread's, not the module's (spec:
   `=` written `\u003d`). And a remote that echoes a credential back with
   extra whitespace can get it into the local log line, until a later
   release fixes it.
+- **The tools it is used for.** A remote may declare `tools`: then the
+  runtime calls no other tool on it with the credential, and refuses any
+  other before the call is charged or the remote hears of it. The
+  credential still goes on the connection and the listing of the remote's
+  tools. A declaration without `tools` lets the module call every tool the
+  remote serves.
 - **One connection and session for every key.** On a runtime that serves
   several keys, a module's remote is reached through one connection and one
   MCP session that all of them share, as they share its credential. A
