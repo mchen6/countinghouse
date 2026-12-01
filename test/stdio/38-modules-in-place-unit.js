@@ -176,7 +176,11 @@ describe('stdio 38: modules in place, server-free (M4 Task 2)', function() {
 
     it('taken as the module\'s allowance when it repeats the start\'s file', () => {
       const r = mip.readModuleRequest(msg({credentials: {'@t/ch-step-s': {[ORIGIN]: {API_KEY: 'COUNTINGHOUSE_CREDENTIAL_1'}}}}), {needsDirs: true});
-      assert.strictEqual(r.credentials.get('@t/ch-step-s').get(ORIGIN).get('API_KEY'), 'COUNTINGHOUSE_CREDENTIAL_1');
+      assert.deepStrictEqual(r.credentials.get('@t/ch-step-s').get(ORIGIN).get('API_KEY'), {slot: 'COUNTINGHOUSE_CREDENTIAL_1', url: null, headers: null, tools: null});
+      // (the endpoint form too: the same slot, with what it was given for)
+      const ep = {slot: 'COUNTINGHOUSE_CREDENTIAL_1', url: `${ORIGIN}/mcp/`, headers: {}, tools: ['search']};
+      const r2 = mip.readModuleRequest(msg({credentials: {'@t/ch-step-s': {[ORIGIN]: {API_KEY: ep}}}}), {needsDirs: true});
+      assert.deepStrictEqual(r2.credentials.get('@t/ch-step-s').get(ORIGIN).get('API_KEY'), ep);
     });
 
     it('refused: an environment name that is not a slot, a slot the start did not name, a module not in dirs', () => {

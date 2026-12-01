@@ -128,7 +128,7 @@ describe('remote 02: version 2, by module', () => {
   it('parses version 2 into module -> origin -> variable -> slot, and the slots it fixes', () => {
     const l = load(Object.assign({}, BOUND, {'@acme/tracker-access': {'https://api.tracker.example': {TRACKER_KEY: SLOT2}}}));
     assert.strictEqual(l.version, 2);
-    assert.strictEqual(entryOf(l, '@countinghouse/ch-access-github').get(ORIGIN).get('GITHUB_TOKEN'), SLOT1);
+    assert.deepStrictEqual(entryOf(l, '@countinghouse/ch-access-github').get(ORIGIN).get('GITHUB_TOKEN'), {slot: SLOT1, url: null, headers: null, tools: null});
     assert.deepStrictEqual(l.slots.get(SLOT2), {module: '@acme/tracker-access', origin: 'https://api.tracker.example', variable: 'TRACKER_KEY'});
     assert.strictEqual(load({}).modules.size, 0, 'an empty version 2 file binds nothing');
   });
@@ -193,6 +193,41 @@ describe('remote 02: version 2, by module', () => {
       {missing: 'not-allowed', why: 'unbound', variable: 'GITHUB_TOKEN', origin: ORIGIN});
   });
 
+  // A binding names the endpoint its key was given for: the remote's whole URL, its declared headers and its tools.
+  // Another server at the origin, other headers, or a tool outside the list gets no key until rebound ('new-endpoint',
+  // 'new-tools'), saying what changed; a narrower list gets it; a bare slot binds no endpoint (today's behaviour).
+  it('a binding\'s endpoint: the same URL, headers and tools within it get the key; a change gets none, saying what', () => {
+    const EP = {slot: SLOT1, url: `${ORIGIN}/mcp/`, headers: {'X-MCP-Readonly': 'true'}, tools: ['actions_list', 'get_job_logs', 'list_commits']};
+    const l = load({'@countinghouse/ch-access-github': {[ORIGIN]: {GITHUB_TOKEN: EP}}});
+    const e = entryOf(l, '@countinghouse/ch-access-github');
+    assert.deepStrictEqual(e.get(ORIGIN).get('GITHUB_TOKEN'), EP);
+    assert.deepStrictEqual(l.slots.get(SLOT1), {module: '@countinghouse/ch-access-github', origin: ORIGIN, variable: 'GITHUB_TOKEN'});
+    const env = {[SLOT1]: TOKEN};
+    const decl = ({path = '/mcp/', headers = {'x-mcp-readonly': 'true'}, tools} = {}) => parseRemotes({name: 'm', countinghouse: {remotes: [{name: 'gh', url: `${ORIGIN}${path}`, credential: 'GITHUB_TOKEN', headers,
+      ...(tools !== undefined ? {tools} : {})}]}}, {debug: true, redisEndpoint: null}).remotes[0];
+    const got = (d) => credentials.resolveModuleCredential(d, env, e, 'x');
+    assert.strictEqual(got(decl({tools: ['list_commits', 'actions_list']})).value, `Bearer ${TOKEN}`, 'narrower, in another order; a header name\'s case is no change');
+    assert.deepStrictEqual(got(decl({tools: ['actions_list', 'create_issue']})), {missing: 'not-allowed', why: 'new-tools', variable: 'GITHUB_TOKEN', origin: ORIGIN, tools: ['create_issue']});
+    assert.deepStrictEqual(got(decl({})), {missing: 'not-allowed', why: 'new-tools', variable: 'GITHUB_TOKEN', origin: ORIGIN, tools: null}, 'no list: every tool');
+    assert.deepStrictEqual(got(decl({path: '/other/', headers: {}, tools: ['actions_list']})),
+      {missing: 'not-allowed', why: 'new-endpoint', variable: 'GITHUB_TOKEN', origin: ORIGIN, changes: ['the path is now /other/', 'the header X-MCP-Readonly is no longer sent']});
+    assert.deepStrictEqual(got(decl({headers: {'X-MCP-Readonly': 'false'}, tools: ['actions_list']})).changes, ['the header X-MCP-Readonly has another value']);
+    // (a bound null list is every tool: any declaration's list is within it)
+    const wide = load({'@countinghouse/ch-access-github': {[ORIGIN]: {GITHUB_TOKEN: {...EP, tools: null}}}});
+    assert.strictEqual(credentials.resolveModuleCredential(decl({tools: ['create_issue']}), env, entryOf(wide, '@countinghouse/ch-access-github'), 'x').value, `Bearer ${TOKEN}`);
+    // (a bare slot binds no endpoint: today's behaviour, never more)
+    assert.strictEqual(credentials.resolveModuleCredential(decl({path: '/other/', tools: ['create_issue']}), env, entryOf(load(BOUND), '@countinghouse/ch-access-github'), 'x').value, `Bearer ${TOKEN}`);
+  });
+
+  it('a binding\'s endpoint is checked as a declaration is: its slot, its URL on its origin, its headers, its tools, nothing else', () => {
+    const EP = {slot: SLOT1, url: `${ORIGIN}/mcp/`, headers: {}, tools: ['a']};
+    for (const bad of [{...EP, tools: []}, {...EP, tools: 'a'}, {...EP, tools: ['a', 'a']}, {...EP, tools: ['‮x']}, {...EP, url: 'https://other.example/mcp/'},
+      {...EP, url: 'not a url'}, {...EP, headers: {'bad name': 'v'}}, {...EP, headers: {A: 1}},
+      {slot: SLOT1, tools: ['a']}, {...EP, more: 1}, {...EP, slot: 'GITHUB_TOKEN'}]) {
+      assert.throws(() => load({'@countinghouse/ch-access-github': {[ORIGIN]: {GITHUB_TOKEN: bad}}}), /GITHUB_TOKEN/, JSON.stringify(bad));
+    }
+  });
+
   it('two modules with one variable name and two values each send their own', () => {
     const l = load({a: {[ORIGIN]: {GITHUB_TOKEN: SLOT1}}, b: {[ORIGIN]: {GITHUB_TOKEN: SLOT2}}});
     const env = {[SLOT1]: TOKEN, [SLOT2]: OTHER};
@@ -229,24 +264,24 @@ describe('remote 02: version 2, by module', () => {
     it('the start\'s bindings are each module\'s allowance', () => {
       assert.strictEqual(credentials.version(), 2);
       assert.strictEqual(credentials.allowance(), null, 'no process-wide (version 1) allowance under version 2');
-      assert.strictEqual(credentials.moduleEntry('@countinghouse/ch-access-github').get(ORIGIN).get('GITHUB_TOKEN'), SLOT1);
+      assert.strictEqual(credentials.moduleEntry('@countinghouse/ch-access-github').get(ORIGIN).get('GITHUB_TOKEN').slot, SLOT1);
       assert.strictEqual(credentials.moduleEntry('@evil/copycat'), undefined);
     });
 
     it('a later entry that repeats the start\'s is taken; it is set and dropped by module', () => {
       const m = credentials.checkEntry('b', {'https://api.b.example': {B_KEY: SLOT2}});
-      assert.strictEqual(m.get('https://api.b.example').get('B_KEY'), SLOT2);
+      assert.strictEqual(m.get('https://api.b.example').get('B_KEY').slot, SLOT2);
       // dropped at its unload: the start's own binding stays (M4a's
       // medium review, finding 2); a module the start bound nothing for
       // has none
       credentials.setModule('b', new Map());
       credentials.dropModule('b');
-      assert.strictEqual(credentials.moduleEntry('b').get('https://api.b.example').get('B_KEY'), SLOT2);
+      assert.strictEqual(credentials.moduleEntry('b').get('https://api.b.example').get('B_KEY').slot, SLOT2);
       credentials.setModule('@t/unbound', m);
       credentials.dropModule('@t/unbound');
       assert.strictEqual(credentials.moduleEntry('@t/unbound'), undefined);
       credentials.setModule('b', m);
-      assert.strictEqual(credentials.moduleEntry('b').get('https://api.b.example').get('B_KEY'), SLOT2);
+      assert.strictEqual(credentials.moduleEntry('b').get('https://api.b.example').get('B_KEY').slot, SLOT2);
     });
 
     it('a later entry naming a slot the start did not name, or one named for another module, variable or origin, is refused', () => {
