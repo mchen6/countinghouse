@@ -126,7 +126,7 @@ describe('stdio 54: countinghouse_settings get, its rows\' changes, the page tot
   });
 });
 
-// The tool's description, word for word as passed (a change is a business review): it names the three values a
+// The tool's description, word for word (a change to it is a reviewed wording change): it names the three values a
 // row's changes can hold while no client is tested, and keeps a loosening the user's own, in their own terminal
 describe('stdio 54: the settings tool\'s description', () => {
   let was;
