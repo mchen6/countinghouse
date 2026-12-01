@@ -44,6 +44,11 @@ describe('auth 69: an ACL refusal others may have written is never read unchecke
     assert.strictEqual(privateFile.aclKind(acl([], {noDacl: true, otherAces: true})), 'acl-w');
     assert.strictEqual(privateFile.aclKind(acl({sid: OTHER, rights: READ, type: 'Allow'}, {owner: OTHER})), 'owner');
     assert.strictEqual(privateFile.aclKind(null), 'acl-w');
+    // (owned by Administrators or SYSTEM, as an admin token's files are: one's own, as privateProblem takes them)
+    for (const owner of ['S-1-5-32-544', 'S-1-5-18']) {
+      assert.strictEqual(privateFile.aclKind(acl({sid: OTHER, rights: READ, type: 'Allow'}, {owner})), 'acl', owner);
+      assert.strictEqual(privateFile.aclKind(acl({sid: OTHER, rights: FULL, type: 'Allow'}, {owner})), 'acl-w', owner);
+    }
   });
 
   it('privateProblem refuses a reading with no DACL even when it claims no other ACEs and clean rules', () => {
@@ -57,12 +62,13 @@ describe('auth 69: an ACL refusal others may have written is never read unchecke
     let calls;
     before(() => { real = privateFile.readChecked; });
     after(() => { privateFile.readChecked = real; });
-    const reload = (kind) => {
+    const reload = (kind, {withId = true} = {}) => {
       calls = [];
       privateFile.readChecked = (file, spec) => {
         calls.push(spec.ownerUnchecked === true ? 'unchecked' : 'checked');
         if (spec.ownerUnchecked === true) return '{}';
-        throw spec.refuse('a refusal', kind);
+        const e = spec.refuse('a refusal', kind);
+        throw withId ? Object.assign(e, {fileId: {dev: 1n, ino: 1n, ctimeNs: 1n, birthtimeNs: 1n, sha256: '0'.repeat(64)}}) : e;
       };
       return FileAuthProvider.prototype._readChecked.call({configPath: 'auth.json'});
     };
@@ -70,6 +76,12 @@ describe('auth 69: an ACL refusal others may have written is never read unchecke
       const r = reload('acl');
       assert.deepStrictEqual(calls, ['checked', 'unchecked']);
       assert.strictEqual(r.verified, false);
+    });
+    it('acl or mode with no identity of its file: refused, never read unchecked', () => {
+      for (const kind of ['acl', 'mode']) {
+        assert.throws(() => reload(kind, {withId: false}), /a refusal/);
+        assert.deepStrictEqual(calls, ['checked'], kind);
+      }
     });
     for (const kind of ['acl-w', 'owner', 'mode-w']) {
       it(`${kind}: refused, never read unchecked`, () => {
