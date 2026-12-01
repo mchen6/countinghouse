@@ -85,6 +85,9 @@ describe('stdio 17: the operator\'s ceiling (part 3, section 4)', () => {
     // (ch-local's extraCaCerts -- extra certificate authorities, a TLS-trust loosening -- is one an operator may forbid:
     // the 1.1 trust must-fix (c))
     assert.deepStrictEqual(parse('{"version": 1, "forbid": ["extraCaCerts"]}').ceiling.forbid, ['extraCaCerts']);
+    // (and through the file itself, as ch-local's start reads it: trusted, the name kept)
+    const read = posix({uid: 0, mode: 0o644, text: '{"version": 1, "forbid": ["extraCaCerts"]}'});
+    assert.deepStrictEqual([read.state, read.ceiling && read.ceiling.forbid], ['trusted', ['extraCaCerts']]);
     // M4a (#413 section 8; #427's high review, 2): the operator's list of modules, by package name
     assert.deepStrictEqual(parse('{"version": 1, "modules": ["@countinghouse/ch-access-github", "ch-step-x"]}').ceiling.modules, ['@countinghouse/ch-access-github', 'ch-step-x']);
   });

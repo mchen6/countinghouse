@@ -970,7 +970,7 @@ conversation or the `ch-local` command, with an optional, machine-wide file:
 
 ```json
 {"version": 1, "maxOutputBytes": 16777216, "requestTimeout": 60000,
- "forbid": ["moduleSandbox", "autoUpgrade", "confirmAtTerminal"],
+ "forbid": ["moduleSandbox", "autoUpgrade", "confirmAtTerminal", "extraCaCerts"],
  "modules": ["@countinghouse/ch-pack-ci-failure-triage", "@countinghouse/ch-access-github"],
  "conversation": false}
 ```
@@ -978,8 +978,12 @@ conversation or the `ch-local` command, with an optional, machine-wide file:
 Every key but `version` is optional: `maxOutputBytes` and `requestTimeout`
 lower the hard bounds (`requestTimeout` in whole seconds, as milliseconds:
 the runtime takes seconds, so any other value fails closed); `forbid`
-refuses loosening the sandbox, turning automatic upgrades on, or turning
-`confirmAtTerminal` off (ch-local's confirmations kept at a terminal); `modules`
+refuses loosening the sandbox, turning automatic upgrades on, turning
+`confirmAtTerminal` off (ch-local's confirmations kept at a terminal), or
+setting ch-local's `extraCaCerts` (ch-local then keeps extra certificate
+authorities at none; only ch-local has this setting, so only it enforces this,
+and a runtime you start yourself takes its certificate authorities from the
+environment you give it); `modules`
 is the operator's list of modules by package name, parts included: when
 present, only those ever load, at start, in place and on install, whatever
 `settings.json` or the history say, and installing another is refused (a
