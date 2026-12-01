@@ -119,4 +119,58 @@ describe('stdio 55: countinghouse_settings, the user\'s own modules\' on/off', (
     const r = (await tool.get()).settings.find((x) => x.name === `enabled.${OWN}`);
     assert.deepStrictEqual([r.loaded, r.version, r.tools], [true, 'c'.repeat(12), ['my_tool_run']]);
   });
+
+  // (a name the switch's grammar can't hold: its record read as unreadable, said, never a get lost whole)
+  it('an own.json name the on/off grammar can\'t hold: own.json read as unreadable, said; the packs\' rows still come', async () => {
+    writeOwn({'-x': ownEntry(), [OWN]: ownEntry()});
+    const got = await make().get();
+    assert.deepStrictEqual(got.settings.filter((r) => r.name.startsWith('enabled.')).map((r) => r.name), [`enabled.${SC}`]);
+    assert.strictEqual(got.notice, 'The list of your own modules could not be read, so their on/off settings are not listed: run `ch-local status` in your own terminal.');
+  });
+
+  it('a modules.json top-level name the grammar can\'t hold: its record read as unreadable, said; the own rows still come', async () => {
+    fs.writeFileSync(path.join(home, 'modules.json'), JSON.stringify({modules: {Upper: {version: '1.0.0', role: 'scenario'}}, packs: {p0: {modules: {Upper: '1.0.0'}}}}));
+    writeOwn({[OWN]: ownEntry()});
+    const got = await make().get();
+    assert.deepStrictEqual(got.settings.filter((r) => r.name.startsWith('enabled.')).map((r) => r.name), [`enabled.${OWN}`]);
+    assert.strictEqual(got.notice, 'The list of installed packs could not be read, so their on/off settings are not listed: run `ch-local status` in your own terminal.');
+  });
+
+  it('modules.json unreadable: an own module own.json vouches for is turned off on request, loaded or not; its on stays refused; its row not said own', async () => {
+    fs.writeFileSync(path.join(home, 'modules.json'), '{"modules": ');
+    writeOwn({[OWN]: ownEntry()});
+    const tool = make();
+    const row = (await tool.get()).settings.find((r) => r.name === `enabled.${OWN}`);
+    assert.deepStrictEqual([row.own, row.version, row.tools], [undefined, null, []]);
+    await tool.set(`enabled.${OWN}`, 'off');
+    assert.strictEqual(stored()[`enabled.${OWN}`], false);
+    await refused(tool.set(`enabled.${OWN}`, 'on'), 'SETTING_RECORD_UNREADABLE');
+  });
+
+  it('own.json unreadable: a stored-off own module\'s on is refused, the record being unreadable', async () => {
+    fs.writeFileSync(file, JSON.stringify({version: 1, values: {[`enabled.${OWN}`]: false}}));
+    fs.writeFileSync(path.join(home, 'own.json'), '{"v": 1, "modules": ');
+    await refused(make().set(`enabled.${OWN}`, 'on'), 'SETTING_RECORD_UNREADABLE');
+  });
+
+  it('an own module named like a pack\'s part: no row of its own; set answers as for the part, with own.json read or not', async () => {
+    const PART = '@countinghouse/ch-access-github';
+    fs.writeFileSync(path.join(home, 'modules.json'), JSON.stringify({modules: {[SC]: {version: '1.0.0', role: 'scenario'}, [PART]: {version: '1.0.0', role: 'part'}},
+      packs: {p0: {modules: {[SC]: '1.0.0', [PART]: '1.0.0'}}}}));
+    writeOwn({[PART]: ownEntry({friendlyName: 'ch-access-github'})});
+    const rows = (await make().get()).settings.filter((r) => r.name.startsWith('enabled.'));
+    assert.deepStrictEqual(rows.map((r) => r.name), [`enabled.${SC}`]);
+    await refused(make().set(`enabled.${PART}`, 'off'), 'SETTING_UNKNOWN');
+    fs.writeFileSync(path.join(home, 'own.json'), '{"v": 1, "modules": ');
+    await refused(make().set(`enabled.${PART}`, 'off'), 'SETTING_UNKNOWN');
+  });
+
+  it('a shared runtime\'s session sees the own rows as a pack\'s, and makes an off the same way', async () => {
+    writeOwn({[OWN]: ownEntry()});
+    const ctx = {shared: true, session: 'd'.repeat(32), clientInfo: {name: 'claude-code', version: '2.1.323'}, capabilities: {elicitation: {form: {}}}};
+    const rows = (await make().get(ctx)).settings.filter((r) => r.name.startsWith('enabled.'));
+    const own = rows.find((r) => r.module === OWN);
+    const pack = rows.find((r) => r.module === SC);
+    assert.deepStrictEqual([own.own, own.changes], [true, pack.changes]);
+  });
 });
