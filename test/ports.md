@@ -174,7 +174,7 @@ one) as well as the ports it binds.
 | `test/remote/11-hop-then-remote.js` | 9742–9743 |
 | `test/remote/16-charge-bound.js` | 9828 |
 | `test/sandbox/01-modes.js` | 9605 |
-| `test/sandbox/02-permissions.js` | 9606 |
+| `test/sandbox/02-permissions.js` | 9606, 9850 |
 | `test/sandbox/04-load-time.js` | 9607 |
 | `test/sandbox/05-lockdown.js` | 9608–9610, 9771–9773 |
 | `test/sandbox/07-restart.js` | 9611–9614 |

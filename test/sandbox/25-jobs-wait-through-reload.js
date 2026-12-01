@@ -65,7 +65,7 @@ describe('sandbox 25: a job waits through its module\'s reload', function() {
           // A block ceiling the slow loads below stay under.
           const policy = path.join(base, 'policy.json');
           fs.writeFileSync(policy, JSON.stringify({limits: {maxBlockMs: 60000}}));
-          args.push('--modulePolicy', policy);
+          args.push('--moduleSandbox', 'audit', '--modulePolicy', policy);
         } else {
           args.push(...s.extraArgs);
         }
@@ -143,7 +143,7 @@ describe('sandbox 25: a job waits through its module\'s reload', function() {
       await mcpCall(PORT, KEY, 'worker_end_endservice_crash', {}).catch(() => null);
       await waitFor(async () => codeOf(await ping()) === 'MODULE_RESTARTING' || codeOf(await ping()) === 'MODULE_SUSPENDED', 10000, 'the restart to begin');
     };
-    before(async () => { server = await startServer(PORT, ['--debug', '--debugKey', KEY, '--workerThread', '--loadModule', END]); });
+    before(async () => { server = await startServer(PORT, ['--debug', '--debugKey', KEY, '--workerThread', '--moduleSandbox', 'audit', '--loadModule', END]); });
     beforeEach(async () => {
       await post(PORT, KEY, '/restart-module', {name: 'worker-end'});
       await waitFor(async () => (await ping()).status === 200, 20000, 'worker-end to answer');

@@ -246,7 +246,7 @@ own code, return `ctx.error(...)` (with the runtime's error as its
 `cause` if you want to keep it). Any sandbox mode freezes the error class
 in the module's worker and keeps the runtime's way of issuing errors out
 of the module's reach; only `enforce` also blocks a module from requiring
-countinghouse's own files. `audit`, the worker default, records such a
+countinghouse's own files. `audit`, an operator's explicit choice, records such a
 require but allows it, and single-thread mode and `--moduleSandbox off`
 have no sandbox ([security model](security-model.md)): there a module can
 forge this as it can do anything else.

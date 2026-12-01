@@ -53,7 +53,7 @@ describe('stdio 15: countinghouse_settings, spawned', function() {
     assert.deepStrictEqual(set.result.structuredContent, {name: 'requestTimeout', old: 30000, new: 20000, applies: 'now'});
     assert.deepStrictEqual(JSON.parse(fs.readFileSync(file, 'utf8')).values, {requestTimeout: 20000});
     // a loosening conversation may never make (part 3): automatic upgrades on,
-    // on every OS (the sandbox has only audit on Windows, #195)
+    // on every OS (a loosening is refused here whatever the sandbox's mode)
     const loosen = await call(4, {action: 'set', name: 'autoUpgrade', value: 'on'});
     assert.strictEqual(loosen.result.isError, true);
     assert.strictEqual(loosen.result._meta['countinghouse/code'], 'SETTING_LOOSENS_A_GUARD');
