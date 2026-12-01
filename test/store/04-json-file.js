@@ -455,6 +455,63 @@ describe('store 04: a refused rename is tried again for a moment before the writ
     } finally { f.close(); }
   });
 
+  it('a write\'s temp whose removal is refused is tried again at a later take, never left for good', () => {
+    const dir = rtTmp.mkdtemp('ch-store04-rt-'); const file = path.join(dir, 'm.json');
+    const f = openJsonFile(file);
+    const realUnlink = fs.unlinkSync;
+    let refuseUnlink = true;
+    try {
+      // (the rename failing otherwise than refused -- EXDEV -- and the temp's removal refused once)
+      fs.renameSync = function(from, to) { if (String(from).includes('.tmp-') && String(to) === file) throw Object.assign(new Error('EXDEV'), {code: 'EXDEV', syscall: 'rename'}); return realRename.apply(this, arguments); };
+      fs.unlinkSync = function(p) { if (refuseUnlink && String(p).includes('.tmp-')) { refuseUnlink = false; throw Object.assign(new Error('EBUSY'), {code: 'EBUSY', syscall: 'unlink'}); } return realUnlink.apply(this, arguments); };
+      f.set('k', 'v');
+      f.flush();
+      assert.ok(forTests.leftTmps().some((t) => t.includes('.tmp-')), JSON.stringify(forTests.leftTmps()));
+      fs.renameSync = realRename;
+      fs.unlinkSync = realUnlink;
+      // (the next take removes it)
+      withStoreLock(dir, () => {});
+      assert.deepStrictEqual(temps(dir), []);
+      assert.ok(!forTests.leftTmps().some((t) => t.includes('m.json.tmp-')));
+    } finally { fs.unlinkSync = realUnlink; f.close(); }
+  });
+
+  it('update(): a hold a taker\'s settle gives up keeps its wait (only the answer, or the exit, ends it)', async () => {
+    const dir = rtTmp.mkdtemp('ch-store04-rt-'); const file = path.join(dir, 'm.json'); const lock = path.join(dir, '.lock');
+    const sleeper = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], {stdio: 'ignore'});
+    const f = openJsonFile(file);
+    forTests.renameTries(5);
+    const sinces = () => announcements(dir).filter((w) => w.pid === process.pid && forTests.fresh(w)).map((w) => w.since);
+    try {
+      fs.writeFileSync(lock, JSON.stringify({pid: sleeper.pid, startId: 't1', instance: 'other', n: 1, at: Date.now()}));
+      only = file;
+      refuseNext = 5;
+      const done = new Promise((resolve) => f.update('k', () => 'v', (err) => resolve(err)));
+      let first = null;
+      for (let i = 0; i < 2000 && first == null; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        const s = sinces();
+        if (s.length > 0 && fs.existsSync(lock)) { first = s[0]; fs.unlinkSync(lock); }
+      }
+      assert.ok(first != null, 'announced while busy');
+      // (held, its rename refused: a taker settles it, the rest of the 5 refused; then the lock planted again)
+      for (let i = 0; i < 2000 && forTests.heldRetries() === 0; i++) await new Promise((resolve) => setImmediate(resolve));
+      const g = openJsonFile(path.join(dir, 'g.json'));
+      g.set('x', 1);
+      g.flush();
+      g.close();
+      fs.writeFileSync(lock, JSON.stringify({pid: sleeper.pid, startId: 't1', instance: 'other', n: 2, at: Date.now()}));
+      let second = null;
+      for (let i = 0; i < 2000 && second == null; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        const s = sinces();
+        if (s.length > 0 && fs.existsSync(lock)) { second = s[0]; fs.unlinkSync(lock); }
+      }
+      assert.strictEqual(second, first, 'the same since after the settle gave up');
+      assert.strictEqual(await done, null);
+    } finally { forTests.renameTries(null); sleeper.kill('SIGKILL'); try { fs.unlinkSync(lock); } catch (e) { /* gone */ } f.close(); }
+  });
+
   it('update(): a change made while the rename is tried again stays for the next write, never dropped', async () => {
     const dir = rtTmp.mkdtemp('ch-store04-rt-'); const file = path.join(dir, 'm.json');
     const f = openJsonFile(file);
