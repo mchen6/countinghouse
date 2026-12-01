@@ -314,9 +314,7 @@ consequences worth internalising before reading any output:
 
 - **False positives are routine.** On this repository it flags
   `lib/error-info.zh-CN.json`'s `"...TOKEN": "<Chinese error message>"` as a
-  credential assignment, and CouchDB's documented default
-  `http://admin:12345678@127.0.0.1:5984` in three places. Both are correct
-  pattern matches and neither is a leak.
+  credential assignment. That's a correct pattern match and not a leak.
 - **A clean result proves nothing.** Any credential format outside the pattern
   list is invisible to it, and a base64 blob or a high-entropy string with no
   telltale prefix will not be found.

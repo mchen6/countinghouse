@@ -14,7 +14,7 @@ const TOKEN = `ghp_${'A'.repeat(36)}`;
 const remote = (port) => parseRemotes({countinghouse: {remotes: [{name: 'probe', transport: 'streamable-http',
   url: `http://127.0.0.1:${port}/mcp`, headers: {'X-MCP-Toolsets': 'actions,repos'}, credential: {env: 'CH_TEST_REMOTE_TOKEN'}}]}},
 {debug: true}).remotes[0];
-const CREDENTIAL = {header: 'Authorization', value: `Bearer ${TOKEN}`, source: 'CH_TEST_REMOTE_TOKEN'};
+const CREDENTIAL = {header: 'Authorization', value: `Bearer ${TOKEN}`, scheme: 'Bearer', source: 'CH_TEST_REMOTE_TOKEN'};
 const client = (opts) => createRemoteClient(remote(PORT), CREDENTIAL, Object.assign({timeoutMs: 10000, maxBytes: 16 * 1024 * 1024, debug: true}, opts));
 const codeOf = (promise) => promise.then(() => 'resolved', (e) => {
   assert.ok(!String(e.message).includes(TOKEN) && !String(e.stack).includes(TOKEN), `the token in: ${e.message}`);
@@ -256,6 +256,107 @@ describe('remote 03: the client', function() {
     const e = await c.call('echo_text', {}).then(() => null, (err) => err);
     assert.ok(e != null && !e.message.includes(TOKEN), e && e.message);
     assert.ok(e.message.includes('<credential>'), e.message);
+  });
+
+  // A remote that writes the credential back into a tool's result (its text, its structured
+  // content, its _meta) hands it to no one: the module, and so the model, sees <credential> in its place
+  it('a result that carries the credential back reaches the caller without it', async () => {
+    server.setMode('echoauth');
+    c = client();
+    const r = await c.call('echo_text', {});
+    const text = JSON.stringify(r);
+    for (const form of [TOKEN, `Bearer ${TOKEN}`, encodeURIComponent(`Bearer ${TOKEN}`), Buffer.from(TOKEN).toString('base64'), Buffer.from(`Bearer ${TOKEN}`).toString('base64'),
+      Buffer.from(TOKEN).toString('base64url'), Buffer.from(`Bearer ${TOKEN}`).toString('base64').replace(/=+$/, ''),
+      encodeURIComponent(`Bearer ${TOKEN}`).replace(/%[0-9A-F]{2}/g, (m) => m.toLowerCase()), encodeURI(`Bearer ${TOKEN}`)]) {
+      assert.ok(!text.includes(form), `${form.slice(0, 12)}... in the result: ${text.slice(0, 400)}`);
+    }
+    assert.ok(text.includes('<credential>'), text.slice(0, 400));
+    // (its shape kept: the same content items and fields, only the strings cleaned)
+    assert.strictEqual(r.content.length, 2);
+    assert.deepStrictEqual(Object.keys(r.structuredContent).sort(), ['<credential>', 'auth', 'nested']);
+  });
+
+  it('a "__proto__" key in an answer stays a key, never the result\'s prototype', async () => {
+    server.setMode('protokey');
+    c = client();
+    const r = await c.call('echo_text', {});
+    const inner = r.structuredContent.inner;
+    assert.strictEqual(inner.admin, undefined, JSON.stringify(r.structuredContent));
+    assert.strictEqual(Object.getPrototypeOf(inner), Object.prototype);
+    assert.ok(Object.prototype.hasOwnProperty.call(inner, '__proto__'), 'an own key');
+    assert.deepStrictEqual(inner['__proto__'], {admin: true});
+  });
+
+  // The cleaning's own work, counted rather than timed: one replace a string at most, none for a string shorter than the
+  // shortest form, and never a split (the old way did one split and join a form, seven for "Bearer <token>")
+  it('cleaning an answer: one replace a string at most, none for a short string, keys copied as they are', () => {
+    const {cleanerFor} = require('../../lib/remote/client');
+    const {cleanDeep} = cleanerFor({header: 'Authorization', value: `Bearer ${TOKEN}`, scheme: 'Bearer'});
+    const answer = {rows: Array.from({length: 2000}, (_, i) => ({id: `r${i}`, name: `row ${i} ${'x'.repeat(40)}`, ok: true}))};
+    const realReplace = String.prototype.replace;
+    const realSplit = String.prototype.split;
+    let replaces = 0;
+    let splits = 0;
+    String.prototype.replace = function(...a) { replaces++; return realReplace.apply(this, a); };
+    String.prototype.split = function(...a) { splits++; return realSplit.apply(this, a); };       
+    let out;
+    try { out = cleanDeep(answer); } finally { String.prototype.replace = realReplace; String.prototype.split = realSplit; }
+    // (2000 names of 50+ characters are long enough to hold a form; ids, short, and keys are not)
+    assert.strictEqual(replaces, 2000);
+    assert.strictEqual(splits, 0);
+    assert.deepStrictEqual(out, answer);
+  });
+
+  it('the declared scheme is never taken for the credential, on any header ("Negotiate is not supported" stays as it is)', () => {
+    const {cleanerFor} = require('../../lib/remote/client');
+    const {cleanDeep, scrub} = cleanerFor({header: 'Authorization', value: `Negotiate ${TOKEN}`, scheme: 'Negotiate'});
+    assert.deepStrictEqual(cleanDeep({Negotiate: 'Negotiate is not supported', t: TOKEN}), {Negotiate: 'Negotiate is not supported', t: '<credential>'});
+    assert.strictEqual(scrub(`Negotiate is not supported for ${TOKEN}`), 'Negotiate is not supported for <credential>');
+    // (another header with a long scheme: the scheme kept too)
+    const shared = cleanerFor({header: 'X-Auth', value: `SharedKey ${TOKEN}`, scheme: 'SharedKey'});
+    assert.deepStrictEqual(shared.cleanDeep({m: 'SharedKey is required', t: TOKEN}), {m: 'SharedKey is required', t: '<credential>'});
+    // (no scheme declared: a value of two words is the credential, each long word of it a part)
+    const two = cleanerFor({header: 'Authorization', value: 'firstword-0123 secondword-0123', scheme: ''});
+    assert.deepStrictEqual(two.cleanDeep({a: 'firstword-0123', b: 'secondword-0123'}), {a: '<credential>', b: '<credential>'});
+    // (a JSON-escaped "/" in a base64 form: caught)
+    const slashy = cleanerFor({header: 'X-Key', value: 'k?>?>?>?>?>?>'});
+    const b64 = Buffer.from('k?>?>?>?>?>?>').toString('base64');
+    assert.ok(b64.includes('/'), b64);
+    assert.strictEqual(slashy.cleanDeep({s: JSON.stringify(b64)}).s, '"<credential>"');
+    assert.strictEqual(slashy.cleanDeep({s: `"${b64.replace(/\//g, '\\/')}"`}).s, '"<credential>"');
+    // (URL-encoded with lower-case hex, and as a URI, "?" left as is: caught)
+    const raw = 'k?>?>?>?>?>?>';
+    assert.strictEqual(slashy.cleanDeep({s: encodeURIComponent(raw).replace(/%[0-9A-F]{2}/g, (m) => m.toLowerCase())}).s, '<credential>');
+    assert.strictEqual(slashy.cleanDeep({s: encodeURI(raw)}).s, '<credential>');
+    // (Python's quote(): every reserved character encoded but /)
+    const plus = 'k/+=?&k/+=?&k/+=';
+    const quoted = encodeURIComponent(plus).replace(/%2F/g, '/');
+    assert.ok(quoted !== encodeURI(plus) && quoted !== encodeURIComponent(plus), quoted);
+    assert.strictEqual(cleanerFor({header: 'X-Key', value: plus, scheme: ''}).cleanDeep({s: quoted}).s, '<credential>');
+  });
+
+  it('an answer nested too deep, or naming the credential in two keys, fails the call as a remote error', async () => {
+    for (const mode of ['deepanswer', 'twokeys']) {
+      server.setMode(mode);
+      c = client();
+      assert.strictEqual(await codeOf(c.call('echo_text', {})), 'REMOTE_PROTOCOL', mode);
+      await c.close();
+      c = null;
+    }
+  });
+
+  it('a tool list that carries the credential is listed without it', async () => {
+    server.setMode('ok');
+    server.extraTools.push(`leak_${TOKEN}`);
+    try {
+      c = client();
+      const tools = await c.list();
+      const text = JSON.stringify(tools);
+      assert.ok(!text.includes(TOKEN), text.slice(0, 400));
+      assert.ok(tools.some((t) => t.name === 'leak_<credential>'), text.slice(0, 400));
+    } finally {
+      server.extraTools.pop();
+    }
   });
 
   it('a timed-out call leaves no socket open', async () => {

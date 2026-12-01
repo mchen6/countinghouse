@@ -1570,7 +1570,8 @@ const result = await ctx.call('remote:github/actions_list', {method: 'list_workf
 ```
 
 The result is the MCP `CallToolResult` as the server sent it, with nothing
-parsed and nothing stripped. A tool's own error (`isError: true`) is a
+parsed, except that if the server writes the remote's credential back, it
+is replaced with `<credential>` (see the security model). A tool's own error (`isError: true`) is a
 result, so the module can read its text. Only a failure to get an answer
 rejects, with a code:
 

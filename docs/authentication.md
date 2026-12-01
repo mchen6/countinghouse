@@ -241,7 +241,9 @@ node lib/couchdb-adapter/init-db.js --dbUrl http://admin:password@127.0.0.1:5984
 
 (safe to re-run — it updates the design document in place rather than
 failing on a conflict). Start the server with `--authProvider couchdb
---dbUrl <same url>`.
+--dbUrl <same url>`. Both need `--dbUrl`: there is no default URL, and so no
+built-in admin credential. What they print never shows the URL's user or
+password.
 
 User documents look like:
 
