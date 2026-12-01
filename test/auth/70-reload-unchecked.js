@@ -11,14 +11,19 @@ const tmp = require('../helpers/test-tmp').forFile(['ch-auth-70-']);
 describe('auth 70: an unchecked reload tightens only, warns once, and reads only the file its check refused', () => {
   let LOG;
   let realW;
+  let loggerWas;
   let warned;
+  const privateFile = require('../../lib/private-file');
+  const realReadChecked = privateFile.readChecked;
   before(() => {
     LOG = require('../../lib/logger');
+    loggerWas = LOG.logger;
     LOG.createLogger();
     realW = LOG.W;
   });
+  after(() => { LOG.logger = loggerWas; });
   beforeEach(() => { warned = []; LOG.W = (line) => { warned.push(String(line)); }; });
-  afterEach(() => { LOG.W = realW; });
+  afterEach(() => { LOG.W = realW; privateFile.readChecked = realReadChecked; });
 
   it('a reload not verified that would add a key or widen a grant: refused, the current grants kept; one warning naming the file', (done) => {
     const p = Object.create(FileAuthProvider.prototype);
@@ -61,18 +66,25 @@ describe('auth 70: an unchecked reload tightens only, warns once, and reads only
     const ok = FileAuthProvider.prototype._readChecked.call({configPath: file});
     assert.strictEqual(ok.verified, false);
     assert.ok(ok.config['k-one-0123456789'] != null);
-    // (swapped between the check and the read: another file renamed into its place after the checked read refused)
-    const privateFile = require('../../lib/private-file');
-    const real = privateFile.readChecked;
+    // (swapped between the check and the read: another file renamed into its place after the checked read refused; the stub
+    // restored after each test)
+    const real = realReadChecked;
     let calls = 0;
     privateFile.readChecked = function(f, spec, opts) {
       calls++;
       if (calls === 2) { const other = path.join(dir, 'other.json'); write(other, {'k-evil-012345678': {userName: 'x', devices: ['*']}}); fs.renameSync(other, file); }
       return real.call(this, f, spec, opts);
     };
-    try {
-      assert.throws(() => FileAuthProvider.prototype._readChecked.call({configPath: file}), /was changed or replaced between its check and its read: reload again/);
-    } finally { privateFile.readChecked = real; }
+    assert.throws(() => FileAuthProvider.prototype._readChecked.call({configPath: file}), /was changed or replaced between its check and its read: reload again/);
+    // (the same inode number had again by a file made in its place: its times tell it apart)
+    privateFile.readChecked = real;
+    calls = 0;
+    privateFile.readChecked = function(f, spec, opts) {
+      calls++;
+      if (calls === 2) { fs.unlinkSync(file); write(file, {'k-evil-012345678': {userName: 'x', devices: ['*']}}); }
+      return real.call(this, f, spec, opts);
+    };
+    assert.throws(() => FileAuthProvider.prototype._readChecked.call({configPath: file}), /was changed or replaced between its check and its read: reload again/);
   });
 
   it('a grant of any right outside the read-only ones may write (an allow-list, fail closed)', () => {
@@ -99,7 +111,9 @@ describe('auth 70: an unchecked reload tightens only, warns once, and reads only
     assert.ok(advice({}, {kind: 'acl-w', fileKind: 'keys'}).includes(`${ALREADY} check its content, and replace the API keys in it, before you make it private.`));
     assert.ok(advice({otherAces: true}, {kind: 'acl'}).endsWith('\nThese lines don\'t remove the rule that isn\'t a plain allow or deny; if the file is still refused after them, create a new file in its place.'));
     assert.ok(!advice({}, {kind: 'acl'}).includes('These lines don'));
-    assert.strictEqual(advice({noDacl: true}, {kind: 'acl-w'}), '', 'no lines: no advice');
+    assert.strictEqual(advice({noDacl: true}, {kind: 'acl-w', fileKind: 'secret'}), `. ${ALREADY} make a new one.`, 'no lines: the sentence alone');
+    assert.strictEqual(advice({noDacl: true}, {kind: 'acl'}), '', 'no lines, read-only: nothing');
+    assert.ok(advice({otherAces: undefined}, {kind: 'acl'}).includes('These lines don'), 'otherAces not said plainly: as a rule not plain');
   });
 
   tmp.hooks();
