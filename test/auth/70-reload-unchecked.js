@@ -177,7 +177,11 @@ describe('auth 70: an unchecked reload tightens only, warns once, and reads only
     const acl = (o) => Object.assign({user: ME, owner: ME, reader: 'file', otherAces: false, rules: [{sid: ME, rights: 2032127, type: 'Allow'}, {sid: 'S-1-1-0', rights: 2032127, type: 'Allow'}]}, o);
     const advice = (o, opts) => winAcl.refusalAdvice('C:\\x\\f.json', acl(o), opts);
     const ALREADY = 'Someone else may already have read or changed it:';
-    assert.ok(advice({}, {kind: 'acl'}).startsWith('; to make it so, in Windows PowerShell (powershell.exe):\n  icacls '), 'read-only: as before');
+    // (others may only read it: what they may already have read, per file, before the lines)
+    const READ = 'Someone else may already have read it';
+    assert.ok(advice({}, {kind: 'acl'}).startsWith(`. ${READ}. To make it private, in Windows PowerShell (powershell.exe):\n  icacls `), 'read-only, content');
+    assert.ok(advice({}, {kind: 'acl', fileKind: 'secret'}).startsWith(`. ${READ}: make a new one. To make it private,`));
+    assert.ok(advice({}, {kind: 'acl', fileKind: 'keys'}).startsWith(`. ${READ}: replace the API keys in it once you make it private. To make it private,`));
     assert.ok(!advice({}, {kind: 'acl'}).includes(ALREADY));
     assert.ok(advice({}, {kind: 'acl-w', fileKind: 'content'}).startsWith(`. ${ALREADY} check its content before you make it private. To make it private, in Windows PowerShell (powershell.exe):\n  `));
     assert.ok(advice({}, {kind: 'owner', fileKind: 'secret'}).startsWith(`. ${ALREADY} make a new one. To make it private,`));
@@ -185,7 +189,7 @@ describe('auth 70: an unchecked reload tightens only, warns once, and reads only
     assert.ok(advice({otherAces: true}, {kind: 'acl'}).endsWith('\nThese lines don\'t remove the rule that isn\'t a plain allow or deny; if the file is still refused after them, create a new file in its place.'));
     assert.ok(!advice({}, {kind: 'acl'}).includes('These lines don'));
     assert.strictEqual(advice({noDacl: true}, {kind: 'acl-w', fileKind: 'secret'}), `. ${ALREADY} make a new one.`, 'no lines: the sentence alone');
-    assert.strictEqual(advice({noDacl: true}, {kind: 'acl'}), '', 'no lines, read-only: nothing');
+    assert.strictEqual(advice({noDacl: true}, {kind: 'acl'}), `. ${READ}.`, 'no lines, read-only: the sentence alone');
     assert.ok(advice({otherAces: undefined}, {kind: 'acl'}).includes('These lines don'), 'otherAces not said plainly: as a rule not plain');
   });
 

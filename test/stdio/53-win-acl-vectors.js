@@ -240,8 +240,9 @@ describe('stdio 53: the private check, from the vectors shared with ch-local', f
         assert.ok(refused != null, `${grant}: refused`);
         assert.strictEqual(refused.kind, kind, `${grant}: ${refused.message}`);
         if (kind !== 'acl') continue;
-        // (the lines after the lead-in, run in Windows PowerShell as printed)
-        const lead = 'to make it so, in Windows PowerShell (powershell.exe):\n  ';
+        // (the lines after the lead-in, run in Windows PowerShell as printed; what others may already have read said first)
+        assert.ok(refused.message.includes('. Someone else may already have read it. To make it private, in Windows PowerShell'), refused.message);
+        const lead = 'in Windows PowerShell (powershell.exe):\n  ';
         assert.ok(refused.message.includes(lead), refused.message);
         const lines = refused.message.slice(refused.message.indexOf(lead) + lead.length).split('\n').map((l) => l.trim()).join('\n');
         powershell(lines, file);
