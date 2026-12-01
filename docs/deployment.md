@@ -170,7 +170,7 @@ services:
     cpus: 2
     # a stop drains first: the calls running, up to --requestTimeout and a
     # second, then their charges, up to about 11 s (42 s in all with the
-    # defaults); Docker's default 10 s would kill it mid-drain, unbilled
+    # defaults); Docker's default 10 s would kill it mid-drain
     stop_grace_period: 45s
     networks: [front, back]
     # no `ports:`: only the ingress, on `front`, reaches it
@@ -242,8 +242,8 @@ The same posture, in outline:
   - `terminationGracePeriodSeconds: 45` or more: a stop drains first (the
     calls running, up to `--requestTimeout` and a second, then their
     charges, up to about 11 s: 42 s in all with the defaults), and the
-    default 30 s would kill it mid-drain, with a call running past it
-    unbilled. Raise it with `--requestTimeout`;
+    default 30 s would kill it mid-drain, cutting a call running past it.
+    Raise it with `--requestTimeout`;
   - the auth config from a **Secret**. A Secret volume's files are owned by
     root, and the runtime reads the auth file only when it is its own user's
     and owner-only (it holds keys), so an initContainer, running as the same
@@ -273,7 +273,11 @@ metering (`metering.json` with `--meter`; without it calls are counted in
 memory and none is refused), a module's `ctx.redis` data (`kv.json`), and
 jobs and MCP tasks in an in-process runner. `--redisUrl` with
 `--store local` is refused ("choose one"). Several runtime processes may
-share one store directory: every write is locked and merged by key.
+share one store directory: every write is locked and merged by key. They
+must run on one host and in one PID namespace: the lock judges whether its
+holder is alive by its process id and start time, so a store shared across
+hosts (a network filesystem) or across PID namespaces (containers sharing a
+volume) can take a live holder's lock for a dead one's.
 
 What local mode does not keep: jobs and tasks live in memory only, so a
 restart forgets them (`tasks/get` for a task from an earlier process
@@ -309,12 +313,14 @@ then waits for the calls and task passes already running to answer, up to
 `--requestTimeout` and a second, and for their charges to be written, up
 to the local store's ten-second wait for its lock and a second. Then the
 process exits. What is still running or pending at a bound is logged (a
-charge by its key's fingerprint, never the key) and goes unbilled: a task's
-pass longer than that bound (a `--jobTimeout` longer than
-`--requestTimeout`) is cut there, and under Redis BullMQ runs it again
-later. A second signal exits at once, first writing to stderr what it
-leaves: the calls still running and each charge not yet written (by its
-key's fingerprint and the tool). A repeat within two seconds is the same
+charge by its key's fingerprint, never the key). A call still running is
+cut there: a task's pass longer than that bound (a `--jobTimeout` longer
+than `--requestTimeout`) is cut, and under Redis BullMQ runs it again
+later. A charge still pending is kept in the billing journal, owed or
+unsure, and its line says which; one the journal can't take is unbilled if
+never written. A second signal exits at once, first writing to stderr what
+it leaves: the calls still running and each charge not yet written (by its
+key's fingerprint and the tool, with what the journal kept). A repeat within two seconds is the same
 stop, not a second signal: `--hardened`'s launcher forwards the signal to
 the runtime in its process group, so a terminal's Ctrl-C or a service
 manager's stop reaches it twice. A stop begun without a signal (stdin's
