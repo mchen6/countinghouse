@@ -91,6 +91,20 @@ describe('stdio 54: countinghouse_settings get, its rows\' changes, the page tot
       assert.strictEqual(c[`enabled.${SC}`], 'needs your confirmation');
     });
 
+    // (the operator's ceiling first, wherever it is asked: never a terminal command ch-local then refuses)
+    it('the operator\'s ceiling first: what it forbids, or one that can\'t be trusted, is fixed by the operator, not the terminal\'s', async () => {
+      let c = changesOf(await make({allowlist: TESTED, ceiling: () => trusted({forbid: ['moduleSandbox', 'autoUpgrade']})}).get(ctx));
+      assert.deepStrictEqual([c.moduleSandbox, c.autoUpgrade, c.upgradeCheck], ['fixed by the operator', 'fixed by the operator', 'at a terminal only']);
+      c = changesOf(await make({allowlist: TESTED, ceiling: () => ({state: 'untrusted', file: CEILING_FILE, problem: 'others may write it'})}).get(ctx));
+      assert.deepStrictEqual(SIX.map((n) => c[n]), ['fixed by the operator', 'fixed by the operator', 'fixed by the operator', 'fixed by the operator', 'at a terminal only', 'fixed by the operator']);
+    });
+
+    it('its own lowering where the ceiling turns conversation off: nothing moves it but the session\'s end, so fixed by the operator', async () => {
+      sessionSettings.set(S, 'requestTimeout', 10000);
+      const r = (await make({ceiling: () => trusted({conversation: false})}).get(ctx)).settings.find((x) => x.name === 'requestTimeout');
+      assert.deepStrictEqual([r.value, r.override, r.changes], [10000, 'this session', 'fixed by the operator']);
+    });
+
     it('a cap of its own, apart from the runtime-wide one: value is what it runs with, the runtime\'s beside it, marked as this session\'s', async () => {
       const row = async (n) => (await make().get(ctx)).settings.find((r) => r.name === n);
       let r = await row('maxOutputBytes');
@@ -126,7 +140,7 @@ describe('stdio 54: countinghouse_settings get, its rows\' changes, the page tot
   });
 });
 
-// The tool's description, word for word (a change to it is a reviewed wording change): it names the three values a
+// The tool's description, word for word (a change is a business review): it names the three values a
 // row's changes can hold while no client is tested, and keeps a loosening the user's own, in their own terminal
 describe('stdio 54: the settings tool\'s description', () => {
   let was;
@@ -137,6 +151,7 @@ describe('stdio 54: the settings tool\'s description', () => {
     assert.strictEqual(tool.description, 'Read or change this countinghouse\'s settings within their bounds: get lists each setting, its bounds, how a loosening of it is made (changes: on request, at a terminal only, or fixed by the operator), and the last 50 entries of the settings history; set changes one. '
       + 'It can tighten a guarding setting (a smaller output cap, a shorter timeout, a module turned off) but loosen one only as its row\'s changes says; otherwise only the user does that, with the ch-local command, in their own terminal. '
       + 'On a runtime that serves several sessions, a value this session holds apart from the others is marked (override: this session, the runtime\'s value beside it), and the session can undo its own lowering, up to the value for all sessions. '
-      + 'A loaded module\'s own settings are listed too, as module.<package>.<setting> (64 rows a call, the modules\' on/off rows first; total counts these rows in all; pass nextCursor back as cursor for more). Ask the user before changing one.');
+      + 'A loaded module\'s own settings are listed too, as module.<package>.<setting> (64 rows a call, the modules\' on/off rows first; total counts these rows in all; pass nextCursor back as cursor for more): '
+      + 'an enum, number or true/false one changes on request; text, and any the module marks, are changed only by the user, with the ch-local command, in their own terminal. Ask the user before changing one.');
   });
 });
