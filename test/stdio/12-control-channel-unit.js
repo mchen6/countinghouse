@@ -27,6 +27,22 @@ describe('stdio 12: the control channel, server-free', () => {
     assert.deepStrictEqual(all[all.length - 1], {type: 'session-gone', session: 'abc'}, 'no id: a message, not a request');
   });
 
+  // (a caller that keeps what it could not tell -- module-manager's tellStartRefused -- is told so)
+  it('tell answers false for a message its send dropped (the channel gone), true for one it sent', () => {
+    let drop = false;
+    const sent = [];
+    const ch = start({}, {on: () => {}, off: () => {}, send: (m) => { if (drop) return false; sent.push(m); return undefined; }});
+    const {tell} = require('../../lib/control-channel');
+    try {
+      assert.strictEqual(tell({type: 'session-gone', session: 'a'}), true);
+      drop = true;
+      assert.strictEqual(tell({type: 'session-gone', session: 'b'}), false);
+      assert.deepStrictEqual(sent.filter((m) => m.type === 'session-gone').map((m) => m.session), ['a']);
+    } finally {
+      ch.stop();
+    }
+  });
+
   it('tell refuses a message with an id or no type, and sends nothing without a channel', () => {
     const cc = require('../../lib/control-channel');
     const {all} = channel({});
@@ -210,18 +226,25 @@ describe('stdio 12: the control channel, server-free', () => {
 // framework.js has it.
 describe('stdio 12c: after ch-local disconnects the channel, its tells and answers are dropped quietly', function() {
   this.timeout(20000);
-  it('three tells and a reply after the disconnect: no stack logged, nothing thrown, the process goes on', async () => {
+  it('tells, a late answer and an ask after the disconnect: dropped and said so, no error raised, the ask answered at once', async () => {
     const MOD = require('path').resolve(__dirname, '../../lib/control-channel');
+    // (the child counts what its handler, framework.js's, would have logged, and says it with what tell and ask answered)
     const script = `
-      process.on('uncaughtException', (e) => { console.error('Error: ' + e.stack); });
+      let uncaught = 0;
+      process.on('uncaughtException', (e) => { uncaught++; console.error('Error: ' + e.stack); });
       const ch = require(${JSON.stringify(MOD)});
       let listener = null;
       ch.start({drain: async () => ({})}, {on: (fn) => { listener = fn; process.on('message', fn); }, off: () => {}});
-      process.on('disconnect', () => {
-        for (let i = 0; i < 3; i++) ch.tell({type: 'session-gone', session: 's' + i});
+      process.on('disconnect', async () => {
+        const told = [];
+        for (let i = 0; i < 3; i++) told.push(ch.tell({type: 'session-gone', session: 's' + i}));
         // (an answer to a request already received, sent after the disconnect)
         listener({id: 'late', type: 'drain'});
-        setTimeout(() => { process.stdout.write('went on'); }, 300);
+        const began = Date.now();
+        const asked = await ch.ask({type: 'may-elicit'}, {timeoutMs: 10000});
+        const askMs = Date.now() - began;
+        // (a turn after the last, for an 'error' the sends would have raised)
+        setTimeout(() => process.stdout.write(JSON.stringify({told, asked, askMs, uncaught}), () => process.exit(0)), 100);
       });
     `;
     const child = require('child_process').spawn(process.execPath, ['-e', script], {stdio: ['ignore', 'pipe', 'pipe', 'ipc']});
@@ -229,26 +252,31 @@ describe('stdio 12c: after ch-local disconnects the channel, its tells and answe
     let err = '';
     child.stdout.on('data', (c) => { out += c; });
     child.stderr.on('data', (c) => { err += c; });
-    // waits on what the child says, bounded
-    const until = (pred, ms) => new Promise((resolve) => {
-      const end = Date.now() + ms;
-      const look = () => (pred() || Date.now() > end ? resolve() : setTimeout(look, 20));
-      look();
-    });
+    // (its end: exited, and both streams read to their end -- 'close' never comes once the parent has disconnected the channel)
+    const ended = (stream) => new Promise((resolve) => stream.on('end', resolve));
+    const closed = Promise.all([new Promise((resolve) => child.on('exit', resolve)), ended(child.stdout), ended(child.stderr)]);
+    const bounded = (p, ms, what) => Promise.race([p, new Promise((resolve, reject) => setTimeout(() => reject(new Error(`${what} not within ${ms} ms: exit ${child.exitCode} ${child.signalCode} out ${JSON.stringify(out)} err ${err}`)), ms))]);
     try {
       // (ready, once it listens: then ch-local's side goes)
-      await new Promise((resolve, reject) => {
-        const t = setTimeout(() => reject(new Error(`no ready within 10 s: ${err}`)), 10000);
-        child.on('message', (m) => { if (m != null && m.type === 'ready') { clearTimeout(t); resolve(); } });
-      });
+      await bounded(new Promise((resolve, reject) => {
+        child.on('error', reject);
+        child.on('message', (m) => { if (m != null && m.type === 'ready') resolve(); });
+      }), 10000, 'ready');
       child.disconnect();
-      // (it goes on: its line, then a moment for anything its stderr still carries)
-      await until(() => out.includes('went on'), 10000);
-      await new Promise((r) => setTimeout(r, 200));
-      assert.strictEqual(out, 'went on', `stdout ${JSON.stringify(out)}, stderr ${err}`);
-      assert.strictEqual(err, '', 'a stack was logged after the disconnect');
+      await bounded(closed, 10000, 'the child\'s end');
+      // (nothing said: it ended first -- an ask still waiting for its timeout, on a timer that keeps nothing alive)
+      assert.ok(out !== '', `the child ended without saying what tell and ask answered: exit ${child.exitCode}; ${err}`);
+      const said = JSON.parse(out);
+      assert.deepStrictEqual(said.told, [false, false, false], 'a tell after the disconnect said it was sent');
+      assert.deepStrictEqual(said.asked, {ok: false, code: 'CONTROL_NO_ANSWER'});
+      assert.ok(said.askMs < 5000, `the ask waited for an answer that could not come: ${said.askMs} ms`);
+      assert.strictEqual(said.uncaught, 0, `an error was raised after the disconnect: ${err}`);
+      assert.strictEqual(err, '');
     } finally {
-      if (child.exitCode == null && child.signalCode == null) child.kill('SIGKILL');
+      if (child.exitCode == null && child.signalCode == null) {
+        child.kill('SIGKILL');
+        await Promise.race([closed, new Promise((r) => setTimeout(r, 5000))]);
+      }
     }
   });
 });
