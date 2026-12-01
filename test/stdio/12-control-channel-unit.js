@@ -202,6 +202,57 @@ describe('stdio 12: the control channel, server-free', () => {
   });
 });
 
+// ch-local disconnects the runtime's IPC channel before it stops (the drain
+// path on Windows): what the runtime still tells or answers after that is
+// dropped, never an 'error' event left with no listener, which framework.js's
+// uncaughtException handler logs as a stack. In a child process with a real
+// IPC channel and the channel's own send (process.send), its handler as
+// framework.js has it.
+describe('stdio 12c: after ch-local disconnects the channel, its tells and answers are dropped quietly', function() {
+  this.timeout(20000);
+  it('three tells and a reply after the disconnect: no stack logged, nothing thrown, the process goes on', async () => {
+    const MOD = require('path').resolve(__dirname, '../../lib/control-channel');
+    const script = `
+      process.on('uncaughtException', (e) => { console.error('Error: ' + e.stack); });
+      const ch = require(${JSON.stringify(MOD)});
+      let listener = null;
+      ch.start({drain: async () => ({})}, {on: (fn) => { listener = fn; process.on('message', fn); }, off: () => {}});
+      process.on('disconnect', () => {
+        for (let i = 0; i < 3; i++) ch.tell({type: 'session-gone', session: 's' + i});
+        // (an answer to a request already received, sent after the disconnect)
+        listener({id: 'late', type: 'drain'});
+        setTimeout(() => { process.stdout.write('went on'); }, 300);
+      });
+    `;
+    const child = require('child_process').spawn(process.execPath, ['-e', script], {stdio: ['ignore', 'pipe', 'pipe', 'ipc']});
+    let out = '';
+    let err = '';
+    child.stdout.on('data', (c) => { out += c; });
+    child.stderr.on('data', (c) => { err += c; });
+    // waits on what the child says, bounded
+    const until = (pred, ms) => new Promise((resolve) => {
+      const end = Date.now() + ms;
+      const look = () => (pred() || Date.now() > end ? resolve() : setTimeout(look, 20));
+      look();
+    });
+    try {
+      // (ready, once it listens: then ch-local's side goes)
+      await new Promise((resolve, reject) => {
+        const t = setTimeout(() => reject(new Error(`no ready within 10 s: ${err}`)), 10000);
+        child.on('message', (m) => { if (m != null && m.type === 'ready') { clearTimeout(t); resolve(); } });
+      });
+      child.disconnect();
+      // (it goes on: its line, then a moment for anything its stderr still carries)
+      await until(() => out.includes('went on'), 10000);
+      await new Promise((r) => setTimeout(r, 200));
+      assert.strictEqual(out, 'went on', `stdout ${JSON.stringify(out)}, stderr ${err}`);
+      assert.strictEqual(err, '', 'a stack was logged after the disconnect');
+    } finally {
+      if (child.exitCode == null && child.signalCode == null) child.kill('SIGKILL');
+    }
+  });
+});
+
 describe('stdio 12b: the runtime asks ch-local (part 3 P2, Task 4)', () => {
   const control = require('../../lib/control-channel');
   function pair() {
