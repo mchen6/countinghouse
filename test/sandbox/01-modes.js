@@ -9,9 +9,14 @@ describe('sandbox 01: modes', function() {
   let server = null;
   afterEach(() => { stopServer(server); server = null; });
 
-  it('defaults to audit with no thread flag (worker mode is the default)', async () => {
+  it('defaults to enforce with no thread flag (worker mode is the default)', async () => {
     server = await startServer(testPort(9605), ['--debug', '--debugKey', 'aabbcc'], // thread-flag-check: default on purpose
       {env: {COUNTINGHOUSE_TEST_REQUIRE_THREAD_FLAG: '0'}});
+    assert.ok(server.output.includes('module sandbox: mode enforce'), server.output.slice(-2000));
+  });
+
+  it('is audit only when the operator says so', async () => {
+    server = await startServer(testPort(9605), ['--debug', '--debugKey', 'aabbcc', '--workerThread', '--moduleSandbox', 'audit']);
     assert.ok(server.output.includes('module sandbox: mode audit'), server.output.slice(-2000));
   });
 
