@@ -200,10 +200,12 @@ describe('stdio 43: the module form\'s reload on the unit machinery (M4a items 3
     const credentials = require('../../lib/remote/credentials');
     let saved = null;
     const ORIGIN = 'https://api.example.com';
+    // a binding: its slot, and the endpoint and tools the key was given for
+    const bind = (slot, origin = ORIGIN) => ({slot: slot, url: `${origin}/mcp/`, headers: {}, tools: ['run']});
     before(() => {
       saved = credentials.snapshot();
       const file = path.join(root, 'allow.json');
-      fs.writeFileSync(file, JSON.stringify({version: 2, modules: {'@t/ch-step-k': {[ORIGIN]: {K: 'COUNTINGHOUSE_CREDENTIAL_1'}, 'https://api.other.com': {K2: 'COUNTINGHOUSE_CREDENTIAL_2'}}}}));
+      fs.writeFileSync(file, JSON.stringify({version: 2, modules: {'@t/ch-step-k': {[ORIGIN]: {K: bind('COUNTINGHOUSE_CREDENTIAL_1')}, 'https://api.other.com': {K2: bind('COUNTINGHOUSE_CREDENTIAL_2', 'https://api.other.com')}}}}));
       credentials.configure(file);
     });
     after(() => credentials.restore(saved));
@@ -215,7 +217,7 @@ describe('stdio 43: the module form\'s reload on the unit machinery (M4a items 3
       // a part as a top-level unit: it lists no tool of its own
       writeModule(at('@t/ch-pack-z', '1.0.0'), {name: '@t/ch-pack-z', version: '1.0.0', role: 'part', calls: ['ch-step-k/svc.run']});
       await mip.loadPack(mm, {type: 'load', name: '@t/ch-pack-z', dirs: {'@t/ch-pack-z': at('@t/ch-pack-z', '1.0.0'), '@t/ch-step-k': at('@t/ch-step-k', '1.0.0')},
-        credentials: {'@t/ch-step-k': {[ORIGIN]: {K: 'COUNTINGHOUSE_CREDENTIAL_1'}}}}, dm);
+        credentials: {'@t/ch-step-k': {[ORIGIN]: {K: bind('COUNTINGHOUSE_CREDENTIAL_1')}}}}, dm);
       assert.strictEqual(credentials.moduleEntry('@t/ch-step-k'), before, 'not narrowed to the later message\'s subset');
     });
 
@@ -266,12 +268,14 @@ describe('stdio 43: the module form\'s reload on the unit machinery (M4a items 3
     const credentials = require('../../lib/remote/credentials');
     let saved = null;
     const ORIGIN = 'https://api.example.com';
-    const entryFor = (slot) => ({[ORIGIN]: {K: slot}});
+    // a binding: its slot, and the endpoint and tools the key was given for
+    const bind = (slot, origin = ORIGIN) => ({slot: slot, url: `${origin}/mcp/`, headers: {}, tools: ['run']});
+    const entryFor = (slot) => ({[ORIGIN]: {K: bind(slot)}});
     before(() => {
       saved = credentials.snapshot();
       const file = path.join(root, 'allow7.json');
       fs.writeFileSync(file, JSON.stringify({version: 2, modules: {'@t/ch-step-p': entryFor('COUNTINGHOUSE_CREDENTIAL_1'),
-        '@t/ch-step-k': Object.assign(entryFor('COUNTINGHOUSE_CREDENTIAL_2'), {'https://api.other.com': {K2: 'COUNTINGHOUSE_CREDENTIAL_3'}})}}));
+        '@t/ch-step-k': Object.assign(entryFor('COUNTINGHOUSE_CREDENTIAL_2'), {'https://api.other.com': {K2: bind('COUNTINGHOUSE_CREDENTIAL_3', 'https://api.other.com')}})}}));
       credentials.configure(file);
     });
     after(() => credentials.restore(saved));
@@ -319,8 +323,8 @@ describe('stdio 43: the module form\'s reload on the unit machinery (M4a items 3
       const {mm, dm} = runtime();
       const reregistered = [];
       mm.reRegisterRemotes = (n) => reregistered.push(n);
-      const ab = {[ORIGIN]: {K: 'COUNTINGHOUSE_CREDENTIAL_2'}, 'https://api.other.com': {K2: 'COUNTINGHOUSE_CREDENTIAL_3'}};
-      const ba = {'https://api.other.com': {K2: 'COUNTINGHOUSE_CREDENTIAL_3'}, [ORIGIN]: {K: 'COUNTINGHOUSE_CREDENTIAL_2'}};
+      const ab = {[ORIGIN]: {K: bind('COUNTINGHOUSE_CREDENTIAL_2')}, 'https://api.other.com': {K2: bind('COUNTINGHOUSE_CREDENTIAL_3', 'https://api.other.com')}};
+      const ba = {'https://api.other.com': {K2: bind('COUNTINGHOUSE_CREDENTIAL_3', 'https://api.other.com')}, [ORIGIN]: {K: bind('COUNTINGHOUSE_CREDENTIAL_2')}};
       await mip.loadPack(mm, {type: 'load', name: '@t/ch-pack-s', dirs: {'@t/ch-pack-s': at('@t/ch-pack-s', '1.0.0'), '@t/ch-step-p': at('@t/ch-step-p', '1.0.0'), '@t/ch-step-k': at('@t/ch-step-k', '1.0.0')},
         credentials: {'@t/ch-step-k': ab}}, dm);
       await mip.reloadPack(mm, {type: 'reload', names: ['@t/ch-pack-s'], dirs: {'@t/ch-pack-s': at('@t/ch-pack-s', '2.0.0'), '@t/ch-step-p': at('@t/ch-step-p', '2.0.0'), '@t/ch-step-k': at('@t/ch-step-k', '1.0.0')},
@@ -613,7 +617,7 @@ describe('stdio 43: the module form\'s reload on the unit machinery (M4a items 3
         await loadBoth(mm, dm, '1.0.0');
         writeModule(at('@t/ch-step-x', '1.0.0'), {name: '@t/ch-step-x', version: '1.0.0', role: 'part'});
         writeModule(at('@t/ch-pack-z', '1.0.0'), {name: '@t/ch-pack-z', version: '1.0.0', role: 'part', calls: ['ch-step-k/svc.run', 'ch-step-x/svc.run']});
-        const allowance = new Map([['https://api.example.invalid', new Map([['K', 'COUNTINGHOUSE_CREDENTIAL_1']])]]);
+        const allowance = new Map([['https://api.example.invalid', new Map([['K', {slot: 'COUNTINGHOUSE_CREDENTIAL_1', url: 'https://api.example.invalid/mcp/', headers: {}, tools: ['run']}]])]]);
         credentials.setModule(K, allowance);
         const unlisted = mm.unlisted.has(K);
         const was = suspend(mm, K);
@@ -794,7 +798,7 @@ describe('stdio 43: the module form\'s reload on the unit machinery (M4a items 3
       try {
         const {mm, dm, log} = runtime({supervised: true});
         await loadBoth(mm, dm, '1.0.0');
-        credentials.setModule(P, new Map([['https://api.example.invalid', new Map([['P', 'COUNTINGHOUSE_CREDENTIAL_1']])]]));
+        credentials.setModule(P, new Map([['https://api.example.invalid', new Map([['P', {slot: 'COUNTINGHOUSE_CREDENTIAL_1', url: 'https://api.example.invalid/mcp/', headers: {}, tools: ['run']}]])]]));
         crash(mm, P);
         log.length = 0;
         await mip.reloadPack(mm, {type: 'reload', names: ['@t/ch-pack-s'],

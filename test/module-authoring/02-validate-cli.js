@@ -46,7 +46,8 @@ describe('countinghouse-validate CLI', function() {
     const dir = path.join(tmpDirs.mkdtemp('ch-validate-cli-'), 'm');
     fs.cpSync(path.join(FIXTURES, 'handler-map-convention'), dir, {recursive: true});
     const pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'));
-    pkg.countinghouse = Object.assign({}, pkg.countinghouse, {remotes: [remote]});
+    // (every remote names its tools: one the case leaves out gets a list -- a case that means none passes tools: undefined)
+    pkg.countinghouse = Object.assign({}, pkg.countinghouse, {remotes: [Object.prototype.hasOwnProperty.call(remote, 'tools') ? remote : {...remote, tools: ['search']}]});
     fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify(pkg));
     return {dir: dir, name: pkg.name};
   };
@@ -57,8 +58,8 @@ describe('countinghouse-validate CLI', function() {
       assert.strictEqual(r.code, 0, r.stdout + r.stderr);
       assert.strictEqual(r.stdout,
         `ok: ${m.name} -- no problems found\n` +
-        'remote github: {"name":"github","transport":"streamable-http","url":"https://api.githubcopilot.com/mcp/","credential":{"env":"GITHUB_TOKEN","header":"Authorization","scheme":"Bearer"}}\n' +
-        '  sends the credential GITHUB_TOKEN to https://api.githubcopilot.com as "Authorization: Bearer <value>"\n');
+        'remote github: {"name":"github","transport":"streamable-http","url":"https://api.githubcopilot.com/mcp/","tools":["search"],"credential":{"env":"GITHUB_TOKEN","header":"Authorization","scheme":"Bearer"}}\n' +
+        '  sends the credential GITHUB_TOKEN to https://api.githubcopilot.com as "Authorization: Bearer <value>", when it connects and lists the tools, and to call only "search"\n');
       done();
     });
   });
@@ -66,10 +67,10 @@ describe('countinghouse-validate CLI', function() {
   it('a bare-token header, and a remote with no credential, say so', (done) => {
     const m = withRemote({name: 'keyed', url: 'https://api.example.com/mcp', credential: {env: 'API_KEY', header: 'X-Api-Key', scheme: ''}});
     run(m.dir, (r) => {
-      assert.ok(r.stdout.includes('\n  sends the credential API_KEY to https://api.example.com as "X-Api-Key: <value>"\n'), r.stdout);
+      assert.ok(r.stdout.includes('\n  sends the credential API_KEY to https://api.example.com as "X-Api-Key: <value>", when it connects and lists the tools, and to call only "search"\n'), r.stdout);
       const open = withRemote({name: 'open', url: 'https://api.example.com/mcp'});
       run(open.dir, (o) => {
-        assert.ok(o.stdout.endsWith('remote open: {"name":"open","transport":"streamable-http","url":"https://api.example.com/mcp"}\n' +
+        assert.ok(o.stdout.endsWith('remote open: {"name":"open","transport":"streamable-http","url":"https://api.example.com/mcp","tools":["search"]}\n' +
           '  sends no credential to https://api.example.com\n'), o.stdout);
         done();
       });
@@ -81,8 +82,19 @@ describe('countinghouse-validate CLI', function() {
     run(`--json ${m.dir}`, (r) => {
       const out = JSON.parse(r.stdout);
       assert.deepStrictEqual(out.remotes, [{declared: {name: 'github', transport: 'streamable-http', url: 'https://api.githubcopilot.com/mcp/',
-        credential: {env: 'GITHUB_TOKEN', header: 'Authorization', scheme: 'Bearer'}},
-      meaning: 'sends the credential GITHUB_TOKEN to https://api.githubcopilot.com as "Authorization: Bearer <value>"'}]);
+        credential: {env: 'GITHUB_TOKEN', header: 'Authorization', scheme: 'Bearer'}, tools: ['search']},
+      meaning: 'sends the credential GITHUB_TOKEN to https://api.githubcopilot.com as "Authorization: Bearer <value>", when it connects and lists the tools, and to call only "search"'}]);
+      done();
+    });
+  });
+
+  // (step 3: every remote names its tools -- one that names none is refused, its fix asking for the list)
+  it('a remote that names no tools is refused, and its fix line asks for them', (done) => {
+    const m = withRemote({name: 'gh', url: 'https://example.com/mcp', credential: 'GH_TOKEN', tools: undefined});
+    run(m.dir, (r) => {
+      assert.strictEqual(r.code, 1);
+      assert.ok(r.stdout.includes('countinghouse.remotes[0] names no tools: list the remote tools the module calls, as "tools": ["<tool>", ...]'), r.stdout);
+      assert.ok(r.stdout.includes('fix: the shortest form is {"name":"gh","url":"https://example.com/mcp","credential":"GH_TOKEN","tools":["<tool>"]}'), r.stdout);
       done();
     });
   });
@@ -91,7 +103,7 @@ describe('countinghouse-validate CLI', function() {
     const m = withRemote({name: 'gh', transport: 'streamable-http', url: 'https://example.com/mcp', credential: {env: 'GH_TOKEN', extra: 1}});
     run(m.dir, (r) => {
       assert.strictEqual(r.code, 1);
-      assert.ok(r.stdout.includes('      fix: the shortest form is {"name":"gh","url":"https://example.com/mcp","credential":"GH_TOKEN"}; ' +
+      assert.ok(r.stdout.includes('      fix: the shortest form is {"name":"gh","url":"https://example.com/mcp","credential":"GH_TOKEN","tools":["search"]}; ' +
         'see "Declaring a remote MCP server" in docs/module-development.md\n'), r.stdout);
       done();
     });
@@ -103,7 +115,7 @@ describe('countinghouse-validate CLI', function() {
     let left = urls.length;
     for (const url of urls) {
       run(withRemote({name: 'gh', url: url, credential: 'GH_TOKEN'}).dir, (r) => {
-        assert.ok(r.stdout.includes('fix: the shortest form is {"name":"gh","url":"<https URL of your server>","credential":"GH_TOKEN"}'), `${url}: ${r.stdout}`);
+        assert.ok(r.stdout.includes('fix: the shortest form is {"name":"gh","url":"<https URL of your server>","credential":"GH_TOKEN","tools":["search"]}'), `${url}: ${r.stdout}`);
         if (--left === 0) done();
       });
     }
@@ -131,7 +143,7 @@ describe('countinghouse-validate CLI', function() {
     const m = withRemote({name: 'gh', url: 'https://example.com/mcp', headers: {'X-Toolsets': 'secret-ish'}, credential: {env: 'GH_TOKEN', header: 'X-Api-Key', scheme: '', extra: 1}});
     run(m.dir, (r) => {
       assert.ok(r.stdout.includes('fix: the full form is {"name":"gh","transport":"streamable-http","url":"https://example.com/mcp","headers":{"X-Toolsets":"<value>"},' +
-        '"credential":{"env":"GH_TOKEN","header":"X-Api-Key","scheme":""}}'), r.stdout);
+        '"credential":{"env":"GH_TOKEN","header":"X-Api-Key","scheme":""},"tools":["search"]}'), r.stdout);
       assert.ok(!r.stdout.includes('secret-ish'), r.stdout);
       done();
     });
@@ -149,7 +161,7 @@ describe('countinghouse-validate CLI', function() {
       assert.strictEqual(r.code, 1);
       assert.ok(!r.stdout.includes(secret) && !r.stdout.includes('#frag'), r.stdout);
       // a URL with user info fails the URL checks: the placeholder (#422's high review, 3)
-      assert.ok(r.stdout.includes('the shortest form is {"name":"gh","url":"<https URL of your server>","credential":"GH_TOKEN"}'), r.stdout);
+      assert.ok(r.stdout.includes('the shortest form is {"name":"gh","url":"<https URL of your server>","credential":"GH_TOKEN","tools":["search"]}'), r.stdout);
       done();
     });
   });
@@ -159,7 +171,7 @@ describe('countinghouse-validate CLI', function() {
     const m = withRemote({name: 'gh', url: 'https://api.example.com/mcp', credential: {env: 'A_TOKEN', fallbackEnv: 'B_TOKEN'}});
     run(m.dir, (r) => {
       assert.ok(r.stdout.includes('remotes[0].credential.fallbackEnv is no longer read: a credential is one variable, named by env'), r.stdout);
-      assert.ok(r.stdout.includes('the shortest form is {"name":"gh","url":"https://api.example.com/mcp","credential":"A_TOKEN"}'), r.stdout);
+      assert.ok(r.stdout.includes('the shortest form is {"name":"gh","url":"https://api.example.com/mcp","credential":"A_TOKEN","tools":["search"]}'), r.stdout);
       assert.ok(!r.stdout.includes('B_TOKEN'), r.stdout);
       done();
     });

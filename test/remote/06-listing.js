@@ -16,13 +16,15 @@ const SERVER = testPort(9723);
 const KEY = 'remote-listing-key';
 const TOKEN = `ghp_${'A'.repeat(36)}`;
 
-// remote-probe, copied with its url at this file's port.
+// remote-probe, copied with its url at this file's port, and declaring one tool the remote does not serve until a
+// test adds it (added_later)
 function probeAt(port) {
   const dir = path.join(tmpDirs.mkdtemp('ch-remote-06-'), 'remote-probe');
   fs.cpSync(path.join(ROOT, 'test', 'fixtures', 'remote-probe'), dir, {recursive: true});
   const pkgPath = path.join(dir, 'package.json');
   const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
   pkg.countinghouse.remotes[0].url = `http://127.0.0.1:${port}/mcp`;
+  pkg.countinghouse.remotes[0].tools = ['echo_text', 'fails', 'slow', 'added_later'];
   fs.writeFileSync(pkgPath, JSON.stringify(pkg));
   return dir;
 }
@@ -62,13 +64,14 @@ describe('remote 06: tools/list at load, in the registry', function() {
     registry.register('listing-probe', PROBE);
     const first = await registry.listing('listing-probe', 'probe');
     assert.ok(first != null, 'listed at load');
-    assert.deepStrictEqual(first.tools.map((t) => t.name), ['big', 'big_sse', 'echo_text', 'fails', 'slow', 'sse_text', 'structured']);
+    // (the declared tools the remote serves, and only those: its four others are absent, as is added_later, not served yet)
+    assert.deepStrictEqual(first.tools.map((t) => t.name), ['echo_text', 'fails', 'slow']);
     assert.match(first.sha256, /^[0-9a-f]{16}$/);
     registry.register('listing-probe', PROBE);
     assert.strictEqual((await registry.listing('listing-probe', 'probe')).sha256, first.sha256);
   });
 
-  it('a tool missing from the list is called all the same', async () => {
+  it('a declared tool missing from the list is called all the same', async () => {
     remote = await startRemoteServer(REMOTE);
     registry.register('listing-probe', PROBE);
     await registry.listing('listing-probe', 'probe');
@@ -177,7 +180,7 @@ describe('remote 06: the load log', function() {
     await mcpCall(SERVER, KEY, 'remote_probe_probeservice_calltool', {tool: 'echo_text', args: {}}).then(toolOutput);
     assert.ok(server.output.includes(`remote probe: sends CH_TEST_REMOTE_TOKEN to http://127.0.0.1:${REMOTE}`), server.output.slice(-2000));
     // The listing runs beside the call, not before it.
-    await waitFor(() => /module remote: remote-probe: remote probe: tools\/list 7 tools sha256 [0-9a-f]{16}: names \[[^\n]*\\?"echo_text\\?"/.test(server.output),
+    await waitFor(() => /module remote: remote-probe: remote probe: tools\/list 3 tools \(3 of 4 declared served\) sha256 [0-9a-f]{16}: names \[[^\n]*\\?"echo_text\\?"/.test(server.output),
       20000, 'the tools/list line, with the names');
     assert.ok(!server.output.includes(TOKEN));
   });

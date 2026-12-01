@@ -921,7 +921,7 @@ describe('session-runtime 01: the runtime on --sessionSocket, spawned', function
   it('under a version 2 file, a credential the client chooses, whatever its value, gets a runtime of its own (credential)', async() => {
     const value = `example-${require('crypto').randomBytes(6).toString('hex')}`;
     const allowance = path.join(home, 'remote-credentials.json');
-    fs.writeFileSync(allowance, JSON.stringify({version: 2, modules: {m: {'https://example.invalid': {CH_PACK_VAR_ALPHA: 'COUNTINGHOUSE_CREDENTIAL_1'}}}}));
+    fs.writeFileSync(allowance, JSON.stringify({version: 2, modules: {m: {'https://example.invalid': {CH_PACK_VAR_ALPHA: {slot: 'COUNTINGHOUSE_CREDENTIAL_1', url: 'https://example.invalid/mcp', headers: {}, tools: ['search']}}}}}));
     r = runtime(home, ['--remoteCredentials', allowance], {env: {CH_PACK_VAR_ALPHA: value, COUNTINGHOUSE_CREDENTIAL_1: value}});
     const secret = await listening(r);
     const handshake = require('../../lib/session-transport/handshake');

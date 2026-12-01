@@ -243,7 +243,9 @@ describe('session-runtime 03: per-session workers (R1 Task 4)', function() {
       // version 2, as ch-local writes it (M6: a runtime with a control
       // channel takes no version 1 file): the variable bound to a slot
       const allowance = path.join(home, 'remote-credentials.json');
-      fs.writeFileSync(allowance, JSON.stringify({version: 2, modules: {[pkg.name]: {[`http://127.0.0.1:${port}`]: {CH_TEST_REMOTE_TOKEN: 'COUNTINGHOUSE_CREDENTIAL_1'}}}}));
+      // (the endpoint and tools the key is for, as the start's file gives them: the fixture's own declaration)
+      const r0 = pkg.countinghouse.remotes[0];
+      fs.writeFileSync(allowance, JSON.stringify({version: 2, modules: {[pkg.name]: {[`http://127.0.0.1:${port}`]: {CH_TEST_REMOTE_TOKEN: {slot: 'COUNTINGHOUSE_CREDENTIAL_1', url: new URL(r0.url).href, headers: r0.headers || {}, tools: r0.tools}}}}}));
       process.env.COUNTINGHOUSE_CREDENTIAL_1 = 'per-session-remote-token';
       let s;
       try {
