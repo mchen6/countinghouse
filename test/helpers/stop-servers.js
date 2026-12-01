@@ -1,4 +1,4 @@
-// Loaded by every mocha run (.mocharc.json): after the last test, every
+// Loaded by every mocha run (.mocharc.js): after the last test, every
 // server test/helpers/sandbox-server.js started and nothing stopped is
 // stopped. Its own exit-time stop runs only when mocha
 // calls process.exit (--exit); CI's largest run has no --exit, and there a

@@ -39,6 +39,20 @@ describe('remote 01: the remotes declaration', () => {
     assert.strictEqual(parse(pkgWith([GITHUB])).remotes[0].tools, null);
   });
 
+  // (the same caps a binding has -- URL 2048, 32 headers, a name of 128 and a value of 1024 -- so every declaration can
+  // be bound: the Fable high on the per-tool binding)
+  it('a remote\'s URL and headers are bounded as a binding\'s are', () => {
+    const at = 'countinghouse.remotes[0]';
+    assert.deepStrictEqual(parse(one({headers: Object.fromEntries(Array.from({length: 32}, (_, i) => [`X-H${i}`, 'v'.repeat(1024)])), tools: ['a']})).problems, []);
+    for (const [extra, problem] of [
+      [{url: `https://api.githubcopilot.com/${'p'.repeat(2048)}`}, `${at}.url is longer than 2048 characters`],
+      [{headers: Object.fromEntries(Array.from({length: 33}, (_, i) => [`X-H${i}`, 'v']))}, `${at}.headers holds more than 32 headers`],
+      [{headers: {['X'.repeat(129)]: 'v'}}, `${at}.headers: a name is longer than 128 characters`],
+      [{headers: {A: 'v'.repeat(1025)}}, `${at}.headers.A: the value is longer than 1024 characters`]]) {
+      assert.deepStrictEqual(parse(one({tools: ['a'], ...extra})).problems, [problem], problem);
+    }
+  });
+
   it('tools: a list that isn\'t 1 to 64 names, a name that isn\'t one, or one named twice is refused, by position', () => {
     const at = 'countinghouse.remotes[0].tools';
     const shape = `${at} must be a list of 1 to 64 tool names`;

@@ -1027,7 +1027,7 @@ conversation or the `ch-local` command, with an optional, machine-wide file:
 
 ```json
 {"version": 1, "maxOutputBytes": 16777216, "requestTimeout": 60000,
- "forbid": ["moduleSandbox", "autoUpgrade", "confirmAtTerminal"],
+ "forbid": ["moduleSandbox", "autoUpgrade", "confirmAtTerminal", "extraCaCerts"],
  "modules": ["@countinghouse/ch-pack-ci-failure-triage", "@countinghouse/ch-access-github"],
  "conversation": false}
 ```
@@ -1035,8 +1035,12 @@ conversation or the `ch-local` command, with an optional, machine-wide file:
 Every key but `version` is optional: `maxOutputBytes` and `requestTimeout`
 lower the hard bounds (`requestTimeout` in whole seconds, as milliseconds:
 the runtime takes seconds, so any other value fails closed); `forbid`
-refuses loosening the sandbox, turning automatic upgrades on, or turning
-`confirmAtTerminal` off (ch-local's confirmations kept at a terminal); `modules`
+refuses loosening the sandbox, turning automatic upgrades on, turning
+`confirmAtTerminal` off (ch-local's confirmations kept at a terminal), or
+setting ch-local's `extraCaCerts` (ch-local then keeps extra certificate
+authorities at none; only ch-local has this setting, so only it enforces this,
+and a runtime you start yourself takes its certificate authorities from the
+environment you give it); `modules`
 is the operator's list of modules by package name, parts included: when
 present, only those ever load, at start, in place and on install, whatever
 `settings.json` or the history say, and installing another is refused (a
@@ -2295,6 +2299,15 @@ the main thread's, not the module's (spec:
   a later entry may only repeat one. Another module that declares the same
   variable and origin gets nothing, and so does a version of the bound
   module that sends it to another origin or under another name.
+- **Bound to the endpoint and tools it was given for.** A version 2 binding
+  may name them: `{slot, url, headers, tools}`. A version of the module
+  whose remote declares another URL or other declared headers (names
+  compared without case), or a tool outside the bound list, gets no key
+  until the binding is made again; the refusal names what changed, never a
+  query or a header's value. A later entry for a slot may only repeat or
+  narrow the start's binding, never widen it. The credential's own header
+  and scheme are not bound: a change there sends the key to the same bound
+  URL, for the same tools.
 - **Never in a worker's environment** (under `--moduleSandbox audit` and
   `enforce`; with the sandbox off, or in single-thread mode, a module shares
   the runtime's environment and this does not hold). A variable a
