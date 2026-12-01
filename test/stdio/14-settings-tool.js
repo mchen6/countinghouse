@@ -220,8 +220,8 @@ describe('stdio 14: countinghouse_settings', () => {
     const got = await tool.get();
     const byName = Object.fromEntries(got.settings.map((s) => [s.name, s]));
     // 16 MiB: the approved default (maintainer's decision, 2026-11-15)
-    assert.deepStrictEqual(byName.maxOutputBytes, {name: 'maxOutputBytes', value: 16 * MiB, default: 16 * MiB, bounds: {min: MiB, max: 256 * MiB}, guarding: true, applies: 'now'});
-    assert.deepStrictEqual(byName.requestTimeout, {name: 'requestTimeout', value: 30000, default: 30000, bounds: {min: 5000, max: 120000}, guarding: true, applies: 'now'});
+    assert.deepStrictEqual(byName.maxOutputBytes, {name: 'maxOutputBytes', value: 16 * MiB, default: 16 * MiB, bounds: {min: MiB, max: 256 * MiB}, guarding: true, applies: 'now', changes: 'at a terminal only'});
+    assert.deepStrictEqual(byName.requestTimeout, {name: 'requestTimeout', value: 30000, default: 30000, bounds: {min: 5000, max: 120000}, guarding: true, applies: 'now', changes: 'at a terminal only'});
     assert.deepStrictEqual(byName.moduleSandbox.bounds, {enum: ['enforce', 'audit']});
     assert.strictEqual(byName.moduleSandbox.default, 'enforce');
     assert.strictEqual(byName.moduleSandbox.applies, 'next start');
@@ -375,7 +375,7 @@ describe('stdio 14: countinghouse_settings', () => {
   // terminal. Off is a loosening, from a terminal only, never from conversation; on is a tightening, never refused
   it('confirmAtTerminal: listed on by default; off is a terminal\'s only; on is never refused', async () => {
     const row = (await tool.get()).settings.find((s) => s.name === 'confirmAtTerminal');
-    assert.deepStrictEqual(row, {name: 'confirmAtTerminal', value: 'on', default: 'on', bounds: {enum: ['on', 'off']}, guarding: true, applies: 'now'});
+    assert.deepStrictEqual(row, {name: 'confirmAtTerminal', value: 'on', default: 'on', bounds: {enum: ['on', 'off']}, guarding: true, applies: 'now', changes: 'at a terminal only'});
     const err = await refused(tool.set('confirmAtTerminal', 'off'), 'SETTING_LOOSENS_A_GUARD');
     assert.match(err.message, /Changing confirmAtTerminal to off would loosen a guarding setting, which can only be done from a terminal.*run `ch-local settings set confirmAtTerminal off`/);
     assert.ok(!fs.existsSync(file));
@@ -523,7 +523,7 @@ describe('stdio 14: countinghouse_settings', () => {
       fs.writeFileSync(file, JSON.stringify({version: 1, values: {maxOutputBytes: 128 * MiB}}));
       options.maxOutputBytes = 16 * MiB;
       const cap = (await tool.get()).settings.find((s) => s.name === 'maxOutputBytes');
-      assert.deepStrictEqual(cap, {name: 'maxOutputBytes', value: 16 * MiB, stored: 128 * MiB, default: 16 * MiB, bounds: {min: MiB, max: 256 * MiB}, guarding: true, applies: 'now'});
+      assert.deepStrictEqual(cap, {name: 'maxOutputBytes', value: 16 * MiB, stored: 128 * MiB, default: 16 * MiB, bounds: {min: MiB, max: 256 * MiB}, guarding: true, applies: 'now', changes: 'at a terminal only'});
       // nothing stored and the runtime on the default: no stored beside it
       fs.rmSync(file);
       assert.strictEqual((await tool.get()).settings.find((s) => s.name === 'maxOutputBytes').stored, undefined);
@@ -782,7 +782,7 @@ describe('stdio 14: countinghouse_settings', () => {
 
       it('get reports what the runtime runs with, not the file\'s default', async () => {
         const byName = Object.fromEntries((await t.get()).settings.map((s) => [s.name, s]));
-        assert.deepStrictEqual(byName.maxOutputBytes, {name: 'maxOutputBytes', value: 12 * MiB, default: 16 * MiB, bounds: {min: MiB, max: 12 * MiB}, guarding: true, applies: 'now'});
+        assert.deepStrictEqual(byName.maxOutputBytes, {name: 'maxOutputBytes', value: 12 * MiB, default: 16 * MiB, bounds: {min: MiB, max: 12 * MiB}, guarding: true, applies: 'now', changes: 'fixed by the operator'});
         assert.strictEqual(byName.requestTimeout.value, 20000);
       });
 

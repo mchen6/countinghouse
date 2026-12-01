@@ -81,7 +81,8 @@ describe('stdio 49: countinghouse_overview, spawned (B-firstrun)', function() {
     assert.deepStrictEqual(Object.keys(by).sort(), ['pack-cred', 'pack-off', 'pack-other', 'pack-usage'], 'no module twice: a running pack is not named again by its friendlyName');
     assert.deepStrictEqual(by['pack-usage'].tools.slice().sort(), ['usage_probe', 'usage_reserved'], JSON.stringify(by['pack-usage']));
     assert.deepStrictEqual([by['pack-cred'].state, by['pack-cred'].next], ['not loaded', `In your own terminal run \`node "${L}" credentials add ch-cred-mod\`.`]);
-    assert.deepStrictEqual([by['pack-off'].state, by['pack-off'].next], ['off', undefined]);
+    // (a pack's module turned off: the pointer to its on/off setting)
+    assert.deepStrictEqual([by['pack-off'].state, by['pack-off'].next], ['off', 'Turned off. countinghouse_settings get lists its on/off setting, enabled.ch-off-mod, and whether and how it can be turned on.']);
     assert.strictEqual(by['pack-other'].next, `Not loaded: run \`node "${L}" status\` in your own terminal to see why.`);
     // the text is the structured answer's JSON, as every tool's data result
     // is (toolCallResult), within 8 KiB together
