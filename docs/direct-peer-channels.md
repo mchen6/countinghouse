@@ -80,7 +80,7 @@ below say how little that costs for most workloads.
 ## Benchmark: main-thread-routed vs. direct peer channel
 
 Produced by `perf/direct-peer-channels-perf.js --runs 3` on a 2-vCPU VMware guest (Intel Core i7-6600U @ 2.60 GHz, 7.2 GB), Node v24.21.0, at commit `3d9599d`,
-module sandbox `audit` (the default). Two purpose-built
+module sandbox `audit` (the default then). Two purpose-built
 fixture modules (`pre-installed-packages/perf-caller-demo`,
 `perf-callee-demo`) round-trip a payload of a given size through
 `ServiceClient.invoke()`; "hop latency" below is measured server-side
@@ -341,7 +341,7 @@ already, which is why the scripts generate their own.
 
 The tables and summaries below were the published figures until 2026-10-26.
 They were replaced because every script now runs three independent times and
-reports ranges, and because the code (the module sandbox, default `audit`),
+reports ranges, and because the code (the module sandbox, then defaulting to `audit`),
 the Node version and the machine all changed since they were taken. They are
 kept, unedited, so that older citations can be checked.
 

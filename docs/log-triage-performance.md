@@ -8,7 +8,7 @@ and what the same hops cost when a client makes them one by one.
 
 Every number and every comparison here comes from one invocation of
 `perf/log-triage-perf.js` on 2026-10-27, at commit `0ec55b8`, with the module
-sandbox in its default mode (`audit`), and is pasted from its output
+sandbox under `audit`, the default then, and is pasted from its output
 unchanged. Raw output:
 [`perf/results/2026-10-27/log-triage.md`](https://github.com/mchen6/countinghouse/blob/v8.0.0/perf/results/2026-10-27/log-triage.md);
 the tables here are that run rendered again from its saved results at three

@@ -101,7 +101,9 @@ function privateAuthCopy() {
 }
 
 function startServer() {
-  const args = ['./framework.js', '--workerThread', '--debug', '--bindAddr', HOST,
+  // (audit: repo-scan reads this checkout, outside its own directory, which
+  // the default enforce doesn't allow -- examples/repo-review/README.md)
+  const args = ['./framework.js', '--workerThread', '--moduleSandbox', 'audit', '--debug', '--bindAddr', HOST,
                 '--port', String(PORT), '--mcpToolCallCost', '1',
                 '--authConfigPath', privateAuthCopy()];
   MODULES.forEach((m) => { args.push('--loadModule', `./examples/repo-review/${m}`); });

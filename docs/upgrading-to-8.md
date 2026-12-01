@@ -145,7 +145,7 @@ you have to do. What the sandbox does and does not protect is in
   `tools/list`.
 - **Worker mode is the default.** `--no-workerThread` keeps single-thread
   mode, which is now for debugging modules only and has no sandbox. In
-  worker mode the sandbox runs in `audit` by default, which changes some
+  worker mode the sandbox runs in `audit` by default (`enforce` from 1.1), which changes some
   module behaviour (next section); `--moduleSandbox off` turns its lockdown,
   limits and logging off, but not the file broker.
 - **pnpm installs and `--hardened`.** `--hardened` does not work with a pnpm

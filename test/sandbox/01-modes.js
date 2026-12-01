@@ -22,7 +22,7 @@ describe('sandbox 01: modes', function() {
 
   it('is off in single-thread mode, and says why and that the mode is for debugging', async () => {
     server = await startServer(testPort(9605), ['--no-workerThread', '--debug', '--debugKey', 'aabbcc']);
-    assert.ok(server.output.includes('module sandbox: off -- it needs --workerThread'), server.output.slice(-2000));
+    assert.ok(server.output.includes('no module sandbox: --no-workerThread runs modules in this process, with its full privileges'), server.output.slice(-2000));
     assert.ok(server.output.includes('single-thread mode (--no-workerThread) is for debugging modules'), server.output.slice(-2000));
   });
 
