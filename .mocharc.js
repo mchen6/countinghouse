@@ -1,0 +1,15 @@
+'use strict';
+// Every mocha run's options (mocha finds this file in the repository's root).
+// Windows runners under load have passed mocha's 2 s default on tests that
+// had nothing slow in them (stdio 43's reload, local-kv 01's semantics):
+// there the default is 10 s, for every run (CI's stdio and local-store jobs,
+// npm test), never a bump test by test nor a workflow change. A test's own
+// this.timeout() still wins. Pinned by test/validation/08-test-folders.js.
+module.exports = {
+  require: [
+    'test/helpers/require-thread-flag.js',
+    'test/helpers/port-guard.js',
+    'test/helpers/stop-servers.js'
+  ],
+  ...(process.platform === 'win32' ? {timeout: 10000} : {})
+};
