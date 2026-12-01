@@ -1,7 +1,7 @@
 'use strict';
 // A test that starts a runtime in worker mode names its sandbox mode
 // (--moduleSandbox), so what a test asserts never rests on the default by
-// accident. The tests from before the default became enforce (1.1) are
+// accident. The tests from before the default became enforce (after 8.0.0) are
 // listed in test/fixtures/tests-on-the-default-mode.json: after the flip
 // their implicit mode IS enforce, the safe direction, so one that needed
 // audit broke visibly and was fixed. Any other file that starts a runtime
@@ -9,13 +9,10 @@
 // than its listed count; a listed file with fewer has its count lowered (or is
 // taken off), so the list only shrinks, start by start.
 //
-// A start: a child-process call naming framework.js or the countinghouse
-// launcher, or a call to the shared helpers' startServer / startStdio, with
-// --workerThread (or no thread flag at all: worker mode is the default)
-// within the next lines and no --moduleSandbox; and an in-process
-// setOptions({workerThread: true ...}) with no moduleSandbox. Heuristic, as
-// test/helpers/thread-flag-check.js is: a start this misses is caught by the
-// next review, never by the runtime.
+// What counts as a start, and what the scanner can't see, is in
+// test/helpers/sandbox-mode-check.js's header: heuristic, so a start it
+// misses is caught by the next review, never by the runtime. Every start
+// that names no mode runs the default, enforce: the safe direction.
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');

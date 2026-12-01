@@ -23,7 +23,7 @@
 // worker changes neither.
 const assert = require('assert');
 const path   = require('path');
-const {ROOT, startServer, stopServer, post} = require('../helpers/sandbox-server');
+const {ROOT, startServer, stopServer, post, waitFor} = require('../helpers/sandbox-server');
 const {testPort} = require('../helpers/test-env');
 const {deviceIDForName} = require('../../lib/call-address');
 
@@ -241,7 +241,8 @@ describe('sandbox 41: a module\'s input and output are checked on the main threa
       assert.strictEqual(r.body.output, undefined, JSON.stringify(r.body));
       assert.ok(typeof r.body.code === 'string', JSON.stringify(r.body));
       // (the refusal is the lockdown's: its require('worker_threads'))
-      assert.ok(server.output.includes('module sandbox: main-checked violation builtin worker_threads (blocked)'), server.output.slice(-2000));
+      // (the line is logged as the call ends: waited for, bounded)
+      await waitFor(() => server.output.includes('module sandbox: main-checked violation builtin worker_threads (blocked)'), 5000, 'the lockdown\'s refusal in the log', () => server.output.slice(-2000));
       for (const name of Object.keys(REFUSALS)) {
         const a = await REFUSALS[name]();
         assert.deepStrictEqual({status: a.status, body: a.body}, asWorkerMode(singleThread[name]), name);
