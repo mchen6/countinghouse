@@ -197,11 +197,26 @@ describe('sessions 09: tightenings in conversation (shared runtime B2, Task 4)',
     assert.deepStrictEqual((await tool.get(ctx(A))).history.map((h) => h.change), ['this session', 'not made']);
   });
 
-  it('every other setting stays the terminal\'s for a session: nothing is written (finding 2)', async () => {
+  // (a tightening of a runtime-wide setting is never refused: a session makes it for every session's next start, as a
+  // terminal change is, its lines naming the session)
+  it('a session tightens the sandbox or automatic upgrades for every session: written for the next start, its line naming the session', async () => {
+    fs.writeFileSync(file, JSON.stringify({version: 1, values: {moduleSandbox: 'audit', autoUpgrade: true}}));
+    const a = await tool.set('moduleSandbox', 'enforce', 'settings tool', ctx(A));
+    assert.deepStrictEqual([a.name, a.new, a.applies], ['moduleSandbox', 'enforce', 'next start']);
+    const b = await tool.set('autoUpgrade', 'off', 'settings tool', ctx(A));
+    assert.deepStrictEqual([b.name, b.new, b.applies], ['autoUpgrade', 'off', 'next start']);
+    const stored = JSON.parse(fs.readFileSync(file, 'utf8')).values;
+    assert.deepStrictEqual([stored.moduleSandbox, stored.autoUpgrade], ['enforce', false]);
+    const lines = history().filter((h) => h.setting === 'moduleSandbox' || h.setting === 'autoUpgrade');
+    assert.deepStrictEqual(lines.map((h) => [h.setting, h.session, h.scope]), [['moduleSandbox', A, 'every session'], ['autoUpgrade', A, 'every session']]);
+    assert.strictEqual(settings.limitsOf(A), null, 'no session override');
+  });
+
+  it('every other setting stays the terminal\'s for a session, but a tightening: nothing is written (finding 2)', async () => {
     fs.writeFileSync(file, JSON.stringify({version: 1, values: {'pack.ci': true}}));
     const before = fs.readFileSync(file);
     // (a stored pack.* is no setting since M5b; a module's on/off is every session's: sessions 37)
-    for (const [name, value] of [['moduleSandbox', 'audit'], ['moduleSandbox', 'enforce'], ['autoUpgrade', 'on'], ['upgradeCheck', 'weekly']]) {
+    for (const [name, value] of [['moduleSandbox', 'audit'], ['autoUpgrade', 'on'], ['upgradeCheck', 'weekly']]) {
       const e = await refused(tool.set(name, value, 'settings tool', ctx(A)), 'SETTING_TERMINAL_ONLY_SHARED');
       assert.strictEqual(e.message, `This shared runtime takes this change to ${name} from a terminal only; nothing was changed. To change ${name} for all sessions, run \`ch-local settings set ${name} ${value}\` in a terminal yourself.`);
     }
