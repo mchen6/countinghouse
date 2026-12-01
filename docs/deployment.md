@@ -87,7 +87,7 @@ for the full list.
   - a read-only root file system, with volumes only for the module directory
     and module data.
 - **countinghouse's own layer on top:** `--moduleSandbox enforce` (the
-  default mode is `audit`, which only logs), and
+  default; `audit`, which only logs, is an explicit choice), and
   optionally `--hardened`, Node's permission model, as a second in-process
   layer. Never `--debug` in production.
 - **Redis reachable from countinghouse only.** Redis holds the balance

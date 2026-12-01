@@ -137,7 +137,9 @@ function startServer(port, tmp, done) {
   const gen = spawn(process.execPath, [path.join(ROOT, 'examples', 'log-triage', 'generate-logs.js'),
     '--dir', path.join(dataDir, 'log-read', 'data', 'sample-logs'), '--files', '2', '--lines', '20'], {stdio: 'ignore'});
   gen.on('exit', () => {
-    const args = [path.join(ROOT, 'framework.js'), '--workerThread', '--bindAddr', '127.0.0.1', '--port', String(port),
+    // (audit: repo-scan reads a directory outside its own, which the enforce
+    // default doesn't allow -- examples/repo-review/README.md)
+    const args = [path.join(ROOT, 'framework.js'), '--workerThread', '--moduleSandbox', 'audit', '--bindAddr', '127.0.0.1', '--port', String(port),
       '--authProvider', 'file', '--authConfigPath', writeAuth(tmp), '--moduleDataPath', dataDir].concat(moduleArgs());
     const server = spawn(process.execPath, args, {cwd: ROOT, stdio: ['ignore', 'pipe', 'ignore'], detached: true});
     server.output = '';

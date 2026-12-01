@@ -112,8 +112,11 @@ describe('sandbox 09: --hardened', function() {
     });
   }
 
+  // (under audit, whose broker lets a read through: the permission model's
+  // own block, beneath it; under enforce the broker answers the file as
+  // missing first -- the next case)
   it('runs under the permission model and blocks /proc/self/environ and /proc/self/mem', async () => {
-    server = await startServer(testPort(9614), ['--debug', '--debugKey', KEY, '--workerThread', '--hardened',
+    server = await startServer(testPort(9614), ['--debug', '--debugKey', KEY, '--workerThread', '--hardened', '--moduleSandbox', 'audit',
       '--modulePath', root, '--loadModule', path.join(root, 'sandbox-probe')]);
     assert.ok(server.output.includes('module sandbox: hardened -- running under --permission'), server.output.slice(-2000));
     for (const file of ['/proc/self/environ', '/proc/self/mem']) {

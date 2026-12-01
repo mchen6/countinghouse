@@ -44,7 +44,7 @@ describe('sandbox 04: load-time decisions', function() {
   });
 
   it('audit loads the same module and logs the problem', async () => {
-    server = await startServer(testPort(9607), ['--debug', '--debugKey', KEY, '--authoringTools', '--workerThread']);
+    server = await startServer(testPort(9607), ['--debug', '--debugKey', KEY, '--authoringTools', '--workerThread', '--moduleSandbox', 'audit']);
     const r = await load(testPort(9607), NATIVE, 'sandbox-native');
     assert.strictEqual(r.structuredContent.loaded, true, JSON.stringify(r));
     assert.ok(server.output.includes('module sandbox: sandbox-native would be refused under enforce'), server.output.slice(-2000));
