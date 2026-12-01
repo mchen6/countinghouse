@@ -328,14 +328,17 @@ describe('store 04: a refused rename is tried again for a moment before the writ
       refuseNext = 60;
       let runs = 0;
       const done = new Promise((resolve) => f.update('k', () => { runs++; return 'v'; }, (err) => resolve(err)));
+      // (some tries made by the hold's own turns first, bounded on the count seen)
+      for (let i = 0; i < 10000 && tried < 3; i++) await new Promise((resolve) => setImmediate(resolve));
+      assert.ok(tried >= 3, String(tried));
       const g = openJsonFile(path.join(dir, 'g.json'));
       g.set('x', 1);
       const before = tried;
       g.flush();
       g.close();
       // (the one budget: the hold's 50 tries in all, the timer's and the settle's -- never a fresh count at the settle)
-      assert.ok(before >= 1, String(before));
-      assert.strictEqual(tried, 50);
+      assert.ok(before >= 3, String(before));
+      assert.strictEqual(tried, 50, 'the settle went on with the hold\'s budget, never a fresh one');
       assert.strictEqual(forTests.heldRetries(), 0);
       assert.strictEqual(await done, null);
       assert.ok(runs >= 2, 'made again in a later attempt');
@@ -351,13 +354,105 @@ describe('store 04: a refused rename is tried again for a moment before the writ
       refuseNext = 8;
       let runs = 0;
       let firstHold = null;
-      // (at the 3rd try the clock is moved past the budget: the 3rd is the hold's last)
-      onTry = (n) => { if (n === 3) forTests.clock({mono: 60}); };
+      // (at the 2nd try the clock is moved past the budget: the 2nd is the hold's last, whatever the runner's timing before it)
+      onTry = (n) => { if (n === 2) forTests.clock({mono: 60}); };
       const got = await new Promise((resolve) => f.update('k', () => { runs++; if (runs === 2) firstHold = tried; return 'v'; }, (err) => resolve(err)));
       assert.strictEqual(got, null, got && got.message);
-      assert.strictEqual(firstHold, 3, 'the first hold stopped at the try the clock passed its budget');
+      assert.strictEqual(firstHold, 2, 'the first hold stopped at the try the clock passed its budget');
       assert.ok(runs >= 2);
     } finally { forTests.renameTryMs(60000); forTests.clock(); f.close(); }
+  });
+
+  it('withStoreLock taken directly under another spelling of the folder settles the held retry first (the lock\'s own key)', async () => {
+    const dir = rtTmp.mkdtemp('ch-store04-rt-'); const file = path.join(dir, 'm.json');
+    const f = openJsonFile(file);
+    try {
+      refuseNext = 4;
+      let answers = 0;
+      const done = new Promise((resolve) => f.update('k', () => 'v', (err) => { answers++; resolve(err); }));
+      assert.strictEqual(forTests.heldRetries(), 1);
+      let ran = false;
+      withStoreLock(path.join(dir, '.') + path.sep, () => { ran = true; }, 100);
+      assert.ok(ran, 'the lock taken, not waited on as busy');
+      assert.strictEqual(forTests.heldRetries(), 0);
+      assert.strictEqual(await done, null);
+      assert.strictEqual(answers, 1);
+      assert.strictEqual(JSON.parse(fs.readFileSync(file, 'utf8')).k, 'v');
+    } finally { f.close(); }
+  });
+
+  it('the exit\'s flushAll settles a held retry of a map already closed (its own loop, not a flush)', async () => {
+    const dir = rtTmp.mkdtemp('ch-store04-rt-'); const file = path.join(dir, 'm.json');
+    const f = openJsonFile(file);
+    f.close();
+    refuseNext = 4;
+    const done = new Promise((resolve) => f.update('k', () => 'v', (err) => resolve(err)));
+    assert.strictEqual(forTests.heldRetries(), 1);
+    forTests.flushAll();
+    assert.strictEqual(forTests.heldRetries(), 0);
+    assert.strictEqual(await done, null);
+    assert.strictEqual(JSON.parse(fs.readFileSync(file, 'utf8')).k, 'v');
+    assert.deepStrictEqual(temps(dir), []);
+  });
+
+  it('flush(): the hold checked before every try; the clock past the budget at try 2 ends the hold there', () => {
+    const dir = rtTmp.mkdtemp('ch-store04-rt-'); const file = path.join(dir, 'm.json');
+    const f = openJsonFile(file);
+    forTests.renameTryMs(null);
+    try {
+      let checks = 0;
+      const checksAt = [];
+      forTests.beforePutDown(() => { checks++; });
+      // (refused 3 times: the clock moved at try 2, so the first hold makes 2, and a later hold lands)
+      refuseNext = 3;
+      onTry = (n) => { checksAt.push(checks); if (n === 2) forTests.clock({mono: 60}); };
+      f.set('k', 'v');
+      f.flush();
+      assert.deepStrictEqual(checksAt.slice(0, 2), [1, 2], 'a check before each try');
+      assert.strictEqual(tried, 4);
+      assert.deepStrictEqual(JSON.parse(fs.readFileSync(file, 'utf8')), {k: 'v'});
+    } finally { forTests.renameTryMs(60000); forTests.clock(); f.close(); }
+  });
+
+  it('update(): a hold that tries again and gives up keeps its wait\'s since: its next busy attempt announces the same one', async () => {
+    const dir = rtTmp.mkdtemp('ch-store04-rt-'); const file = path.join(dir, 'm.json'); const lock = path.join(dir, '.lock');
+    const sleeper = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], {stdio: 'ignore'});
+    const f = openJsonFile(file);
+    forTests.renameTries(3);
+    // (this process's fresh announcements' sinces: a retired one is not fresh)
+    const sinces = () => announcements(dir).filter((w) => w.pid === process.pid && forTests.fresh(w)).map((w) => w.since);
+    try {
+      // (busy first, so it waits and announces; let go once it has)
+      fs.writeFileSync(lock, JSON.stringify({pid: sleeper.pid, startId: 't1', instance: 'other', n: 1, at: Date.now()}));
+      refuseNext = 3;
+      // (the hold's 3 tries refused: at the 3rd the lock is planted again, so its next attempt is busy and waits again)
+      onTry = (n) => { if (n === 3) setImmediate(() => fs.writeFileSync(lock, JSON.stringify({pid: sleeper.pid, startId: 't1', instance: 'other', n: 2, at: Date.now()}))); };
+      const done = new Promise((resolve) => f.update('k', () => 'v', (err) => resolve(err)));
+      const seen = [];
+      for (let i = 0; i < 2000 && seen.length < 2; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        const s = sinces();
+        if (s.length > 0 && fs.existsSync(lock)) { seen.push(s[0]); fs.unlinkSync(lock); }
+      }
+      assert.strictEqual(seen.length, 2, `announced in both busy phases: ${JSON.stringify(seen)}`);
+      assert.strictEqual(seen[0], seen[1], 'the same since after the hold gave up');
+      assert.strictEqual(await done, null);
+    } finally { forTests.renameTries(null); sleeper.kill('SIGKILL'); try { fs.unlinkSync(lock); } catch (e) { /* gone */ } f.close(); }
+  });
+
+  it('update(): its own hold record gone between tries is a hold lost (ELOCKLOST), never an answer of success', async () => {
+    const dir = rtTmp.mkdtemp('ch-store04-rt-'); const file = path.join(dir, 'm.json');
+    const f = openJsonFile(file);
+    try {
+      let runs = 0;
+      refuseNext = 2;
+      // (the record replaced after the 2nd try, the lock file left as it is: a takeover and a new hold of this copy's)
+      onTry = (n) => { if (n === 2) forTests.dropHoldRecord(dir); };
+      const got = await new Promise((resolve) => f.update('k', () => { runs++; return 'v'; }, (err) => resolve(err)));
+      assert.strictEqual(got, null, got && got.message);
+      assert.strictEqual(runs, 2, 'made again under a new hold, not answered from the lost one');
+      assert.strictEqual(JSON.parse(fs.readFileSync(file, 'utf8')).k, 'v');
+    } finally { f.close(); }
   });
 
   it('update(): a change made while the rename is tried again stays for the next write, never dropped', async () => {
