@@ -215,8 +215,11 @@ describe('remote 02: version 2, by module', () => {
     // (a URL that differs in no part shown -- a bare '?' -- still says what changed)
     const q = load({'@countinghouse/ch-access-github': {[ORIGIN]: {GITHUB_TOKEN: {...EP, url: `${ORIGIN}/mcp/?`}}}});
     assert.deepStrictEqual(credentials.resolveModuleCredential(decl({tools: ['actions_list']}), env, entryOf(q, '@countinghouse/ch-access-github'), 'x').changes, ['its URL changed']);
-    // (a header name as long as a declaration's may be; a hop-by-hop or transport-set one no declaration can have)
-    assert.doesNotThrow(() => load({'@countinghouse/ch-access-github': {[ORIGIN]: {GITHUB_TOKEN: {...EP, headers: {['X'.repeat(200)]: 'v'}}}}}));
+    // (as long as a declaration's may be, and no longer: the same caps on both, so nothing declarable is unbindable)
+    assert.doesNotThrow(() => load({'@countinghouse/ch-access-github': {[ORIGIN]: {GITHUB_TOKEN: {...EP, headers: {['X'.repeat(128)]: 'v'.repeat(1024)}}}}}));
+    for (const headers of [{['X'.repeat(129)]: 'v'}, {A: 'v'.repeat(1025)}, Object.fromEntries(Array.from({length: 33}, (_, i) => [`X-H${i}`, 'v']))]) {
+      assert.throws(() => load({'@countinghouse/ch-access-github': {[ORIGIN]: {GITHUB_TOKEN: {...EP, headers}}}}), /GITHUB_TOKEN/, JSON.stringify(headers).slice(0, 60));
+    }
     for (const name of ['Connection', 'transfer-encoding', 'Host', 'mcp-session-id']) {
       assert.throws(() => load({'@countinghouse/ch-access-github': {[ORIGIN]: {GITHUB_TOKEN: {...EP, headers: {[name]: 'v'}}}}}), /GITHUB_TOKEN/, name);
     }
@@ -224,7 +227,7 @@ describe('remote 02: version 2, by module', () => {
     assert.strictEqual(credentials.withinStart(undefined, {...EP}), false);
     assert.strictEqual(credentials.withinStart({slot: SLOT1, url: null, headers: null, tools: null}, {...EP}), true, 'a bare start: anything narrows');
     // (many headers, as a declaration may have: a binding can say what it says)
-    const many = Object.fromEntries(Array.from({length: 40}, (_, i) => [`X-H${i}`, 'v'.repeat(2000)]));
+    const many = Object.fromEntries(Array.from({length: 32}, (_, i) => [`X-H${i}`, 'v'.repeat(1024)]));
     assert.doesNotThrow(() => load({'@countinghouse/ch-access-github': {[ORIGIN]: {GITHUB_TOKEN: {...EP, headers: many}}}}));
     // (a bound null list is every tool: any declaration's list is within it)
     const wide = load({'@countinghouse/ch-access-github': {[ORIGIN]: {GITHUB_TOKEN: {...EP, tools: null}}}});
