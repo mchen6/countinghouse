@@ -44,6 +44,11 @@ describe('auth 69: an ACL refusal others may have written is never read unchecke
     assert.strictEqual(privateFile.aclKind(acl([], {noDacl: true, otherAces: true})), 'acl-w');
     assert.strictEqual(privateFile.aclKind(acl({sid: OTHER, rights: READ, type: 'Allow'}, {owner: OTHER})), 'owner');
     assert.strictEqual(privateFile.aclKind(null), 'acl-w');
+    // (owned by Administrators or SYSTEM, as an admin token's files are: one's own, as privateProblem takes them)
+    for (const owner of ['S-1-5-32-544', 'S-1-5-18']) {
+      assert.strictEqual(privateFile.aclKind(acl({sid: OTHER, rights: READ, type: 'Allow'}, {owner})), 'acl', owner);
+      assert.strictEqual(privateFile.aclKind(acl({sid: OTHER, rights: FULL, type: 'Allow'}, {owner})), 'acl-w', owner);
+    }
   });
 
   it('privateProblem refuses a reading with no DACL even when it claims no other ACEs and clean rules', () => {
