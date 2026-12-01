@@ -995,7 +995,7 @@
           "kept": [
             {
               "name": "@countinghouse/ch-step-shared",
-              "dir": "/home/example/.countinghouse/module-store/@countinghouse/ch-step-shared/1.0.0/node_modules/@countinghouse/ch-step-shared",
+              "dir": "/home/example/.countinghouse/module-store/@countinghouse/ch-step-shared/1.0.0",
               "heldBy": "@countinghouse/ch-pack-other"
             }
           ]
@@ -1026,8 +1026,8 @@
           "code": "CONTROL_LOADED_ALREADY",
           "message": "@countinghouse/ch-pack-example is loaded already; reload it",
           "modules": {
-            "@countinghouse/ch-pack-example": "/home/example/.countinghouse/module-store/@countinghouse/ch-pack-example/1.0.0/node_modules/@countinghouse/ch-pack-example",
-            "@countinghouse/ch-step-shared": "/home/example/.countinghouse/module-store/@countinghouse/ch-step-shared/1.0.0/node_modules/@countinghouse/ch-step-shared"
+            "@countinghouse/ch-pack-example": "/home/example/.countinghouse/module-store/@countinghouse/ch-pack-example/1.0.0",
+            "@countinghouse/ch-step-shared": "/home/example/.countinghouse/module-store/@countinghouse/ch-step-shared/1.0.0"
           }
         }
       }
@@ -1063,7 +1063,7 @@
           "kept": [
             {
               "name": "@countinghouse/ch-step-shared",
-              "dir": "/home/example/.countinghouse/module-store/@countinghouse/ch-step-shared/1.0.0/node_modules/@countinghouse/ch-step-shared\u202e",
+              "dir": "/home/example/.countinghouse/module-store/@countinghouse/ch-step-shared/1.0.0\u202e",
               "heldBy": null
             }
           ]
@@ -1075,7 +1075,7 @@
           "kept": [
             {
               "name": "Not A Name",
-              "dir": "/home/example/.countinghouse/module-store/@countinghouse/ch-step-shared/1.0.0/node_modules/@countinghouse/ch-step-shared",
+              "dir": "/home/example/.countinghouse/module-store/@countinghouse/ch-step-shared/1.0.0",
               "heldBy": null
             }
           ]
@@ -1098,7 +1098,7 @@
     ]
   },
   "moduleMessages": {
-    "rule": "load names one top-level module (name) and reload one or more (names), each by its package name, with dirs: the absolute directory of each module of their closures, by package name, 1 to 64; credentials (optional) is the per-module allowance of the version 2 --remoteCredentials file, each environment name a slot, each package one dirs names. unload names one top-level module; its notice is told once, as given, on the next result of any tool, unless it carries reason: \"off\" (the module turned off), the runtime serves the settings tool (the single-identity profile with --settingsFile) and its settings file holds enabled.<name> false, when it tells every session its own off text instead: what went with it (the callers loaded at that unload; one unloaded before it is told by its own unload) and the one way back, at a terminal. With reason: \"calls\" and because: <the package it went with>, on such a runtime whose settings file holds enabled.<because> false, it tells \"<name> unloaded: it calls <because>, which is turned off for all your sessions (turning <because> on brings it back).\" reason and because are optional and not checked: any other value, or none, is the notice as given. A module-form message carries no scenario, pack, global or remoteCredentials. notice: module a package name or null, and text. reread: what is module-settings or held-back (the --heldBackFile list), and it carries nothing but id, type and what. module-stopped (the runtime to ch-local, unasked, no id): name, code, when start or restart",
+    "rule": "load names one top-level module (name) and reload one or more (names), each by its package name, with dirs: the absolute directory of each module of their closures, by package name, 1 to 64; credentials (optional) is the per-module allowance of the version 2 --remoteCredentials file, each binding a slot, or {slot, url, headers, tools} naming one (the endpoint and tools the key was given for), each package one dirs names; a binding is the one the start's file gave that slot or narrower, never wider. unload names one top-level module; its notice is told once, as given, on the next result of any tool, unless it carries reason: \"off\" (the module turned off), the runtime serves the settings tool (the single-identity profile with --settingsFile) and its settings file holds enabled.<name> false, when it tells every session its own off text instead: what went with it (the callers loaded at that unload; one unloaded before it is told by its own unload) and the one way back, at a terminal. With reason: \"calls\" and because: <the package it went with>, on such a runtime whose settings file holds enabled.<because> false, it tells \"<name> unloaded: it calls <because>, which is turned off for all your sessions (turning <because> on brings it back).\" reason and because are optional and not checked: any other value, or none, is the notice as given. A module-form message carries no scenario, pack, global or remoteCredentials. notice: module a package name or null, and text. reread: what is module-settings or held-back (the --heldBackFile list), and it carries nothing but id, type and what. module-stopped (the runtime to ch-local, unasked, no id): name, code, when start or restart",
     "packagePattern": "^(?:@[a-z0-9~-][a-z0-9._~-]*/)?[a-z0-9~-][a-z0-9._~-]*$",
     "slotPattern": "^COUNTINGHOUSE_CREDENTIAL_[1-9][0-9]{0,3}$",
     "accepted": [
@@ -1128,6 +1128,33 @@
             "@countinghouse/ch-access-example": {
               "https://api.example.com": {
                 "EXAMPLE_TOKEN": "COUNTINGHOUSE_CREDENTIAL_1"
+              }
+            }
+          }
+        }
+      },
+      {
+        "why": "a load with a credential bound to its endpoint and tools",
+        "message": {
+          "id": 23,
+          "type": "load",
+          "name": "@countinghouse/ch-access-example",
+          "dirs": {
+            "@countinghouse/ch-access-example": "/home/example/.countinghouse/module-store/@countinghouse/ch-access-example/0.2.0"
+          },
+          "credentials": {
+            "@countinghouse/ch-access-example": {
+              "https://api.example.com": {
+                "EXAMPLE_TOKEN": {
+                  "slot": "COUNTINGHOUSE_CREDENTIAL_1",
+                  "url": "https://api.example.com/mcp/",
+                  "headers": {
+                    "X-Readonly": "true"
+                  },
+                  "tools": [
+                    "search"
+                  ]
+                }
               }
             }
           }
@@ -1302,6 +1329,55 @@
             "@countinghouse/ch-access-example": {
               "https://api.example.com": {
                 "EXAMPLE_TOKEN": "GITHUB_TOKEN"
+              }
+            }
+          }
+        }
+      },
+      {
+        "why": "a credential bound to its endpoint whose slot is not a slot",
+        "reason": "credentials",
+        "message": {
+          "id": 24,
+          "type": "load",
+          "name": "@countinghouse/ch-access-example",
+          "dirs": {
+            "@countinghouse/ch-access-example": "/home/example/.countinghouse/module-store/@countinghouse/ch-access-example/0.2.0"
+          },
+          "credentials": {
+            "@countinghouse/ch-access-example": {
+              "https://api.example.com": {
+                "EXAMPLE_TOKEN": {
+                  "slot": "GITHUB_TOKEN",
+                  "url": "https://api.example.com/mcp/",
+                  "headers": {},
+                  "tools": null
+                }
+              }
+            }
+          }
+        }
+      },
+      {
+        "why": "a credential bound to its endpoint with a field beside slot, url, headers and tools",
+        "reason": "credentials",
+        "message": {
+          "id": 25,
+          "type": "load",
+          "name": "@countinghouse/ch-access-example",
+          "dirs": {
+            "@countinghouse/ch-access-example": "/home/example/.countinghouse/module-store/@countinghouse/ch-access-example/0.2.0"
+          },
+          "credentials": {
+            "@countinghouse/ch-access-example": {
+              "https://api.example.com": {
+                "EXAMPLE_TOKEN": {
+                  "slot": "COUNTINGHOUSE_CREDENTIAL_1",
+                  "url": "https://api.example.com/mcp/",
+                  "headers": {},
+                  "tools": null,
+                  "scheme": "Bearer"
+                }
               }
             }
           }

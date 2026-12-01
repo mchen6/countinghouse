@@ -23,7 +23,7 @@ const SLOT1 = 'COUNTINGHOUSE_CREDENTIAL_1';
 
 // A copy of the remote probe under another package name, its remote on this
 // file's stand-in, declaring `variable`.
-function probe(name, variable, url) {
+function probe(name, variable, url, extra = {}) {
   const dir = path.join(tmpDirs.mkdtemp('ch-remote-13-'), name);
   fs.cpSync(path.join(ROOT, 'test', 'fixtures', 'remote-probe'), dir, {recursive: true});
   const pkgPath = path.join(dir, 'package.json');
@@ -31,6 +31,7 @@ function probe(name, variable, url) {
   pkg.name = name;
   pkg.countinghouse.remotes[0].url = (url != null) ? url : `${ORIGIN}/mcp`;
   pkg.countinghouse.remotes[0].credential = variable;
+  Object.assign(pkg.countinghouse.remotes[0], extra);
   fs.writeFileSync(pkgPath, JSON.stringify(pkg));
   // the tools are named after the device's friendlyName: one per copy
   const apiPath = path.join(dir, 'api.json');
@@ -107,6 +108,28 @@ describe('remote 13: a version 2 binding, at registration', function() {
     const d = disabledOf(remoteRegistry.register('remote-bound', dirs.newOrigin, {version: '1.3.0'}));
     assert.strictEqual(d.detail, 'remote-bound 1.3.0 sends its credential CH_TEST_REMOTE_TOKEN somewhere new (http://127.0.0.1:9); it gets no key until that is allowed' +
       ': run `ch-local credentials add remote-bound` at a terminal');
+  });
+
+  // A binding names the endpoint and tools its key was given for: a version that widens the tools, drops the list, or
+  // moves the server or its headers gets nothing, saying what, in the words the user reads (business's words)
+  it('the bound module widening its tools, dropping the list, or changing its endpoint gets nothing, saying what', () => {
+    chLocal();
+    const was = credentials.snapshot();
+    try {
+      credentials.configure(v2file({'remote-bound': {[ORIGIN]: {CH_TEST_REMOTE_TOKEN: {slot: SLOT1, url: `${ORIGIN}/mcp`, headers: {'X-MCP-Toolsets': 'actions,repos'}, tools: ['echo_text']}}}}));
+      const hint = ': run `ch-local credentials add remote-bound` at a terminal';
+      // (the same endpoint and tools: allowed -- here only unset, as this test sets no slot)
+      const within = remoteRegistry.register('remote-bound', probe('remote-bound', 'CH_TEST_REMOTE_TOKEN', null, {tools: ['echo_text']}), {version: '1.4.0'});
+      assert.ok(!(within.disabled || []).some((d) => d.code === 'REMOTE_CREDENTIAL_NOT_ALLOWED'), JSON.stringify(within.disabled));
+      assert.strictEqual(disabledOf(remoteRegistry.register('remote-bound', probe('remote-bound', 'CH_TEST_REMOTE_TOKEN', null, {tools: ['echo_text', 'fails']}), {version: '1.5.0'})).detail,
+        `remote-bound 1.5.0 asks to use its credential CH_TEST_REMOTE_TOKEN for tools you haven't allowed (fails); it gets no key until you allow it${hint}`);
+      assert.strictEqual(disabledOf(remoteRegistry.register('remote-bound', probe('remote-bound', 'CH_TEST_REMOTE_TOKEN'), {version: '1.6.0'})).detail,
+        `remote-bound 1.6.0 asks to use its credential CH_TEST_REMOTE_TOKEN for every tool on its remote, which you haven't allowed; it gets no key until you allow it${hint}`);
+      assert.strictEqual(disabledOf(remoteRegistry.register('remote-bound', probe('remote-bound', 'CH_TEST_REMOTE_TOKEN', `${ORIGIN}/other`, {headers: {}, tools: ['echo_text']}), {version: '1.7.0'})).detail,
+        `remote-bound 1.7.0 asks to send its credential CH_TEST_REMOTE_TOKEN to ${ORIGIN} differently from what you allowed (the path is now /other; the header X-MCP-Toolsets is no longer sent); it gets no key until you allow it${hint}`);
+    } finally {
+      credentials.restore(was);
+    }
   });
 
   it('a call to a disabled remote answers the code with that sentence, and the stand-in sees nothing', async () => {

@@ -2299,6 +2299,15 @@ the main thread's, not the module's (spec:
   a later entry may only repeat one. Another module that declares the same
   variable and origin gets nothing, and so does a version of the bound
   module that sends it to another origin or under another name.
+- **Bound to the endpoint and tools it was given for.** A version 2 binding
+  may name them: `{slot, url, headers, tools}`. A version of the module
+  whose remote declares another URL or other declared headers (names
+  compared without case), or a tool outside the bound list, gets no key
+  until the binding is made again; the refusal names what changed, never a
+  query or a header's value. A later entry for a slot may only repeat or
+  narrow the start's binding, never widen it. The credential's own header
+  and scheme are not bound: a change there sends the key to the same bound
+  URL, for the same tools.
 - **Never in a worker's environment** (under `--moduleSandbox audit` and
   `enforce`; with the sandbox off, or in single-thread mode, a module shares
   the runtime's environment and this does not hold). A variable a
