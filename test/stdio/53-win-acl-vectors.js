@@ -171,10 +171,42 @@ describe('stdio 53: the private check, from the vectors shared with ch-local', f
       fs.writeFileSync(file, '{}');
       powershell("$a = [System.IO.File]::GetAccessControl($env:CH_ACL_PATH); $a.SetSecurityDescriptorSddlForm('D:NO_ACCESS_CONTROL', 'Access'); [System.IO.File]::SetAccessControl($env:CH_ACL_PATH, $a)", file);
       const plainLine = new RegExp(`has no access list \\(as on a FAT32 or exFAT drive\\), so anyone could read or change it; the test file must be readable by this user only`);
+      // (its kind: 'acl-w', others may have written it -- a reload never reads it unchecked)
       assert.throws(() => require('../../lib/private-file').readChecked(file, {what: 'the test file', form: /[\s\S]*/, formText: 'text', maxBytes: 1024,
-        refuse: (message) => new Error(message)}, {settle: false}), (e) => plainLine.test(e.message) && !/icacls/i.test(e.message));
+        refuse: (message, kind) => Object.assign(new Error(message), {kind})}, {settle: false}), (e) => plainLine.test(e.message) && !/icacls/i.test(e.message) && e.kind === 'acl-w');
       const said = require('../../lib/auth/private-store').storeProblem(file, 'the test file');
       assert.ok(said != null && plainLine.test(said) && !/icacls/i.test(said), String(said));
+    } finally {
+      tmp.remove(root);
+    }
+  });
+
+  // The refusal's kind from a real ACL, by the file caller (lib/private-file.js aclKind): a grant to Everyone that writes is
+  // 'acl-w', one that only reads is 'acl'. And the lines printed for the read grant, run as they are in Windows
+  // PowerShell, make the file private: it is read after them. The Windows leg
+  (WIN ? it : it.skip)('a real grant that writes is acl-w, one that only reads is acl; the printed lines, run, make the file readable (the Windows leg)', () => {
+    const root = tmp.mkdtemp('ch-acl-vectors-');
+    const read = (file) => require('../../lib/private-file').readChecked(file, {what: 'the test file', form: /[\s\S]*/, formText: 'text', maxBytes: 1024,
+      refuse: (message, kind) => Object.assign(new Error(message), {kind})}, {settle: false});
+    try {
+      const me = lib.fileAcl(root).user;
+      icacls(root, ['/inheritance:r', '/grant:r', `*${me}:(OI)(CI)F`, '*S-1-5-18:(OI)(CI)F']);
+      for (const [grant, kind] of [['(W)', 'acl-w'], ['(R)', 'acl']]) {
+        const file = path.join(root, `secret-${kind}.json`);
+        fs.writeFileSync(file, '{"ok":1}');
+        icacls(file, ['/grant', `*S-1-1-0:${grant}`]);
+        let refused = null;
+        try { read(file); } catch (e) { refused = e; }
+        assert.ok(refused != null, `${grant}: refused`);
+        assert.strictEqual(refused.kind, kind, `${grant}: ${refused.message}`);
+        if (kind !== 'acl') continue;
+        // (the lines after the lead-in, run in Windows PowerShell as printed)
+        const lead = 'to make it so, in Windows PowerShell (powershell.exe):\n  ';
+        assert.ok(refused.message.includes(lead), refused.message);
+        const lines = refused.message.slice(refused.message.indexOf(lead) + lead.length).split('\n').map((l) => l.trim()).join('\n');
+        powershell(lines, file);
+        assert.strictEqual(read(file), '{"ok":1}', 'private after the printed lines');
+      }
     } finally {
       tmp.remove(root);
     }
