@@ -93,4 +93,4 @@ The module sandbox (worker lockdown, resource limits and a per-worker message-ra
 
 If your tools do a lot of work per call, the runtime's overhead is a rounding error, and the case for composition is about where the data goes, not about speed. If your tools are thin and your payloads are small, the runtime is most of the call. The shape where composition wins on time is the middle and up: many hops, payloads that aren't trivial, and work that's real but not slow. There, on this machine, the client making the same hops took 2.90× as long and moved 114 times the bytes, before any network or model time is counted.
 
-Reproduce it with `node perf/log-triage-perf.js --reps 25 --runs 3`. Your machine will give different absolute numbers and, I expect, the same shapes. If it doesn't, I'd like to hear about it.
+Reproduce it with `node perf/log-triage-perf.js --reps 25 --runs 3 --moduleSandbox audit` (the mode it was measured under). Your machine will give different absolute numbers and, I expect, the same shapes. If it doesn't, I'd like to hear about it.

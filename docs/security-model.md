@@ -151,7 +151,7 @@ Known limits of this rule:
   reachable through the require cache until the runtime's own loads move
   off it (#194).
 
-**Modes.** `--moduleSandbox off|audit|enforce`, default `enforce` (`audit` until 1.1). The sandbox
+**Modes.** `--moduleSandbox off|audit|enforce`, default `enforce` (`audit` up to 8.0.0). The sandbox
 needs worker mode; without it the mode is `off`. countinghouse 8 needs Node
 22.16 or later. Below 24.15 a compatibility shim routes `require.resolve`
 through the sandbox's hooks (`lib/resolve-shim.js`); multi-tenant hosting of

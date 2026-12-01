@@ -24,10 +24,11 @@ scheduled like the composite, and that conclusion is withdrawn: the runtime is
 most of the call for small inputs, as it was on one vCPU. The check that found
 it is in
 [`perf/results/2026-10-27/`](https://github.com/mchen6/countinghouse/blob/v8.0.0/perf/results/2026-10-27/README.md).*
-Reproduce it with:
+Reproduce it with (`audit`, the mode these results were measured under,
+before `enforce` became the default):
 
 ```sh
-node perf/log-triage-perf.js --reps 25 --runs 3
+node perf/log-triage-perf.js --reps 25 --runs 3 --moduleSandbox audit
 ```
 
 ## Read this first

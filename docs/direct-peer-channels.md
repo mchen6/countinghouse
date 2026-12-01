@@ -130,7 +130,7 @@ single configuration across the three runs, printed by the script under the
 table. Mid-concurrency cells move the most from run to run, which is why the
 summary only calls a difference when the ranges separate. A comparison of two
 single runs cannot resolve differences of that size; re-run
-`perf/direct-peer-channels-perf.js --runs 3` yourself — it prints its own
+`perf/direct-peer-channels-perf.js --runs 3 --moduleSandbox audit` yourself (the mode these tables were measured under) — it prints its own
 fresh summary — before relying on precise numbers for capacity planning.
 
 ## Backpressure
