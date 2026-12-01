@@ -378,17 +378,41 @@ describe('stdio 43: the module form\'s reload on the unit machinery (M4a items 3
       dirs: {'@t/ch-pack-s': at('@t/ch-pack-s', '1.0.0'), '@t/ch-step-p': at('@t/ch-step-p', '1.0.0'), '@t/ch-step-k': moved}}, dm);
     assert.strictEqual(mm.modules['@t/ch-step-k'].modulePath, before, 'kept where it runs');
     assert.ok(!log.some((l) => l.startsWith('held ')), log.join('\n'));
+    assert.strictEqual(mm.packsInPlace.get('@t/ch-pack-s').modules.get('@t/ch-step-k').path, before, 'recorded where it runs, not where it was asked');
   });
 
-  it('a directory said in another spelling of the same real path is the same directory: kept', async () => {
+  // (the directory it was spawned from, as kept, never resolved again: a link repointed since at a rebuilt tree is
+  // another directory; a spelling other than its real path switches it once, which is harmless)
+  it('a module spawned through a link later repointed at a rebuilt tree is switched', async () => {
     const {mm, dm, log} = runtime();
     await loadBoth(mm, dm, '1.0.0');
-    // (the module map holds a spelling with a "." in it, as a start that loaded the directories as given would)
-    const wm = mm.modules['@t/ch-step-k'];
-    wm.modulePath = path.join(path.dirname(wm.modulePath), '.', path.basename(wm.modulePath)).replace(/([\\/])([^\\/]+)$/, '$1.$1$2');
+    const b1 = writeModule(path.join(store, 'builds', 'b1', 'ch-pack-s'), {name: '@t/ch-pack-s', version: '1.0.0', role: 'scenario', calls: ['ch-step-p/svc.run', 'ch-step-k/svc.run']});
+    const b2 = writeModule(path.join(store, 'builds', 'b2', 'ch-pack-s'), {name: '@t/ch-pack-s', version: '1.0.0', role: 'scenario', calls: ['ch-step-p/svc.run', 'ch-step-k/svc.run']});
+    const current = path.join(store, 'builds', 'current');
+    fs.symlinkSync(b1, current, 'dir');
+    // (it runs from the link's spelling, as a start that loaded the directories as given would)
+    mm.modules['@t/ch-pack-s'].modulePath = current;
+    fs.unlinkSync(current);
+    fs.symlinkSync(b2, current, 'dir');
     log.length = 0;
-    await reloadTo(mm, dm, '1.0.0');
+    await mip.reloadPack(mm, {type: 'reload', names: ['@t/ch-pack-s'],
+      dirs: {'@t/ch-pack-s': current, '@t/ch-step-p': at('@t/ch-step-p', '1.0.0'), '@t/ch-step-k': at('@t/ch-step-k', '1.0.0')}}, dm);
+    assert.ok(log.includes('held @t/ch-pack-s: true'), log.join('\n'));
+    assert.strictEqual(mm.modules['@t/ch-pack-s'].modulePath, fs.realpathSync.native(b2));
+  });
+
+  it('a module these units don\'t hold, running outside any, is kept where it runs, though the reload names another directory', async () => {
+    const {mm, dm, log} = runtime();
+    await loadBoth(mm, dm, '1.0.0');
+    mm.packsInPlace.get('@t/ch-pack-s').modules.delete('@t/ch-step-k');
+    const before = mm.modules['@t/ch-step-k'].modulePath;
+    const moved = writeModule(path.join(store, 'moved-o', 'ch-step-k'), {name: '@t/ch-step-k', version: '1.0.0', role: 'part'});
+    log.length = 0;
+    await mip.reloadPack(mm, {type: 'reload', names: ['@t/ch-pack-s'],
+      dirs: {'@t/ch-pack-s': at('@t/ch-pack-s', '1.0.0'), '@t/ch-step-p': at('@t/ch-step-p', '1.0.0'), '@t/ch-step-k': moved}}, dm);
     assert.ok(!log.some((l) => l.startsWith('held @t/ch-step-k')), log.join('\n'));
+    assert.strictEqual(mm.modules['@t/ch-step-k'].modulePath, before);
+    assert.strictEqual(mm.packsInPlace.get('@t/ch-pack-s').modules.get('@t/ch-step-k').path, before, 'recorded where it runs');
   });
 
   it('5: the hold covers what the reload switches, never a kept module', async () => {
