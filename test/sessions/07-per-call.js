@@ -88,6 +88,8 @@ describe('sessions 07: a session\'s values on its calls, in flight included (sha
     const {err, ms} = await fired;
     assert.strictEqual(err.code, 'DEVICE_NOT_RESPONDING');
     assert.ok(ms >= 150 && ms < 2000, `${ms} ms`);
+    // (the limit in force when it fired, and what to do: business's words)
+    assert.strictEqual(err.message, 'The request ran past this runtime\'s time limit (0.2 s) and was stopped; ask again, or raise the limit (requestTimeout)');
   });
 
   it('a terminal tightening re-arms every call under way (rearmAll)', async () => {
