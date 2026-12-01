@@ -226,6 +226,8 @@ package, not installed by default:
 npm install nano
 ```
 
+Tested with the current nano (11); it uses the promise API that nano has had since 7.
+
 Without it, starting with `--authProvider couchdb` fails fast with:
 
 ```
