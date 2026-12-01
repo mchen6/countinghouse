@@ -200,3 +200,45 @@ describe('composition 24: a reload unit\'s pass (M4a items 1, 2, 6, 7)', () => {
     });
   });
 });
+
+// The suite's composition hook (COUNTINGHOUSE_TEST_COMPOSITION_DELAY_MS, with
+// ..._LATER=1 on a later pass, under the suite's own marker) delays a
+// verdict's delivery, never a tightening: in single-thread mode a failed
+// re-verification's clear of the device's composition is made at once, as
+// the worker path's clearBinding on main is, and only the verdict's delivery
+// (READY_LINE's count) waits for the hook. An environment variable may only
+// add refusals (CLAUDE.md).
+describe('composition 24: a failed re-verification in single-thread mode, under the test hook\'s delay', () => {
+  const handlerCtx = require('../../lib/handler-ctx');
+  const VARS = {COUNTINGHOUSE_TEST_REQUIRE_THREAD_FLAG: '1', COUNTINGHOUSE_TEST_COMPOSITION_DELAY_MS: '400', COUNTINGHOUSE_TEST_COMPOSITION_DELAY_LATER: '1'};
+  const saved = {};
+  let savedE = null;
+  before(() => {
+    for (const [k, v] of Object.entries(VARS)) { saved[k] = process.env[k]; process.env[k] = v; }
+    savedE = LOG.E; LOG.E = () => {};
+  });
+  after(() => {
+    for (const k of Object.keys(VARS)) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; }
+    LOG.E = savedE;
+  });
+
+  it('its composition is cleared at once, whatever the delay; only the verdict\'s delivery waits for the hook', async () => {
+    const name = 'st';
+    const deviceID = callAddress.deviceIDForName(name);
+    const dev = {moduleName: name, spec: {}, packageInfo: {name, countinghouse: {calls: ['x/svc.act']}}, modulePath: `/m/${name}`};
+    handlerCtx.setComposition(dev, {identity: 'key', allowed: {}, targets: []});
+    const dm = Object.create(DeviceManager.prototype);
+    Object.assign(dm, {deviceMap: {[deviceID]: dev}, notifyDeviceLoad: {}, allDevicesLoaded: true, _compositionStartupDone: true, moduleManager: null});
+    dm.verifyComposition = (id, spec, packageInfo, modulePath, moduleName, cb) => cb(new Error(`${moduleName}: no grant`));
+    let ready = 0;
+    dm.announceReady = () => { ready++; };
+    dm.announceDiscovered = () => {};
+    dm.verificationPass(null);
+    assert.strictEqual(dev._composition, null, 'the composition a failed re-verification clears was still held');
+    assert.strictEqual(ready, 0, 'the verdict was delivered at once: the hook did not run');
+    // (the delivery, when the hook lets it go: bounded)
+    const end = Date.now() + 5000;
+    while (ready === 0 && Date.now() < end) await new Promise((r) => setTimeout(r, 20));
+    assert.strictEqual(ready, 1, 'the verdict was never delivered');
+  });
+});
