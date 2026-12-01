@@ -290,7 +290,8 @@ describe('store 04: a refused rename is tried again for a moment before the writ
   for (const [taker, take] of [
     ['flush() of another map in the store', (dir) => { const g = openJsonFile(path.join(dir, 'g.json')); g.set('x', 1); g.flush(); g.close(); return null; }],
     ['writeNow() of another map in the store', (dir) => { const g = openJsonFile(path.join(dir, 'g.json')); g.set('x', 1); let said; g.writeNow((err) => { said = err; }); g.close(); return said; }],
-    ['the exit\'s flushAll', () => { forTests.flushAll(); return null; }]
+    ['the exit\'s flushAll', () => { forTests.flushAll(); return null; }],
+    ['close() of the map itself, nothing else dirty', (dir, f) => { f.close(); return null; }]
   ]) {
     it(`update(): ${taker} during a held retry settles it: the write lands, answered once and after the taker's call`, async () => {
       const dir = rtTmp.mkdtemp('ch-store04-rt-'); const file = path.join(dir, 'm.json');
@@ -305,7 +306,7 @@ describe('store 04: a refused rename is tried again for a moment before the writ
         // (the first try refused: the hold kept, the retry registered)
         assert.strictEqual(forTests.heldRetries(), 1);
         inTaker = true;
-        const said = take(dir);
+        const said = take(dir, f);
         inTaker = false;
         assert.strictEqual(said == null ? null : said.code, null, 'not EBUSY: settled first');
         assert.strictEqual(forTests.heldRetries(), 0, 'its entry removed');
@@ -373,19 +374,20 @@ describe('store 04: a refused rename is tried again for a moment before the writ
     } finally { f.close(); }
   });
 
-  it('update(): refused on every try ends in the refusal it always gave, with its code and the wait; nothing put down, no temp file left', async function() {
-    this.timeout(60000);
+  it('update(): refused on every try ends in the refusal it always gave, with its code and the wait; nothing put down, no temp file left', async () => {
     const dir = rtTmp.mkdtemp('ch-store04-rt-'); const file = path.join(dir, 'm.json');
     const f = openJsonFile(file);
     try {
       refuseNext = Infinity;
+      // (the store's clock moved past update()'s 10 s at the first try: the hold makes its 50, then the deadline answers)
+      onTry = (n) => { if (n === 1) forTests.clock({mono: 11000}); };
       const got = await new Promise((resolve) => f.update('k', () => 'v', (err) => resolve(err)));
       assert.strictEqual(got && got.code, 'EPERM', got && got.message);
       assert.match(got.message, /the rename over .* was still refused at update\(\)'s deadline, 10000 ms/);
-      assert.ok(tried > 50, `tries made: ${tried}`);
+      assert.strictEqual(tried, 50, 'the hold\'s whole count, then the deadline');
       assert.ok(!fs.existsSync(file), 'nothing put down');
       assert.deepStrictEqual(temps(dir), []);
-    } finally { refuseNext = 0; f.close(); }
+    } finally { refuseNext = 0; forTests.clock(); f.close(); }
   });
 
   it('update(): a hold lost between tries is ELOCKLOST, never a rename over the taker\'s', async () => {
