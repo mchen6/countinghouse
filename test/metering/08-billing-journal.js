@@ -472,13 +472,16 @@ describe('metering 08: the billing journal', function() {
 
     // (the lock taken over between this process's read and its rename: the
     // taker appends an owed line; renaming over it would drop that line)
+    // (the taker runs this same code: a torn last line it finds it takes
+    // off before its own line goes in)
     const takenOver = (dir, line) => {
       let once = false;
       journal.forTests.beforeRename(() => {
         if (once) return;
         once = true;
         fs.unlinkSync(path.join(dir, '.lock'));
-        fs.appendFileSync(fileOf(dir), `${JSON.stringify(line)}\n`);
+        const text = fs.readFileSync(fileOf(dir), 'utf8');
+        fs.writeFileSync(fileOf(dir), `${text.slice(0, text.lastIndexOf('\n') + 1)}${JSON.stringify(line)}\n`);
       });
     };
     const TAKER = {v: 1, op: 'owed', id: 'srv.taker:1', meter: 'm7', fp: 'f7', tool: 't7', cost: 7, at: 5};
@@ -926,6 +929,8 @@ describe('metering 08: the billing journal', function() {
       const lines = linesOf(dir);
       assert.deepStrictEqual(lines.map((l) => [l.op, l.meter, l.fp, l.tool, l.cost]), [['owed', meterId(KEY), keyFingerprint(KEY), 'tool-p', 2]]);
       assert.ok(errors.some((t) => t.includes(`${keyFingerprint(KEY)} (tool-p; journaled as ${lines[0].id}, owed`)), JSON.stringify(errors));
+      // (journaled, not lost: the head says so)
+      assert.ok(errors.some((t) => /^exit: 1 charge still unanswered by the store after \d+ ms, each with what the billing journal kept \(a charge not journaled is unbilled if never written\): /.test(t)), JSON.stringify(errors));
       assert.ok(!errors.some((t) => t.includes(meterId(KEY))));
     });
 
@@ -968,6 +973,7 @@ describe('metering 08: the billing journal', function() {
       const lines = linesOf(dir);
       assert.deepStrictEqual(lines.map((l) => l.op), ['unsure']);
       assert.ok(written.some((t) => t.includes(`(tool-q; journaled as ${lines[0].id}, unsure`)), JSON.stringify(written));
+      assert.ok(written.some((t) => /; 1 charge not yet written, each with what the billing journal kept \(a charge not journaled is lost\): /.test(t)), JSON.stringify(written));
       await leaving;
       assert.strictEqual(linesOf(dir).length, 1);
     });
