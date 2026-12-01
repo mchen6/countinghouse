@@ -29,7 +29,7 @@ describe('auth 68: CouchDB through nano\'s promise API: each lookup answered onc
     loggerWas = LOG.logger;
     LOG.createLogger();
   });
-  after(() => { require('../../lib/logger').logger = loggerWas; Provider.forTests.lookupMs(null); });
+  after(() => { require('../../lib/logger').logger = loggerWas; Provider.forTests.lookupMs(null); Provider.forTests.listMs(null); Provider.forTests.maxWaiting(null); });
 
   it('authenticate(): a known key with its device is let in; another device, or an unknown key, is not; listDevices answers', async () => {
     const p = provider(collating());
@@ -74,30 +74,80 @@ describe('auth 68: CouchDB through nano\'s promise API: each lookup answered onc
         assert.strictEqual(said && said.message, UNREADABLE, JSON.stringify(rows));
       }
     }
-    // (entries: a row that can't be read is left out, never the whole list failed; a key that is no string too)
-    const listed = (await call((cb) => provider({view: () => Promise.resolve({rows: [null, {key: KEY, value: null}, {key: 7, value: ['x', 0, [], false]}, {key: TWO, value: ['u2', 0, [], false]}]})}).entries(cb))).value;
-    assert.deepStrictEqual(listed.map((e) => e.apiKey), [TWO]);
+    // (entries: a row that can't be read is left out, never the whole list failed, and how many is said)
+    const LOG = require('../../lib/logger');
+    const realW = LOG.W;
+    const warned = [];
+    LOG.W = (line) => { warned.push(String(line)); };
+    try {
+      const listed = (await call((cb) => provider({view: () => Promise.resolve({rows: [null, {key: KEY, value: null}, {key: 7, value: ['x', 0, [], false]}, {key: TWO, value: ['u2', 0, [], false]}]})}).entries(cb))).value;
+      assert.deepStrictEqual(listed.map((e) => e.apiKey), [TWO]);
+      assert.deepStrictEqual(warned, ['CouchDB: 3 user documents left out of the list of users (malformed, or more than one for the same key); their keys can\'t sign in until they\'re fixed']);
+      warned.length = 0;
+      await call((cb) => provider({view: () => Promise.resolve({rows: [{key: KEY, value: null}, {key: TWO, value: ['u2', 0, [], false]}]})}).entries(cb));
+      assert.deepStrictEqual(warned, ['CouchDB: 1 user document left out of the list of users (malformed, or more than one for the same key); its key can\'t sign in until it\'s fixed']);
+    } finally { LOG.W = realW; }
   });
 
-  it('two user documents for one key: refused, never the first one taken', async () => {
-    const p = provider(collating([{key: KEY, value: ['u1', 0, [{deviceID: '*'}], false]}, {key: KEY, value: ['evil', 0, [{deviceID: '*'}], true]}]));
-    assert.strictEqual((await call((cb) => p.authenticate(KEY, 'dev-a', null, null, cb))).err.message, 'CouchDB has more than one user document for this key');
+  it('a user document with no userName is a user named null (as identity takes it), in a lookup and the list', async () => {
+    const rows = [{key: KEY, value: [undefined, 0, [{deviceID: '*'}], false]}];
+    const r = (await call((cb) => provider(collating(rows)).authenticate(KEY, 'd', null, null, cb))).value;
+    assert.deepStrictEqual([r.ok, r.userName], [true, null]);
+    assert.deepStrictEqual((await call((cb) => provider(collating(rows)).entries(cb))).value.map((e) => [e.apiKey, e.userName]), [[KEY, null]]);
   });
 
-  it('lookups still waiting on a CouchDB that doesn\'t answer are capped: past the cap a lookup is refused at once', async () => {
+  it('two user documents for one key: refused, never the first one taken; left out of the list too', async () => {
+    const rows = [{key: KEY, value: ['u1', 0, [{deviceID: '*'}], false]}, {key: KEY, value: ['evil', 0, [{deviceID: '*'}], true]}, {key: TWO, value: ['u2', 0, [], false]}];
+    assert.strictEqual((await call((cb) => provider(collating(rows)).authenticate(KEY, 'dev-a', null, null, cb))).err.message, 'CouchDB has more than one user document for this key');
+    const LOG = require('../../lib/logger');
+    const realW = LOG.W;
+    LOG.W = () => {};
+    try {
+      assert.deepStrictEqual((await call((cb) => provider(collating(rows)).entries(cb))).value.map((e) => e.apiKey), [TWO]);
+    } finally { LOG.W = realW; }
+  });
+
+  it('lookups still out on a CouchDB that doesn\'t answer are capped by provider, a burst in one turn included; a slot is freed when its request settles', async () => {
     Provider.forTests.maxWaiting(2);
     Provider.forTests.lookupMs(30);
+    const pending = [];
     try {
-      const hung = provider({view: () => new Promise(() => {})});
-      const first = [call((cb) => hung.authenticate('k-a-0123456789', 'd', null, null, cb)), call((cb) => hung.authenticate('k-b-0123456789', 'd', null, null, cb))];
-      await tick();
-      assert.strictEqual(Provider.forTests.waiting(), 2);
-      let asked = false;
-      const third = await call((cb) => provider({view: () => { asked = true; return new Promise(() => {}); }}).authenticate('k-c-0123456789', 'd', null, null, cb));
+      let asked = 0;
+      const hung = provider({view: () => { asked++; return new Promise((resolve) => pending.push(resolve)); }});
+      // (three in one turn: the third refused at once, no request opened for it)
+      const runs = ['k-a-0123456789', 'k-b-0123456789', 'k-c-0123456789'].map((k) => call((cb) => hung.authenticate(k, 'd', null, null, cb)));
+      const third = await runs[2];
       assert.strictEqual(third.err.message, 'CouchDB isn\'t answering: 2 lookups are still waiting');
-      assert.strictEqual(asked, false, 'no further request opened');
-      await Promise.all(first);
-    } finally { Provider.forTests.maxWaiting(null); Provider.forTests.lookupMs(null); }
+      await Promise.all(runs.slice(0, 2));
+      assert.strictEqual(asked, 2, 'no further request opened');
+      assert.strictEqual(hung._slots.n, 2, 'answered at the bound, still out');
+      // (another provider has its own slots)
+      const other = provider({view: () => Promise.resolve({rows: []})});
+      const o = await call((cb) => other.authenticate('k-d-0123456789', 'd', null, null, cb));
+      assert.strictEqual(o.err, null, o.err && o.err.message);
+      assert.strictEqual(o.value.ok, false);
+      // (the requests settle: their slots freed)
+      for (const resolve of pending.splice(0)) resolve({rows: []});
+      for (let t = 0; t < 5; t++) await tick();
+      assert.strictEqual(hung._slots.n, 0);
+      // (asked again, never refused at the cap: its view still hangs, so it ends at the lookup's bound)
+      const again = await call((cb) => hung.authenticate('k-e-0123456789', 'd', null, null, cb));
+      assert.strictEqual(asked, 3, 'asked again');
+      assert.match(String(again.err && again.err.message), /^CouchDB didn't answer within /);
+    } finally {
+      for (const resolve of pending.splice(0)) resolve({rows: []});
+      Provider.forTests.maxWaiting(null);
+      Provider.forTests.lookupMs(null);
+    }
+  });
+
+  it('the list of all users has its own bound', async () => {
+    Provider.forTests.listMs(30);
+    const pending = [];
+    try {
+      const r = await call((cb) => provider({view: () => new Promise((resolve) => pending.push(resolve))}).entries(cb));
+      assert.match(String(r.err && r.err.message), /^CouchDB didn't answer within 0\.03 s$/);
+    } finally { for (const resolve of pending.splice(0)) resolve({rows: []}); Provider.forTests.listMs(null); }
   });
 
   it('a lookup that fails is answered once, with nano\'s message and status but never the key; a rejection with no reason is said so', async () => {
@@ -130,15 +180,16 @@ describe('auth 68: CouchDB through nano\'s promise API: each lookup answered onc
 
   it('a CouchDB that never answers: refused at the lookup\'s bound, answered once', async () => {
     Provider.forTests.lookupMs(30);
+    const hanging = [];
     try {
       let calls = 0;
       let said = null;
-      provider({view: () => new Promise(() => {})}).authenticate(KEY, 'dev-a', null, null, (err) => { calls++; said = err; });
+      provider({view: () => new Promise((resolve) => hanging.push(resolve))}).authenticate(KEY, 'dev-a', null, null, (err) => { calls++; said = err; });
       for (let i = 0; i < 200 && calls === 0; i++) await new Promise((resolve) => setTimeout(resolve, 5));
       await tick();
       assert.strictEqual(calls, 1);
       assert.match(String(said && said.message), /^CouchDB didn't answer within /);
-    } finally { Provider.forTests.lookupMs(null); }
+    } finally { for (const resolve of hanging.splice(0)) resolve({rows: []}); Provider.forTests.lookupMs(null); }
   });
 
   describe('init-db\'s setUp, through promises', () => {
