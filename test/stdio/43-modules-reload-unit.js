@@ -350,6 +350,37 @@ describe('stdio 43: the module form\'s reload on the unit machinery (M4a items 3
     assert.deepStrictEqual(notices.take('@t/b'), ['a and b upgraded'], 'under each name (medium 10)');
   });
 
+  // (a module is named by the directory it runs from: one at the same version from another directory -- an own module
+  // rebuilt into a new tree -- is switched as one at another version is; the same directory is kept)
+  it('a module at the same version from another directory is switched; the record names the new one', async () => {
+    const {mm, dm, log} = runtime();
+    await loadBoth(mm, dm, '1.0.0');
+    const rebuilt = writeModule(path.join(store, 'rebuilt', 'ch-pack-s'), {name: '@t/ch-pack-s', version: '1.0.0', role: 'scenario', calls: ['ch-step-p/svc.run', 'ch-step-k/svc.run']});
+    const real = fs.realpathSync.native(rebuilt);
+    log.length = 0;
+    await mip.reloadPack(mm, {type: 'reload', names: ['@t/ch-pack-s'],
+      dirs: {'@t/ch-pack-s': rebuilt, '@t/ch-step-p': at('@t/ch-step-p', '1.0.0'), '@t/ch-step-k': at('@t/ch-step-k', '1.0.0')}}, dm);
+    assert.ok(log.includes('held @t/ch-pack-s: true'), log.join('\n'));
+    assert.strictEqual(mm.modules['@t/ch-pack-s'].modulePath, real);
+    assert.strictEqual(mm.packsInPlace.get('@t/ch-pack-s').modules.get('@t/ch-pack-s').path, real);
+    assert.ok(!log.some((l) => l.startsWith('held @t/ch-step-p') || l.startsWith('held @t/ch-step-k')), 'the same directory, kept');
+  });
+
+  it('a module another unnamed unit holds changes its directory only with every holder named: refused, nothing changed', async () => {
+    const {mm, dm, log} = runtime();
+    await loadBoth(mm, dm, '1.0.0');
+    writeModule(at('@t/ch-pack-y', '1.0.0'), {name: '@t/ch-pack-y', version: '1.0.0', role: 'part', calls: ['ch-step-k/svc.run']});
+    await mip.loadPack(mm, {type: 'load', name: '@t/ch-pack-y', dirs: {'@t/ch-pack-y': at('@t/ch-pack-y', '1.0.0'), '@t/ch-step-k': at('@t/ch-step-k', '1.0.0')}}, dm);
+    const moved = writeModule(path.join(store, 'moved', 'ch-step-k'), {name: '@t/ch-step-k', version: '1.0.0', role: 'part'});
+    const before = mm.modules['@t/ch-step-k'].modulePath;
+    log.length = 0;
+    await assert.rejects(mip.reloadPack(mm, {type: 'reload', names: ['@t/ch-pack-s'],
+      dirs: {'@t/ch-pack-s': at('@t/ch-pack-s', '1.0.0'), '@t/ch-step-p': at('@t/ch-step-p', '1.0.0'), '@t/ch-step-k': moved}}, dm),
+    (e) => e.code === 'CONTROL_FAILED' && /its directory can change only when every loaded module that holds it is named in the reload/.test(e.message));
+    assert.strictEqual(mm.modules['@t/ch-step-k'].modulePath, before, 'nothing changed');
+    assert.ok(!log.some((l) => l.startsWith('held ')), log.join('\n'));
+  });
+
   it('5: the hold covers what the reload switches, never a kept module', async () => {
     const {mm, dm, log} = runtime();
     await loadBoth(mm, dm, '1.0.0');
