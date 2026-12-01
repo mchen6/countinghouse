@@ -63,20 +63,41 @@ describe('auth 68: CouchDB through nano\'s promise API: each lookup answered onc
       [{key: KEY, value: null}],
       [{key: KEY}]
     ];
-    for (const [i, rows] of bad.entries()) {
-      // (entries reads no devices: a device that can't be read is the key's lookups' error only)
-      const runs = [(p, cb) => p.authenticate(KEY, 'dev-a', null, null, cb), (p, cb) => p.listDevices(KEY, cb)].concat(i === 0 ? [] : [(p, cb) => p.entries(cb)]);
-      for (const run of runs) {
+    bad.push([{key: KEY, value: [{not: 'a name'}, 0, [], false]}]);
+    for (const rows of bad) {
+      for (const run of [(p, cb) => p.authenticate(KEY, 'dev-a', null, null, cb), (p, cb) => p.listDevices(KEY, cb)]) {
         let calls = 0;
         let said = null;
         run(provider(collating(rows)), (err) => { calls++; said = err; });
-        for (let i = 0; i < 5; i++) await tick();
+        for (let t = 0; t < 5; t++) await tick();
         assert.strictEqual(calls, 1, JSON.stringify(rows));
         assert.strictEqual(said && said.message, UNREADABLE, JSON.stringify(rows));
       }
     }
-    // (a row that is not one at all: the list refused)
-    assert.strictEqual((await call((cb) => provider({view: () => Promise.resolve({rows: [null]})}).entries(cb))).err.message, UNREADABLE);
+    // (entries: a row that can't be read is left out, never the whole list failed; a key that is no string too)
+    const listed = (await call((cb) => provider({view: () => Promise.resolve({rows: [null, {key: KEY, value: null}, {key: 7, value: ['x', 0, [], false]}, {key: TWO, value: ['u2', 0, [], false]}]})}).entries(cb))).value;
+    assert.deepStrictEqual(listed.map((e) => e.apiKey), [TWO]);
+  });
+
+  it('two user documents for one key: refused, never the first one taken', async () => {
+    const p = provider(collating([{key: KEY, value: ['u1', 0, [{deviceID: '*'}], false]}, {key: KEY, value: ['evil', 0, [{deviceID: '*'}], true]}]));
+    assert.strictEqual((await call((cb) => p.authenticate(KEY, 'dev-a', null, null, cb))).err.message, 'CouchDB has more than one user document for this key');
+  });
+
+  it('lookups still waiting on a CouchDB that doesn\'t answer are capped: past the cap a lookup is refused at once', async () => {
+    Provider.forTests.maxWaiting(2);
+    Provider.forTests.lookupMs(30);
+    try {
+      const hung = provider({view: () => new Promise(() => {})});
+      const first = [call((cb) => hung.authenticate('k-a-0123456789', 'd', null, null, cb)), call((cb) => hung.authenticate('k-b-0123456789', 'd', null, null, cb))];
+      await tick();
+      assert.strictEqual(Provider.forTests.waiting(), 2);
+      let asked = false;
+      const third = await call((cb) => provider({view: () => { asked = true; return new Promise(() => {}); }}).authenticate('k-c-0123456789', 'd', null, null, cb));
+      assert.strictEqual(third.err.message, 'CouchDB isn\'t answering: 2 lookups are still waiting');
+      assert.strictEqual(asked, false, 'no further request opened');
+      await Promise.all(first);
+    } finally { Provider.forTests.maxWaiting(null); Provider.forTests.lookupMs(null); }
   });
 
   it('a lookup that fails is answered once, with nano\'s message and status but never the key; a rejection with no reason is said so', async () => {
@@ -84,12 +105,19 @@ describe('auth 68: CouchDB through nano\'s promise API: each lookup answered onc
     let calls = 0;
     let said = null;
     p.authenticate(KEY, 'dev-a', null, null, (err) => { calls++; said = err; });
-    for (let i = 0; i < 5; i++) await tick();
+    for (let t = 0; t < 5; t++) await tick();
     assert.strictEqual(calls, 1);
     assert.ok(!String(said.message).includes(KEY) && !String(said.message).includes(encodeURIComponent(KEY)), said.message);
     assert.ok(said.message.includes('<key>'), said.message);
     assert.strictEqual(said.statusCode, 500);
     assert.strictEqual(said.request, undefined, 'never nano\'s request, which holds the key');
+    // (a key JSON escapes -- an ignorable control character in it -- hidden in its escaped forms too; the code kept)
+    const alias = KEY + String.fromCharCode(1);
+    const url = `?key=${encodeURIComponent(JSON.stringify(alias))}`;
+    const r = provider({view: () => Promise.reject(Object.assign(new Error(`GET ${url} failed (${JSON.stringify(alias)})`), {code: 'ECONNRESET'}))});
+    const e2 = (await call((cb) => r.authenticate(alias, 'd', null, null, cb))).err;
+    assert.ok(!e2.message.includes('k-ok-0123456789'), e2.message);
+    assert.strictEqual(e2.code, 'ECONNRESET');
     for (const reason of [null, undefined, 0, '']) {
       const q = provider({view: () => Promise.reject(reason)});
       assert.strictEqual((await call((cb) => q.authenticate(KEY, 'dev-a', null, null, cb))).err.message, 'CouchDB lookup failed');
