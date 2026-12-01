@@ -65,7 +65,7 @@ describe('sessions 37: enabled.<module> in the settings tool (M5b)', () => {
     assert.deepStrictEqual(rows.map((r) => r.name), [`enabled.${SCENARIO}`, `enabled.${CALLER}`, `enabled.${TOOL}`]);
     const w = rows.find((r) => r.module === TOOL);
     assert.deepStrictEqual(w, {name: `enabled.${TOOL}`, module: TOOL, value: 'on', default: 'on', bounds: {enum: ['on', 'off']}, guarding: true, applies: 'now',
-      loaded: true, version: '1.2.0', tools: ['weather_tool_forecast_get']});
+      loaded: true, version: '1.2.0', tools: ['weather_tool_forecast_get'], changes: 'at a terminal only'});
     assert.strictEqual(rows.find((r) => r.module === SCENARIO).loaded, false);
     assert.ok(!got.settings.some((r) => r.name.startsWith('pack.')), 'no pack row');
   });
