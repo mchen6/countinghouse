@@ -50,7 +50,7 @@ describe('sandbox 24: a request for a module that is gone says why', function() 
       base = fs.mkdtempSync(path.join(os.homedir(), '.ch-codes-after-end-'));
       copy = path.join(base, 'worker-end');
       fs.cpSync(FIXTURE, copy, {recursive: true});
-      server = await startServer(PORT, ['--debug', '--debugKey', KEY, '--workerThread']);
+      server = await startServer(PORT, ['--debug', '--debugKey', KEY, '--workerThread', '--moduleSandbox', 'audit']);
       await loadFrom(PORT, copy);
     });
     after(() => {

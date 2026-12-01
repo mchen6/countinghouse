@@ -38,7 +38,7 @@ describe('sandbox 07: restart and suspend', function() {
   describe('under audit', () => {
     let server = null;
     before(async () => {
-      server = await startServer(testPort(9611), ['--debug', '--debugKey', KEY, '--workerThread', '--loadModule', HOG]);
+      server = await startServer(testPort(9611), ['--debug', '--debugKey', KEY, '--workerThread', '--moduleSandbox', 'audit', '--loadModule', HOG]);
     });
     after(() => stopServer(server));
 

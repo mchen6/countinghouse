@@ -93,7 +93,9 @@ function once(o, modules, {thread = true} = {}) {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'lean-perf-'));
     fs.mkdirSync(path.join(root, 'config'));
     fs.writeFileSync(path.join(root, 'rc.json'), '{}\n');
-    const args = [path.join(o.runtime, 'framework.js'), thread ? '--workerThread' : '--no-workerThread', '--bindAddr', '127.0.0.1', '--port', String(PORT),
+    // (audit with workers, the mode its recorded results were measured under,
+    // before enforce became the default)
+    const args = [path.join(o.runtime, 'framework.js'), ...(thread ? ['--workerThread', '--moduleSandbox', 'audit'] : ['--no-workerThread']), '--bindAddr', '127.0.0.1', '--port', String(PORT),
       '--debug', '--debugKey', 'lean-perf-key', '--store', 'local', '--storePath', path.join(root, 'store'), '--modulePath', path.join(root, 'modules'),
       '--moduleDataPath', path.join(root, 'md'), '--remoteCredentials', path.join(root, 'rc.json'), '--deviceConfigPath', path.join(root, 'config')]
       .concat(...modules.map((m) => ['--loadModule', m]));

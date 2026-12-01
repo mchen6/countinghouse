@@ -21,5 +21,7 @@ describe('sandbox 16: --workerThread default', function() {
   it('is off with --no-workerThread', () => assert.strictEqual(parse(['--no-workerThread']).workerThread, false));
   it('is off with --workerThread false', () => assert.strictEqual(parse(['--workerThread', 'false']).workerThread, false));
   it('is off with --workerThread=false', () => assert.strictEqual(parse(['--workerThread=false']).workerThread, false));
-  it('makes audit the default sandbox mode', () => assert.strictEqual(parse([]).moduleSandbox, 'audit'));
+  it('makes enforce the default sandbox mode', () => assert.strictEqual(parse([]).moduleSandbox, 'enforce'));
+  it('leaves no sandbox with --no-workerThread: the sandbox applies only to module workers', () => assert.strictEqual(parse(['--no-workerThread']).moduleSandbox, 'off'));
+  it('takes audit only as the operator\'s explicit choice', () => assert.strictEqual(parse(['--moduleSandbox', 'audit']).moduleSandbox, 'audit'));
 });
