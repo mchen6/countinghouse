@@ -85,6 +85,41 @@ describe('session-transport 11: list_changed to a shared runtime\'s legacy sessi
     assert.deepStrictEqual(templates.sent, [RESOURCES_CHANGED]);
   });
 
+  // During a cold start a session's tools/list waits for the start
+  // (route-manager's ready); its answer, after it, already holds each change
+  // made before it. A change then sends no tools notice (and so no re-list
+  // that would wait too); its prompts and resources lists, which answer at
+  // once, are told as before. A change in the turn the start opens (the
+  // device manager says 'discovered', then its last toolschanged) is before it.
+  it('a change before the start is ready, or in the turn it opens, sends no tools notice; its prompts and resources still are; a later change is told', async() => {
+    let open = null;
+    const ready = new Promise((r) => { open = r; });
+    const w = world({settleMs: 2, ready});
+    const s = w.session('s1');
+    w.init(s);
+    w.list(s);
+    w.list(s, 'prompts/list');
+    w.list(s, 'resources/list');
+    w.notices.changed();
+    await w.settled();
+    assert.deepStrictEqual(s.sent, [PROMPTS_CHANGED, RESOURCES_CHANGED]);
+    s.sent.length = 0;
+    // (as announceDiscovered does: the start opens, and its last change follows in the same turn)
+    open();
+    w.notices.changed();
+    await w.settled();
+    assert.deepStrictEqual(s.sent, [PROMPTS_CHANGED, RESOURCES_CHANGED]);
+    s.sent.length = 0;
+    await w.change();
+    assert.deepStrictEqual(s.sent, [LIST_CHANGED, PROMPTS_CHANGED, RESOURCES_CHANGED]);
+    // (no ready given: ready already, as before)
+    const v = world();
+    const t = v.session('t1');
+    v.legacy(t);
+    await v.change();
+    assert.deepStrictEqual(t.sent, [LIST_CHANGED]);
+  });
+
   it('a prompts/list with no id, or before its initialize, does not count', async() => {
     const w = world();
     const s = w.session('s1');
