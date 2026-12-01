@@ -96,6 +96,49 @@ describe('auth 68: CouchDB through nano\'s promise API: each lookup answered onc
     assert.deepStrictEqual((await call((cb) => provider(collating(rows)).entries(cb))).value.map((e) => [e.apiKey, e.userName]), [[KEY, null]]);
   });
 
+  it('devices that are not a list, or a deviceID that is not text: malformed, in a lookup; left out of the list, and counted', async () => {
+    const LOG = require('../../lib/logger');
+    const realW = LOG.W;
+    const warned = [];
+    LOG.W = (line) => { warned.push(String(line)); };
+    try {
+      for (const devices of ['dev-a', 7, [7], [{deviceID: 7}], [['dev-a']]]) {
+        const rows = [{key: KEY, value: ['u1', 0, devices, false]}];
+        assert.strictEqual((await call((cb) => provider(collating(rows)).listDevices(KEY, cb))).err.message, UNREADABLE, JSON.stringify(devices));
+        warned.length = 0;
+        assert.deepStrictEqual((await call((cb) => provider(collating(rows.concat({key: TWO, value: ['u2', 0, [], false]}))).entries(cb))).value.map((e) => e.apiKey), [TWO]);
+        assert.strictEqual(warned.length, 1, JSON.stringify(devices));
+      }
+    } finally { LOG.W = realW; }
+  });
+
+  it('an answer that comes after the bound is neither a second callback nor cached: the next lookup asks again', async () => {
+    Provider.forTests.lookupMs(20);
+    try {
+      let asked = 0;
+      const late = provider({view: () => { asked++; return new Promise((resolve) => setTimeout(() => resolve({rows: ROWS}), 60)); }});
+      let calls = 0;
+      let first = null;
+      late.authenticate(KEY, 'dev-a', null, null, (err) => { calls++; first = err; });
+      await new Promise((resolve) => setTimeout(resolve, 120));
+      assert.strictEqual(calls, 1);
+      assert.match(String(first && first.message), /^CouchDB didn't answer within /);
+      assert.strictEqual(late._cache.size, 0, 'the late answer cached nothing');
+      await call((cb) => late.authenticate(KEY, 'dev-a', null, null, cb));
+      assert.strictEqual(asked, 2, 'asked again');
+    } finally { Provider.forTests.lookupMs(null); }
+  });
+
+  it('a key holding a lone surrogate (encodeURIComponent refuses it) still gets one answer, the plain failure', async () => {
+    const odd = KEY + String.fromCharCode(0xD800);
+    let calls = 0;
+    let said = null;
+    provider({view: () => Promise.reject(new Error(`failed for ${odd}`))}).authenticate(odd, 'd', null, null, (err) => { calls++; said = err; });
+    for (let t = 0; t < 5; t++) await tick();
+    assert.strictEqual(calls, 1);
+    assert.strictEqual(said.message, 'CouchDB lookup failed');
+  });
+
   it('two user documents for one key: refused, never the first one taken; left out of the list too', async () => {
     const rows = [{key: KEY, value: ['u1', 0, [{deviceID: '*'}], false]}, {key: KEY, value: ['evil', 0, [{deviceID: '*'}], true]}, {key: TWO, value: ['u2', 0, [], false]}];
     assert.strictEqual((await call((cb) => provider(collating(rows)).authenticate(KEY, 'dev-a', null, null, cb))).err.message, 'CouchDB has more than one user document for this key');
@@ -168,6 +211,11 @@ describe('auth 68: CouchDB through nano\'s promise API: each lookup answered onc
     const e2 = (await call((cb) => r.authenticate(alias, 'd', null, null, cb))).err;
     assert.ok(!e2.message.includes('k-ok-0123456789'), e2.message);
     assert.strictEqual(e2.code, 'ECONNRESET');
+    // (form-encoded: a key with ~ and ! is written %7E and %21 there, not as encodeURIComponent writes it)
+    const tilde = 'k-ok~0123456789!';
+    const formed = new URLSearchParams({k: JSON.stringify(tilde)}).toString().slice(2);
+    const e3 = (await call((cb) => provider({view: () => Promise.reject(new Error(`GET ?key=${formed} failed`))}).authenticate(tilde, 'd', null, null, cb))).err;
+    assert.ok(!e3.message.includes(formed) && !e3.message.includes('0123456789'), e3.message);
     for (const reason of [null, undefined, 0, '']) {
       const q = provider({view: () => Promise.reject(reason)});
       assert.strictEqual((await call((cb) => q.authenticate(KEY, 'dev-a', null, null, cb))).err.message, 'CouchDB lookup failed');
