@@ -1466,7 +1466,7 @@ describe('store 04: a waiter is not starved (#150)', function() {
     const rename = fs.renameSync;
     const refusing = {files: [], refuse: () => false, seen: () => {}};
     // (the backoff itself: one rename try an attempt, so each refusal is an attempt's; the tries again within one
-    // attempt are R-win-reader-costs-write's own block)
+    // attempt are tested in "a refused rename is tried again for a moment")
     before(() => { require(MOD).forTests.refuseAsWindows(true); require(MOD).forTests.renameTries(1); });
     after(() => { require(MOD).forTests.refuseAsWindows(false); require(MOD).forTests.renameTries(null); });
     beforeEach(() => {
