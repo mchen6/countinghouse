@@ -179,7 +179,8 @@ describe('stdio 38: modules in place, server-free (M4 Task 2)', function() {
       assert.deepStrictEqual(r.credentials.get('@t/ch-step-s').get(ORIGIN).get('API_KEY'), {slot: 'COUNTINGHOUSE_CREDENTIAL_1', url: null, headers: null, tools: null});
       // (the endpoint form too: the same slot, with what it was given for)
       const ep = {slot: 'COUNTINGHOUSE_CREDENTIAL_1', url: `${ORIGIN}/mcp/`, headers: {}, tools: ['search']};
-      const r2 = mip.readModuleRequest(msg({credentials: {'@t/ch-step-s': {[ORIGIN]: {API_KEY: ep}}}}), {needsDirs: true});
+      // (through the load handler's own shape check, as a control message arrives)
+      const r2 = readAsLoaded(msg({credentials: {'@t/ch-step-s': {[ORIGIN]: {API_KEY: ep}}}}));
       assert.deepStrictEqual(r2.credentials.get('@t/ch-step-s').get(ORIGIN).get('API_KEY'), ep);
     });
 
