@@ -241,6 +241,30 @@ describe('sessions 01: the wire (contract 2)', () => {
       assert.deepStrictEqual([...new Set(M.refused.map((r) => r.reason))].sort(), ['credentials', 'dirs', 'name', 'names', 'old-field']);
     });
 
+    // (an accepted message's credentials are ones the runtime takes past the shape check too: each binding, under a
+    // start's file that gave its slot that same binding, passes checkEntry -- the medium on the per-tool binding)
+    it('the module messages\' accepted credentials pass the runtime\'s own binding check', () => {
+      const fs = require('fs');
+      const os = require('os');
+      const path = require('path');
+      const credentials = require('../../lib/remote/credentials');
+      const saved = credentials.snapshot();
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-wire-creds-'));
+      try {
+        const withCreds = V.moduleMessages.accepted.filter((a) => a.message.credentials != null);
+        assert.ok(withCreds.length >= 2, 'the bare and the endpoint form');
+        for (const {why, message} of withCreds) {
+          const file = path.join(dir, 'remote-credentials.json');
+          fs.writeFileSync(file, JSON.stringify({version: 2, modules: message.credentials}));
+          credentials.configure(file);
+          for (const [name, entry] of Object.entries(message.credentials)) assert.doesNotThrow(() => credentials.checkEntry(name, entry), why);
+        }
+      } finally {
+        credentials.restore(saved);
+        fs.rmSync(dir, {recursive: true, force: true});
+      }
+    });
+
     it('makes the token MAC as the vectors have it', () => {
       assert.strictEqual(handshake.tokenMac(secret, V.tokenMac.token).toString('base64'), V.tokenMac.macB64);
     });
