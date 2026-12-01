@@ -383,7 +383,8 @@ describe('stdio 43: the module form\'s reload on the unit machinery (M4a items 3
 
   // (the directory it was spawned from, as kept, never resolved again: a link repointed since at a rebuilt tree is
   // another directory; a spelling other than its real path switches it once, which is harmless)
-  it('a module spawned through a link later repointed at a rebuilt tree is switched', async () => {
+  // (directory links: not on Windows, as stdio 38's)
+  (process.platform === 'win32' ? it.skip : it)('a module spawned through a link later repointed at a rebuilt tree is switched', async () => {
     const {mm, dm, log} = runtime();
     await loadBoth(mm, dm, '1.0.0');
     const b1 = writeModule(path.join(store, 'builds', 'b1', 'ch-pack-s'), {name: '@t/ch-pack-s', version: '1.0.0', role: 'scenario', calls: ['ch-step-p/svc.run', 'ch-step-k/svc.run']});
@@ -399,6 +400,23 @@ describe('stdio 43: the module form\'s reload on the unit machinery (M4a items 3
       dirs: {'@t/ch-pack-s': current, '@t/ch-step-p': at('@t/ch-step-p', '1.0.0'), '@t/ch-step-k': at('@t/ch-step-k', '1.0.0')}}, dm);
     assert.ok(log.includes('held @t/ch-pack-s: true'), log.join('\n'));
     assert.strictEqual(mm.modules['@t/ch-pack-s'].modulePath, fs.realpathSync.native(b2));
+  });
+
+  (process.platform === 'win32' ? it.skip : it)('a module spawned through a link repointed since, switched, then the reload fails: nothing to go back to, uncertain, never what the link reaches now', async () => {
+    const {mm, dm, log} = runtime({failVersion: '2.0.0', failName: '@t/ch-pack-s'});
+    await loadBoth(mm, dm, '1.0.0');
+    const P = '@t/ch-step-p';
+    const c1 = writeModule(path.join(store, 'pbuilds', 'c1', 'ch-step-p'), {name: P, version: '1.0.0', role: 'part'});
+    const c2 = writeModule(path.join(store, 'pbuilds', 'c2', 'ch-step-p'), {name: P, version: '1.0.0', role: 'part'});
+    const link = path.join(store, 'pbuilds', 'current');
+    fs.symlinkSync(c1, link, 'dir');
+    mm.modules[P].modulePath = link;
+    fs.unlinkSync(link);
+    fs.symlinkSync(c2, link, 'dir');
+    log.length = 0;
+    await assert.rejects(mip.reloadPack(mm, {type: 'reload', names: ['@t/ch-pack-s'],
+      dirs: {'@t/ch-pack-s': at('@t/ch-pack-s', '2.0.0'), [P]: link, '@t/ch-step-k': at('@t/ch-step-k', '1.0.0')}}, dm), (e) => e.code === 'CONTROL_MODULE_UNCERTAIN');
+    assert.strictEqual(log.filter((l) => l === `loaded ${P}@1.0.0`).length, 1, `switched once, never loaded again through the link: ${log.join('; ')}`);
   });
 
   it('a module these units don\'t hold, running outside any, is kept where it runs, though the reload names another directory', async () => {
