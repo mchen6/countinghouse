@@ -2,7 +2,7 @@
 // A test file that adds jobs in its own process: the identity index set up
 // as a running server's holds it -- a secret, and the keys its jobs are
 // added with known -- in the describe's before(), and the process's own put
-// back in its after() (CLAUDE.md: process-wide state in before()/after()).
+// back in its after() (test/CLAUDE.md: process-wide state in before()/after()).
 // A job names its owner by id, found from the index (B-meter-keys (2)), so
 // a key the index doesn't hold would ask an auth provider, which a test
 // process hasn't.
