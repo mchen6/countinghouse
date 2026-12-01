@@ -60,7 +60,7 @@ describe('sandbox 23: work in flight when a worker ends fails at once, with why'
   describe('under audit (the supervisor restarts crashes)', () => {
     const PORT = testPort(9607);
     let server = null;
-    before(async () => { server = await startServer(PORT, ['--debug', '--debugKey', KEY, '--workerThread', '--loadModule', FIXTURE]); });
+    before(async () => { server = await startServer(PORT, ['--debug', '--debugKey', KEY, '--workerThread', '--moduleSandbox', 'audit', '--loadModule', FIXTURE]); });
     beforeEach(() => ensureLoaded(PORT));
     after(() => stopServer(server));
 

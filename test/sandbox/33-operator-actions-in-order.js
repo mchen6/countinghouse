@@ -208,7 +208,7 @@ describe('sandbox 33: operator actions on one module, back to back', function() 
       // A block limit above the slow load, so the limit does not end the worker.
       const policy = path.join(base, 'policy.json');
       fs.writeFileSync(policy, JSON.stringify({limits: {maxBlockMs: 30000}}));
-      server = await startServer(PORT, ['--debug', '--debugKey', KEY, '--workerThread', '--modulePolicy', policy]);
+      server = await startServer(PORT, ['--debug', '--debugKey', KEY, '--workerThread', '--moduleSandbox', 'audit', '--modulePolicy', policy]);
       await h.load(dir);
       await h.ready();
     });

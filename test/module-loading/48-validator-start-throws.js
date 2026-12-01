@@ -20,11 +20,14 @@ describe('module-loading 48: a validator whose start throws', function() {
   const errors = [];
   let workerOptions = null;
   let wasWorkerThread = false;
+  let wasSandbox = null;
   const pools = [];
   before(() => {
     const options = require('../../lib/cli-options');
     wasWorkerThread = options.workerThread === true;
-    options.setOptions({workerThread: true});
+    wasSandbox = options.moduleSandbox;
+    // (no module loads here: the mode named, the default's)
+    options.setOptions({workerThread: true, moduleSandbox: 'enforce'});
     workerOptions = options.getOptionsForWorker();
     ({ValidatorPool} = require('../../lib/validator-pool'));
     logE = LOG.E;
@@ -36,7 +39,7 @@ describe('module-loading 48: a validator whose start throws', function() {
   after(() => {
     LOG.E = logE;
     LOG.W = logW;
-    require('../../lib/cli-options').setOptions({workerThread: wasWorkerThread});
+    require('../../lib/cli-options').setOptions({workerThread: wasWorkerThread, moduleSandbox: wasSandbox});
   });
 
   // throws(n) -> whether the n-th worker made (1-based) throws instead
