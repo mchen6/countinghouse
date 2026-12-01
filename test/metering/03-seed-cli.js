@@ -42,9 +42,9 @@ function meterAsync(args, env) {
 }
 
 // A fake Redis on an ephemeral port (nothing else can hold it): answers the
-// ready check (INFO) and SELECT; HSET with :1 only when `answerHset`; never
-// QUIT. -> Promise of {port, close}.
-function fakeRedis(answerHset) {
+// ready check (INFO) and SELECT; the set's script (EVAL) with :1 only when
+// `answerSet`; never QUIT. -> Promise of {port, close}.
+function fakeRedis(answerSet) {
   const sockets = new Set();
   const server = net.createServer((sock) => {
     sockets.add(sock);
@@ -56,7 +56,7 @@ function fakeRedis(answerHset) {
         sock.write(`$${Buffer.byteLength(body)}\r\n${body}\r\n`);
       }
       if (text.includes('select')) sock.write('+OK\r\n');
-      if (text.includes('hset') && answerHset) sock.write(':1\r\n');
+      if (text.includes('eval') && answerSet) sock.write(':1\r\n');
     });
   });
   const close = () => {
@@ -221,6 +221,156 @@ describe('metering 03: seeding a balance (bin/countinghouse-meter.js)', function
       assert.ok(run.stdout.includes(`set balance 50 for ${meterId(KEY)}`), run.stdout);
     } finally {
       redisFake.close();
+    }
+  });
+
+  // A key whose free-call record can't be used (not JSON of an object, a
+  // number no JSON encoder writes back) or whose record isn't one: refused,
+  // its every billed call LEDGER_RECORD_INVALID. `set` kept that record, so
+  // a balance set left the key refused; now it refuses, exit 2, nothing
+  // written, the record's fault named (never a value), and --resetFreeCalls
+  // -- an explicit operator flag, never implied -- clears the key's remaining
+  // free calls for good (nothing grants them again), said in its line.
+  // Words passed by business.
+  const REFUSED = (id, reason) => `countinghouse-meter: the usage record of ${id} can't be used: ${reason}. Nothing was written. ` +
+    'To set its balance and clear its remaining free calls for good (nothing grants them again), run this again with --resetFreeCalls: ' +
+    'every call this key makes is then charged to its balance.\n';
+  const CLEARED = (n, id) => `set balance ${n} for ${id}; its remaining free calls are cleared for good: every call it makes is now charged to its balance\n`;
+  const ledgerAt = (storePath) => path.join(storePath, 'metering.json');
+  const recordIn = (storePath) => JSON.parse(fs.readFileSync(ledgerAt(storePath), 'utf8'))[meterId(KEY)];
+  const chargeOnce = (storePath) => {
+    const p = new LocalMeteringProvider({storePath, meter: true});
+    return new Promise((resolve) => p.recordCall(KEY, 't', 1, (err, r) => { p.close(); resolve({err, r}); }));
+  };
+
+  for (const [what, toolPriceRecord] of [['not JSON', '{not json'], ['not an object', 7], ['a number no encoder writes back', '{"t":{"count":1e999}}']]) {
+    it(`a free-call record that can't be used (${what}): refused, exit 2, nothing written; --resetFreeCalls clears it for good, saying so, the record's other fields kept`, async () => {
+      const storePath = trees.mkdtemp('ch-metering-03-');
+      const id = meterId(KEY);
+      const before = JSON.stringify({[id]: {balance: 5, toolPriceRecord, 'settled:j': 3}});
+      fs.writeFileSync(ledgerAt(storePath), before);
+      const run = meter(['set', '--storePath', storePath, '--balance', '50'], {COUNTINGHOUSE_SEED_KEY: KEY});
+      assert.strictEqual(run.status, 2, `${run.status} ${run.stdout} ${run.stderr}`);
+      assert.strictEqual(run.stderr, REFUSED(id, 'toolPriceRecord is not valid JSON'));
+      assert.strictEqual(run.stdout, '');
+      assert.strictEqual(fs.readFileSync(ledgerAt(storePath), 'utf8'), before, 'nothing written');
+      const reset = meter(['set', '--storePath', storePath, '--balance', '50', '--resetFreeCalls'], {COUNTINGHOUSE_SEED_KEY: KEY});
+      assert.strictEqual(reset.status, 0, reset.stderr);
+      assert.strictEqual(reset.stdout, CLEARED(50, id));
+      assert.deepStrictEqual(recordIn(storePath), {balance: 50, toolPriceRecord: {}, 'settled:j': 3});
+      // (the key is charged again: its balance, no free call)
+      const {err, r} = await chargeOnce(storePath);
+      assert.ifError(err);
+      assert.deepStrictEqual({charged: r.charged, balance: r.balance}, {charged: 1, balance: 49});
+    });
+  }
+
+  it('a good free-call record: kept without --resetFreeCalls, cleared for good with it', async () => {
+    const storePath = trees.mkdtemp('ch-metering-03-');
+    const id = meterId(KEY);
+    fs.writeFileSync(ledgerAt(storePath), JSON.stringify({[id]: {balance: 1, toolPriceRecord: {t: {count: 3}}}}));
+    const kept = meter(['set', '--storePath', storePath, '--balance', '20'], {COUNTINGHOUSE_SEED_KEY: KEY});
+    assert.strictEqual(kept.status, 0, kept.stderr);
+    assert.strictEqual(kept.stdout, `set balance 20 for ${id}\n`);
+    assert.deepStrictEqual(recordIn(storePath), {balance: 20, toolPriceRecord: {t: {count: 3}}});
+    const cleared = meter(['set', '--storePath', storePath, '--balance', '30', '--resetFreeCalls'], {COUNTINGHOUSE_SEED_KEY: KEY});
+    assert.strictEqual(cleared.status, 0, cleared.stderr);
+    assert.strictEqual(cleared.stdout, CLEARED(30, id));
+    assert.deepStrictEqual(recordIn(storePath), {balance: 30, toolPriceRecord: {}});
+    const {r} = await chargeOnce(storePath);
+    assert.deepStrictEqual({charged: r.charged, balance: r.balance}, {charged: 1, balance: 29});
+  });
+
+  // (a balance that isn't a number is what set repairs: the record judged with its balance aside)
+  it('a balance that is not a number, its free calls good: set repairs it without the flag, the free calls kept', () => {
+    const storePath = trees.mkdtemp('ch-metering-03-');
+    const id = meterId(KEY);
+    fs.writeFileSync(ledgerAt(storePath), JSON.stringify({[id]: {balance: 'x', toolPriceRecord: {t: {count: 2}}}}));
+    const run = meter(['set', '--storePath', storePath, '--balance', '50'], {COUNTINGHOUSE_SEED_KEY: KEY});
+    assert.strictEqual(run.status, 0, run.stderr);
+    assert.strictEqual(run.stdout, `set balance 50 for ${id}\n`);
+    assert.deepStrictEqual(recordIn(storePath), {balance: 50, toolPriceRecord: {t: {count: 2}}});
+  });
+
+  for (const [what, record] of [['a list', [1, 2]], ['a string', 'ten']]) {
+    it(`a usage record that is not one (${what}): refused, exit 2, nothing written; with --resetFreeCalls a new record, this balance and no free calls`, () => {
+      const storePath = trees.mkdtemp('ch-metering-03-');
+      const id = meterId(KEY);
+      const before = JSON.stringify({[id]: record, other: {balance: 4}});
+      fs.writeFileSync(ledgerAt(storePath), before);
+      const run = meter(['set', '--storePath', storePath, '--balance', '50'], {COUNTINGHOUSE_SEED_KEY: KEY});
+      assert.strictEqual(run.status, 2, `${run.status} ${run.stdout} ${run.stderr}`);
+      assert.strictEqual(run.stderr, REFUSED(id, 'the usage record is not one'));
+      assert.strictEqual(fs.readFileSync(ledgerAt(storePath), 'utf8'), before, 'nothing written');
+      const reset = meter(['set', '--storePath', storePath, '--balance', '50', '--resetFreeCalls'], {COUNTINGHOUSE_SEED_KEY: KEY});
+      assert.strictEqual(reset.status, 0, reset.stderr);
+      assert.strictEqual(reset.stdout, CLEARED(50, id));
+      const ledger = JSON.parse(fs.readFileSync(ledgerAt(storePath), 'utf8'));
+      assert.deepStrictEqual(ledger, {[id]: {balance: 50, toolPriceRecord: {}}, other: {balance: 4}});
+    });
+  }
+
+  it('--resetFreeCalls takes no value, and is never implied: refused, exit 2, nothing written', () => {
+    const storePath = trees.mkdtemp('ch-metering-03-');
+    for (const flag of ['--resetFreeCalls=yes', '--resetFreeCalls=false', '--no-resetFreeCalls']) {
+      const run = meter(['set', '--storePath', storePath, '--balance', '50', flag], {COUNTINGHOUSE_SEED_KEY: KEY});
+      assert.strictEqual(run.status, 2, `${flag}: ${run.status} ${run.stdout} ${run.stderr}`);
+      assert.ok(/--resetFreeCalls takes no value/.test(run.stderr), run.stderr);
+    }
+    assert.ok(!fs.existsSync(ledgerAt(storePath)), 'nothing written');
+  });
+
+  // The same on the Redis store, in one script (the check and the write one
+  // step); a key that isn't a hash is refused with its type named, even with
+  // the flag, and never deleted
+  it('--store redis: a free-call record that can\'t be used is refused and kept; --resetFreeCalls clears a bad one and a good one; a key that is not a hash is refused, kept, even with the flag', async function() {
+    const {redisUrlFor, redisAnswers} = require('../helpers/test-env');
+    const configured = process.env.CH_TEST_REDIS_URL != null && process.env.CH_TEST_REDIS_URL !== '';
+    let up = false;
+    try { up = await redisAnswers(); } catch (e) { if (configured) throw e; up = false; }
+    if (!up) return this.skip();
+    const client = require('redis').createClient(redisUrlFor(), {db: 0});
+    client.on('error', () => {});
+    const id = meterId(KEY);
+    const r = (cmd, ...args) => new Promise((resolve) => client[cmd](...args, (err, v) => resolve(err != null ? err : v)));
+    const set = (...extra) => meter(['set', '--redisUrl', redisUrlFor(), '--balance', '50', ...extra], {COUNTINGHOUSE_SEED_KEY: KEY});
+    try {
+      for (const bad of ['{not json', '7', '{"t":{"count":1e999}}']) {
+        await r('del', id);
+        await r('hmset', id, 'balance', '5', 'toolPriceRecord', bad, 'settled:j', '3');
+        const run = set();
+        assert.strictEqual(run.status, 2, `${bad}: ${run.status} ${run.stdout} ${run.stderr}`);
+        assert.strictEqual(run.stderr, REFUSED(id, 'toolPriceRecord is not valid JSON'));
+        assert.deepStrictEqual(await r('hgetall', id), {balance: '5', toolPriceRecord: bad, 'settled:j': '3'}, 'nothing written');
+        const reset = set('--resetFreeCalls');
+        assert.strictEqual(reset.status, 0, reset.stderr);
+        assert.strictEqual(reset.stdout, CLEARED(50, id));
+        assert.deepStrictEqual(await r('hgetall', id), {balance: '50', toolPriceRecord: '{}', 'settled:j': '3'});
+      }
+      await r('del', id);
+      await r('hmset', id, 'balance', '1', 'toolPriceRecord', JSON.stringify({t: {count: 3}}));
+      const reset = set('--resetFreeCalls');
+      assert.strictEqual(reset.stdout, CLEARED(50, id));
+      assert.deepStrictEqual(await r('hgetall', id), {balance: '50', toolPriceRecord: '{}'});
+      // (a balance that isn't a number, its free calls good: repaired without the flag)
+      await r('del', id);
+      await r('hmset', id, 'balance', 'abc', 'toolPriceRecord', JSON.stringify({t: {count: 2}}));
+      const repaired = set();
+      assert.strictEqual(repaired.status, 0, repaired.stderr);
+      assert.deepStrictEqual(await r('hgetall', id), {balance: '50', toolPriceRecord: JSON.stringify({t: {count: 2}})});
+      // (a key that isn't a hash: its type named; never deleted, even with the flag)
+      await r('del', id);
+      await r('set', id, 'x');
+      for (const extra of [[], ['--resetFreeCalls']]) {
+        const run = set(...extra);
+        assert.strictEqual(run.status, 2, `${run.status} ${run.stdout} ${run.stderr}`);
+        assert.strictEqual(run.stderr, `countinghouse-meter: the usage record of ${id} is a Redis string, not a hash: nothing was written, and this command never deletes it. If that key isn't needed, remove it on the Redis your --redisUrl names, then run this again.\n`);
+        assert.strictEqual(await r('get', id), 'x');
+      }
+      assert.ok(![await r('keys', '*')].flat().some((k) => String(k).includes(KEY)));
+    } finally {
+      await r('del', id);
+      await new Promise((resolve) => client.quit(() => resolve()));
     }
   });
 
