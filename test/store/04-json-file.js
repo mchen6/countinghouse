@@ -250,8 +250,10 @@ describe('store 04: a refused rename is tried again for a moment before the writ
   let tried = 0;
   let onTry = null;
   let only = null;    // (a file whose renames alone are refused and counted; null: every store file's)
-  before(() => forTests.refuseAsWindows(true));
-  after(() => forTests.refuseAsWindows(false));
+  // (the time budget made wide, so the count decides and no runner's timing does; the time bound has its own test, by
+  // the store's monotonic clock)
+  before(() => { forTests.refuseAsWindows(true); forTests.renameTryMs(60000); });
+  after(() => { forTests.refuseAsWindows(false); forTests.renameTryMs(null); forTests.clock(); });
   beforeEach(() => {
     refuseNext = 0; tried = 0; onTry = null; only = null;
     fs.renameSync = function(from, to) {
@@ -301,12 +303,12 @@ describe('store 04: a refused rename is tried again for a moment before the writ
         refuseNext = 4;
         const done = new Promise((resolve) => f.update('k', () => { runs++; return 'v'; }, (err) => { answers++; if (inTaker) answeredInTaker = true; resolve(err); }));
         // (the first try refused: the hold kept, the retry registered)
-        assert.deepStrictEqual(forTests.heldRetries(), [dir]);
+        assert.strictEqual(forTests.heldRetries(), 1);
         inTaker = true;
         const said = take(dir);
         inTaker = false;
         assert.strictEqual(said == null ? null : said.code, null, 'not EBUSY: settled first');
-        assert.deepStrictEqual(forTests.heldRetries(), [], 'its entry removed');
+        assert.strictEqual(forTests.heldRetries(), 0, 'its entry removed');
         assert.strictEqual(await done, null);
         await turns(5);
         assert.deepStrictEqual([runs, answers, answeredInTaker], [1, 1, false]);
@@ -330,12 +332,31 @@ describe('store 04: a refused rename is tried again for a moment before the writ
       const before = tried;
       g.flush();
       g.close();
-      assert.ok(before >= 1 && tried <= 50, `the hold's tries, the timer's and the settle's: ${before} then ${tried}`);
-      assert.deepStrictEqual(forTests.heldRetries(), []);
+      // (the one budget: the hold's 50 tries in all, the timer's and the settle's -- never a fresh count at the settle)
+      assert.ok(before >= 1, String(before));
+      assert.strictEqual(tried, 50);
+      assert.strictEqual(forTests.heldRetries(), 0);
       assert.strictEqual(await done, null);
       assert.ok(runs >= 2, 'made again in a later attempt');
       assert.deepStrictEqual(temps(dir), []);
     } finally { f.close(); }
+  });
+
+  it('the time bound: past 50 ms from the first try (the store\'s monotonic clock moved), the hold gives up and the write backs off', async () => {
+    const dir = rtTmp.mkdtemp('ch-store04-rt-'); const file = path.join(dir, 'm.json');
+    const f = openJsonFile(file);
+    forTests.renameTryMs(null);
+    try {
+      refuseNext = 8;
+      let runs = 0;
+      let firstHold = null;
+      // (at the 3rd try the clock is moved past the budget: the 3rd is the hold's last)
+      onTry = (n) => { if (n === 3) forTests.clock({mono: 60}); };
+      const got = await new Promise((resolve) => f.update('k', () => { runs++; if (runs === 2) firstHold = tried; return 'v'; }, (err) => resolve(err)));
+      assert.strictEqual(got, null, got && got.message);
+      assert.strictEqual(firstHold, 3, 'the first hold stopped at the try the clock passed its budget');
+      assert.ok(runs >= 2);
+    } finally { forTests.renameTryMs(60000); forTests.clock(); f.close(); }
   });
 
   it('update(): a change made while the rename is tried again stays for the next write, never dropped', async () => {
@@ -387,18 +408,21 @@ describe('store 04: a refused rename is tried again for a moment before the writ
   it('flush(): at most 50 tries a hold, then the backoff; a later hold lands', () => {
     const dir = rtTmp.mkdtemp('ch-store04-rt-'); const file = path.join(dir, 'm.json');
     const f = openJsonFile(file);
+    const realRead = fs.readFileSync;
     try {
-      // (the tries of each hold, seen by the hold check before each: a new hold restarts the count)
-      const perHold = [];
-      let lastTried = 0;
-      forTests.beforePutDown(() => { perHold.push(tried - lastTried); lastTried = tried; });
+      // (each hold reads the file once before its write: the tries counted at each read mark where a hold began)
+      const atRead = [];
+      fs.readFileSync = function(p, ...rest) { if (String(p) === file) atRead.push(tried); return realRead.call(this, p, ...rest); };
       refuseNext = 60;
       f.set('k', 'v');
       f.flush();
+      fs.readFileSync = realRead;
       assert.deepStrictEqual(JSON.parse(fs.readFileSync(file, 'utf8')), {k: 'v'});
       assert.strictEqual(tried, 61);
-      assert.ok(tried > 50, String(tried));
-    } finally { f.close(); }
+      const perHold = atRead.map((n, i) => (i + 1 < atRead.length ? atRead[i + 1] : tried) - n).filter((n) => n > 0);
+      assert.ok(perHold.length >= 2 && perHold.every((n) => n <= 50), JSON.stringify(perHold));
+      assert.strictEqual(perHold[0], 50, 'the first hold used its whole count');
+    } finally { fs.readFileSync = realRead; f.close(); }
   });
 
   it('flush(): refused 10 times, the 11th try lands in the same hold', () => {
@@ -407,8 +431,12 @@ describe('store 04: a refused rename is tried again for a moment before the writ
     try {
       refuseNext = 10;
       f.set('k', 'v');
-      f.flush();
+      const realRead = fs.readFileSync;
+      let reads = 0;
+      fs.readFileSync = function(p, ...rest) { if (String(p) === file) reads++; return realRead.call(this, p, ...rest); };
+      try { f.flush(); } finally { fs.readFileSync = realRead; }
       assert.strictEqual(tried, 11);
+      assert.strictEqual(reads, 1, 'one hold');
       assert.deepStrictEqual(JSON.parse(fs.readFileSync(file, 'utf8')), {k: 'v'});
       assert.deepStrictEqual(temps(dir), []);
     } finally { f.close(); }
