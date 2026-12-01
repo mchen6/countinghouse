@@ -116,7 +116,7 @@ async function one(n, rep) {
   fs.chmodSync(path.join(home, 'run'), 0o700);
   fs.chmodSync(run, 0o700);
   const socket = path.join(run, 's');
-  const child = spawn(process.execPath, [path.join(REPO, 'framework.js'), '--workerThread', '--store', 'local', '--storePath', path.join(home, 'store'),
+  const child = spawn(process.execPath, [path.join(REPO, 'framework.js'), '--workerThread', '--moduleSandbox', 'audit', '--store', 'local', '--storePath', path.join(home, 'store'),
     '--modulePath', path.join(home, 'modules'), '--moduleDataPath', path.join(home, 'module_data'), '--controlChannel', 'ipc',
     '--sessionSocket', socket, '--loadModule', dir], {cwd: REPO, stdio: ['pipe', 'pipe', 'pipe', 'ipc'], env: Object.assign({}, process.env, {COUNTINGHOUSE_GITHUB_TOKEN: '', GITHUB_TOKEN: ''})});
   let logText = '';

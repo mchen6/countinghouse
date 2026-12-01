@@ -430,8 +430,11 @@ if (process.permission != null) {
 var logger = require('./lib/logger');
 logger.createLogger();
 
-// Module sandbox mode checks. An explicit mode that cannot work is a startup
-// error; the default quietly downgrades (lib/cli-options.js).
+// Module sandbox mode checks. A mode that cannot work is a startup error,
+// the default enforce included: the runtime never loosens to audit by itself
+// (an operator chooses it, --moduleSandbox audit). Without workers the
+// default is off, as the sandbox applies only to module workers, and that is
+// said at every start (lib/cli-options.js).
 if (['off', 'audit', 'enforce'].indexOf(options.moduleSandbox) === -1) {
   console.error('--moduleSandbox must be one of off, audit, enforce (got "' + options.moduleSandbox + '")');
   process.exit(2);
@@ -439,7 +442,7 @@ if (['off', 'audit', 'enforce'].indexOf(options.moduleSandbox) === -1) {
 // enforce on Windows needs a drive letter for a module's files (#195,
 // lib/fs-broker/virtual-drive.js): with none free it refuses to start.
 if (options.moduleSandbox === 'enforce' && process.platform === 'win32' && require('./lib/fs-broker/virtual-drive').pick() == null) {
-  console.error('--moduleSandbox enforce needs a free drive letter on Windows for the modules\' files (none of D: to Z: is free); free one, or use --moduleSandbox audit');
+  console.error(`--moduleSandbox enforce${options.moduleSandboxExplicit ? '' : ' (the default)'} needs a free drive letter on Windows for the modules' files, and none of D: to Z: is free: free one, or start with --moduleSandbox audit`);
   process.exit(2);
 }
 if (options.moduleSandbox !== 'off' && options.workerThread !== true) {
@@ -449,7 +452,7 @@ if (options.moduleSandbox !== 'off' && options.workerThread !== true) {
 if (options.moduleSandbox === 'off') {
   logger.W(options.moduleSandboxExplicit
     ? 'module sandbox: off (--moduleSandbox off) -- module code runs with the full privileges of this process'
-    : 'module sandbox: off -- it needs --workerThread; module code runs with the full privileges of this process');
+    : 'no module sandbox: --no-workerThread runs modules in this process, with its full privileges');
 } else {
   logger.I('module sandbox: mode ' + options.moduleSandbox);
 }
