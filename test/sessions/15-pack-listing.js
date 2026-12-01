@@ -60,7 +60,7 @@ describe('sessions 15: a module going on or off is in no session\'s lists (B3 Ta
     s.notify = () => {};
     s.connected = true;
     s.record = () => {};
-    s.forget = () => {};
+    s.replace = () => {};
     reg.emit('session', s);
     return s;
   };
@@ -124,6 +124,28 @@ describe('sessions 15: a module going on or off is in no session\'s lists (B3 Ta
     visibility.show(['ch-pack-x', 'ch-step-a']);
     const shown = await request(ci, B, 'tools/call', {name: 'ch_step_a_svc_run', arguments: {}});
     assert.strictEqual(shown.result._meta['countinghouse/code'], 'MODULE_NOT_LISTED');
+  });
+
+  // A refusal of a name the key can't use spends its per-key unit first (gateway.js spendThen): the unlisted part's MODULE_NOT_LISTED
+  // and the unknown tool's alike, one unit each; over the budget, the limiter's answer for both (auth 15 compares it with a usable
+  // tool's over a real limiter).
+  it('the unlisted part\'s MODULE_NOT_LISTED and an unseen name each spend the key\'s unit; over the budget both get the limit\'s answer', async () => {
+    const KEY = 'k'.repeat(32);
+    const spent = [];
+    let limited = false;
+    ci.rateLimit = (appKey, cb) => { spent.push(appKey); cb(null, limited ? {limited: true, timeLeft: 400, windowMs: 1000} : {limited: false}); };
+    const keyed = (params) => new Promise((resolve) => gateway.handle({jsonrpc: '2.0', id: 7, method: 'tools/call', params}, ci, KEY, (err, r) => resolve(r), opts(B)));
+    const part = await keyed({name: 'ch_step_a_svc_run', arguments: {}});
+    assert.strictEqual(part.result._meta['countinghouse/code'], 'MODULE_NOT_LISTED');
+    const unseen = await keyed({name: 'never_registered_15', arguments: {}});
+    assert.match(unseen.error.message, /unknown tool: never_registered_15/);
+    assert.deepStrictEqual(spent, [KEY, KEY], 'one unit each, by the resolved key');
+    limited = true;
+    for (const name of ['ch_step_a_svc_run', 'never_registered_15']) {
+      const over = await keyed({name, arguments: {}});
+      assert.strictEqual(over.result._meta['countinghouse/code'], 'RATE_LIMIT_EXCEEDED', name);
+    }
+    assert.strictEqual(spent.length, 4);
   });
 
   it('a legacy task-augmented call of a hidden module\'s tool is unknown too, and makes no task', async () => {
