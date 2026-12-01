@@ -85,6 +85,30 @@ describe('auth 70: an unchecked reload tightens only, warns once, and reads only
       return real.call(this, f, spec, opts);
     };
     assert.throws(() => FileAuthProvider.prototype._readChecked.call({configPath: file}), /was changed or replaced between its check and its read: reload again/);
+    // (a file that only the same times could not tell apart -- had again within one clock tick -- holds other bytes: refused
+    // by them; here the identity the read is given says other bytes)
+    privateFile.readChecked = real;
+    calls = 0;
+    write(file, {'k-one-0123456789': {userName: 'u1', devices: ['*']}});
+    privateFile.readChecked = function(f, spec, opts) {
+      calls++;
+      if (calls === 2 && spec != null && spec.sameAs != null) spec = Object.assign({}, spec, {sameAs: Object.assign({}, spec.sameAs, {sha256: '0'.repeat(64)})});
+      return real.call(this, f, spec, opts);
+    };
+    assert.throws(() => FileAuthProvider.prototype._readChecked.call({configPath: file}), /was changed or replaced between its check and its read: reload again/);
+  });
+
+  it('POSIX: a stray name of the file left by a publish cut short is removed, and the read past the refusal still finds it the same file', function() {
+    if (process.platform === 'win32' || (process.getuid && process.getuid() === 0)) this.skip();
+    const dir = tmp.mkdtemp('ch-auth-70-');
+    const file = path.join(dir, 'auth.json');
+    fs.writeFileSync(file, JSON.stringify({'k-one-0123456789': {userName: 'u1', devices: ['*']}}));
+    fs.chmodSync(file, 0o644);
+    fs.linkSync(file, `${file}.4242.tmp`);
+    const ok = FileAuthProvider.prototype._readChecked.call({configPath: file});
+    assert.strictEqual(ok.verified, false);
+    assert.ok(ok.config['k-one-0123456789'] != null);
+    assert.strictEqual(fs.existsSync(`${file}.4242.tmp`), false);
   });
 
   it('a grant of any right outside the read-only ones may write (an allow-list, fail closed)', () => {
