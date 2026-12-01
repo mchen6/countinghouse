@@ -512,3 +512,21 @@ change shape, in the most fragile files in the tree.
 Two other candidate hazards were checked and cleared: `.super_` is referenced
 nowhere, and every `for (const x in this.…)` walks a data property
 (`this.modules`, `this.deviceMap`, `this.pending`), not a prototype.
+
+## Lineage and what was merged in
+
+- The README credits the 2015 CDIF lineage. The rebrand removed branding
+  noise (the old names, the private registry, customer folders), not
+  history.
+- countinghouse was refactored and rebranded from a Node.js API hosting
+  framework. Not being a marketplace was decided in 7.0.0; what it
+  forecloses (module authors are not paid through countinghouse) is in
+  `docs/superpowers/specs/2026-09-04-marketplace-backend-design.md`.
+- The old sqlite3-based module manager is merged as `lib/device-db.js`,
+  with no private-registry dependency.
+- The original sprint-by-sprint working plan was an internal working
+  document; it is not in the repo. This file carries forward the technical
+  rationale from it that has lasting public value (the AuthProvider
+  backends, the billing-authority principle, direct peer channels D1–D5,
+  the MCP protocol version strategy). For current status, read the code and
+  git history rather than looking for a plan doc.

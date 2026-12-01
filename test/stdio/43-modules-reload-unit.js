@@ -224,7 +224,7 @@ describe('stdio 43: the module form\'s reload on the unit machinery (M4a items 3
       await loadBoth(mm, dm, '1.0.0');
       await mip.unloadPack(mm, {type: 'unload', name: '@t/ch-pack-s'});
       const e = credentials.moduleEntry('@t/ch-step-k');
-      assert.ok(e != null && e.get(ORIGIN).get('K') === 'COUNTINGHOUSE_CREDENTIAL_1', 'the start\'s binding stays for the next load');
+      assert.ok(e != null && e.get(ORIGIN).get('K').slot === 'COUNTINGHOUSE_CREDENTIAL_1', 'the start\'s binding stays for the next load');
     });
   });
 
@@ -312,7 +312,7 @@ describe('stdio 43: the module form\'s reload on the unit machinery (M4a items 3
         credentials: {'@t/ch-step-p': entryFor('COUNTINGHOUSE_CREDENTIAL_1'), '@t/ch-step-k': entryFor('COUNTINGHOUSE_CREDENTIAL_2')}}, dm);
       mm.holdDiscovery = () => { throw new Error('bookkeeping'); };
       await assert.rejects(reloadTo(mm, dm, '2.0.0'));
-      assert.strictEqual(credentials.moduleEntry('@t/ch-step-k').get(ORIGIN).get('K'), 'COUNTINGHOUSE_CREDENTIAL_2');
+      assert.strictEqual(credentials.moduleEntry('@t/ch-step-k').get(ORIGIN).get('K').slot, 'COUNTINGHOUSE_CREDENTIAL_2');
     });
 
     it('medium 8: the same credentials in another order are no change: the kept module\'s remote is not rebuilt', async () => {
@@ -336,7 +336,7 @@ describe('stdio 43: the module form\'s reload on the unit machinery (M4a items 3
       credentials.setModule('@t/ch-step-k', new Map());
       await mip.reloadPack(mm, {type: 'reload', names: ['@t/ch-pack-s'], dirs: {'@t/ch-pack-s': at('@t/ch-pack-s', '2.0.0'), '@t/ch-step-p': at('@t/ch-step-p', '2.0.0'), '@t/ch-step-k': at('@t/ch-step-k', '1.0.0')},
         credentials: {'@t/ch-step-k': entryFor('COUNTINGHOUSE_CREDENTIAL_2')}}, dm);
-      assert.strictEqual(credentials.moduleEntry('@t/ch-step-k').get(ORIGIN).get('K'), 'COUNTINGHOUSE_CREDENTIAL_2');
+      assert.strictEqual(credentials.moduleEntry('@t/ch-step-k').get(ORIGIN).get('K').slot, 'COUNTINGHOUSE_CREDENTIAL_2');
     });
   });
 
