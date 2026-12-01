@@ -92,7 +92,31 @@ describe('stdio 55: countinghouse_settings, the user\'s own modules\' on/off', (
     const got = await make().get();
     assert.deepStrictEqual(got.settings.filter((r) => r.name.startsWith('enabled.')).map((r) => r.name), [`enabled.${SC}`]);
     assert.strictEqual(got.notice, 'The list of your own modules could not be read, so their on/off settings are not listed: run `ch-local status` in your own terminal.');
-    // (a name own.json doesn't hold: unknown, as before)
-    await refused(make().set('enabled.not-there', 'off'), 'SETTING_UNKNOWN');
+    // (a name neither record holds, not serving: the record's to say, as with the packs' record unreadable)
+    await refused(make().set('enabled.not-there', 'off'), 'SETTING_RECORD_UNREADABLE');
+  });
+
+  it('an own.json that can\'t be read: an own module serving is still turned off on request, as a pack\'s is with its record unreadable', async () => {
+    fs.writeFileSync(path.join(home, 'own.json'), '{"v": 1, "modules": ');
+    const tool = make({loadedTops: () => [{name: OWN, modules: [OWN], tools: ['my_tool_run']}]});
+    const off = await tool.set(`enabled.${OWN}`, 'off');
+    assert.deepStrictEqual([off.name, off.new], [`enabled.${OWN}`, 'off']);
+    assert.strictEqual(stored()[`enabled.${OWN}`], false);
+  });
+
+  it('the packs\' record unreadable: the own modules\' rows still come, and the packs\' notice is said', async () => {
+    fs.writeFileSync(path.join(home, 'modules.json'), '{"modules": ');
+    writeOwn({[OWN]: ownEntry()});
+    const got = await make().get();
+    assert.deepStrictEqual(got.settings.filter((r) => r.name.startsWith('enabled.')).map((r) => r.name), [`enabled.${OWN}`]);
+    assert.strictEqual(got.notice, 'The list of installed packs could not be read, so their on/off settings are not listed: run `ch-local status` in your own terminal.');
+  });
+
+  it('a loaded own module\'s version is the copy it was loaded from, not own.json\'s (re-added, not yet reloaded)', async () => {
+    writeOwn({[OWN]: ownEntry({tree: 'b'.repeat(64)})});
+    const loaded = path.join(home, 'own', OWN, 'c'.repeat(64));
+    const tool = make({mm: {modules: {[OWN]: {modulePath: loaded}}}, loadedTops: () => [{name: OWN, modules: [OWN], tools: ['my_tool_run']}]});
+    const r = (await tool.get()).settings.find((x) => x.name === `enabled.${OWN}`);
+    assert.deepStrictEqual([r.loaded, r.version, r.tools], [true, 'c'.repeat(12), ['my_tool_run']]);
   });
 });
