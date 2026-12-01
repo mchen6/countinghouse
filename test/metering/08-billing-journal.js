@@ -470,6 +470,44 @@ describe('metering 08: the billing journal', function() {
       assert.strictEqual(linesOf(dir).length, 1);
     });
 
+    // (the lock taken over between this process's read and its rename: the
+    // taker appends an owed line; renaming over it would drop that line)
+    const takenOver = (dir, line) => {
+      let once = false;
+      journal.forTests.beforeRename(() => {
+        if (once) return;
+        once = true;
+        fs.unlinkSync(path.join(dir, '.lock'));
+        fs.appendFileSync(fileOf(dir), `${JSON.stringify(line)}\n`);
+      });
+    };
+    const TAKER = {v: 1, op: 'owed', id: 'srv.taker:1', meter: 'm7', fp: 'f7', tool: 't7', cost: 7, at: 5};
+
+    it('a takeover during compaction: no rename, the taker\'s owed line kept, said; the next round compacts', () => {
+      const dir = fresh();
+      const a = owe(1);
+      journal.close(a, 'settled');
+      takenOver(dir, TAKER);
+      assert.strictEqual(journal.compact(), false);
+      assert.deepStrictEqual(linesOf(dir).map((l) => [l.op, l.id]), [['owed', a], ['settled', a], ['owed', TAKER.id]], 'the journal as it was, the taker\'s line on it');
+      assert.deepStrictEqual(fs.readdirSync(dir).filter((n) => n.includes('.tmp-')), [], 'no temp left');
+      assert.ok(logged.some(([lvl, m]) => lvl === 'W' && /could not be compacted: its lock was taken over \(ELOCKLOST\); the journal is left as it was/.test(m)), JSON.stringify(logged));
+      assert.strictEqual(journal.compact(), true, 'the next round');
+      assert.deepStrictEqual(linesOf(dir), [TAKER]);
+    });
+
+    it('a takeover during the torn-line repair: no rename then; the line goes in under a fresh hold, the taker\'s kept', () => {
+      const dir = fresh();
+      const a = owe(1);
+      fs.appendFileSync(fileOf(dir), '{"v":1,"op":"ow');
+      takenOver(dir, TAKER);
+      const b = owe(2);
+      const text = fs.readFileSync(fileOf(dir), 'utf8');
+      assert.ok(text.endsWith('\n'), 'no torn tail left');
+      const ids = linesOf(dir).map((l) => l.id);
+      assert.ok(ids.includes(a) && ids.includes(b) && ids.includes(TAKER.id), JSON.stringify(ids));
+    });
+
     it('another process\'s open line, appended since this one read, is kept and taken in; only what is done goes', () => {
       const dir = fresh();
       const a = owe(1);
