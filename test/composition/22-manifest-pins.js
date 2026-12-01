@@ -160,6 +160,31 @@ describe('composition 22: declarations pinned before the module runs, and every 
       assert.ok(lines.some((l) => l.includes('{"name":"r4","origin":"https://r4.example"}] and 1 more')), lines.join('\n'));
     });
 
+    // a widened tool list is named, as an added call is: each tool added, or "every tool" when the list is gone (#647's
+    // Fable high, L4); a narrowed one adds nothing
+    it('a remote\'s tools added since the last pin are named in the log; a list dropped is every tool', () => {
+      const p = pins();
+      const write4 = (tools) => fs.writeFileSync(path.join(mod, 'package.json'), JSON.stringify({name: 'm', countinghouse: {calls: [A],
+        remotes: [{name: 'gh', url: 'https://a.example/mcp', ...(tools !== undefined ? {tools} : {})}]}}));
+      write4(['list_commits']);
+      p.pin('m', mod, true);
+      write4(['list_commits', 'create_issue', 'delete_repo']);
+      p.pin('m', mod, false);
+      assert.ok(lines.some((l) => l === 'module sandbox: m: remote gh: tools added: "create_issue", "delete_repo" since its last pin (not adopted: the pin from the last operator action stays)'), lines.join('\n'));
+      lines = [];
+      write4(undefined);
+      p.pin('m', mod, false);
+      assert.ok(lines.some((l) => /^module sandbox: m: remote gh: no tool list now \(every tool\) since its last pin/.test(l)), lines.join('\n'));
+      lines = [];
+      write4(['list_commits']);
+      p.pin('m', mod, true);
+      lines = [];
+      write4([]);
+      write4(['list_commits']);
+      p.pin('m', mod, false);
+      assert.ok(!lines.some((l) => /tools added/.test(l)), 'nothing added: nothing named');
+    });
+
     it('an operator adopting a validation\'s copy logs both: the file differs from the copy, and the copy from the last pin', () => {
       const p = pins();
       withRemote('https://r0.example/mcp');

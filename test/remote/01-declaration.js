@@ -50,8 +50,13 @@ describe('remote 01: the remotes declaration', () => {
       assert.deepStrictEqual([r.remotes, r.problems], [[], [problem]], JSON.stringify(tools).slice(0, 60));
     }
     assert.deepStrictEqual(parse(one({tools: Array.from({length: 64}, (_, i) => `t${i}`)})).problems, [], '64 is allowed');
-    // (any name callRemote would send, as plain text: a slash, a colon, a space)
-    assert.deepStrictEqual(parse(one({tools: ['repos/list', 'a:b', 'list commits']})).problems, []);
+    // (visible ASCII: a slash or a colon is a name; a space, a joiner, a look-alike letter or a non-breaking space is not,
+    // as what a user binds a key to must print as it is -- #647's Fable high, L1; null is no list -- L5)
+    assert.deepStrictEqual(parse(one({tools: ['repos/list', 'a:b']})).problems, []);
+    for (const bad of ['list commits', 'dele\u200cte_file', '\u0430ctions_list', '\u00a0list', 'caf\u00e9']) {
+      assert.deepStrictEqual(parse(one({tools: [bad]})).problems, [`${at}[0] is not a tool name`], JSON.stringify(bad));
+    }
+    assert.deepStrictEqual(parse(one({tools: null})).problems, [shape], 'null');
   });
 
   it('tools: the validate meaning names them, and a refused declaration\'s fix form keeps them (a placeholder for a bad list)', () => {
@@ -59,6 +64,8 @@ describe('remote 01: the remotes declaration', () => {
     const g = parse(one({tools: ['actions_list', 'list_commits']})).remotes[0];
     assert.strictEqual(meaningOf(g), 'sends the credential COUNTINGHOUSE_GITHUB_TOKEN to https://api.githubcopilot.com as "Authorization: Bearer <value>", when it connects and lists the tools, and to call only "actions_list", "list_commits"');
     assert.match(fixFormOf(one({tools: ['bell\u0007']})), /"tools":\["<tool>"\]/);
+    // (a refused list's fix form names each tool once -- L2)
+    assert.match(fixFormOf(pkgWith([{name: 'github', url: 'https://api.githubcopilot.com/mcp/', credential: 'GITHUB_TOKEN', tools: ['a', 'b', 'a']}])), /"tools":\["a","b"\]/);
     assert.match(fixFormOf(pkgWith([{name: 'github', url: 'https://api.githubcopilot.com/mcp/', credential: 'GITHUB_TOKEN', tools: ['actions_list']}])), /^the shortest form is \{"name":"github","url":"https:\/\/api\.githubcopilot\.com\/mcp\/","credential":"GITHUB_TOKEN","tools":\["actions_list"\]\}/);
   });
 
