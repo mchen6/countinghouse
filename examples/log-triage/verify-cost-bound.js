@@ -49,8 +49,10 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function startServer(port, authPath, flags) {
   return new Promise((resolve, reject) => {
+    // (audit: log-read reads a log directory outside its own, which the
+    // enforce default doesn't allow -- the README's "Your own logs")
     const args = [path.join(REPO_ROOT, 'framework.js'),
-      '--workerThread', '--bindAddr', '127.0.0.1', '--port', String(port),
+      '--workerThread', '--moduleSandbox', 'audit', '--bindAddr', '127.0.0.1', '--port', String(port),
       '--authProvider', 'file', '--authConfigPath', authPath, '--mcpToolCallCost', '1',
       '--loadModule', path.join(__dirname, 'log-read'),
       '--loadModule', path.join(__dirname, 'pii-redact'),

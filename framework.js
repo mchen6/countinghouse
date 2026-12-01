@@ -427,7 +427,7 @@ if (['off', 'audit', 'enforce'].indexOf(options.moduleSandbox) === -1) {
 // enforce on Windows needs a drive letter for a module's files (#195,
 // lib/fs-broker/virtual-drive.js): with none free it refuses to start.
 if (options.moduleSandbox === 'enforce' && process.platform === 'win32' && require('./lib/fs-broker/virtual-drive').pick() == null) {
-  console.error('--moduleSandbox enforce (the default) needs a free drive letter on Windows for the modules\' files, and none of D: to Z: is free: free one, or start with --moduleSandbox audit');
+  console.error(`--moduleSandbox enforce${options.moduleSandboxExplicit ? '' : ' (the default)'} needs a free drive letter on Windows for the modules' files, and none of D: to Z: is free: free one, or start with --moduleSandbox audit`);
   process.exit(2);
 }
 if (options.moduleSandbox !== 'off' && options.workerThread !== true) {

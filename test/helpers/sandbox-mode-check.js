@@ -24,10 +24,12 @@ function walk(dir, out) {
   return out;
 }
 
-// -> the test files (relative to test/, '/'-separated) that start a runtime
-// in worker mode without naming its sandbox mode
+// -> Map: each test file (relative to test/, '/'-separated) that starts a
+// runtime in worker mode without naming its sandbox mode -> how many such
+// starts it has (so a listed file can't gain one unseen)
 function filesOnTheDefault(root = ROOT) {
-  const out = new Set();
+  const out = new Map();
+  const add = (rel) => out.set(rel, (out.get(rel) || 0) + 1);
   for (const file of walk(root, [])) {
     const rel = path.relative(root, file).split(path.sep).join('/');
     if (rel.startsWith('helpers/')) continue;
@@ -39,8 +41,8 @@ function filesOnTheDefault(root = ROOT) {
       const window = lines.slice(i, i + 10).join(' ');
       const isSpawn = SPAWN.test(line) && TARGET.test(window) && !/pkill/.test(line);
       const isHelper = usesHelper && HELPER_CALL.test(line) && !/function (startServer|startStdio)/.test(line);
-      if ((isSpawn || isHelper) && !NO_WORKERS.test(window) && !MODE.test(window)) out.add(rel);
-      if (/setOptions\(/.test(line) && SET_OPTIONS.test([line, ...lines.slice(i + 1, i + 3)].join(' ')) && !MODE.test(window)) out.add(rel);
+      if ((isSpawn || isHelper) && !NO_WORKERS.test(window) && !MODE.test(window)) add(rel);
+      if (/setOptions\(/.test(line) && SET_OPTIONS.test([line, ...lines.slice(i + 1, i + 3)].join(' ')) && !MODE.test(window)) add(rel);
     });
   }
   return out;
@@ -50,6 +52,6 @@ function filesOnTheDefault(root = ROOT) {
 module.exports = {filesOnTheDefault, SPAWN, MODE, NO_WORKERS};
 
 if (require.main === module) {
-  const found = [...filesOnTheDefault()].sort();
-  found.forEach((f) => console.log(f));
+  const found = [...filesOnTheDefault()].sort((a, b) => (a[0] < b[0] ? -1 : 1));
+  found.forEach(([f, n]) => console.log(`${f} ${n}`));
 }

@@ -239,6 +239,9 @@ describe('sandbox 41: a module\'s input and output are checked on the main threa
     it('the tamper is refused, nothing turned off; every client call is still single-thread mode\'s answer', async () => {
       const r = await invoke('tamper', {});
       assert.strictEqual(r.body.output, undefined, JSON.stringify(r.body));
+      assert.ok(typeof r.body.code === 'string', JSON.stringify(r.body));
+      // (the refusal is the lockdown's: its require('worker_threads'))
+      assert.ok(server.output.includes('module sandbox: main-checked violation builtin worker_threads (blocked)'), server.output.slice(-2000));
       for (const name of Object.keys(REFUSALS)) {
         const a = await REFUSALS[name]();
         assert.deepStrictEqual({status: a.status, body: a.body}, asWorkerMode(singleThread[name]), name);

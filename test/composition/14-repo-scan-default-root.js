@@ -79,7 +79,9 @@ describe('composition 14: repo-scan reads only the directory an operator or call
     const {configDir} = configuredRoot();
     server = await start(configDir);
     const r = await mcpCall(PORT, KEY, SCAN, {});
-    assert.strictEqual(r.isError, true, JSON.stringify(r));
+    // (the broker hides it: repo-scan's stat of the root finds nothing there)
+    assert.strictEqual(toolErrorCode(r), 'INPUT_REJECTED', JSON.stringify(r));
+    assert.match(JSON.stringify(r), /cannot stat [^"]*: ENOENT/);
     assert.ok(!JSON.stringify(r).includes('scan-me'), 'nothing of it read');
   });
 

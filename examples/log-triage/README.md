@@ -91,12 +91,12 @@ Every planted value in the sample logs is fake by construction: `example.com`
 addresses, the `203.0.113.0/24` documentation range, `555` phone numbers, the
 standard test card number.
 
-### Your own logs, and `--moduleSandbox enforce`
+### Your own logs, and the module sandbox
 
-Pass `"dir"` to read another directory. Under the default `audit` mode a
-directory outside the module's namespace is read and logged
-(`module sandbox: log-read file outside …`); under `enforce` it is
-`ENOENT` until it is declared and approved. Keep log directories out of
+Pass `"dir"` to read another directory. Under the default `enforce` mode a
+directory outside the module's namespace is `ENOENT` until it is declared
+and approved; under `--moduleSandbox audit` it is read and logged
+(`module sandbox: log-read file outside …`). Keep log directories out of
 `/tmp` (a module's `/tmp` is its own) and out of countinghouse's install
 directory (it cannot be declared). For logs in `/var/log/myapp`, add to
 `log-read/package.json`:
