@@ -241,7 +241,7 @@ describe('store 04: a write whose lock was taken over before it was put down', f
 // A rename refused as Windows refuses one over a file another process has open is tried again for a moment, the temp
 // file kept and the hold checked before each try: in update() one event-loop turn apart, in flush() in a short loop;
 // at most 50 tries or 50 ms an attempt, then the write backs off as before. Counted, never timed
-describe('store 04: a refused rename is tried again for a moment before the write backs off (R-win-reader-costs-write)', function() {
+describe('store 04: a refused rename is tried again for a moment before the write backs off', function() {
   this.timeout(30000);
   const rtTmp = require('../helpers/test-tmp').forFile(['ch-store04-rt-']);
   const {forTests} = require(MOD);
