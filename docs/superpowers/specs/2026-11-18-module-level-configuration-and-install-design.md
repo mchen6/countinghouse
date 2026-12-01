@@ -1252,7 +1252,11 @@ The runtime to ch-local, unasked (no id, as the session table's tells):
      in a cycle have no such order; they are switched in the order the
      closure lists them (the top-level module's own walk of its `calls`,
      depth first, each module once), which is fixed for a given request. A
-     module at the same version stays as it is.
+     module at the same version stays as it is, unless the named units hold
+     it, no other does, and the directory it was spawned from is not the
+     one asked for (an own module rebuilt into a new tree): it is switched
+     too. One another unit holds, or one running outside any unit, is kept
+     where it runs.
   5. What the new closures no longer hold, and no other record holds, is
      unloaded.
   - All or none: a failure switches back what was switched, and hides and

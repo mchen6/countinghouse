@@ -391,7 +391,7 @@ describe('stdio 43: the module form\'s reload on the unit machinery (M4a items 3
     const b2 = writeModule(path.join(store, 'builds', 'b2', 'ch-pack-s'), {name: '@t/ch-pack-s', version: '1.0.0', role: 'scenario', calls: ['ch-step-p/svc.run', 'ch-step-k/svc.run']});
     const current = path.join(store, 'builds', 'current');
     fs.symlinkSync(b1, current, 'dir');
-    // (it runs from the link's spelling, as a start that loaded the directories as given would)
+    // (it runs from the link's spelling, as a module loaded outside modules-in-place could)
     mm.modules['@t/ch-pack-s'].modulePath = current;
     fs.unlinkSync(current);
     fs.symlinkSync(b2, current, 'dir');
@@ -415,8 +415,19 @@ describe('stdio 43: the module form\'s reload on the unit machinery (M4a items 3
     fs.symlinkSync(c2, link, 'dir');
     log.length = 0;
     await assert.rejects(mip.reloadPack(mm, {type: 'reload', names: ['@t/ch-pack-s'],
-      dirs: {'@t/ch-pack-s': at('@t/ch-pack-s', '2.0.0'), [P]: link, '@t/ch-step-k': at('@t/ch-step-k', '1.0.0')}}, dm), (e) => e.code === 'CONTROL_MODULE_UNCERTAIN');
+      dirs: {'@t/ch-pack-s': at('@t/ch-pack-s', '2.0.0'), [P]: link, '@t/ch-step-k': at('@t/ch-step-k', '1.0.0')}}, dm), (e) => e.code === 'CONTROL_MODULE_UNCERTAIN' && e.message.includes(P));
     assert.strictEqual(log.filter((l) => l === `loaded ${P}@1.0.0`).length, 1, `switched once, never loaded again through the link: ${log.join('; ')}`);
+  });
+
+  it('a kept module running from a real directory outside the roots is recorded at the directory asked, never there', async () => {
+    const {mm, dm} = runtime();
+    await loadBoth(mm, dm, '1.0.0');
+    writeModule(at('@t/ch-pack-y', '1.0.0'), {name: '@t/ch-pack-y', version: '1.0.0', role: 'part', calls: ['ch-step-k/svc.run']});
+    await mip.loadPack(mm, {type: 'load', name: '@t/ch-pack-y', dirs: {'@t/ch-pack-y': at('@t/ch-pack-y', '1.0.0'), '@t/ch-step-k': at('@t/ch-step-k', '1.0.0')}}, dm);
+    const outside = writeModule(path.join(root, 'outside-k', 'ch-step-k'), {name: '@t/ch-step-k', version: '1.0.0', role: 'part'});
+    mm.modules['@t/ch-step-k'].modulePath = fs.realpathSync.native(outside);
+    await reloadTo(mm, dm, '1.0.0');
+    assert.strictEqual(mm.packsInPlace.get('@t/ch-pack-s').modules.get('@t/ch-step-k').path, fs.realpathSync.native(at('@t/ch-step-k', '1.0.0')));
   });
 
   it('a module these units don\'t hold, running outside any, is kept where it runs, though the reload names another directory', async () => {
@@ -688,15 +699,54 @@ describe('stdio 43: the module form\'s reload on the unit machinery (M4a items 3
     });
 
     it('a part switched for its directory alone whose reload then fails goes back to the directory it ran from, not its record\'s', async () => {
-      const {mm, dm} = runtime({failVersion: '2.0.0', failName: '@t/ch-pack-s'});
+      const {mm, dm, log} = runtime({failVersion: '2.0.0', failName: '@t/ch-pack-s'});
       await loadBoth(mm, dm, '1.0.0');
-      // (it runs from a copy its record doesn't name, as a start that loaded the directories as given would)
+      // (it runs from a copy its record doesn't name, as a module loaded outside modules-in-place could)
       const ran = writeModule(path.join(store, 'ran-from', 'ch-step-p'), {name: P, version: '1.0.0', role: 'part'});
       mm.modules[P].modulePath = fs.realpathSync.native(ran);
       const moved = writeModule(path.join(store, 'moved-f', 'ch-step-p'), {name: P, version: '1.0.0', role: 'part'});
+      log.length = 0;
       await assert.rejects(mip.reloadPack(mm, {type: 'reload', names: ['@t/ch-pack-s'],
         dirs: {'@t/ch-pack-s': at('@t/ch-pack-s', '2.0.0'), [P]: moved, '@t/ch-step-k': at('@t/ch-step-k', '1.0.0')}}, dm), /no spawn/);
+      assert.ok(log.includes(`held ${P}: true`), `switched: ${log.join('; ')}`);
+      assert.strictEqual(log.filter((l) => l === `loaded ${P}@1.0.0`).length, 2, `switched, then back: ${log.join('; ')}`);
       assert.strictEqual(mm.modules[P].modulePath, fs.realpathSync.native(ran));
+    });
+
+    // (a directory to go back to is one inside the roots, as the record's must be: a real directory outside them is no
+    // place to spawn from)
+    it('a part switched for its directory alone, having run from a real directory outside the roots, then the reload fails: uncertain, never spawned from there', async () => {
+      const {mm, dm, log} = runtime({failVersion: '2.0.0', failName: '@t/ch-pack-s'});
+      await loadBoth(mm, dm, '1.0.0');
+      const outside = writeModule(path.join(root, 'outside-roots', 'ch-step-p'), {name: P, version: '1.0.0', role: 'part'});
+      mm.modules[P].modulePath = fs.realpathSync.native(outside);
+      const moved = writeModule(path.join(store, 'moved-x', 'ch-step-p'), {name: P, version: '1.0.0', role: 'part'});
+      log.length = 0;
+      await assert.rejects(mip.reloadPack(mm, {type: 'reload', names: ['@t/ch-pack-s'],
+        dirs: {'@t/ch-pack-s': at('@t/ch-pack-s', '2.0.0'), [P]: moved, '@t/ch-step-k': at('@t/ch-step-k', '1.0.0')}}, dm), (e) => e.code === 'CONTROL_MODULE_UNCERTAIN' && e.message.includes(P));
+      assert.strictEqual(log.filter((l) => l === `loaded ${P}@1.0.0`).length, 1, `switched once, never spawned outside the roots: ${log.join('; ')}`);
+    });
+
+    it('a part switched to another version whose record names a directory outside the roots, then the reload fails: uncertain, never spawned from there', async () => {
+      const {mm, dm, log} = runtime({failVersion: '2.0.0', failName: '@t/ch-pack-s'});
+      await loadBoth(mm, dm, '1.0.0');
+      const outside = writeModule(path.join(root, 'outside-rec', 'ch-step-p'), {name: P, version: '1.0.0', role: 'part'});
+      mm.packsInPlace.get('@t/ch-pack-s').modules.get(P).path = fs.realpathSync.native(outside);
+      log.length = 0;
+      await assert.rejects(reloadTo(mm, dm, '2.0.0'), (e) => e.code === 'CONTROL_MODULE_UNCERTAIN' && e.message.includes(P));
+      assert.ok(!log.includes(`loaded ${P}@1.0.0`), `never spawned from outside the roots: ${log.join('; ')}`);
+    });
+
+    // (a switch of version and directory goes back to its record, the module's own version's directory)
+    it('a part switched to another version whose reload then fails goes back to its record\'s directory, not the one it ran from', async () => {
+      const {mm, dm, log} = runtime({failVersion: '2.0.0', failName: '@t/ch-pack-s'});
+      await loadBoth(mm, dm, '1.0.0');
+      const ran = writeModule(path.join(store, 'ran-v', 'ch-step-p'), {name: P, version: '1.0.0', role: 'part'});
+      mm.modules[P].modulePath = fs.realpathSync.native(ran);
+      log.length = 0;
+      await assert.rejects(reloadTo(mm, dm, '2.0.0'), /no spawn/);
+      assert.ok(log.includes(`loaded ${P}@2.0.0`), log.join('; '));
+      assert.strictEqual(mm.modules[P].modulePath, fs.realpathSync.native(at(P, '1.0.0')));
     });
 
     it('(a) a restarting part, a reload at its version that fails: the rollback leaves it, its supervisor record and the pack\'s record as they were', async () => {
