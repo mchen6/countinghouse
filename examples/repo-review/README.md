@@ -91,10 +91,14 @@ That flag replaces the device-config directory for every module the server
 loads; it is fine for these four, which read no other config, but don't copy
 it into a real setup without moving the other modules' config files too.
 That default is the operator's: repo-scan never infers it (with no
-`defaultRoot`, `path` is required), and it refuses a filesystem root. Under
-the default `--moduleSandbox audit` the reads outside the module are allowed
-and logged; under `enforce` they need a declared fs permission for that
-directory. Call it with the demo key:
+`defaultRoot`, `path` is required), and it refuses a filesystem root.
+repo-scan reads a directory outside its own, which the default
+`--moduleSandbox enforce` allows only once that directory is declared in
+repo-scan's package.json and approved in `--modulePolicy` (as log-triage's
+README shows for a log directory). The demo's directory changes per setup,
+so it starts with `--moduleSandbox audit` instead, which lets those reads run
+and logs them. Call it
+with the demo key:
 
 ```sh
 curl -s -X POST http://127.0.0.1:9527/mcp -H "Content-Type: application/json" \
@@ -312,9 +316,7 @@ consequences worth internalising before reading any output:
 
 - **False positives are routine.** On this repository it flags
   `lib/error-info.zh-CN.json`'s `"...TOKEN": "<Chinese error message>"` as a
-  credential assignment, and CouchDB's documented default
-  `http://admin:12345678@127.0.0.1:5984` in three places. Both are correct
-  pattern matches and neither is a leak.
+  credential assignment. That's a correct pattern match and not a leak.
 - **A clean result proves nothing.** Any credential format outside the pattern
   list is invisible to it, and a base64 blob or a high-entropy string with no
   telltale prefix will not be found.

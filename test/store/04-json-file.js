@@ -238,6 +238,386 @@ describe('store 04: a write whose lock was taken over before it was put down', f
   lostTmp.hooks();
 });
 
+// A rename refused as Windows refuses one over a file another process has open is tried again for a moment, the temp
+// file kept and the hold checked before each try: in update() one event-loop turn apart, in flush() in a short loop;
+// at most 50 tries or 50 ms an attempt, then the write backs off as before. Counted, never timed
+describe('store 04: a refused rename is tried again for a moment before the write backs off', function() {
+  this.timeout(30000);
+  const rtTmp = require('../helpers/test-tmp').forFile(['ch-store04-rt-']);
+  const {forTests} = require(MOD);
+  const realRename = fs.renameSync;
+  let refuseNext = 0;
+  let tried = 0;
+  let onTry = null;
+  let only = null;    // (a file whose renames alone are refused and counted; null: every store file's)
+  // (the time budget made wide, so the count decides and no runner's timing does; the time bound has its own test, by
+  // the store's monotonic clock)
+  before(() => { forTests.refuseAsWindows(true); forTests.renameTryMs(60000); });
+  after(() => { forTests.refuseAsWindows(false); forTests.renameTryMs(null); forTests.clock(); });
+  beforeEach(() => {
+    refuseNext = 0; tried = 0; onTry = null; only = null;
+    fs.renameSync = function(from, to) {
+      if (String(to).endsWith('.json') && String(from).includes('.tmp-') && (only == null || String(to) === only)) {
+        tried++;
+        if (onTry != null) onTry(tried);
+        if (refuseNext > 0) { refuseNext--; throw Object.assign(new Error(`EPERM: operation not permitted, rename '${from}' -> '${to}'`), {code: 'EPERM', syscall: 'rename'}); }
+      }
+      return realRename.apply(this, arguments);
+    };
+  });
+  afterEach(() => { fs.renameSync = realRename; forTests.beforePutDown(null); });
+  const temps = (dir) => fs.readdirSync(dir).filter((n) => n.includes('.tmp-'));
+
+  it('update(): refused 10 times, the 11th try lands in the same attempt (fn run once, the hold checked before each try)', async () => {
+    const dir = rtTmp.mkdtemp('ch-store04-rt-'); const file = path.join(dir, 'm.json');
+    const f = openJsonFile(file);
+    try {
+      let runs = 0; let checks = 0;
+      forTests.beforePutDown(() => { checks++; });
+      refuseNext = 10;
+      const got = await new Promise((resolve) => f.update('k', () => { runs++; return 'v'; }, (err, value) => resolve({err, value})));
+      assert.strictEqual(got.err, null, got.err && got.err.message);
+      assert.deepStrictEqual([got.value, runs, tried, checks], ['v', 1, 11, 11]);
+      assert.deepStrictEqual(JSON.parse(fs.readFileSync(file, 'utf8')), {k: 'v'});
+      assert.deepStrictEqual(temps(dir), []);
+    } finally { f.close(); }
+  });
+
+  // A synchronous taker in this process (a flush, a close, the exit's; writeNow) during a held retry settles it first --
+  // the rest of the one budget tried at once, only the rename -- never waits on its own process's hold. The update's
+  // answer is queued, given once, never inside the taker's call; the registry is empty after
+  const turns = (n) => new Promise((resolve) => { let i = 0; const next = () => (++i >= n ? resolve() : setImmediate(next)); setImmediate(next); });
+  for (const [taker, take] of [
+    ['flush() of another map in the store', (dir) => { const g = openJsonFile(path.join(dir, 'g.json')); g.set('x', 1); g.flush(); g.close(); return null; }],
+    ['writeNow() of another map in the store', (dir) => { const g = openJsonFile(path.join(dir, 'g.json')); g.set('x', 1); let said; g.writeNow((err) => { said = err; }); g.close(); return said; }],
+    ['the exit\'s flushAll', () => { forTests.flushAll(); return null; }],
+    ['close() of the map itself, nothing else dirty', (dir, f) => { f.close(); return null; }]
+  ]) {
+    it(`update(): ${taker} during a held retry settles it: the write lands, answered once and after the taker's call`, async () => {
+      const dir = rtTmp.mkdtemp('ch-store04-rt-'); const file = path.join(dir, 'm.json');
+      const f = openJsonFile(file);
+      try {
+        let runs = 0;
+        let answers = 0;
+        let inTaker = false;
+        let answeredInTaker = false;
+        refuseNext = 4;
+        const done = new Promise((resolve) => f.update('k', () => { runs++; return 'v'; }, (err) => { answers++; if (inTaker) answeredInTaker = true; resolve(err); }));
+        // (the first try refused: the hold kept, the retry registered)
+        assert.strictEqual(forTests.heldRetries(), 1);
+        inTaker = true;
+        const said = take(dir, f);
+        inTaker = false;
+        assert.strictEqual(said == null ? null : said.code, null, 'not EBUSY: settled first');
+        assert.strictEqual(forTests.heldRetries(), 0, 'its entry removed');
+        assert.strictEqual(await done, null);
+        await turns(5);
+        assert.deepStrictEqual([runs, answers, answeredInTaker], [1, 1, false]);
+        assert.strictEqual(JSON.parse(fs.readFileSync(file, 'utf8')).k, 'v');
+        assert.deepStrictEqual(temps(dir), []);
+      } finally { f.close(); }
+    });
+  }
+
+  it('update(): a settle never starts a fresh budget: refused to its end, the write backs off as any refused one does, and lands later', async () => {
+    const dir = rtTmp.mkdtemp('ch-store04-rt-'); const file = path.join(dir, 'm.json');
+    const f = openJsonFile(file);
+    try {
+      // (60 refusals of m.json's renames: the hold's 50 tries, shared by the timer's and the settle's, then a later attempt)
+      only = file;
+      refuseNext = 60;
+      let runs = 0;
+      const done = new Promise((resolve) => f.update('k', () => { runs++; return 'v'; }, (err) => resolve(err)));
+      // (some tries made by the hold's own turns first, bounded on the count seen)
+      for (let i = 0; i < 10000 && tried < 3; i++) await new Promise((resolve) => setImmediate(resolve));
+      assert.ok(tried >= 3, String(tried));
+      const g = openJsonFile(path.join(dir, 'g.json'));
+      g.set('x', 1);
+      const before = tried;
+      g.flush();
+      g.close();
+      // (the one budget: the hold's 50 tries in all, the timer's and the settle's -- never a fresh count at the settle)
+      assert.ok(before >= 3, String(before));
+      assert.strictEqual(tried, 50, 'the settle went on with the hold\'s budget, never a fresh one');
+      assert.strictEqual(forTests.heldRetries(), 0);
+      assert.strictEqual(await done, null);
+      assert.ok(runs >= 2, 'made again in a later attempt');
+      assert.deepStrictEqual(temps(dir), []);
+    } finally { f.close(); }
+  });
+
+  it('the time bound: past 50 ms from the first try (the store\'s monotonic clock moved), the hold gives up and the write backs off', async () => {
+    const dir = rtTmp.mkdtemp('ch-store04-rt-'); const file = path.join(dir, 'm.json');
+    const f = openJsonFile(file);
+    forTests.renameTryMs(null);
+    try {
+      refuseNext = 8;
+      let runs = 0;
+      let firstHold = null;
+      // (at the 2nd try the clock is moved past the budget: the 2nd is the hold's last, whatever the runner's timing before it)
+      onTry = (n) => { if (n === 2) forTests.clock({mono: 60}); };
+      const got = await new Promise((resolve) => f.update('k', () => { runs++; if (runs === 2) firstHold = tried; return 'v'; }, (err) => resolve(err)));
+      assert.strictEqual(got, null, got && got.message);
+      assert.strictEqual(firstHold, 2, 'the first hold stopped at the try the clock passed its budget');
+      assert.ok(runs >= 2);
+    } finally { forTests.renameTryMs(60000); forTests.clock(); f.close(); }
+  });
+
+  it('withStoreLock taken directly under another spelling of the folder settles the held retry first (the lock\'s own key)', async () => {
+    const dir = rtTmp.mkdtemp('ch-store04-rt-'); const file = path.join(dir, 'm.json');
+    const f = openJsonFile(file);
+    try {
+      refuseNext = 4;
+      let answers = 0;
+      const done = new Promise((resolve) => f.update('k', () => 'v', (err) => { answers++; resolve(err); }));
+      assert.strictEqual(forTests.heldRetries(), 1);
+      let ran = false;
+      withStoreLock(path.join(dir, '.') + path.sep, () => { ran = true; }, 100);
+      assert.ok(ran, 'the lock taken, not waited on as busy');
+      assert.strictEqual(forTests.heldRetries(), 0);
+      assert.strictEqual(await done, null);
+      assert.strictEqual(answers, 1);
+      assert.strictEqual(JSON.parse(fs.readFileSync(file, 'utf8')).k, 'v');
+    } finally { f.close(); }
+  });
+
+  it('the exit\'s flushAll settles a held retry of a map already closed (its own loop, not a flush)', async () => {
+    const dir = rtTmp.mkdtemp('ch-store04-rt-'); const file = path.join(dir, 'm.json');
+    const f = openJsonFile(file);
+    f.close();
+    refuseNext = 4;
+    const done = new Promise((resolve) => f.update('k', () => 'v', (err) => resolve(err)));
+    assert.strictEqual(forTests.heldRetries(), 1);
+    forTests.flushAll();
+    assert.strictEqual(forTests.heldRetries(), 0);
+    assert.strictEqual(await done, null);
+    assert.strictEqual(JSON.parse(fs.readFileSync(file, 'utf8')).k, 'v');
+    assert.deepStrictEqual(temps(dir), []);
+  });
+
+  it('flush(): the hold checked before every try; the clock past the budget at try 2 ends the hold there', () => {
+    const dir = rtTmp.mkdtemp('ch-store04-rt-'); const file = path.join(dir, 'm.json');
+    const f = openJsonFile(file);
+    forTests.renameTryMs(null);
+    try {
+      let checks = 0;
+      const checksAt = [];
+      forTests.beforePutDown(() => { checks++; });
+      // (refused 3 times: the clock moved at try 2, so the first hold makes 2, and a later hold lands)
+      refuseNext = 3;
+      onTry = (n) => { checksAt.push(checks); if (n === 2) forTests.clock({mono: 60}); };
+      f.set('k', 'v');
+      f.flush();
+      assert.deepStrictEqual(checksAt.slice(0, 2), [1, 2], 'a check before each try');
+      assert.strictEqual(tried, 4);
+      assert.deepStrictEqual(JSON.parse(fs.readFileSync(file, 'utf8')), {k: 'v'});
+    } finally { forTests.renameTryMs(60000); forTests.clock(); f.close(); }
+  });
+
+  it('update(): a hold that tries again and gives up keeps its wait\'s since: its next busy attempt announces the same one', async () => {
+    const dir = rtTmp.mkdtemp('ch-store04-rt-'); const file = path.join(dir, 'm.json'); const lock = path.join(dir, '.lock');
+    const sleeper = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], {stdio: 'ignore'});
+    const f = openJsonFile(file);
+    forTests.renameTries(3);
+    // (this process's fresh announcements' sinces: a retired one is not fresh)
+    const sinces = () => announcements(dir).filter((w) => w.pid === process.pid && forTests.fresh(w)).map((w) => w.since);
+    try {
+      // (busy first, so it waits and announces; let go once it has)
+      fs.writeFileSync(lock, JSON.stringify({pid: sleeper.pid, startId: 't1', instance: 'other', n: 1, at: Date.now()}));
+      refuseNext = 3;
+      // (the hold's 3 tries refused: at the 3rd the lock is planted again, so its next attempt is busy and waits again)
+      onTry = (n) => { if (n === 3) setImmediate(() => fs.writeFileSync(lock, JSON.stringify({pid: sleeper.pid, startId: 't1', instance: 'other', n: 2, at: Date.now()}))); };
+      const done = new Promise((resolve) => f.update('k', () => 'v', (err) => resolve(err)));
+      const seen = [];
+      for (let i = 0; i < 2000 && seen.length < 2; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        const s = sinces();
+        if (s.length > 0 && fs.existsSync(lock)) { seen.push(s[0]); fs.unlinkSync(lock); }
+      }
+      assert.strictEqual(seen.length, 2, `announced in both busy phases: ${JSON.stringify(seen)}`);
+      assert.strictEqual(seen[0], seen[1], 'the same since after the hold gave up');
+      assert.strictEqual(await done, null);
+    } finally { forTests.renameTries(null); sleeper.kill('SIGKILL'); try { fs.unlinkSync(lock); } catch (e) { /* gone */ } f.close(); }
+  });
+
+  it('update(): its own hold record gone between tries is a hold lost (ELOCKLOST), never an answer of success', async () => {
+    const dir = rtTmp.mkdtemp('ch-store04-rt-'); const file = path.join(dir, 'm.json');
+    const f = openJsonFile(file);
+    try {
+      let runs = 0;
+      refuseNext = 2;
+      // (the record replaced after the 2nd try, the lock file left as it is: a takeover and a new hold of this copy's)
+      onTry = (n) => { if (n === 2) forTests.dropHoldRecord(dir); };
+      const got = await new Promise((resolve) => f.update('k', () => { runs++; return 'v'; }, (err) => resolve(err)));
+      assert.strictEqual(got, null, got && got.message);
+      assert.strictEqual(runs, 2, 'made again under a new hold, not answered from the lost one');
+      assert.strictEqual(JSON.parse(fs.readFileSync(file, 'utf8')).k, 'v');
+    } finally { f.close(); }
+  });
+
+  it('a write\'s temp whose removal is refused is tried again at a later take, never left for good', () => {
+    const dir = rtTmp.mkdtemp('ch-store04-rt-'); const file = path.join(dir, 'm.json');
+    const f = openJsonFile(file);
+    const realUnlink = fs.unlinkSync;
+    let refuseUnlink = true;
+    try {
+      // (the rename failing otherwise than refused -- EXDEV -- and the temp's removal refused once)
+      fs.renameSync = function(from, to) { if (String(from).includes('.tmp-') && String(to) === file) throw Object.assign(new Error('EXDEV'), {code: 'EXDEV', syscall: 'rename'}); return realRename.apply(this, arguments); };
+      fs.unlinkSync = function(p) { if (refuseUnlink && String(p).includes('.tmp-')) { refuseUnlink = false; throw Object.assign(new Error('EBUSY'), {code: 'EBUSY', syscall: 'unlink'}); } return realUnlink.apply(this, arguments); };
+      f.set('k', 'v');
+      f.flush();
+      assert.ok(forTests.leftTmps().some((t) => t.includes('.tmp-')), JSON.stringify(forTests.leftTmps()));
+      fs.renameSync = realRename;
+      fs.unlinkSync = realUnlink;
+      // (another copy's write temp, which this one never made: never removed -- only the names this copy recorded are)
+      const theirs = path.join(dir, `m.json.tmp-${process.pid}-${'f'.repeat(16)}-1`);
+      fs.writeFileSync(theirs, '{}');
+      // (the next take removes this copy's own)
+      withStoreLock(dir, () => {});
+      assert.deepStrictEqual(temps(dir), [path.basename(theirs)]);
+      assert.ok(!forTests.leftTmps().some((t) => t.includes('m.json.tmp-')));
+    } finally { fs.unlinkSync = realUnlink; f.close(); }
+  });
+
+  it('update(): a hold a taker\'s settle gives up keeps its wait (only the answer, or the exit, ends it)', async () => {
+    const dir = rtTmp.mkdtemp('ch-store04-rt-'); const file = path.join(dir, 'm.json'); const lock = path.join(dir, '.lock');
+    const sleeper = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], {stdio: 'ignore'});
+    const f = openJsonFile(file);
+    forTests.renameTries(5);
+    const sinces = () => announcements(dir).filter((w) => w.pid === process.pid && forTests.fresh(w)).map((w) => w.since);
+    try {
+      fs.writeFileSync(lock, JSON.stringify({pid: sleeper.pid, startId: 't1', instance: 'other', n: 1, at: Date.now()}));
+      only = file;
+      refuseNext = 5;
+      const done = new Promise((resolve) => f.update('k', () => 'v', (err) => resolve(err)));
+      let first = null;
+      for (let i = 0; i < 2000 && first == null; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        const s = sinces();
+        if (s.length > 0 && fs.existsSync(lock)) { first = s[0]; fs.unlinkSync(lock); }
+      }
+      assert.ok(first != null, 'announced while busy');
+      // (held, its rename refused: a taker settles it, the rest of the 5 refused; then the lock planted again)
+      for (let i = 0; i < 2000 && forTests.heldRetries() === 0; i++) await new Promise((resolve) => setImmediate(resolve));
+      const g = openJsonFile(path.join(dir, 'g.json'));
+      g.set('x', 1);
+      g.flush();
+      g.close();
+      fs.writeFileSync(lock, JSON.stringify({pid: sleeper.pid, startId: 't1', instance: 'other', n: 2, at: Date.now()}));
+      let second = null;
+      for (let i = 0; i < 2000 && second == null; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        const s = sinces();
+        if (s.length > 0 && fs.existsSync(lock)) { second = s[0]; fs.unlinkSync(lock); }
+      }
+      assert.strictEqual(second, first, 'the same since after the settle gave up');
+      assert.strictEqual(await done, null);
+    } finally { forTests.renameTries(null); sleeper.kill('SIGKILL'); try { fs.unlinkSync(lock); } catch (e) { /* gone */ } f.close(); }
+  });
+
+  it('update(): a change made while the rename is tried again stays for the next write, never dropped', async () => {
+    const dir = rtTmp.mkdtemp('ch-store04-rt-'); const file = path.join(dir, 'm.json');
+    const f = openJsonFile(file);
+    try {
+      refuseNext = 3;
+      onTry = (n) => { if (n === 2) f.set('later', 9); };
+      const got = await new Promise((resolve) => f.update('k', () => 'v', (err) => resolve(err)));
+      assert.strictEqual(got, null, got && got.message);
+      assert.strictEqual(f.data.later, 9, 'kept in memory');
+      f.flush();
+      assert.deepStrictEqual(JSON.parse(fs.readFileSync(file, 'utf8')), {k: 'v', later: 9});
+    } finally { f.close(); }
+  });
+
+  it('update(): refused on every try ends in the refusal it always gave, with its code and the wait; nothing put down, no temp file left', async () => {
+    const dir = rtTmp.mkdtemp('ch-store04-rt-'); const file = path.join(dir, 'm.json');
+    const f = openJsonFile(file);
+    try {
+      refuseNext = Infinity;
+      // (the store's clock moved past update()'s 10 s at the first try: the hold makes its 50, then the deadline answers)
+      onTry = (n) => { if (n === 1) forTests.clock({mono: 11000}); };
+      const got = await new Promise((resolve) => f.update('k', () => 'v', (err) => resolve(err)));
+      assert.strictEqual(got && got.code, 'EPERM', got && got.message);
+      assert.match(got.message, /the rename over .* was still refused at update\(\)'s deadline, 10000 ms/);
+      assert.strictEqual(tried, 50, 'the hold\'s whole count, then the deadline');
+      assert.ok(!fs.existsSync(file), 'nothing put down');
+      assert.deepStrictEqual(temps(dir), []);
+    } finally { refuseNext = 0; forTests.clock(); f.close(); }
+  });
+
+  it('update(): a hold lost between tries is ELOCKLOST, never a rename over the taker\'s', async () => {
+    const dir = rtTmp.mkdtemp('ch-store04-rt-'); const file = path.join(dir, 'm.json'); const lock = path.join(dir, '.lock');
+    const f = openJsonFile(file);
+    try {
+      let runs = 0;
+      // (refused twice; before the third try the lock is taken over and the taker writes)
+      refuseNext = 2;
+      let checks = 0;
+      forTests.beforePutDown(() => { checks++; if (checks === 3) { fs.unlinkSync(lock); fs.writeFileSync(file, JSON.stringify({b: 'B'})); } });
+      const got = await new Promise((resolve) => f.update('k', () => { runs++; return 'v'; }, (err) => resolve(err)));
+      assert.strictEqual(got, null, got && got.message);
+      assert.strictEqual(runs, 2, 'made again under a new hold');
+      assert.deepStrictEqual(JSON.parse(fs.readFileSync(file, 'utf8')), {b: 'B', k: 'v'}, 'the taker\'s write kept');
+      assert.deepStrictEqual(temps(dir), []);
+    } finally { f.close(); }
+  });
+
+  it('flush(): at most 50 tries a hold, then the backoff; a later hold lands', () => {
+    const dir = rtTmp.mkdtemp('ch-store04-rt-'); const file = path.join(dir, 'm.json');
+    const f = openJsonFile(file);
+    const realRead = fs.readFileSync;
+    try {
+      // (each hold reads the file once before its write: the tries counted at each read mark where a hold began)
+      const atRead = [];
+      fs.readFileSync = function(p, ...rest) { if (String(p) === file) atRead.push(tried); return realRead.call(this, p, ...rest); };
+      refuseNext = 60;
+      f.set('k', 'v');
+      f.flush();
+      fs.readFileSync = realRead;
+      assert.deepStrictEqual(JSON.parse(fs.readFileSync(file, 'utf8')), {k: 'v'});
+      assert.strictEqual(tried, 61);
+      const perHold = atRead.map((n, i) => (i + 1 < atRead.length ? atRead[i + 1] : tried) - n).filter((n) => n > 0);
+      assert.ok(perHold.length >= 2 && perHold.every((n) => n <= 50), JSON.stringify(perHold));
+      assert.strictEqual(perHold[0], 50, 'the first hold used its whole count');
+    } finally { fs.readFileSync = realRead; f.close(); }
+  });
+
+  it('flush(): refused 10 times, the 11th try lands in the same hold', () => {
+    const dir = rtTmp.mkdtemp('ch-store04-rt-'); const file = path.join(dir, 'm.json');
+    const f = openJsonFile(file);
+    try {
+      refuseNext = 10;
+      f.set('k', 'v');
+      const realRead = fs.readFileSync;
+      let reads = 0;
+      fs.readFileSync = function(p, ...rest) { if (String(p) === file) reads++; return realRead.call(this, p, ...rest); };
+      try { f.flush(); } finally { fs.readFileSync = realRead; }
+      assert.strictEqual(tried, 11);
+      assert.strictEqual(reads, 1, 'one hold');
+      assert.deepStrictEqual(JSON.parse(fs.readFileSync(file, 'utf8')), {k: 'v'});
+      assert.deepStrictEqual(temps(dir), []);
+    } finally { f.close(); }
+  });
+
+  it('update(): at most 50 tries an attempt, then the backoff; a later attempt lands', async () => {
+    const dir = rtTmp.mkdtemp('ch-store04-rt-'); const file = path.join(dir, 'm.json');
+    const f = openJsonFile(file);
+    try {
+      // (refused 60 times: the first attempt gives up within 50 tries, or sooner at its 50 ms; a later one lands. The tries
+      // the first attempt made are those counted when fn runs again)
+      refuseNext = 60;
+      let runs = 0;
+      let firstAttempt = null;
+      const got = await new Promise((resolve) => f.update('k', () => { runs++; if (runs === 2) firstAttempt = tried; return 'v'; }, (err) => resolve(err)));
+      assert.strictEqual(got, null, got && got.message);
+      assert.ok(runs >= 2 && firstAttempt >= 1 && firstAttempt <= 50, `runs ${runs}, the first attempt's tries ${firstAttempt}`);
+      assert.strictEqual(tried, 61);
+    } finally { f.close(); }
+  });
+
+  rtTmp.hooks();
+});
+
 // The announcements in a store (#150): each process's own file, all in its
 // name, .lock.waiting.<pid>-<startId>-<since>; its freshness, `at`, the
 // file's mtime.
@@ -1270,8 +1650,10 @@ describe('store 04: a waiter is not starved (#150)', function() {
     // and restored around each case; each case says what is refused)
     const rename = fs.renameSync;
     const refusing = {files: [], refuse: () => false, seen: () => {}};
-    before(() => require(MOD).forTests.refuseAsWindows(true));
-    after(() => require(MOD).forTests.refuseAsWindows(false));
+    // (the backoff itself: one rename try an attempt, so each refusal is an attempt's; the tries again within one
+    // attempt are tested in "a refused rename is tried again for a moment")
+    before(() => { require(MOD).forTests.refuseAsWindows(true); require(MOD).forTests.renameTries(1); });
+    after(() => { require(MOD).forTests.refuseAsWindows(false); require(MOD).forTests.renameTries(null); });
     beforeEach(() => {
       Object.assign(refusing, {files: [], refuse: () => false, seen: () => {}});
       fs.renameSync = (from, to) => {
@@ -4609,7 +4991,84 @@ describe('store 04: the lock\'s creation', function() {
       require(MOD).forTests.clock(null);
     }
     const said = logged.filter((l) => l.includes('hard links'));
-    assert.deepStrictEqual(said, [`local store: ${dir} is on a filesystem that can't make hard links, so its lock is taken the old way there, which isn't safe against two processes at once; move the store to a filesystem that supports hard links (NTFS, ext4, APFS)`]);
+    assert.deepStrictEqual(said, [`local store: ${dir} is on a filesystem that can't make hard links, so its lock is taken the old way there: if a process stalls for more than 10 s while taking it, another process can take the lock while it is still held, and a stored tool result written then can be lost; move the store to a filesystem that supports hard links (NTFS, ext4, APFS)`]);
+  });
+
+  it('a store that links at the minute\'s retry and then says "unsupported" again: thrown, never the old create, no lock left; said once', () => {
+    const dir = crTmp.mkdtemp('ch-store04-cr-');
+    const logger = require(path.join(ROOT, 'lib', 'logger'));
+    const realW = logger.W; const logged = [];
+    logger.W = (line) => { logged.push(String(line)); };
+    const link = fs.linkSync, write = fs.writeFileSync;
+    let unsupported = true; let fellBack = 0;
+    fs.linkSync = function(a, b) { if (unsupported) throw Object.assign(new Error('ENOTSUP: link'), {code: 'ENOTSUP', syscall: 'link'}); return link.apply(this, arguments); };
+    fs.writeFileSync = function(t, d, o) { if (path.basename(String(t)) === '.lock' && o && o.flag === 'wx') fellBack++; return write.apply(this, arguments); };
+    try {
+      withStoreLock(dir, () => {});                       // (no links: the old create, said)
+      assert.strictEqual(fellBack, 1);
+      require(MOD).forTests.clock({mono: 61000});
+      unsupported = false;
+      withStoreLock(dir, () => {});                       // (the minute's retry: a link made)
+      assert.strictEqual(fellBack, 1, 'taken by its link');
+      unsupported = true;
+      assert.throws(() => withStoreLock(dir, () => {}, 100), (e) => e.code === 'ENOTSUP');
+      assert.strictEqual(fellBack, 1, 'never the old create once a link was made');
+      assert.ok(!fs.existsSync(path.join(dir, '.lock')), 'no lock left');
+    } finally {
+      fs.linkSync = link; fs.writeFileSync = write; logger.W = realW;
+      require(MOD).forTests.clock(null);
+    }
+    assert.strictEqual(logged.filter((l) => l.includes('hard links')).length, 1);
+  });
+
+  it('this copy\'s temporary files past the cap of 64 whose removal was refused are removed at a later take', () => {
+    const dir = crTmp.mkdtemp('ch-store04-cr-');
+    const store = require(MOD).forTests;
+    store.refuseAsWindows(true);
+    const unlink = fs.unlinkSync;
+    let refuse = true;
+    fs.unlinkSync = function(t) { if (refuse && TMP.test(path.basename(String(t)))) throw Object.assign(new Error('EPERM: operation not permitted, unlink'), {code: 'EPERM', syscall: 'unlink'}); return unlink.apply(this, arguments); };
+    const mine = () => fs.readdirSync(dir).filter((n) => TMP.test(n));
+    try {
+      for (let i = 0; i < 70; i++) withStoreLock(dir, () => {});
+      assert.strictEqual(store.leftTmps().length, 64, 'tracked to the cap');
+      assert.strictEqual(mine().length, 70, 'every one still there');
+      refuse = false;
+      withStoreLock(dir, () => {});
+      assert.deepStrictEqual(mine(), [], 'the ones past the cap removed too');
+      assert.deepStrictEqual(store.leftTmps(), []);
+    } finally {
+      fs.unlinkSync = unlink;
+      store.refuseAsWindows(false);
+      store.stopReleases();
+    }
+  });
+
+  it('the sweep past the cap: another folder\'s take sweeps it, another spelling of it is the same folder, and another copy\'s temporary file is left', () => {
+    const dir = crTmp.mkdtemp('ch-store04-cr-');
+    const other = crTmp.mkdtemp('ch-store04-cr-');
+    const store = require(MOD).forTests;
+    store.refuseAsWindows(true);
+    const unlink = fs.unlinkSync;
+    let refuse = true;
+    fs.unlinkSync = function(t) { if (refuse && TMP.test(path.basename(String(t)))) throw Object.assign(new Error('EPERM: operation not permitted, unlink'), {code: 'EPERM', syscall: 'unlink'}); return unlink.apply(this, arguments); };
+    // (another copy's: the same pid and start, another instance -- never this copy's to remove)
+    const theirs = `.lock.${process.pid}-${store.START_ID}-${'e'.repeat(16)}-1.tmp`;
+    const mine = () => fs.readdirSync(dir).filter((n) => TMP.test(n) && n !== theirs);
+    try {
+      // (taken by another spelling of the folder: its own path with a "." after it)
+      for (let i = 0; i < 70; i++) withStoreLock(path.join(dir, '.') + path.sep, () => {});
+      fs.writeFileSync(path.join(dir, theirs), '');
+      assert.strictEqual(mine().length, 70);
+      refuse = false;
+      withStoreLock(other, () => {});
+      assert.deepStrictEqual(mine().filter((n) => !store.leftTmps().some((f) => path.basename(f) === n)), [], 'the ones past the cap swept, from another folder\'s take');
+      assert.ok(fs.existsSync(path.join(dir, theirs)), 'another copy\'s temporary file left');
+    } finally {
+      fs.unlinkSync = unlink;
+      store.refuseAsWindows(false);
+      store.stopReleases();
+    }
   });
 
   for (const code of ['EXDEV', 'EACCES']) {
