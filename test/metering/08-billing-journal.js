@@ -511,6 +511,32 @@ describe('metering 08: the billing journal', function() {
       assert.ok(ids.includes(a) && ids.includes(b) && ids.includes(TAKER.id), JSON.stringify(ids));
     });
 
+    it('a takeover just before an append: the line goes in under a fresh hold, and the taker\'s rename from its older read can\'t drop it', () => {
+      const dir = fresh();
+      const a = owe(1);
+      journal.close(a, 'settled');
+      // (the taker: its lock in place of ours, then a compaction from what it
+      // read then, renamed later only while its lock is still its own, as
+      // this same code does)
+      const lock = path.join(dir, '.lock');
+      const takerLock = JSON.stringify({pid: 999999, startMs: 1});
+      let snapshot = null;
+      journal.forTests.beforeAppend(() => {
+        if (snapshot != null) return;
+        snapshot = fs.readFileSync(fileOf(dir), 'utf8');
+        fs.writeFileSync(lock, takerLock);
+      });
+      const b = owe(2);
+      journal.forTests.beforeAppend(null);
+      let held = false;
+      try { held = fs.readFileSync(lock, 'utf8') === takerLock; } catch (e) { /* gone */ }
+      if (held) {
+        fs.writeFileSync(fileOf(dir), snapshot.split('\n').filter((l) => l !== '' && !l.includes(a)).map((l) => `${l}\n`).join(''));
+        fs.unlinkSync(lock);
+      }
+      assert.ok(linesOf(dir).some((l) => l.op === 'owed' && l.id === b), `our owed line survives: ${JSON.stringify(linesOf(dir))}`);
+    });
+
     it('another process\'s open line, appended since this one read, is kept and taken in; only what is done goes', () => {
       const dir = fresh();
       const a = owe(1);
