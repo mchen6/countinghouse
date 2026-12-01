@@ -189,7 +189,8 @@ function runSet() {
       if (err != null && err.code === 'NR_CLOSED') fail(`Redis could not be reached (${connectError || err.code})`);
       // (the record's own fault, as the script names it; Redis 6.2 and older wrap it in ERR)
       if (err != null && redisCode(err) === 'WRONGTYPE') {
-        const type = /WRONGTYPE ([a-z]+)/.exec(String(err.message));
+        // (a module's type too: ReJSON-RL, MBbloom--)
+        const type = /WRONGTYPE (\S+)/.exec(String(err.message));
         fail(`the usage record of ${id} is a Redis ${type != null ? type[1] : 'key of another type'}, not a hash: nothing was written, and this command never deletes it. If that key isn't needed, remove it on the Redis your --redisUrl names, then run this again.`);
       }
       if (err != null && redisCode(err) === 'BADRECORD') {
@@ -200,7 +201,7 @@ function runSet() {
       // wrote, in full; never the URL, which can hold a password, nor a
       // redis-cli line, which would check another Redis. Words passed by
       // business.)
-      if (err != null && err.code === 'REDIS_COMMAND_TIMEOUT') fail(`the balance was sent, but Redis did not answer within ${CLI_CONNECT_MS / 1000} s, so it may or may not be set: check field \`balance\` of key ${id} on the Redis your --redisUrl names, or run this command again (it sets the balance to the value you gave; it does not add to it)`);
+      if (err != null && err.code === 'REDIS_COMMAND_TIMEOUT') fail(`the balance was sent, but Redis did not answer within ${CLI_CONNECT_MS / 1000} s, so it may or may not be set: check field \`balance\` of key ${id} on the Redis your --redisUrl names, or run this command again (it sets the balance to the value you gave; it does not add to it)${reset ? ' With --resetFreeCalls, its remaining free calls may also be cleared for good: field `toolPriceRecord` is then {}.' : ''}`);
       if (err) fail(`the balance could not be set (${err.code || 'error'})`);
       process.stdout.write(setLine(balance, id, reset));
       // (the balance is set: a QUIT that is never answered changes nothing)

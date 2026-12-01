@@ -42,8 +42,9 @@ function meterAsync(args, env) {
 }
 
 // A fake Redis on an ephemeral port (nothing else can hold it): answers the
-// ready check (INFO) and SELECT; the set's script (EVAL) with :1 only when
-// `answerSet`; never QUIT. -> Promise of {port, close}.
+// ready check (INFO) and SELECT; the set's script (EVAL) with :1 when
+// `answerSet` is true, or with `answerSet` itself when it is a reply (an
+// error line); never QUIT. -> Promise of {port, close}.
 function fakeRedis(answerSet) {
   const sockets = new Set();
   const server = net.createServer((sock) => {
@@ -56,7 +57,7 @@ function fakeRedis(answerSet) {
         sock.write(`$${Buffer.byteLength(body)}\r\n${body}\r\n`);
       }
       if (text.includes('select')) sock.write('+OK\r\n');
-      if (text.includes('eval') && answerSet) sock.write(':1\r\n');
+      if (text.includes('eval') && answerSet) sock.write(answerSet === true ? ':1\r\n' : answerSet);
     });
   });
   const close = () => {
@@ -207,6 +208,18 @@ describe('metering 03: seeding a balance (bin/countinghouse-meter.js)', function
       assert.strictEqual(run.status, 2, `${run.status} ${run.stdout} ${run.stderr}`);
       assert.strictEqual(run.stderr, `countinghouse-meter: the balance was sent, but Redis did not answer within 10 s, so it may or may not be set: check field \`balance\` of key ${meterId(KEY)} on the Redis your --redisUrl names, or run this command again (it sets the balance to the value you gave; it does not add to it)\n`);
       assert.ok(!/set balance/.test(run.stdout), run.stdout);
+    } finally {
+      redisFake.close();
+    }
+  });
+
+  // (with --resetFreeCalls, the free calls too may be cleared: said)
+  it('with --resetFreeCalls, a script Redis never answers is said as maybe set, the free calls maybe cleared too, exit 2', async () => {
+    const redisFake = await fakeRedis(false);
+    try {
+      const run = await meterAsync(['set', '--redisUrl', `redis://127.0.0.1:${redisFake.port}`, '--balance', '50', '--resetFreeCalls'], {COUNTINGHOUSE_SEED_KEY: KEY});   // run-local: not the shared Redis
+      assert.strictEqual(run.status, 2, `${run.status} ${run.stdout} ${run.stderr}`);
+      assert.strictEqual(run.stderr, `countinghouse-meter: the balance was sent, but Redis did not answer within 10 s, so it may or may not be set: check field \`balance\` of key ${meterId(KEY)} on the Redis your --redisUrl names, or run this command again (it sets the balance to the value you gave; it does not add to it) With --resetFreeCalls, its remaining free calls may also be cleared for good: field \`toolPriceRecord\` is then {}.\n`);
     } finally {
       redisFake.close();
     }
@@ -373,6 +386,24 @@ describe('metering 03: seeding a balance (bin/countinghouse-meter.js)', function
       await new Promise((resolve) => client.quit(() => resolve()));
     }
   });
+
+  // (the type as the script names it, a module's too, on Redis 7 and as
+  // Redis 6.2 and older wrap an error a script raises)
+  for (const [what, reply, type] of [
+    ['a module\'s type', '-WRONGTYPE ReJSON-RL\r\n', 'ReJSON-RL'],
+    ['as Redis 6.2 wraps it', '-ERR Error running script (call to f_0123): @user_script:4: WRONGTYPE string\r\n', 'string']
+  ]) {
+    it(`--store redis: a key that is not a hash, ${what}: refused naming its type, exit 2`, async () => {
+      const redisFake = await fakeRedis(reply);
+      try {
+        const run = await meterAsync(['set', '--redisUrl', `redis://127.0.0.1:${redisFake.port}`, '--balance', '50'], {COUNTINGHOUSE_SEED_KEY: KEY});   // run-local: not the shared Redis
+        assert.strictEqual(run.status, 2, `${run.status} ${run.stdout} ${run.stderr}`);
+        assert.strictEqual(run.stderr, `countinghouse-meter: the usage record of ${meterId(KEY)} is a Redis ${type}, not a hash: nothing was written, and this command never deletes it. If that key isn't needed, remove it on the Redis your --redisUrl names, then run this again.\n`);
+      } finally {
+        redisFake.close();
+      }
+    });
+  }
 
   trees.hooks();
 });

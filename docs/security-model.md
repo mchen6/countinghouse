@@ -942,13 +942,14 @@ command, `countinghouse-meter` (`--storePath <dir>` for the local store,
 never from its arguments, and prints only the fingerprint. No metering
 answer carries the key: `GET /balance` answers the balance alone.
 
-A key whose usage record can't be used (its free-call record isn't valid
-JSON of an object, or the record isn't one) is refused on every billed
-call, and `countinghouse-meter set` refuses it too: it writes nothing and
-names the fault. `--resetFreeCalls` sets the balance and clears that key's
-remaining free calls for good (nothing grants them again): every call it
-makes is then charged to its balance. On Redis, a key that isn't a hash is
-refused with its type named, and never deleted, with the flag or without.
+A key whose usage record can't be used (its free-call record isn't JSON of
+an object or a list with every number finite, or the record isn't one) is
+refused on every billed call, and `countinghouse-meter set` refuses it
+too: it writes nothing and names the fault. `--resetFreeCalls` sets the
+balance and clears that key's remaining free calls for good (nothing
+grants them again): every call it makes is then charged to its balance. On
+Redis, a key that isn't a hash is refused with its type named, and never
+deleted, with the flag or without.
 
 A charge lost after its call ran is kept, not only logged. When a charge's
 store fails it (a full disk, Redis down), or the charge is still unanswered
