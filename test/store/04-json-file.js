@@ -4609,7 +4609,84 @@ describe('store 04: the lock\'s creation', function() {
       require(MOD).forTests.clock(null);
     }
     const said = logged.filter((l) => l.includes('hard links'));
-    assert.deepStrictEqual(said, [`local store: ${dir} is on a filesystem that can't make hard links, so its lock is taken the old way there, which isn't safe against two processes at once; move the store to a filesystem that supports hard links (NTFS, ext4, APFS)`]);
+    assert.deepStrictEqual(said, [`local store: ${dir} is on a filesystem that can't make hard links, so its lock is taken the old way there: if a process stalls for more than 10 s while taking it, another process can take the lock while it is still held, and a stored tool result written then can be lost; move the store to a filesystem that supports hard links (NTFS, ext4, APFS)`]);
+  });
+
+  it('a store that links at the minute\'s retry and then says "unsupported" again: thrown, never the old create, no lock left; said once', () => {
+    const dir = crTmp.mkdtemp('ch-store04-cr-');
+    const logger = require(path.join(ROOT, 'lib', 'logger'));
+    const realW = logger.W; const logged = [];
+    logger.W = (line) => { logged.push(String(line)); };
+    const link = fs.linkSync, write = fs.writeFileSync;
+    let unsupported = true; let fellBack = 0;
+    fs.linkSync = function(a, b) { if (unsupported) throw Object.assign(new Error('ENOTSUP: link'), {code: 'ENOTSUP', syscall: 'link'}); return link.apply(this, arguments); };
+    fs.writeFileSync = function(t, d, o) { if (path.basename(String(t)) === '.lock' && o && o.flag === 'wx') fellBack++; return write.apply(this, arguments); };
+    try {
+      withStoreLock(dir, () => {});                       // (no links: the old create, said)
+      assert.strictEqual(fellBack, 1);
+      require(MOD).forTests.clock({mono: 61000});
+      unsupported = false;
+      withStoreLock(dir, () => {});                       // (the minute's retry: a link made)
+      assert.strictEqual(fellBack, 1, 'taken by its link');
+      unsupported = true;
+      assert.throws(() => withStoreLock(dir, () => {}, 100), (e) => e.code === 'ENOTSUP');
+      assert.strictEqual(fellBack, 1, 'never the old create once a link was made');
+      assert.ok(!fs.existsSync(path.join(dir, '.lock')), 'no lock left');
+    } finally {
+      fs.linkSync = link; fs.writeFileSync = write; logger.W = realW;
+      require(MOD).forTests.clock(null);
+    }
+    assert.strictEqual(logged.filter((l) => l.includes('hard links')).length, 1);
+  });
+
+  it('this copy\'s temporary files past the cap of 64 whose removal was refused are removed at a later take', () => {
+    const dir = crTmp.mkdtemp('ch-store04-cr-');
+    const store = require(MOD).forTests;
+    store.refuseAsWindows(true);
+    const unlink = fs.unlinkSync;
+    let refuse = true;
+    fs.unlinkSync = function(t) { if (refuse && TMP.test(path.basename(String(t)))) throw Object.assign(new Error('EPERM: operation not permitted, unlink'), {code: 'EPERM', syscall: 'unlink'}); return unlink.apply(this, arguments); };
+    const mine = () => fs.readdirSync(dir).filter((n) => TMP.test(n));
+    try {
+      for (let i = 0; i < 70; i++) withStoreLock(dir, () => {});
+      assert.strictEqual(store.leftTmps().length, 64, 'tracked to the cap');
+      assert.strictEqual(mine().length, 70, 'every one still there');
+      refuse = false;
+      withStoreLock(dir, () => {});
+      assert.deepStrictEqual(mine(), [], 'the ones past the cap removed too');
+      assert.deepStrictEqual(store.leftTmps(), []);
+    } finally {
+      fs.unlinkSync = unlink;
+      store.refuseAsWindows(false);
+      store.stopReleases();
+    }
+  });
+
+  it('the sweep past the cap: another folder\'s take sweeps it, another spelling of it is the same folder, and another copy\'s temporary file is left', () => {
+    const dir = crTmp.mkdtemp('ch-store04-cr-');
+    const other = crTmp.mkdtemp('ch-store04-cr-');
+    const store = require(MOD).forTests;
+    store.refuseAsWindows(true);
+    const unlink = fs.unlinkSync;
+    let refuse = true;
+    fs.unlinkSync = function(t) { if (refuse && TMP.test(path.basename(String(t)))) throw Object.assign(new Error('EPERM: operation not permitted, unlink'), {code: 'EPERM', syscall: 'unlink'}); return unlink.apply(this, arguments); };
+    // (another copy's: the same pid and start, another instance -- never this copy's to remove)
+    const theirs = `.lock.${process.pid}-${store.START_ID}-${'e'.repeat(16)}-1.tmp`;
+    const mine = () => fs.readdirSync(dir).filter((n) => TMP.test(n) && n !== theirs);
+    try {
+      // (taken by another spelling of the folder: its own path with a "." after it)
+      for (let i = 0; i < 70; i++) withStoreLock(path.join(dir, '.') + path.sep, () => {});
+      fs.writeFileSync(path.join(dir, theirs), '');
+      assert.strictEqual(mine().length, 70);
+      refuse = false;
+      withStoreLock(other, () => {});
+      assert.deepStrictEqual(mine().filter((n) => !store.leftTmps().some((f) => path.basename(f) === n)), [], 'the ones past the cap swept, from another folder\'s take');
+      assert.ok(fs.existsSync(path.join(dir, theirs)), 'another copy\'s temporary file left');
+    } finally {
+      fs.unlinkSync = unlink;
+      store.refuseAsWindows(false);
+      store.stopReleases();
+    }
   });
 
   for (const code of ['EXDEV', 'EACCES']) {

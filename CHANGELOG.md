@@ -10,6 +10,7 @@ the auth config.
 
 ## Unreleased
 
+- A local store on a filesystem that can't make hard links now says what the old way of taking its lock risks: a process that stalls for more than 10 s while taking it can have the lock taken while it still holds it, and a stored tool result written then can be lost. Temporary lock files whose removal was refused past the 64 kept in mind are removed at a later take, in any store, and only this process's own. A store is one host's (see deployment).
 - A remote MCP server that writes the credential back into its answer (a tool's text, structured content or `_meta`, a tool's name or schema) no longer hands it to the module: it is replaced with `<credential>`, as written, URL-encoded or base64, before a module sees the answer. Errors were already cleaned.
 - An `auth.json` that is a JSON array, holds an entry that is not an object, or gives an entry's `devices` as anything but an array, is refused at start (exit 2), as a reload already refused it. Before, an array's first entry answered to the key `"0"`.
 - `--dbUrl` has no default: `--authProvider couchdb` without it is refused at start (exit 2), and `lib/couchdb-adapter/init-db.js` needs it too. A `--dbUrl` that is not a valid URL is refused the same way, before anything can print it. The old default carried a development admin credential. What `init-db.js` prints never shows the URL's user or password.
