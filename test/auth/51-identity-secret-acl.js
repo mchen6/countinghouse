@@ -44,9 +44,14 @@ describe('auth 51: the identity secret on Windows: owner and ACL, not mode bits'
     // a conditional rule (XA, ZA, XU), which GetAccessRules does not list, or no word on it
     assert.match(privateProblem('s', Object.assign(acl(ME, own), {otherAces: true})), /s has an access rule other than a plain allow or deny/);
     assert.match(privateProblem('s', {user: ME, owner: ME, reader: 'file', rules: own}), /s has an access rule other than a plain allow or deny, or its rules could not all be read/);
-    // the fix, by SID: nothing inherited, this user and SYSTEM, the others removed, the user the owner
+    // the fix, by SID: nothing inherited, this user and SYSTEM, each other purged on a line of its own (one icacls call with
+    // several /remove switches processes nothing), the user the owner; PowerShell lines, the path single-quoted
+    const purge = (sid) => `  $i = Get-Item -LiteralPath 'C:\\d\\.identity-secret' -Force; $a = $i.GetAccessControl('Access'); $a.PurgeAccessRules([System.Security.Principal.SecurityIdentifier]'${sid}'); $i.SetAccessControl($a)`;
     assert.strictEqual(fixHint('C:\\d\\.identity-secret', acl(OTHER, own.concat({sid: EVERYONE, rights: READ, type: 'Allow'}))),
-      `icacls "C:\\d\\.identity-secret" /inheritance:r /grant:r *${ME}:F *S-1-5-18:F /remove *S-1-5-32-544 /remove *S-1-1-0\n  icacls "C:\\d\\.identity-secret" /setowner *${ME}`);
+      [`icacls 'C:\\d\\.identity-secret' /inheritance:r /grant:r '*${ME}:F' '*S-1-5-18:F'`, purge('S-1-5-32-544'), purge('S-1-1-0'),
+        `  icacls 'C:\\d\\.identity-secret' /setowner *${ME}`].join('\n'));
+    // (a quote in the path doubled, as PowerShell reads it)
+    assert.ok(fixHint("C:\\d\\it's", acl(ME, own)).startsWith("icacls 'C:\\d\\it''s' "));
     assert.match(privateProblem('s', null), /could not be read/);
   });
 
@@ -77,7 +82,7 @@ describe('auth 51: the identity secret on Windows: owner and ACL, not mode bits'
       execFileSync('icacls', [file, '/grant', '*S-1-1-0:(R)'], {stdio: 'ignore'});
       const third = start(dir);
       assert.strictEqual(third.status, 2);
-      assert.match(third.stderr, /is accessible by S-1-1-0; the identity secret must be readable by this user only; to make it so, run:\n  icacls ".*" \/inheritance:r \/grant:r \*S-1-5-21-[0-9-]+:F \*S-1-5-18:F .*\/remove \*S-1-1-0/);
+      assert.match(third.stderr, /is accessible by S-1-1-0; the identity secret must be readable by this user only; to make it so, in Windows PowerShell \(powershell\.exe\):\n  icacls '.*' \/inheritance:r \/grant:r '\*S-1-5-21-[0-9-]+:F' '\*S-1-5-18:F'\n[^]*PurgeAccessRules\(\[System\.Security\.Principal\.SecurityIdentifier\]'S-1-1-0'\)/);
     } finally {
       fs.rmSync(dir, {recursive: true, force: true});
     }
