@@ -87,5 +87,20 @@ describe('auth 70: an unchecked reload tightens only, warns once, and reads only
     for (const odd of [0x1000000, 0x2000000, 0x4000000]) assert.strictEqual(winAcl.othersMayWrite(acl(odd)), true, odd.toString(16));
   });
 
+  it('the advice: "may already have read or changed it" before the lines only when others may have written it or another owns it, in the half that fits; "don\'t remove the rule" after them only with a rule not plain', () => {
+    const ME = 'S-1-5-21-1-2-3-1001';
+    const acl = (o) => Object.assign({user: ME, owner: ME, reader: 'file', otherAces: false, rules: [{sid: ME, rights: 2032127, type: 'Allow'}, {sid: 'S-1-1-0', rights: 2032127, type: 'Allow'}]}, o);
+    const advice = (o, opts) => winAcl.refusalAdvice('C:\\x\\f.json', acl(o), opts);
+    const ALREADY = 'Someone else may already have read or changed it:';
+    assert.ok(advice({}, {kind: 'acl'}).startsWith('; to make it so, in Windows PowerShell (powershell.exe):\n  icacls '), 'read-only: as before');
+    assert.ok(!advice({}, {kind: 'acl'}).includes(ALREADY));
+    assert.ok(advice({}, {kind: 'acl-w', fileKind: 'content'}).startsWith(`. ${ALREADY} check its content before you make it private. To make it private, in Windows PowerShell (powershell.exe):\n  `));
+    assert.ok(advice({}, {kind: 'owner', fileKind: 'secret'}).startsWith(`. ${ALREADY} make a new one. To make it private,`));
+    assert.ok(advice({}, {kind: 'acl-w', fileKind: 'keys'}).includes(`${ALREADY} check its content, and replace the API keys in it, before you make it private.`));
+    assert.ok(advice({otherAces: true}, {kind: 'acl'}).endsWith('\nThese lines don\'t remove the rule that isn\'t a plain allow or deny; if the file is still refused after them, create a new file in its place.'));
+    assert.ok(!advice({}, {kind: 'acl'}).includes('These lines don'));
+    assert.strictEqual(advice({noDacl: true}, {kind: 'acl-w'}), '', 'no lines: no advice');
+  });
+
   tmp.hooks();
 });
