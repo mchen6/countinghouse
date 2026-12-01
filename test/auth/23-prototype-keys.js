@@ -34,7 +34,7 @@ describe('auth 23: keys that name Object.prototype members', () => {
   it('the CouchDB provider\'s cache answers none of them without asking the database', async () => {
     const provider = Object.create(CouchDBAuthProvider.prototype);
     provider._cache = new Map();
-    provider.usersDB = {view: (d, v, q, cb) => cb(null, {rows: []})};
+    provider.usersDB = {view: () => Promise.resolve({rows: []})};   // (nano's promise API)
     for (const key of PROTO_KEYS) {
       const r = await auth(provider, key, null);
       assert.strictEqual(r.ok, false, `${key} authenticated: ${JSON.stringify(r)}`);
