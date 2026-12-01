@@ -81,6 +81,15 @@ describe('sandbox 02: narrowing by the operator policy', () => {
     assert.deepStrictEqual([r.fs, r.net, r.envNames], [[], [], []]);
   });
 
+  it('no policy entry and no known mode (absent, or a mode it doesn\'t know): nothing declared is granted (fail closed)', () => {
+    for (const mode of [undefined, null, 'Enforce', 'strict']) {
+      const r = perms.narrow(declared, null, {}, mode);
+      assert.deepStrictEqual([r.fs, r.net, r.envNames], [[], [], []], String(mode));
+    }
+    // (off and audit grant what is declared, as before)
+    for (const mode of ['off', 'audit']) assert.ok(perms.narrow(declared, null, {}, mode).fs.length > 0, mode);
+  });
+
   it('enforce with no entry is fine for a module that declares nothing outside', () => {
     const empty = perms.parseDeclaration({name: 'm'}).declared;
     const r = perms.narrow(empty, null, {}, 'enforce');
@@ -233,5 +242,36 @@ describe('sandbox 02: the policy file', function() {
       assert.strictEqual(server.exitCode, 2);
       assert.ok(server.output.includes('--modulePolicy'), server.output);
     } finally { stopServer(server); }
+  });
+});
+
+// (the Fable high on the enforce default, M3) what a module declares and no
+// policy entry approves is withheld under enforce: said once per module, at
+// warning, naming what it declared and the way out
+describe('sandbox 02: unapproved declarations under enforce are said', () => {
+  const sandboxConfig = require('../../lib/module-sandbox-config');
+  const fsx = require('fs');
+  const osx = require('os');
+  const pathx = require('path');
+  let dir = null;
+  beforeEach(() => {
+    sandboxConfig.resetForTests();
+    dir = fsx.mkdtempSync(pathx.join(osx.homedir(), '.ch-unapproved-'));
+    fsx.writeFileSync(pathx.join(dir, 'package.json'), JSON.stringify({name: 'needs-things', version: '1.0.0',
+      countinghouse: {permissions: {fs: [{path: '/var/log/myapp', access: 'r'}], net: [{host: 'api.example.invalid'}], env: ['MYAPP_TOKEN']}}}));
+  });
+  afterEach(() => { fsx.rmSync(dir, {recursive: true, force: true}); sandboxConfig.resetForTests(); });
+
+  it('under enforce with no entry: one warning naming each declaration and --modulePolicy or audit; once per module', () => {
+    const first = sandboxConfig.build(dir, 'needs-things', {mode: 'enforce', modulePolicy: null, serverEnv: {}});
+    assert.strictEqual(first.warning, 'module sandbox: needs-things declares files under /var/log/myapp, the host api.example.invalid, the env var MYAPP_TOKEN but --modulePolicy approves none of it, so under --moduleSandbox enforce the module doesn\'t get them: add an entry for needs-things to the --modulePolicy file ("approve": "as-declared"), or start with --moduleSandbox audit');
+    assert.strictEqual(sandboxConfig.build(dir, 'needs-things', {mode: 'enforce', modulePolicy: null, serverEnv: {}}).warning, null, 'said once');
+  });
+
+  it('none under audit, and none when an entry approves it', () => {
+    assert.strictEqual(sandboxConfig.build(dir, 'needs-things', {mode: 'audit', modulePolicy: null, serverEnv: {}}).warning, null);
+    const policy = pathx.join(dir, 'policy.json');
+    fsx.writeFileSync(policy, JSON.stringify({modules: {'needs-things': {approve: 'as-declared'}}}));
+    assert.strictEqual(sandboxConfig.build(dir, 'needs-things', {mode: 'enforce', modulePolicy: policy, serverEnv: {}}).warning, null);
   });
 });
