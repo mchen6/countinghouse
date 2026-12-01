@@ -10,6 +10,7 @@ the auth config.
 
 ## Unreleased
 
+- `--authProvider couchdb` and `lib/couchdb-adapter/init-db.js` work with the current `nano` (11), which dropped callbacks: before, init-db exited without installing the view and the provider never answered a key. Tested with nano 11; it uses the promise API nano has had since 7.
 - A remote MCP server that writes the credential back into its answer (a tool's text, structured content or `_meta`, a tool's name or schema) no longer hands it to the module: it is replaced with `<credential>`, as written, URL-encoded or base64, before a module sees the answer. Errors were already cleaned.
 - An `auth.json` that is a JSON array, holds an entry that is not an object, or gives an entry's `devices` as anything but an array, is refused at start (exit 2), as a reload already refused it. Before, an array's first entry answered to the key `"0"`.
 - `--dbUrl` has no default: `--authProvider couchdb` without it is refused at start (exit 2), and `lib/couchdb-adapter/init-db.js` needs it too. A `--dbUrl` that is not a valid URL is refused the same way, before anything can print it. The old default carried a development admin credential. What `init-db.js` prints never shows the URL's user or password.
