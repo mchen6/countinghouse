@@ -1954,8 +1954,11 @@ and the short list of what the in-process sandbox cannot give.
   Anything else refuses the start, naming the fix. Under `--hardened` on
   Windows the sqlite store is refused at every start, as its ACL can't be
   checked there. A reload of an `auth.json` that is this user's own but
-  others may read, or whose ACL can't be checked, applies only what
-  tightens. CouchDB is a remote store, and its access control is
+  others may only read applies only what tightens; one that others may
+  have written (no access list, a grant that writes, or an access list
+  that can't be read) is refused. The exception is --hardened on Windows,
+  where a reload can't check the file at all: it applies only what
+  tightens, whatever the file's access list. CouchDB is a remote store, and its access control is
   its operator's; the CouchDB provider keeps a cache of looked-up users in
   memory, keyed by the key's meterId, never the key. In memory, the
   main thread holds raw keys for as long as it needs them:
