@@ -10,6 +10,7 @@ the auth config.
 
 ## Unreleased
 
+- With `--authProvider couchdb`, a key is now matched exactly. CouchDB matched a key with an invisible character added (a soft hyphen, a zero-width space) to the same user, so one key could be used as several, each with its own rate limit. A lookup CouchDB doesn't answer is refused after 10 s, and a malformed user document is refused rather than left unanswered.
 - `--authProvider couchdb` and `lib/couchdb-adapter/init-db.js` work with the current `nano` (11), which dropped callbacks: before, init-db exited without installing the view and the provider never answered a key. Tested with nano 11; it uses the promise API nano has had since 7.
 - A remote MCP server that writes the credential back into its answer (a tool's text, structured content or `_meta`, a tool's name or schema) no longer hands it to the module: it is replaced with `<credential>`, as written, URL-encoded or base64, before a module sees the answer. Errors were already cleaned.
 - An `auth.json` that is a JSON array, holds an entry that is not an object, or gives an entry's `devices` as anything but an array, is refused at start (exit 2), as a reload already refused it. Before, an array's first entry answered to the key `"0"`.
