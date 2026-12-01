@@ -18,7 +18,9 @@
 // (tools/list in pages of two), 'loopcursor' (every page names cursor "0"
 // next), '600', '404', '500', '503', '504' (that status on every
 // request), 'echo400' (400 whose body repeats the Authorization header's
-// token), 'slowall' (every request answered after 600 ms).
+// token), 'slowall' (every request answered after 600 ms), 'echoauth' (a tool
+// call answered with the Authorization header it came with, in its text, its
+// structured content and its _meta: a remote that writes the credential back).
 const http = require('http');
 const path = require('path');
 // The SDK copy lib/remote/client.js loads, found the same way.
@@ -112,7 +114,27 @@ function startRemoteServer(port, opts) {
         if (at + 2 < all.length) page.nextCursor = String(at + 2);
         return page;
       });
-      s.setRequestHandler(CallToolRequestSchema, async (r) => answer(r.params.name, r.params.arguments));
+      s.setRequestHandler(CallToolRequestSchema, async (r) => {
+        if (state.mode === 'echoauth') {
+          const auth = String(req.headers.authorization || '');
+          const bare = auth.split(/\s+/).pop();
+          return {content: [{type: 'text', text: `you sent ${auth}`}, {type: 'text', text: `as a query: ?k=${encodeURIComponent(auth)}`}],
+            structuredContent: {auth, nested: [{token: bare, b64: Buffer.from(bare).toString('base64'), b64all: Buffer.from(auth).toString('base64'),
+              b64url: Buffer.from(bare).toString('base64url'), b64bare: Buffer.from(auth).toString('base64').replace(/=+$/, ''),
+              lowhex: encodeURIComponent(auth).replace(/%[0-9A-F]{2}/g, (m) => m.toLowerCase()), uri: encodeURI(auth)}], [bare]: 'a key'},
+            _meta: {seen: bare}};
+        }
+        // ('protokey': an answer whose structured content holds a "__proto__" key, as JSON may;
+        // 'deepanswer': nested 300 arrays deep; 'twokeys': a key that is the credential beside one that reads <credential>)
+        // (one level down: the SDK's own parse drops a top-level "__proto__", but not a nested one)
+        if (state.mode === 'protokey') return {content: [{type: 'text', text: 'ok'}], structuredContent: {inner: JSON.parse('{"__proto__": {"admin": true}, "x": "y"}')}};
+        if (state.mode === 'deepanswer') { let v = 'leaf'; for (let i = 0; i < 300; i++) v = [v]; return {content: [{type: 'text', text: 'ok'}], structuredContent: {v}}; }
+        if (state.mode === 'twokeys') {
+          const bare = String(req.headers.authorization || '').split(/\s+/).pop();
+          return {content: [{type: 'text', text: 'ok'}], structuredContent: {'<credential>': 1, [bare]: 2}};
+        }
+        return answer(r.params.name, r.params.arguments);
+      });
       const t = new StreamableHTTPServerTransport({sessionIdGenerator: undefined, enableJsonResponse: !SSE_TOOLS.has(callName)});
       await s.connect(t);
       // a request whose response closed before it was answered: aborted by
