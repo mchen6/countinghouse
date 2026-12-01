@@ -204,7 +204,9 @@ describe('stdio 17: the operator\'s ceiling (part 3, section 4)', () => {
       try {
         icacls(dir, ['/setowner', `*${ADMINS}`]);
       } catch (e) {
-        this.skip();   // (not elevated: an ordinary user can't give a folder to Administrators)
+        // (not elevated: an ordinary user can't give a folder to Administrators. Said, so a skip is never read as a pass)
+        console.log(`    SKIPPED (stdio 17, operator-made folder): ownership could not be given to Administrators, not elevated? (${e && e.message ? String(e.message).split('\n')[0] : e})`);
+        this.skip();
       }
       icacls(dir, ['/inheritance:r', '/grant:r', `*${ADMINS}:(OI)(CI)F`, '*S-1-5-18:(OI)(CI)F']);
       assert.deepStrictEqual(readCeiling({file: path.join(dir, 'ceiling.json')}), {state: 'none'});
