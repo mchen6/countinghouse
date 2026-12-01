@@ -75,9 +75,9 @@ describe('metering 02: the local provider (LM1 B2)', function() {
   // files; a run that passes slowly says the same, not failing (on Windows a
   // run once took several times its usual time, and one passed mocha's
   // timeout saying nothing).
-  it('with --meter: two processes charging one key lose no charge', async function() {
+  for (let rep = 0; rep < (process.platform === 'win32' ? 40 : 1); rep++) it(`with --meter: two processes charging one key lose no charge${rep > 0 ? ` (again, ${rep})` : ''}`, async function() {
     const CHARGERS_DEADLINE_MS = 40000;
-    const SLOW_MS = 6000;
+    const SLOW_MS = process.platform === 'win32' ? 4000 : 6000;
     this.timeout(CHARGERS_DEADLINE_MS + 15000);
     const testTmp = require('../helpers/test-tmp');
     const storePath = testTmp.mkdtemp('ch-metering-02p-');
