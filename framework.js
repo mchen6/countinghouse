@@ -136,6 +136,13 @@ if (options.authProvider === 'couchdb' && (typeof(options.dbUrl) !== 'string' ||
   console.error('--authProvider couchdb needs --dbUrl <url>: the CouchDB holding the users, with its user and password; there is no default');
   process.exit(2);
 }
+if (options.authProvider === 'couchdb') {
+  // (never handed on unparsed: Node's own dump of a URL it can't parse prints it whole, its password included)
+  try { new URL(options.dbUrl); } catch (e) {
+    console.error('--dbUrl is not a valid URL: check its port, and percent-encode any / ? # @ or : in its user and password');
+    process.exit(2);
+  }
+}
 // --apiKeyRateLimit, --globalRateLimit: a positive integer each (A6)
 if (options.rateLimitInvalid != null) {
   const v = options.rateLimitInvalid.value;

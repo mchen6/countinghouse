@@ -120,12 +120,14 @@ function startRemoteServer(port, opts) {
           const bare = auth.split(/\s+/).pop();
           return {content: [{type: 'text', text: `you sent ${auth}`}, {type: 'text', text: `as a query: ?k=${encodeURIComponent(auth)}`}],
             structuredContent: {auth, nested: [{token: bare, b64: Buffer.from(bare).toString('base64'), b64all: Buffer.from(auth).toString('base64'),
-              b64url: Buffer.from(bare).toString('base64url'), b64bare: Buffer.from(auth).toString('base64').replace(/=+$/, '')}], [bare]: 'a key'},
+              b64url: Buffer.from(bare).toString('base64url'), b64bare: Buffer.from(auth).toString('base64').replace(/=+$/, ''),
+              lowhex: encodeURIComponent(auth).replace(/%[0-9A-F]{2}/g, (m) => m.toLowerCase()), uri: encodeURI(auth)}], [bare]: 'a key'},
             _meta: {seen: bare}};
         }
         // ('protokey': an answer whose structured content holds a "__proto__" key, as JSON may;
         // 'deepanswer': nested 300 arrays deep; 'twokeys': a key that is the credential beside one that reads <credential>)
-        if (state.mode === 'protokey') return {content: [{type: 'text', text: 'ok'}], structuredContent: JSON.parse('{"__proto__": {"admin": true}, "x": "y"}')};
+        // (one level down: the SDK's own parse drops a top-level "__proto__", but not a nested one)
+        if (state.mode === 'protokey') return {content: [{type: 'text', text: 'ok'}], structuredContent: {inner: JSON.parse('{"__proto__": {"admin": true}, "x": "y"}')}};
         if (state.mode === 'deepanswer') { let v = 'leaf'; for (let i = 0; i < 300; i++) v = [v]; return {content: [{type: 'text', text: 'ok'}], structuredContent: {v}}; }
         if (state.mode === 'twokeys') {
           const bare = String(req.headers.authorization || '').split(/\s+/).pop();

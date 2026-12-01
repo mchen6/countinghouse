@@ -40,6 +40,11 @@ describe('auth 66: an auth.json that is not an object of entries is refused at s
     }
   });
 
+  it('an entry whose devices is not an array: refused at start, as a reload refuses it (one checker for both)', () => {
+    const file = write('devices.json', {'k1-unused-key': {userName: 'u1', devices: '*'}});
+    refused(file, /^.* entry #1 in .*: devices must be an array$|^entry #1 in .*: devices must be an array$/);
+  });
+
   it('an object of entries still starts, and its keys still authenticate', (done) => {
     const file = write('ok.json', {'k-ok-0123456789': {userName: 'u', devices: ['*']}});
     const p = new FileAuthProvider({configPath: file});

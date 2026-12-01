@@ -266,7 +266,8 @@ describe('remote 03: the client', function() {
     const r = await c.call('echo_text', {});
     const text = JSON.stringify(r);
     for (const form of [TOKEN, `Bearer ${TOKEN}`, encodeURIComponent(`Bearer ${TOKEN}`), Buffer.from(TOKEN).toString('base64'), Buffer.from(`Bearer ${TOKEN}`).toString('base64'),
-      Buffer.from(TOKEN).toString('base64url'), Buffer.from(`Bearer ${TOKEN}`).toString('base64').replace(/=+$/, '')]) {
+      Buffer.from(TOKEN).toString('base64url'), Buffer.from(`Bearer ${TOKEN}`).toString('base64').replace(/=+$/, ''),
+      encodeURIComponent(`Bearer ${TOKEN}`).replace(/%[0-9A-F]{2}/g, (m) => m.toLowerCase()), encodeURI(`Bearer ${TOKEN}`)]) {
       assert.ok(!text.includes(form), `${form.slice(0, 12)}... in the result: ${text.slice(0, 400)}`);
     }
     assert.ok(text.includes('<credential>'), text.slice(0, 400));
@@ -279,8 +280,48 @@ describe('remote 03: the client', function() {
     server.setMode('protokey');
     c = client();
     const r = await c.call('echo_text', {});
-    assert.strictEqual(r.structuredContent.admin, undefined, JSON.stringify(r.structuredContent));
-    assert.strictEqual(Object.getPrototypeOf(r.structuredContent), Object.prototype);
+    const inner = r.structuredContent.inner;
+    assert.strictEqual(inner.admin, undefined, JSON.stringify(r.structuredContent));
+    assert.strictEqual(Object.getPrototypeOf(inner), Object.prototype);
+    assert.ok(Object.prototype.hasOwnProperty.call(inner, '__proto__'), 'an own key');
+    assert.deepStrictEqual(inner['__proto__'], {admin: true});
+  });
+
+  // The cleaning's own work, counted rather than timed: one replace a string at most, none for a string shorter than the
+  // shortest form, and never a split (the old way did one split and join a form, seven for "Bearer <token>")
+  it('cleaning an answer: one replace a string at most, none for a short string, keys copied as they are', () => {
+    const {cleanerFor} = require('../../lib/remote/client');
+    const {cleanDeep} = cleanerFor({header: 'Authorization', value: `Bearer ${TOKEN}`});
+    const answer = {rows: Array.from({length: 2000}, (_, i) => ({id: `r${i}`, name: `row ${i} ${'x'.repeat(40)}`, ok: true}))};
+    const realReplace = String.prototype.replace;
+    const realSplit = String.prototype.split;
+    let replaces = 0;
+    let splits = 0;
+    String.prototype.replace = function(...a) { replaces++; return realReplace.apply(this, a); };
+    String.prototype.split = function(...a) { splits++; return realSplit.apply(this, a); };       
+    let out;
+    try { out = cleanDeep(answer); } finally { String.prototype.replace = realReplace; String.prototype.split = realSplit; }
+    // (2000 names of 50+ characters are long enough to hold a form; ids, short, and keys are not)
+    assert.strictEqual(replaces, 2000);
+    assert.strictEqual(splits, 0);
+    assert.deepStrictEqual(out, answer);
+  });
+
+  it('an Authorization scheme is never taken for the credential ("Negotiate is not supported" stays as it is)', () => {
+    const {cleanerFor} = require('../../lib/remote/client');
+    const {cleanDeep, scrub} = cleanerFor({header: 'Authorization', value: `Negotiate ${TOKEN}`});
+    assert.deepStrictEqual(cleanDeep({Negotiate: 'Negotiate is not supported', t: TOKEN}), {Negotiate: 'Negotiate is not supported', t: '<credential>'});
+    assert.strictEqual(scrub(`Negotiate is not supported for ${TOKEN}`), 'Negotiate is not supported for <credential>');
+    // (a JSON-escaped "/" in a base64 form: caught)
+    const slashy = cleanerFor({header: 'X-Key', value: 'k?>?>?>?>?>?>'});
+    const b64 = Buffer.from('k?>?>?>?>?>?>').toString('base64');
+    assert.ok(b64.includes('/'), b64);
+    assert.strictEqual(slashy.cleanDeep({s: JSON.stringify(b64)}).s, '"<credential>"');
+    assert.strictEqual(slashy.cleanDeep({s: `"${b64.replace(/\//g, '\\/')}"`}).s, '"<credential>"');
+    // (URL-encoded with lower-case hex, and as a URI, "?" left as is: caught)
+    const raw = 'k?>?>?>?>?>?>';
+    assert.strictEqual(slashy.cleanDeep({s: encodeURIComponent(raw).replace(/%[0-9A-F]{2}/g, (m) => m.toLowerCase())}).s, '<credential>');
+    assert.strictEqual(slashy.cleanDeep({s: encodeURI(raw)}).s, '<credential>');
   });
 
   it('an answer nested too deep, or naming the credential in two keys, fails the call as a remote error', async () => {

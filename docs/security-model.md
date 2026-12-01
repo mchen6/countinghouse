@@ -2191,12 +2191,16 @@ the main thread's, not the module's (spec:
   main thread reads it. A remote that writes the credential back in its
   answer (a tool's text, its structured content, its `_meta`, a tool's name
   or schema) has it replaced with `<credential>` before a module sees it:
-  the header's value and each long part of it, as written, URL-encoded or
-  base64 (standard or URL-safe, padded or not). Limits: a form that holds
-  it inside more text before encoding (base64 of `user:<token>`, say) is
-  not caught, and a remote that echoes a credential back with extra
-  whitespace can get it into the local log line, until a later release
-  fixes it.
+  the header's value and each part of it of 8 or more characters (never
+  an Authorization header's scheme, such as `Bearer`), as written,
+  URL-encoded (upper- or lower-case, or with `/` left as is), or base64
+  (standard or URL-safe, padded or not), and any of those with `/` written
+  `\/`, as JSON may write it. Not caught: a credential under 8 characters,
+  a part of one cut short, a form that holds it inside more text before
+  encoding (base64 of `user:<token>`, say), or one escaped another way (an
+  `=` written `\u003d`). And a remote that echoes a credential back with
+  extra whitespace can get it into the local log line, until a later
+  release fixes it.
 - **One connection and session for every key.** On a runtime that serves
   several keys, a module's remote is reached through one connection and one
   MCP session that all of them share, as they share its credential. A
