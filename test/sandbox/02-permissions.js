@@ -6,7 +6,7 @@ const os     = require('os');
 const path   = require('path');
 const perms  = require('../../lib/module-permissions');
 const policy = require('../../lib/module-policy');
-const {startServer, stopServer} = require('../helpers/sandbox-server');
+const {ROOT, startServer, stopServer, mcpCall, post, waitFor} = require('../helpers/sandbox-server');
 const {testPort} = require('../helpers/test-env');
 
 const pkg = (permissions) => ({name: 'm', version: '1.0.0', countinghouse: {permissions: permissions}});
@@ -79,6 +79,15 @@ describe('sandbox 02: narrowing by the operator policy', () => {
   it('enforce with no entry grants nothing outside the module', () => {
     const r = perms.narrow(declared, null, {}, 'enforce');
     assert.deepStrictEqual([r.fs, r.net, r.envNames], [[], [], []]);
+  });
+
+  it('no policy entry and no known mode (absent, or a mode it doesn\'t know): nothing declared is granted (fail closed)', () => {
+    for (const mode of [undefined, null, 'Enforce', 'strict']) {
+      const r = perms.narrow(declared, null, {}, mode);
+      assert.deepStrictEqual([r.fs, r.net, r.envNames], [[], [], []], String(mode));
+    }
+    // (off and audit grant what is declared, as before)
+    for (const mode of ['off', 'audit']) assert.ok(perms.narrow(declared, null, {}, mode).fs.length > 0, mode);
   });
 
   it('enforce with no entry is fine for a module that declares nothing outside', () => {
@@ -233,5 +242,85 @@ describe('sandbox 02: the policy file', function() {
       assert.strictEqual(server.exitCode, 2);
       assert.ok(server.output.includes('--modulePolicy'), server.output);
     } finally { stopServer(server); }
+  });
+});
+
+// (the Fable high on the enforce default, M3) what a module declares and the
+// policy doesn't approve is withheld under enforce: said at warning, naming
+// each such declaration and the way out; the load says it once per module
+// (warnOnce), and a validation never uses that once up
+describe('sandbox 02: unapproved declarations under enforce are said', () => {
+  const sandboxConfig = require('../../lib/module-sandbox-config');
+  const trees = require('../helpers/test-tmp').forFile(['ch-unapproved-']);
+  let dir = null;
+  const declare = (permissions) => fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({name: 'needs-things', version: '1.0.0', countinghouse: {permissions}}));
+  const build = (mode, modulePolicy = null) => sandboxConfig.build(dir, 'needs-things', {mode, modulePolicy, serverEnv: {}});
+  const policyOf = (entry) => { const p = path.join(dir, 'policy.json'); fs.writeFileSync(p, JSON.stringify({modules: {'needs-things': entry}})); return p; };
+  beforeEach(() => {
+    sandboxConfig.resetForTests();
+    dir = trees.mkdtemp('ch-unapproved-');
+    declare({fs: [{path: '/var/log/myapp', access: 'r'}], net: [{host: 'api.example.invalid'}], env: ['MYAPP_TOKEN']});
+  });
+  afterEach(() => sandboxConfig.resetForTests());
+
+  it('under enforce with no entry: a warning naming each declaration and --modulePolicy or audit; the load says it once', () => {
+    const expected = 'module sandbox: needs-things declares files under /var/log/myapp, the host api.example.invalid, the env var MYAPP_TOKEN but --modulePolicy approves none of it, so under --moduleSandbox enforce the module doesn\'t get them; if it should, add an entry for needs-things to the --modulePolicy file ("approve": "as-declared"), or start with --moduleSandbox audit';
+    assert.strictEqual(build('enforce').warning, expected);
+    assert.strictEqual(build('enforce').warning, expected, 'a validation\'s build never uses the once up');
+    assert.strictEqual(sandboxConfig.warnOnce(expected), true);
+    assert.strictEqual(sandboxConfig.warnOnce(expected), false, 'the load says it once');
+    // (keyed on what it says: another set still withheld is said again)
+    assert.strictEqual(sandboxConfig.warnOnce(expected.replace('MYAPP_TOKEN', 'OTHER')), true);
+  });
+
+  it('an entry that approves only some of it (limits only) still warns, for what is withheld, in the entry form', () => {
+    assert.strictEqual(build('enforce', policyOf({limits: {heapMb: 256}})).warning, 'module sandbox: needs-things declares files under /var/log/myapp, the host api.example.invalid, the env var MYAPP_TOKEN but its --modulePolicy entry doesn\'t approve it, so under --moduleSandbox enforce the module doesn\'t get it; if it should, add it to needs-things\'s entry in the --modulePolicy file, or start with --moduleSandbox audit');
+  });
+
+  it('a deliberate narrowing is never warned about: a grant under a declared path, a host under a declared wildcard', () => {
+    declare({fs: [{path: '/var/log/myapp', access: 'r'}], net: [{host: '*.example.invalid'}]});
+    const narrowed = policyOf({fs: [{path: '/var/log/myapp/sub', access: 'r'}], net: [{host: 'api.example.invalid'}]});
+    assert.strictEqual(build('enforce', narrowed).warning, null);
+  });
+
+  it('a name never handed over (COUNTINGHOUSE_*) is not named', () => {
+    declare({env: ['COUNTINGHOUSE_API_KEY', 'MYAPP_TOKEN']});
+    const w = build('enforce').warning;
+    assert.ok(!w.includes('COUNTINGHOUSE_API_KEY') && w.includes('the env var MYAPP_TOKEN'), w);
+  });
+
+  it('none under audit, and none when an entry approves it all', () => {
+    assert.strictEqual(build('audit').warning, null);
+    assert.strictEqual(build('enforce', policyOf({approve: 'as-declared'})).warning, null);
+  });
+});
+
+// (the re-check of the round) the load's wiring: under enforce, a module
+// whose entry approves only limits is warned about once -- a validation never
+// uses the once up, a restart that withholds the same never says it again
+describe('sandbox 02: the load says the unapproved-declarations warning once', function() {
+  this.timeout(120000);
+  const PORT = testPort(9850);
+  const PROBE = path.join(ROOT, 'test', 'fixtures', 'sandbox-probe');
+  const trees = require('../helpers/test-tmp').forFile(['ch-unapproved-srv-']);
+  let server = null;
+  after(() => stopServer(server));
+
+  it('validate, load and a restart: exactly one warning line in the server log', async () => {
+    const dir = trees.mkdtemp('ch-unapproved-srv-');
+    const policy = path.join(dir, 'policy.json');
+    fs.writeFileSync(policy, JSON.stringify({modules: {'sandbox-probe': {limits: {heapMb: 256}}}}));
+    server = await startServer(PORT, ['--workerThread', '--moduleSandbox', 'enforce', '--debug', '--debugKey', 'k', '--authoringTools', '--modulePolicy', policy]);
+    const said = () => server.output.split('\n').filter((l) => l.includes('module sandbox: sandbox-probe declares'));
+    const loaded = () => server.output.split('\n').filter((l) => l.includes('module: sandbox-probe@1.0.0 loaded')).length;
+    await mcpCall(PORT, 'k', 'countinghouse_validate_module', {path: PROBE});
+    assert.strictEqual(said().length, 0, 'a validation says nothing');
+    await mcpCall(PORT, 'k', 'countinghouse_load_module', {path: PROBE, name: 'sandbox-probe', version: '1.0.0'});
+    await waitFor(() => loaded() >= 1, 20000, 'the load', () => server.output.slice(-2000));
+    const restarted = await post(PORT, 'k', '/restart-module', {name: 'sandbox-probe'});
+    assert.strictEqual(restarted.status, 200, JSON.stringify(restarted));
+    await waitFor(() => loaded() >= 2, 20000, 'the restart', () => server.output.slice(-2000));
+    assert.strictEqual(said().length, 1, said().join('\n') || server.output.slice(-2000));
+    assert.match(said()[0], /declares the host allowed\.example\.test, the env var PROBE_FROM_POLICY, the env var PROBE_FROM_SERVER, the env var PROBE_UNAPPROVED but its --modulePolicy entry doesn't approve it/);
   });
 });

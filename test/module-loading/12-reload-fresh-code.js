@@ -69,7 +69,8 @@ function loadModule(port, dir, cb) {
   mcp(port, 'tools/call', {name: 'countinghouse_load_module',
     arguments: {path: dir, name: 'reload-fresh-code', version: '1.0.0'}}, (err, body) => {
     if (err) return cb(err);
-    const out = body.result.structuredContent;
+    const out = body.result && body.result.structuredContent;
+    assert.ok(out != null, `load_module answered no result: ${JSON.stringify(body)}`);
     assert.strictEqual(out.loaded, true, `load_module failed: ${JSON.stringify(body.result)}`);
     assert.ok(out.toolNames.indexOf(TOOL) !== -1, `expected ${TOOL}, got ${out.toolNames.join(', ')}`);
     return cb();
@@ -116,7 +117,9 @@ describe('module reload runs the current code', function() {
 
     before((done) => {
       dir = copyFixture();
-      startServer(PORT, ['--debug', '--debugKey', KEY, '--authoringTools', '--workerThread'], (err, s) => {
+      // (audit: the fixture's helper asks worker_threads which thread runs it,
+      // which the enforce default refuses)
+      startServer(PORT, ['--debug', '--debugKey', KEY, '--authoringTools', '--workerThread', '--moduleSandbox', 'audit'], (err, s) => {
         server = s;
         done(err);
       });
@@ -201,7 +204,7 @@ describe('module reload runs the current code', function() {
 
     before((done) => {
       dir = copyFixture();
-      startServer(PORT, ['--workerThread', '--loadModule', dir], (err, s) => {
+      startServer(PORT, ['--workerThread', '--moduleSandbox', 'audit', '--loadModule', dir], (err, s) => {
         server = s;
         done(err);
       });

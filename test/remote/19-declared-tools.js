@@ -33,7 +33,9 @@ describe('remote 19: a remote declares the tools it is used for, and the runtime
   const registry = require('../../lib/remote');
   const credentials = require('../../lib/remote/credentials');
   let remote = null;
+  let savedCredentials = null;
   before(async () => {
+    savedCredentials = credentials.snapshot();
     cli.setOptions({workerThread: false, debug: true});
     const file = path.join(tmpDirs.mkdtemp('ch-remote-19a-'), 'remote-credentials.json');
     fs.writeFileSync(file, JSON.stringify({[`http://127.0.0.1:${REMOTE}`]: ['CH_TEST_REMOTE_TOKEN']}));
@@ -48,6 +50,7 @@ describe('remote 19: a remote declares the tools it is used for, and the runtime
     if (remote != null) await remote.close();
     cli.setOptions({workerThread: false});
     delete process.env.CH_TEST_REMOTE_TOKEN;
+    credentials.restore(savedCredentials);
   });
   const call = (tool, meta = {billingKey: KEY}) => registry.callRemote('tools-probe', 'probe', tool, {a: 1}, meta);
   // (the charge hook watched: an undeclared tool never asks it, nor makes a usage record)
@@ -73,15 +76,28 @@ describe('remote 19: a remote declares the tools it is used for, and the runtime
     await assert.rejects(call('fails', {workerId: 1, token: 'forged'}), (e) => e.code === 'REMOTE_TOOL_UNDECLARED');
     assert.strictEqual(remote.calls.length, before, 'the remote heard nothing');
     assert.deepStrictEqual(asked, [], 'no charge was asked, nor a call recorded');
+    // (with a begun call id, as a real call has one: still no usage record -- #647's Fable high, M2)
+    const remoteUsage = require('../../lib/remote/usage');
+    const u = require('../../lib/usage').createUsage({usageDir: null});
+    remoteUsage.setRecorder(u);
+    try {
+      const id = u.beginCall({tool: 'outer'});
+      await assert.rejects(call('fails', {billingKey: KEY, usageCall: id}), (e) => e.code === 'REMOTE_TOOL_UNDECLARED');
+      assert.deepStrictEqual(u.records().filter((r) => r.bytesIn !== undefined), []);
+    } finally {
+      remoteUsage.setRecorder(null);
+    }
   });
 
   it('the refusal names the tool cut and cleaned, as any text a module supplies', async () => {
-    await assert.rejects(call(`${'x'.repeat(120)}‮​`), (e) => e.code === 'REMOTE_TOOL_UNDECLARED'
-      && !/[‮​]/.test(e.message) && e.message.length < 300);
+    // (the hidden characters first, as escapes: cleaned, then cut to 64)
+    await assert.rejects(call(`\u202e\u200b${'x'.repeat(120)}`), (e) => e.code === 'REMOTE_TOOL_UNDECLARED'
+      && e.message === `ctx.call refused: the remote declares no such tool in its "tools" (countinghouse.remotes, package.json): tools-probe's remote probe declares no tool "${'x'.repeat(64)}"`);
   });
 
   it('the listing holds the declared tools the remote serves, and only those; one it doesn\'t serve is simply absent', async () => {
     const l = await registry.listing('tools-probe', 'probe');
     assert.deepStrictEqual(l.tools.map((t) => t.name), ['echo_text']);
   });
+  tmpDirs.hooks();
 });

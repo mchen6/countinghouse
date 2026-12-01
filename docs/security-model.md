@@ -151,7 +151,7 @@ Known limits of this rule:
   reachable through the require cache until the runtime's own loads move
   off it (#194).
 
-**Modes.** `--moduleSandbox off|audit|enforce`, default `audit`. The sandbox
+**Modes.** `--moduleSandbox off|audit|enforce`, default `enforce` (`audit` up to 8.0.0). The sandbox
 needs worker mode; without it the mode is `off`. countinghouse 8 needs Node
 22.16 or later. Below 24.15 a compatibility shim routes `require.resolve`
 through the sandbox's hooks (`lib/resolve-shim.js`); multi-tenant hosting of
@@ -163,7 +163,7 @@ all); only before any `require` has run in the worker does it take Node's
 default list (`require`, `node`, `node-addons`, `module-sync`). A plain
 `require` always resolves with its own.
 
-| | `off` | `audit` (default) | `enforce` |
+| | `off` | `audit` | `enforce` (default) |
 |---|---|---|---|
 | Virtual paths, file broker, bridge | yes | yes | yes |
 | Link rules, main-thread protection | yes | yes | yes |
@@ -299,7 +299,9 @@ Through them a module can start a process or a thread the sandbox does not
 hold, or run native code, and so read the always-denied files and the
 protected paths, or change anything the OS user can. Only `enforce` confines
 a module, and `enforce` too is a sandbox, not a security boundary: a module
-that escapes it runs with the runtime's rights. The runtime's own default is `--moduleSandbox audit`. ch-local
+that escapes it runs with the runtime's rights. The runtime's own default is `--moduleSandbox enforce`; `audit` is an
+operator's explicit choice, and on Windows with no free drive letter the
+runtime refuses to start rather than run under it. ch-local
 starts packs under `enforce` by default: there `audit` is a loosening the
 user confirms, which an operator's ceiling can forbid and an own module
 refuses, and on Windows it falls back to `audit` only where `enforce` is
@@ -2256,6 +2258,12 @@ the main thread's, not the module's (spec:
   `=` written `\u003d`). And a remote that echoes a credential back with
   extra whitespace can get it into the local log line, until a later
   release fixes it.
+- **The tools it is used for.** A remote may declare `tools`: then the
+  runtime calls no other tool on it with the credential, and refuses any
+  other before the call is charged or the remote hears of it. The
+  credential still goes on the connection and the listing of the remote's
+  tools. A declaration without `tools` lets the module call every tool the
+  remote serves.
 - **One connection and session for every key.** On a runtime that serves
   several keys, a module's remote is reached through one connection and one
   MCP session that all of them share, as they share its credential. A

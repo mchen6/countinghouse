@@ -281,9 +281,9 @@ MCP TypeScript SDK is planned and does not exist yet.
 
 Module isolation is `worker_threads` plus an in-process sandbox: separate V8
 heap, a per-module file namespace brokered by the main thread (since 8.0.0),
-and a shared OS process, network and `process` global. That is a reasonable
-boundary for modules from developers you have a relationship with, and it is
-**not** comparable to containers, gVisor or micro-VMs. `docs/security-model.md`
+and a shared OS process, network and `process` global. It is meant for
+modules from developers you have a relationship with. It is not a security
+boundary, and **not** comparable to containers, gVisor or micro-VMs. `docs/security-model.md`
 states plainly what it does and does not provide, and what would be required
 to go further. It is a layer on top of a container, not a replacement for one:
 [`docs/deployment.md`](https://github.com/mchen6/countinghouse/blob/v8.0.0/docs/deployment.md)

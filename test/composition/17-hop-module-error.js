@@ -31,9 +31,9 @@ const KEY = 'composition-test-key';
 
 const MODES = [
   {label: 'single-thread', port: testPort(9618), args: ['--no-workerThread']},
-  {label: 'worker, main-thread hop', port: testPort(9619), args: ['--workerThread', '--no-directPeerChannels']},
-  {label: 'worker, direct peer channel', port: testPort(9620), args: ['--workerThread']},
-  // the worker default is audit; the require routes are closed only here
+  {label: 'worker, main-thread hop (audit)', port: testPort(9619), args: ['--workerThread', '--moduleSandbox', 'audit', '--no-directPeerChannels']},
+  {label: 'worker, direct peer channel (audit)', port: testPort(9620), args: ['--workerThread', '--moduleSandbox', 'audit']},
+  // (the enforce default: the require routes are closed only here)
   {label: 'worker, enforce', port: testPort(9694), args: ['--workerThread', '--moduleSandbox', 'enforce']}
 ];
 
