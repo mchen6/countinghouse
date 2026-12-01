@@ -325,6 +325,24 @@ describe('sandbox 03: the validator reports them', () => {
     });
   });
 
+  // (the Fable high on the enforce default, M4) the refusal under the default
+  // sends the operator here, so what the default refuses is a problem, never
+  // a warning under an "ok"
+  it('a directory link in the module is a problem, not ok: the default refuses it', (done) => {
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-tree-'));
+    fs.cpSync(path.join(ROOT, 'test', 'fixtures', 'handler-map-convention'), d, {recursive: true});
+    fs.mkdirSync(path.join(d, 'lib-real'));
+    fs.writeFileSync(path.join(d, 'lib-real', 'x.js'), 'module.exports = 1;\n');
+    fs.symlinkSync('./lib-real', path.join(d, 'lib-alias'), 'junction');
+    validator.validateModule(d, (err, result) => {
+      fs.rmSync(d, {recursive: true, force: true});
+      assert.ifError(err);
+      assert.strictEqual(result.ok, false, JSON.stringify(result));
+      assert.ok(result.problems.some((p) => p.stage === 'checkTree' && /a link at lib-alias -- refused under --moduleSandbox enforce/.test(p.message)), JSON.stringify(result.problems));
+      done();
+    });
+  });
+
   it('keeps ok true and warnings empty for a clean module', (done) => {
     validator.validateModule(path.join(ROOT, 'test', 'fixtures', 'handler-map-convention'), (err, result) => {
       assert.ifError(err);
