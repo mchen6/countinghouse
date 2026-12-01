@@ -161,6 +161,8 @@ one) as well as the ports it binds.
 | `test/remote/12-cancel-abort.js` | 9589 |
 | `test/remote/13-by-module.js` | 9762–9763 |
 | `test/remote/14-credential-env.js` | 9764–9765 |
+| `test/remote/18-shared-session-said.js` | 9776 (declared in a remote's url only; nothing binds it) |
+| `test/auth/67-couchdb-no-default.js` | 9772 (a start refused before it listens) |
 | `test/remote/15-pinned-remote.js` | 9766–9768 |
 | `test/module-loading/21-module-layout.js` | 9740–9741 |
 | `test/module-loading/33-registry-opt-in.js` | 9594 |

@@ -37,7 +37,7 @@ const tmpDirs = require('../helpers/test-tmp').forFile(['ch-remote-02'], {base: 
 describe('remote 02: the credential allowance', () => {
   it('reads env when allowed for the exact origin', () => {
     const c = resolveCredential(GH, {COUNTINGHOUSE_GITHUB_TOKEN: TOKEN, GITHUB_TOKEN: OTHER}, ALLOWED());
-    assert.deepStrictEqual(c, {header: 'Authorization', value: `Bearer ${TOKEN}`, source: 'COUNTINGHOUSE_GITHUB_TOKEN'});
+    assert.deepStrictEqual(c, {header: 'Authorization', value: `Bearer ${TOKEN}`, scheme: 'Bearer', source: 'COUNTINGHOUSE_GITHUB_TOKEN'});
   });
 
   // M6: one variable; another allowed and set is never read in its place
@@ -81,7 +81,7 @@ describe('remote 02: the credential allowance', () => {
 
   it('the header and the scheme are the declaration\'s, and the scheme "" sends the bare token', () => {
     const r = remoteFor('https://api.githubcopilot.com/mcp/', {env: 'GITHUB_TOKEN', header: 'X-Api-Key', scheme: ''});
-    assert.deepStrictEqual(resolveCredential(r, {GITHUB_TOKEN: TOKEN}, ALLOWED()), {header: 'X-Api-Key', value: TOKEN, source: 'GITHUB_TOKEN'});
+    assert.deepStrictEqual(resolveCredential(r, {GITHUB_TOKEN: TOKEN}, ALLOWED()), {header: 'X-Api-Key', value: TOKEN, scheme: '', source: 'GITHUB_TOKEN'});
   });
 
   it('a version 1 file (loadFile) refuses what is not the documented shape', () => {
@@ -171,7 +171,7 @@ describe('remote 02: version 2, by module', () => {
     const l = load(BOUND);
     const env = {[SLOT1]: TOKEN, GITHUB_TOKEN: OTHER};
     assert.deepStrictEqual(credentials.resolveModuleCredential(GHV2, env, entryOf(l, '@countinghouse/ch-access-github'), '@countinghouse/ch-access-github'),
-      {header: 'Authorization', value: `Bearer ${TOKEN}`, source: 'GITHUB_TOKEN'});
+      {header: 'Authorization', value: `Bearer ${TOKEN}`, scheme: 'Bearer', source: 'GITHUB_TOKEN'});
   });
 
   it('a second module declaring the same variable and origin gets nothing: no binding names it', () => {

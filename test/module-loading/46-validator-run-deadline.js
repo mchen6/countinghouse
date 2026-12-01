@@ -292,8 +292,9 @@ describe('module-loading 46: a running check\'s deadline', function() {
   // cloned, so it really does, at once, with nothing stubbed. fail() used to
   // start the replacement before it refused the request the validator held: a
   // throw there left that request with no answer at all, and the queue
-  // unserved. (The error itself goes where it did, to what called fail(): a
-  // worker's event, a timer, and the process's own log.)
+  // unserved. A start that throws no longer reaches what called fail() (a
+  // worker's event, a timer): its place is kept and tried again after the
+  // backoff (module-loading 48), and the requests are answered as before.
   describe('the replacement cannot be started', () => {
     const UNCLONEABLE = {f: () => {}};
     const LATE_MS = 10000;
@@ -315,7 +316,9 @@ describe('module-loading 46: a running check\'s deadline', function() {
     };
     const apiOf = (name) => JSON.stringify({device: {friendlyName: name, serviceList: {[SERVICE]: {actionList: [{name: 'a', input: {schema: '/s/a/input'}, output: {schema: '/s/a/output'}}]}}}});
     const SCHEMAS = JSON.stringify({$id: '#/', s: {a: {input: {type: 'object'}, output: {type: 'object'}}}});
-    const notCloned = (e) => e.name === 'DataCloneError';
+    const notCloned = (e) => e != null && e.name === 'DataCloneError';
+    // the place whose start threw, kept and waiting to be tried again: a slot or the spare
+    const kept = (p) => p.slots.concat([p.spare]).some((s) => s != null && !s.ending && s.worker == null && notCloned(s.startError));
 
     // what a validator can hold when it fails: its refusal's code, and what it
     // counts against (the module's strikes and cool-down, or the caller)
@@ -376,7 +379,8 @@ describe('module-loading 46: a running check\'s deadline', function() {
     for (const what of Object.keys(HELD)) {
       it(`${what}, its validator ended: refused once and counted once, and the queue is served`, async () => {
         const {w, refused, servedNow, passes} = await held(what);
-        assert.throws(() => { w.slot.worker.emit('error', new Error('out of memory')); }, notCloned);
+        w.slot.worker.emit('error', new Error('out of memory'));
+        assert.ok(kept(w.p), 'the place whose start threw was not kept');
         servedNow();
         assert.deepStrictEqual(counts(w), HELD[what].counts);
         w.slot.worker.emit('exit', 1);
@@ -398,7 +402,8 @@ describe('module-loading 46: a running check\'s deadline', function() {
       await refused();
       assert.deepStrictEqual([counts(w), said(w).length], [OWN, 1]);
       await passes();
-      assert.deepStrictEqual(thrown(), ['DataCloneError']);
+      assert.deepStrictEqual(thrown(), []);
+      assert.ok(kept(w.p), 'the place whose start threw was not kept');
     });
 
     it('one refused as a wait already, its full budget run: its strike is counted', async () => {
@@ -408,7 +413,8 @@ describe('module-loading 46: a running check\'s deadline', function() {
       await turn();
       await refused();
       assert.deepStrictEqual(counts(w), NEITHER);
-      assert.throws(() => { w.slot.worker.emit('exit', 1); }, notCloned);
+      w.slot.worker.emit('exit', 1);
+      assert.ok(kept(w.p), 'the place whose start threw was not kept');
       servedNow();
       assert.deepStrictEqual(counts(w), OWN);
       await passes();
@@ -417,7 +423,8 @@ describe('module-loading 46: a running check\'s deadline', function() {
 
     it('with no spare ready either: refused', async () => {
       const {w, waits, behind, refused} = await held('an output\'s check', {spareReady: false});
-      assert.throws(() => { w.slot.worker.emit('exit', 1); }, notCloned);
+      w.slot.worker.emit('exit', 1);
+      assert.ok(kept(w.p), 'the place whose start threw was not kept');
       await refused();
       w.p.onDeadline(waits);   // nothing can serve it: its own deadline
       assert.strictEqual(codeOf(await answered(behind)), 'VALIDATION_TIMEOUT');
@@ -437,10 +444,9 @@ describe('module-loading 46: a running check\'s deadline', function() {
       }
       servedNow();
       await passes();
-      // the refusal that threw answered nothing: the held request's own answer
-      // is taken after its log (the old order too; a later row)
+      // the held request is answered before its log, which threw
       await turn();
-      assert.deepStrictEqual([answers(), req.done], [0, false]);
+      assert.deepStrictEqual([answers(), req.done], [1, true]);
       assert.deepStrictEqual(thrown(), []);
     });
 
@@ -455,7 +461,8 @@ describe('module-loading 46: a running check\'s deadline', function() {
       const pending = p.check(`${name}#1`, SERVICE, 'a', 'output', {output: {}});
       assert.ok(!p.slots[0].ready, 'not online yet');
       p.workerOptions = UNCLONEABLE;
-      assert.throws(() => { p.slots[0].worker.emit('exit', 1); }, notCloned);
+      p.slots[0].worker.emit('exit', 1);
+      assert.ok(kept(p), 'the place whose start threw was not kept');
       assert.strictEqual(codeOf(await answered(pending)), 'VALIDATION_TIMEOUT');
       assert.deepStrictEqual(thrown(), []);
     });
