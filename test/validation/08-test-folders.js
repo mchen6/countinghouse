@@ -34,7 +34,7 @@ function mochaOptions(platform) {
   const r = require('child_process').spawnSync(process.execPath,
     ['-e', `${preload} const o = require('mocha/lib/cli/options').loadOptions([]); process.stdout.write(JSON.stringify({timeout: o.timeout, require: o.require}));`],
     {cwd: ROOT, encoding: 'utf8', timeout: 20000});
-  assert.strictEqual(r.status, 0, r.stderr);
+  assert.strictEqual(r.status, 0, `${platform}: ${r.error != null ? r.error.message : ''} ${r.signal || ''} ${r.stderr}`);
   return JSON.parse(r.stdout);
 }
 
@@ -47,17 +47,6 @@ describe('validation 08: the test folders are listed once', () => {
     assert.deepStrictEqual(plan({ci: true}).map(asLine), CI_STEP);
   });
 
-  // Windows runners under load passed mocha's 2 s default on tests unrelated
-  // to the change (stdio 43, local-kv 01): every run on Windows -- the stdio
-  // and local-store jobs, and npm test -- takes a higher default from the
-  // one config file, never a bump test by test nor a workflow change. A
-  // test's own this.timeout() still wins. Elsewhere the default is mocha's.
-  it('on Windows every run\'s default timeout is 10 s; elsewhere mocha\'s own; the helpers every run requires are kept', () => {
-    const HELPERS = ['test/helpers/require-thread-flag.js', 'test/helpers/port-guard.js', 'test/helpers/stop-servers.js'];
-    assert.deepStrictEqual(mochaOptions('win32'), {timeout: 10000, require: HELPERS});
-    for (const platform of ['linux', 'darwin']) assert.deepStrictEqual(mochaOptions(platform), {timeout: 2000, require: HELPERS}, platform);
-  });
-
   it('package.json and ci.yml both read the list, and neither keeps a folder list of its own', () => {
     const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
     assert.strictEqual(pkg.scripts.test, 'node scripts/run-tests.js');
@@ -67,5 +56,21 @@ describe('validation 08: the test folders are listed once', () => {
     // watchdog's script (#320; this goes back to the one-line form with it)
     assert.match(step, /(?:run: |\n {10})node scripts\/run-tests\.js --ci(?:\n|; rc=\$\?\n)/);
     assert.doesNotMatch(step, /npx mocha/);
+  });
+});
+
+// .mocharc.js, every mocha run's options
+describe('validation 08: every mocha run\'s options (.mocharc.js)', () => {
+  // Windows runners under load passed mocha's 2 s default on tests unrelated
+  // to the change (stdio 43, local-kv 01): every run on Windows -- the stdio
+  // and local-store jobs, and npm test -- takes a higher default from the
+  // one config file, never a bump test by test nor a workflow change. A
+  // test's own this.timeout() still wins. Elsewhere the default is mocha's.
+  it('on Windows every run\'s default timeout is 10 s; elsewhere mocha\'s own; the helpers every run requires are kept', function() {
+    // (three children, each bounded at 20 s: above them, whatever the default)
+    this.timeout(70000);
+    const HELPERS = ['test/helpers/require-thread-flag.js', 'test/helpers/port-guard.js', 'test/helpers/stop-servers.js'];
+    assert.deepStrictEqual(mochaOptions('win32'), {timeout: 10000, require: HELPERS});
+    for (const platform of ['linux', 'darwin']) assert.deepStrictEqual(mochaOptions(platform), {timeout: 2000, require: HELPERS}, platform);
   });
 });
