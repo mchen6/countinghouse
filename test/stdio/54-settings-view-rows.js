@@ -117,3 +117,17 @@ describe('stdio 54: countinghouse_settings get, its rows\' changes, the page tot
   });
 });
 
+// The tool's description, word for word as passed (a change is a business review): it names the three values a
+// row's changes can hold while no client is tested, and keeps a loosening the user's own, in their own terminal
+describe('stdio 54: the settings tool\'s description', () => {
+  let was;
+  before(() => { was = {singleIdentity: options.singleIdentity, settingsFile: options.settingsFile}; Object.assign(options, {singleIdentity: true, settingsFile: '/x/settings.json'}); });
+  after(() => Object.assign(options, was));
+  it('says what get lists, how a loosening is made, the session\'s marker and the paging, as passed', () => {
+    const tool = require('../../lib/mcp/tool-registry').platformTools().find((t) => t.name === 'countinghouse_settings');
+    assert.strictEqual(tool.description, 'Read or change this countinghouse\'s settings within their bounds: get lists each setting, its bounds, how a loosening of it is made (changes: on request, at a terminal only, or fixed by the operator), and the last 50 entries of the settings history; set changes one. '
+      + 'It can tighten a guarding setting (a smaller output cap, a shorter timeout, a module turned off) but loosen one only as its row\'s changes says; otherwise only the user does that, with the ch-local command, in their own terminal. '
+      + 'On a runtime that serves several sessions, a value this session holds apart from the others is marked (override: this session, the runtime\'s value beside it), and the session can undo its own lowering, up to the value for all sessions. '
+      + 'A loaded module\'s own settings are listed too, as module.<package>.<setting> (64 rows a call, the modules\' on/off rows first; total says how many there are; pass nextCursor back as cursor for more). Ask the user before changing one.');
+  });
+});
