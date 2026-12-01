@@ -1556,11 +1556,12 @@ The full form:
   under another name, gets nothing until it is bound again
   (`REMOTE_CREDENTIAL_NOT_ALLOWED`, saying which).
 - `tools` (optional): the remote's tools the module calls, 1 to 64 names
-  as the remote lists them, compared exactly. The runtime calls no other
-  tool on that remote: any other is refused (`REMOTE_TOOL_UNDECLARED`)
-  before the call is charged or the remote hears of it, and the module's
-  view of the remote's tool list holds only these. So the runtime uses
-  the credential for these tools and no others.
+  as the remote lists them (up to 128 characters each, plain text),
+  compared exactly. The runtime calls no other tool on that remote: any
+  other is refused (`REMOTE_TOOL_UNDECLARED`) before the call is charged or
+  the remote hears of it. So the runtime calls no tool but these with the
+  credential; it still sends the credential when it connects and lists the
+  remote's tools.
 - The remotes are part of the module's pin: a supervised restart uses the
   remotes the last load, reload or restart took, never a `package.json`
   changed since.
@@ -1592,6 +1593,7 @@ rejects, with a code:
 | `REMOTE_ADDRESS_REFUSED` | the host resolves to a loopback, private or Redis-endpoint address | no |
 | `REMOTE_UNDECLARED` | the module declares no remote by that name | no |
 | `REMOTE_ARGS_INVALID` | not an address `remote:<name>/<tool>`, or the arguments are not a plain JSON object | no |
+| `REMOTE_TOOL_UNDECLARED` | the remote declares `tools`, and this tool isn't one of them | no |
 | `REMOTE_CREDENTIAL_NOT_ALLOWED` | the operator's file does not allow the variable for this origin (version 1), or binds no key to this module for this origin and variable (version 2); the remote is disabled | no |
 | `REMOTE_CREDENTIAL_MISSING` | the variable is allowed but was not set when the module loaded | no |
 

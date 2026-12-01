@@ -1,7 +1,7 @@
-// R-1-1-pack1-per-tool-remote: a remote names the tools it is used for (package.json countinghouse.remotes[].tools),
+// A remote names the tools it is used for (package.json countinghouse.remotes[].tools),
 // and the runtime calls no other on it, so the remote's credential is used for those tools only. A tool not declared
 // is refused before the remote hears of it, and before the call's billing identity, its token or any charge is
-// looked at (the Reviewer's conditions, 11-30); the listing a module sees holds only the declared tools the remote
+// looked at; the listing a module sees holds only the declared tools the remote
 // serves.
 const assert = require('assert');
 const fs     = require('fs');
@@ -50,9 +50,17 @@ describe('remote 19: a remote declares the tools it is used for, and the runtime
     delete process.env.CH_TEST_REMOTE_TOKEN;
   });
   const call = (tool, meta = {billingKey: KEY}) => registry.callRemote('tools-probe', 'probe', tool, {a: 1}, meta);
+  // (the charge hook watched: an undeclared tool never asks it, nor makes a usage record)
+  const util = require('../../lib/countinghouse-util');
+  let savedCi;
+  const asked = [];
+  before(() => { savedCi = util.ci; util.ci = {chargeable: (key, cb) => { asked.push(`chargeable ${key}`); cb(null); }, recordCall: (key, tool, cost, cb) => { asked.push(`recordCall ${tool}`); cb(null, {}); }}; });
+  after(() => { util.ci = savedCi; });
 
-  it('a declared tool is called on the remote', async () => {
+  it('a declared tool is called on the remote, and its charge asked', async () => {
     const r = await call('echo_text');
+    assert.ok(asked.length > 0, 'the charge hook is the one the call goes through');
+    asked.length = 0;
     assert.ok(r != null && Array.isArray(r.content), JSON.stringify(r).slice(0, 200));
     assert.ok(remote.calls.includes('echo_text'));
   });
@@ -64,6 +72,7 @@ describe('remote 19: a remote declares the tools it is used for, and the runtime
     await assert.rejects(call('fails', {}), (e) => e.code === 'REMOTE_TOOL_UNDECLARED');
     await assert.rejects(call('fails', {workerId: 1, token: 'forged'}), (e) => e.code === 'REMOTE_TOOL_UNDECLARED');
     assert.strictEqual(remote.calls.length, before, 'the remote heard nothing');
+    assert.deepStrictEqual(asked, [], 'no charge was asked, nor a call recorded');
   });
 
   it('the refusal names the tool cut and cleaned, as any text a module supplies', async () => {

@@ -30,12 +30,12 @@ describe('remote 01: the remotes declaration', () => {
     assert.deepStrictEqual(g.credential, {env: 'COUNTINGHOUSE_GITHUB_TOKEN', header: 'Authorization', scheme: 'Bearer'});
   });
 
-  // R-1-1-pack1-per-tool-remote: a remote names the tools it is used for, so its credential goes to those only
+  // a remote names the tools it is used for, so its credential goes to those only
   it('tools: the remote tools it is used for, as a list of names, kept exactly', () => {
     const r = parse(one({tools: ['actions_list', 'get_job_logs', 'list_commits']}));
     assert.deepStrictEqual(r.problems, []);
     assert.deepStrictEqual(r.remotes[0].tools, ['actions_list', 'get_job_logs', 'list_commits']);
-    // (absent, until every declaration names them: R-1-1-remote-tools-required makes it required)
+    // (absent: every tool, until every declaration names them)
     assert.strictEqual(parse(pkgWith([GITHUB])).remotes[0].tools, null);
   });
 
@@ -44,12 +44,22 @@ describe('remote 01: the remotes declaration', () => {
     const shape = `${at} must be a list of 1 to 64 tool names`;
     for (const [tools, problem] of [
       ['actions_list', shape], [[], shape], [Array.from({length: 65}, (_, i) => `t${i}`), shape],
-      [['actions_list', 'has space'], `${at}[1] is not a tool name`], [[42], `${at}[0] is not a tool name`],
-      [['x'.repeat(129)], `${at}[0] is not a tool name`], [['a', 'b', 'a'], `${at}[2] names a tool already listed`]]) {
+      [['actions_list', 'bell\u0007'], `${at}[1] is not a tool name`], [['\u202elist'], `${at}[0] is not a tool name`], [[''], `${at}[0] is not a tool name`],
+      [[42], `${at}[0] is not a tool name`], [['x'.repeat(129)], `${at}[0] is not a tool name`], [['a', 'b', 'a'], `${at}[2] names a tool already listed`]]) {
       const r = parse(one({tools}));
       assert.deepStrictEqual([r.remotes, r.problems], [[], [problem]], JSON.stringify(tools).slice(0, 60));
     }
     assert.deepStrictEqual(parse(one({tools: Array.from({length: 64}, (_, i) => `t${i}`)})).problems, [], '64 is allowed');
+    // (any name callRemote would send, as plain text: a slash, a colon, a space)
+    assert.deepStrictEqual(parse(one({tools: ['repos/list', 'a:b', 'list commits']})).problems, []);
+  });
+
+  it('tools: the validate meaning names them, and a refused declaration\'s fix form keeps them (a placeholder for a bad list)', () => {
+    const {meaningOf, fixFormOf} = require('../../lib/remote/declaration');
+    const g = parse(one({tools: ['actions_list', 'list_commits']})).remotes[0];
+    assert.strictEqual(meaningOf(g), 'sends the credential COUNTINGHOUSE_GITHUB_TOKEN to https://api.githubcopilot.com as "Authorization: Bearer <value>", for the tools "actions_list", "list_commits"');
+    assert.match(fixFormOf(one({tools: ['bell\u0007']})), /"tools":\["<tool>"\]/);
+    assert.match(fixFormOf(pkgWith([{name: 'github', url: 'https://api.githubcopilot.com/mcp/', credential: 'GITHUB_TOKEN', tools: ['actions_list']}])), /^the shortest form is \{"name":"github","url":"https:\/\/api\.githubcopilot\.com\/mcp\/","credential":"GITHUB_TOKEN","tools":\["actions_list"\]\}/);
   });
 
   // M6 (#413 rev 3 section 16, rule 7): a credential is one variable

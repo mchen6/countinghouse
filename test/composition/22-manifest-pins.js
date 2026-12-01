@@ -152,7 +152,7 @@ describe('composition 22: declarations pinned before the module runs, and every 
       p.pin('m', mod, true);
       write3([{name: 'gh', url: 'https://a.example/other', headers: {'X-A': '2'}}]);
       p.pin('m', mod, false);
-      assert.ok(lines[0].endsWith('[{"name":"gh","origin":"https://a.example"}] (the change is in a field not shown: a path, a query or a header)'), lines[0]);
+      assert.ok(lines[0].endsWith('[{"name":"gh","origin":"https://a.example"}] (the change is in a field not shown: a path, a query, a header or the tools)'), lines[0]);
       lines = [];
       const five = [1, 2, 3, 4, 5].map((n) => ({name: `r${n}`, url: `https://r${n}.example/mcp`}));
       write3(five);
