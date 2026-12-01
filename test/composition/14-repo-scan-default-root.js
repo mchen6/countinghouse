@@ -32,7 +32,8 @@ describe('composition 14: repo-scan reads only the directory an operator or call
     if (base != null) fs.rmSync(base, {recursive: true, force: true});
   });
 
-  const start = (configDir) => startServer(PORT, ['--workerThread', '--debug', '--debugKey', KEY,
+  // (mode: the sandbox's, when the case is about one; else the runtime's default, enforce)
+  const start = (configDir, mode = null) => startServer(PORT, ['--workerThread', ...(mode != null ? ['--moduleSandbox', mode] : []), '--debug', '--debugKey', KEY,
     '--moduleDataPath', path.join(base, 'store')].concat(configDir != null ? ['--deviceConfigPath', configDir] : [])
     .concat(['--loadModule', path.join(ROOT, 'examples', 'repo-review', 'repo-scan')]));
 
@@ -49,7 +50,12 @@ describe('composition 14: repo-scan reads only the directory an operator or call
     assert.ok(!/module sandbox: repo-scan file outside/.test(server.output), server.output.split('\n').filter((l) => /file outside/.test(l)).slice(0, 3).join('\n'));
   });
 
-  it('with a configured defaultRoot and no path, scans exactly that directory', async () => {
+  // (the configured root is a directory outside the module's namespace, chosen
+  // per run: no package.json can declare it, and an operator's policy only
+  // narrows a declaration -- so its read is audit's, and this case is about
+  // the root the example chooses, not the sandbox; under the enforce default
+  // the read is refused, the next case)
+  const configuredRoot = () => {
     const repo = path.join(base, 'repo');
     fs.mkdirSync(repo);
     fs.writeFileSync(path.join(repo, 'package.json'), '{"name":"scan-me"}\n');
@@ -57,12 +63,24 @@ describe('composition 14: repo-scan reads only the directory an operator or call
     const configDir = path.join(base, 'config');
     fs.mkdirSync(configDir);
     fs.writeFileSync(path.join(configDir, 'repo-scan.json'), JSON.stringify({defaultRoot: repo}));
-    server = await start(configDir);
+    return {repo, configDir};
+  };
+  it('with a configured defaultRoot and no path, under --moduleSandbox audit, scans exactly that directory', async () => {
+    const {repo, configDir} = configuredRoot();
+    server = await start(configDir, 'audit');
     const r = await mcpCall(PORT, KEY, SCAN, {});
     assert.strictEqual(r.isError, false, JSON.stringify(r));
     const out = toolOutput(r);
     assert.strictEqual(out.root, repo);
     assert.deepStrictEqual(out.files.map((f) => f.path).sort(), ['index.js', 'package.json']);
+  });
+
+  it('under the enforce default, a configured defaultRoot outside its namespace is not read', async () => {
+    const {configDir} = configuredRoot();
+    server = await start(configDir);
+    const r = await mcpCall(PORT, KEY, SCAN, {});
+    assert.strictEqual(r.isError, true, JSON.stringify(r));
+    assert.ok(!JSON.stringify(r).includes('scan-me'), 'nothing of it read');
   });
 
   it('refuses a filesystem root, given as path or as the configured default', async () => {
