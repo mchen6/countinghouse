@@ -1,5 +1,7 @@
 # countinghouse
 
+[![mchen6/countinghouse MCP server](https://glama.ai/mcp/servers/mchen6/countinghouse/badges/score.svg)](https://glama.ai/mcp/servers/mchen6/countinghouse)
+
 **Keep raw data out of your agent's context. countinghouse runs the
 data-heavy part of a task as one local, reviewed MCP tool, and only the
 result reaches the model.**
