@@ -71,7 +71,7 @@ describe('stdio 17: the operator\'s ceiling (part 3, section 4)', () => {
 
   it('the content: only the keys a ceiling has, each of its type; anything else fails closed', () => {
     for (const [text, why] of [['{', /not JSON/], ['{"version": 2}', /version 1/], ['{"version": 1, "maxOutputBytes": -1}', /positive integer/],
-      ['{"version": 1, "forbid": ["off"]}', /forbid may hold only/], ['{"version": 1, "forbid": ["packs"]}', /forbid may hold only moduleSandbox, autoUpgrade, confirmAtTerminal$/],
+      ['{"version": 1, "forbid": ["off"]}', /forbid may hold only/], ['{"version": 1, "forbid": ["packs"]}', /forbid may hold only moduleSandbox, autoUpgrade, confirmAtTerminal, extraCaCerts$/],
       // M6 (#413 rev 3 section 8): packs is no longer a key, whatever it holds
       ['{"version": 1, "packs": "ci"}', /it holds "packs", which is no longer read: list each module under "modules"/], ['{"version": 1, "packs": ["ci-failure-triage"]}', /it holds "packs", which is no longer read: list each module under "modules"/],
       ['{"version": 1, "packs": [], "modules": ["ch-step-x"]}', /it holds "packs", which is no longer read: list each module under "modules"/],
@@ -82,6 +82,9 @@ describe('stdio 17: the operator\'s ceiling (part 3, section 4)', () => {
       assert.match(posix({uid: 0, mode: 0o644, text}).problem, why);
     }
     assert.deepStrictEqual(parse('{"version": 1}').ceiling, {maxOutputBytes: undefined, requestTimeout: undefined, forbid: [], modules: null, moduleSettings: null, conversation: true});
+    // (ch-local's extraCaCerts -- extra certificate authorities, a TLS-trust loosening -- is one an operator may forbid:
+    // the 1.1 trust must-fix (c))
+    assert.deepStrictEqual(parse('{"version": 1, "forbid": ["extraCaCerts"]}').ceiling.forbid, ['extraCaCerts']);
     // M4a (#413 section 8; #427's high review, 2): the operator's list of modules, by package name
     assert.deepStrictEqual(parse('{"version": 1, "modules": ["@countinghouse/ch-access-github", "ch-step-x"]}').ceiling.modules, ['@countinghouse/ch-access-github', 'ch-step-x']);
   });
