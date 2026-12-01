@@ -1249,6 +1249,27 @@
         ]
       },
       "expect": "X has an access rule that could not be read"
+    },
+    {
+      "name": "no DACL with clean rules and no other ACEs is still no access list",
+      "dir": false,
+      "acl": {
+        "reader": "file",
+        "user": "S-1-5-21-1-2-3-1001",
+        "owner": "S-1-5-21-1-2-3-1001",
+        "otherAces": false,
+        "noDacl": true,
+        "rules": [
+          {
+            "sid": "S-1-5-21-1-2-3-1001",
+            "rights": 2032127,
+            "type": "Allow",
+            "inheritOnly": false,
+            "inherits": false
+          }
+        ]
+      },
+      "expect": "X has no access list (as on a FAT32 or exFAT drive)"
     }
   ]
 }

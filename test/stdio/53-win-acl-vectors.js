@@ -18,7 +18,7 @@ const WIN = process.platform === 'win32';
 
 // The same constant ch-local's test/win-acl-vectors.test.js pins (line endings as LF, so a CRLF checkout reads the same):
 // a change to either copy fails its own repo's test until both copies and both pins move together
-const VECTORS_SHA256 = '9d4820895928de6d8207794d6fa53b06ef1b8fa031642198d7eb4ea0d0f1ea39';
+const VECTORS_SHA256 = 'dac0fb90f378b1fb1eb5f0ce0e3e7d06dfcb295e1d3ac78e826c998a385affa6';
 
 // A case's expectation: "expect" is required, a problem's words or null (private); a case without it, or with anything
 // else there, is a mistake in the table, never "no problem"
@@ -69,7 +69,7 @@ describe('stdio 53: the private check, from the vectors shared with ch-local', f
   });
 
   it('every shape case is refused, never read as private', () => {
-    assert.strictEqual(VECTORS.shape.length, 14);
+    assert.strictEqual(VECTORS.shape.length, 15);
     for (const c of VECTORS.shape) {
       const expect = expectOf(c);
       assert.notStrictEqual(expect, null, `${c.name}: a shape case is a refusal`);
