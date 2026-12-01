@@ -69,11 +69,12 @@ describe('auth 68: CouchDB through nano\'s promise API (nano 11 has no callbacks
     const got = await new Promise((resolve) => p.authenticate('k-x-0123456789', 'dev-a', null, null, (err) => resolve(err)));
     assert.match(String(got && got.message), /ECONNREFUSED/);
     // (a view that throws, or a nano before 7 answering with no promise: an error answered, never a throw)
-    for (const view of [() => { throw new Error('view threw'); }, () => ({on() {}})]) {
+    for (const [view, said] of [[() => { throw new Error('view threw'); }, 'view threw'], [() => ({on() {}}), 'CouchDB\'s answer has no rows: nano 7 or later is needed'],
+      [() => Promise.resolve({}), 'CouchDB\'s answer has no rows']]) {
       const q = new Provider({dbUrl: 'http://127.0.0.1:5984'});
       q.usersDB = {view};
       const err = await new Promise((resolve) => q.authenticate('k-y-0123456789', 'dev-a', null, null, (e) => resolve(e)));
-      assert.ok(err instanceof Error, String(err));
+      assert.strictEqual(err && err.message, said);
     }
   });
 
