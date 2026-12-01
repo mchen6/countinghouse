@@ -100,7 +100,7 @@ describe('mcp-contract 42: countinghouse_overview (B-firstrun)', () => {
         pack({name: 'p-pin', module: 'm-pin', loaded: false, held: {reason: 'pin', root: null, via: null}}),
         pack({name: 'p-none', module: 'm-none', loaded: false, held: null})]});
       const by = Object.fromEntries(data.packs.map((p) => [p.name, p]));
-      assert.deepStrictEqual([by['p-off'].state, by['p-off'].next], ['off', 'Turned off. countinghouse_settings get lists its on/off setting, enabled.m-off, and how it can be turned on.']);
+      assert.deepStrictEqual([by['p-off'].state, by['p-off'].next], ['off', 'Turned off. countinghouse_settings get lists its on/off setting, enabled.m-off, and whether and how it can be turned on.']);
       // (hosted, with no settings tool: no pointer to one)
       const hostedOff = overview.build({version: '1', packs: [pack({name: 'p-off', module: 'm-off', loaded: false, held: {reason: 'off', root: null, via: null}})]});
       assert.deepStrictEqual([hostedOff.packs[0].state, hostedOff.packs[0].next], ['off', undefined]);

@@ -143,11 +143,15 @@ describe('validation 30: countinghouse_settings and module settings', () => {
       assert.strictEqual(row.byTheModule, undefined, JSON.stringify(row));
     });
 
-    it('the ceiling: a fixed value is the operator\'s; conversation off is the terminal\'s', async () => {
+    it('the ceiling: a fixed value is the operator\'s; conversation off is the terminal\'s; one that cannot be trusted, the operator\'s', async () => {
       ceiling = trusted({moduleSettings: {'@acme/weather-tool.units': {fixed: 'metric'}, '@acme/weather-tool.maxResults': {conversation: false}}});
       const rows = Object.fromEntries((await make().get()).settings.map((s) => [s.name, s]));
       assert.strictEqual(rows['module.@acme/weather-tool.units'].changes, 'fixed by the operator');
       assert.strictEqual(rows['module.@acme/weather-tool.maxResults'].changes, 'at a terminal only');
+      // (one that cannot be trusted: ch-local refuses every module setting change too, so no row names the terminal)
+      ceiling = {state: 'untrusted', file: '/etc/countinghouse/ceiling.json', problem: 'it is a symbolic link'};
+      const under = Object.fromEntries((await make().get()).settings.map((s) => [s.name, s]));
+      assert.strictEqual(under['module.@acme/weather-tool.maxResults'].changes, 'fixed by the operator');
     });
 
     it('during startup it says some modules may not be listed yet', async () => {

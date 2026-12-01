@@ -782,7 +782,7 @@ describe('stdio 14: countinghouse_settings', () => {
 
       it('get reports what the runtime runs with, not the file\'s default', async () => {
         const byName = Object.fromEntries((await t.get()).settings.map((s) => [s.name, s]));
-        assert.deepStrictEqual(byName.maxOutputBytes, {name: 'maxOutputBytes', value: 12 * MiB, default: 16 * MiB, bounds: {min: MiB, max: 12 * MiB}, guarding: true, applies: 'now', changes: 'at a terminal only'});
+        assert.deepStrictEqual(byName.maxOutputBytes, {name: 'maxOutputBytes', value: 12 * MiB, default: 16 * MiB, bounds: {min: MiB, max: 12 * MiB}, guarding: true, applies: 'now', changes: 'fixed by the operator'});
         assert.strictEqual(byName.requestTimeout.value, 20000);
       });
 

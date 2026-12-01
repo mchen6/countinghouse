@@ -63,10 +63,17 @@ describe('stdio 54: countinghouse_settings get, its rows\' changes, the page tot
     assert.strictEqual(c[`enabled.${SC}`], 'at a terminal only');
   });
 
-  it('a ceiling that can\'t be trusted: every guarding row a terminal\'s; the upgrade check still on request', async () => {
+  // (ch-local refuses every loosening under such a ceiling too, so no row names the terminal)
+  it('a ceiling that can\'t be trusted: every guarding row fixed by the operator; the upgrade check still on request', async () => {
     const c = changesOf(await make({allowlist: TESTED, ceiling: () => ({state: 'untrusted', file: CEILING_FILE, problem: 'others may write it'})}).get());
-    assert.deepStrictEqual(SIX.map((n) => c[n]), ['at a terminal only', 'at a terminal only', 'at a terminal only', 'at a terminal only', 'on request', 'at a terminal only']);
-    assert.strictEqual(c[`enabled.${SC}`], 'at a terminal only');
+    assert.deepStrictEqual(SIX.map((n) => c[n]), ['fixed by the operator', 'fixed by the operator', 'fixed by the operator', 'fixed by the operator', 'on request', 'fixed by the operator']);
+    assert.strictEqual(c[`enabled.${SC}`], 'fixed by the operator');
+  });
+
+  it('a cap already at the ceiling\'s own number is fixed by the operator; one under it is not', async () => {
+    const c = changesOf(await make({allowlist: TESTED, ceiling: () => trusted({maxOutputBytes: 16 * MiB, requestTimeout: 60000})}).get());
+    assert.strictEqual(c.maxOutputBytes, 'fixed by the operator');
+    assert.strictEqual(c.requestTimeout, 'needs your confirmation');
   });
 
   describe('a shared runtime\'s session', () => {
@@ -94,6 +101,8 @@ describe('stdio 54: countinghouse_settings get, its rows\' changes, the page tot
       // (the other cap, not its own: no marker)
       r = await row('requestTimeout');
       assert.deepStrictEqual([r.value, Object.prototype.hasOwnProperty.call(r, 'runtime'), Object.prototype.hasOwnProperty.call(r, 'override')], [30000, false, false]);
+      // (its own lowering: undone on request, up to the runtime's value -- the terminal's command never moves it)
+      assert.strictEqual((await row('maxOutputBytes')).changes, 'on request');
       // (one of its own equal to the runtime's: nothing to mark)
       sessionSettings.set(S, 'requestTimeout', 30000);
       r = await row('requestTimeout');
@@ -128,6 +137,6 @@ describe('stdio 54: the settings tool\'s description', () => {
     assert.strictEqual(tool.description, 'Read or change this countinghouse\'s settings within their bounds: get lists each setting, its bounds, how a loosening of it is made (changes: on request, at a terminal only, or fixed by the operator), and the last 50 entries of the settings history; set changes one. '
       + 'It can tighten a guarding setting (a smaller output cap, a shorter timeout, a module turned off) but loosen one only as its row\'s changes says; otherwise only the user does that, with the ch-local command, in their own terminal. '
       + 'On a runtime that serves several sessions, a value this session holds apart from the others is marked (override: this session, the runtime\'s value beside it), and the session can undo its own lowering, up to the value for all sessions. '
-      + 'A loaded module\'s own settings are listed too, as module.<package>.<setting> (64 rows a call, the modules\' on/off rows first; total says how many there are; pass nextCursor back as cursor for more). Ask the user before changing one.');
+      + 'A loaded module\'s own settings are listed too, as module.<package>.<setting> (64 rows a call, the modules\' on/off rows first; total counts these rows in all; pass nextCursor back as cursor for more). Ask the user before changing one.');
   });
 });
