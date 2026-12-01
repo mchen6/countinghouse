@@ -245,33 +245,44 @@ describe('sandbox 02: the policy file', function() {
   });
 });
 
-// (the Fable high on the enforce default, M3) what a module declares and no
-// policy entry approves is withheld under enforce: said once per module, at
-// warning, naming what it declared and the way out
+// (the Fable high on the enforce default, M3) what a module declares and the
+// policy doesn't approve is withheld under enforce: said at warning, naming
+// each such declaration and the way out; the load says it once per module
+// (warnOnce), and a validation never uses that once up
 describe('sandbox 02: unapproved declarations under enforce are said', () => {
   const sandboxConfig = require('../../lib/module-sandbox-config');
-  const fsx = require('fs');
-  const osx = require('os');
-  const pathx = require('path');
+  const trees = require('../helpers/test-tmp').forFile(['ch-unapproved-']);
   let dir = null;
+  const declare = (permissions) => fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({name: 'needs-things', version: '1.0.0', countinghouse: {permissions}}));
+  const build = (mode, modulePolicy = null) => sandboxConfig.build(dir, 'needs-things', {mode, modulePolicy, serverEnv: {}});
+  const policyOf = (entry) => { const p = path.join(dir, 'policy.json'); fs.writeFileSync(p, JSON.stringify({modules: {'needs-things': entry}})); return p; };
   beforeEach(() => {
     sandboxConfig.resetForTests();
-    dir = fsx.mkdtempSync(pathx.join(osx.homedir(), '.ch-unapproved-'));
-    fsx.writeFileSync(pathx.join(dir, 'package.json'), JSON.stringify({name: 'needs-things', version: '1.0.0',
-      countinghouse: {permissions: {fs: [{path: '/var/log/myapp', access: 'r'}], net: [{host: 'api.example.invalid'}], env: ['MYAPP_TOKEN']}}}));
+    dir = trees.mkdtemp('ch-unapproved-');
+    declare({fs: [{path: '/var/log/myapp', access: 'r'}], net: [{host: 'api.example.invalid'}], env: ['MYAPP_TOKEN']});
   });
-  afterEach(() => { fsx.rmSync(dir, {recursive: true, force: true}); sandboxConfig.resetForTests(); });
+  afterEach(() => sandboxConfig.resetForTests());
 
-  it('under enforce with no entry: one warning naming each declaration and --modulePolicy or audit; once per module', () => {
-    const first = sandboxConfig.build(dir, 'needs-things', {mode: 'enforce', modulePolicy: null, serverEnv: {}});
-    assert.strictEqual(first.warning, 'module sandbox: needs-things declares files under /var/log/myapp, the host api.example.invalid, the env var MYAPP_TOKEN but --modulePolicy approves none of it, so under --moduleSandbox enforce the module doesn\'t get them: add an entry for needs-things to the --modulePolicy file ("approve": "as-declared"), or start with --moduleSandbox audit');
-    assert.strictEqual(sandboxConfig.build(dir, 'needs-things', {mode: 'enforce', modulePolicy: null, serverEnv: {}}).warning, null, 'said once');
+  it('under enforce with no entry: a warning naming each declaration and --modulePolicy or audit; the load says it once', () => {
+    const expected = 'module sandbox: needs-things declares files under /var/log/myapp, the host api.example.invalid, the env var MYAPP_TOKEN but --modulePolicy approves none of it, so under --moduleSandbox enforce the module doesn\'t get them: add an entry for needs-things to the --modulePolicy file ("approve": "as-declared"), or start with --moduleSandbox audit';
+    assert.strictEqual(build('enforce').warning, expected);
+    assert.strictEqual(build('enforce').warning, expected, 'a validation\'s build never uses the once up');
+    assert.strictEqual(sandboxConfig.warnOnce('needs-things'), true);
+    assert.strictEqual(sandboxConfig.warnOnce('needs-things'), false, 'the load says it once');
   });
 
-  it('none under audit, and none when an entry approves it', () => {
-    assert.strictEqual(sandboxConfig.build(dir, 'needs-things', {mode: 'audit', modulePolicy: null, serverEnv: {}}).warning, null);
-    const policy = pathx.join(dir, 'policy.json');
-    fsx.writeFileSync(policy, JSON.stringify({modules: {'needs-things': {approve: 'as-declared'}}}));
-    assert.strictEqual(sandboxConfig.build(dir, 'needs-things', {mode: 'enforce', modulePolicy: policy, serverEnv: {}}).warning, null);
+  it('an entry that approves only some of it (limits only) still warns, for what is withheld', () => {
+    assert.match(build('enforce', policyOf({limits: {heapMb: 256}})).warning, /declares files under \/var\/log\/myapp, the host api\.example\.invalid, the env var MYAPP_TOKEN but/);
+  });
+
+  it('a name never handed over (COUNTINGHOUSE_*) is not named', () => {
+    declare({env: ['COUNTINGHOUSE_API_KEY', 'MYAPP_TOKEN']});
+    const w = build('enforce').warning;
+    assert.ok(!w.includes('COUNTINGHOUSE_API_KEY') && w.includes('the env var MYAPP_TOKEN'), w);
+  });
+
+  it('none under audit, and none when an entry approves it all', () => {
+    assert.strictEqual(build('audit').warning, null);
+    assert.strictEqual(build('enforce', policyOf({approve: 'as-declared'})).warning, null);
   });
 });

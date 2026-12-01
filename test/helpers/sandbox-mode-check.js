@@ -52,7 +52,7 @@ function filesOnTheDefault(root = ROOT) {
       const near = lines.slice(i, i + 3).join(' ');
       const isSpawn = SPAWN.test(line) && TARGET.test(window) && !/pkill/.test(line);
       const isHelper = usesHelper && HELPER_CALL.test(line) && !/function (startServer|startStdio|startShell)/.test(line);
-      if ((isSpawn || isHelper) && !NO_WORKERS.test(window) && !MODE.test(near)) add(rel);
+      if ((isSpawn || isHelper) && !NO_WORKERS.test(near) && !MODE.test(near)) add(rel);
       if (/setOptions\(/.test(line) && SET_OPTIONS.test(near) && !MODE.test(near)) add(rel);
     });
   }

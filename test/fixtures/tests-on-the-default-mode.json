@@ -44,7 +44,7 @@
     "auth/63-no-raw-key-in-structures.js": 5,
     "auth/64-job-run-refused-uncharged.js": 1,
     "auth/65-job-rerun-refused-uncharged.js": 1,
-    "composition/02-ctx-call.js": 2,
+    "composition/02-ctx-call.js": 3,
     "composition/03-declaration.js": 3,
     "composition/04-failure-and-billing.js": 2,
     "composition/07-single-thread-conflict-guard.js": 1,
