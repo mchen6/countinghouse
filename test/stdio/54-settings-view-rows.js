@@ -132,7 +132,7 @@ describe('stdio 54: the settings tool\'s description', () => {
   let was;
   before(() => { was = {singleIdentity: options.singleIdentity, settingsFile: options.settingsFile}; Object.assign(options, {singleIdentity: true, settingsFile: '/x/settings.json'}); });
   after(() => Object.assign(options, was));
-  it('says what get lists, how a loosening is made, the session\'s marker and the paging, as passed', () => {
+  it('says what get lists, how a loosening is made, the session\'s marker and the paging, word for word', () => {
     const tool = require('../../lib/mcp/tool-registry').platformTools().find((t) => t.name === 'countinghouse_settings');
     assert.strictEqual(tool.description, 'Read or change this countinghouse\'s settings within their bounds: get lists each setting, its bounds, how a loosening of it is made (changes: on request, at a terminal only, or fixed by the operator), and the last 50 entries of the settings history; set changes one. '
       + 'It can tighten a guarding setting (a smaller output cap, a shorter timeout, a module turned off) but loosen one only as its row\'s changes says; otherwise only the user does that, with the ch-local command, in their own terminal. '
