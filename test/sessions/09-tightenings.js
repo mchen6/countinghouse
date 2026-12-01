@@ -202,14 +202,28 @@ describe('sessions 09: tightenings in conversation (shared runtime B2, Task 4)',
   it('a session tightens the sandbox or automatic upgrades for every session: written for the next start, its line naming the session', async () => {
     fs.writeFileSync(file, JSON.stringify({version: 1, values: {moduleSandbox: 'audit', autoUpgrade: true}}));
     const a = await tool.set('moduleSandbox', 'enforce', 'settings tool', ctx(A));
-    assert.deepStrictEqual([a.name, a.new, a.applies], ['moduleSandbox', 'enforce', 'next start']);
+    assert.deepStrictEqual([a.name, a.new, a.applies, a.scope], ['moduleSandbox', 'enforce', 'next start', 'every session of this user']);
     const b = await tool.set('autoUpgrade', 'off', 'settings tool', ctx(A));
-    assert.deepStrictEqual([b.name, b.new, b.applies], ['autoUpgrade', 'off', 'next start']);
+    assert.deepStrictEqual([b.name, b.new, b.applies, b.scope], ['autoUpgrade', 'off', 'next start', 'every session of this user']);
     const stored = JSON.parse(fs.readFileSync(file, 'utf8')).values;
     assert.deepStrictEqual([stored.moduleSandbox, stored.autoUpgrade], ['enforce', false]);
     const lines = history().filter((h) => h.setting === 'moduleSandbox' || h.setting === 'autoUpgrade');
     assert.deepStrictEqual(lines.map((h) => [h.setting, h.session, h.scope]), [['moduleSandbox', A, 'every session'], ['autoUpgrade', A, 'every session']]);
     assert.strictEqual(settings.limitsOf(A), null, 'no session override');
+  });
+
+  it('a runtime-wide tightening from a session that ended, or names none, is answered as its calls are: nothing written; its retry is a set', async () => {
+    fs.writeFileSync(file, JSON.stringify({version: 1, values: {moduleSandbox: 'audit', autoUpgrade: true}}));
+    const before = fs.readFileSync(file);
+    const lines = history().length;
+    await refused(tool.set('moduleSandbox', 'enforce', 'settings tool', ctx('e'.repeat(32))), 'MODULE_NOT_LISTED');
+    await refused(tool.set('autoUpgrade', 'off', 'settings tool', {shared: true}), 'MODULE_NOT_LISTED');
+    assert.deepStrictEqual(fs.readFileSync(file), before, 'nothing written');
+    assert.strictEqual(history().length, lines, 'nothing recorded');
+    // (a retry, its form unknown: no form is ever needed for it, so it is made as the set is)
+    const retried = await tool.confirm('moduleSandbox', 'enforce', {requestState: 'x', inputResponses: {}}, ctx(A));
+    assert.deepStrictEqual([retried.new, retried.scope], ['enforce', 'every session of this user']);
+    assert.strictEqual(JSON.parse(fs.readFileSync(file, 'utf8')).values.moduleSandbox, 'enforce');
   });
 
   it('every other setting stays the terminal\'s for a session, but a tightening: nothing is written (finding 2)', async () => {
