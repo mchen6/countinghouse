@@ -52,7 +52,7 @@ function connect(socketPath) {
 }
 
 // connect, HELLO, check PROVE, AUTH -> {c, welcome} or {c, refused}
-async function attach(socketPath, secret, {protocol = 1, resume, wrongSecret} = {}) {
+async function attach(socketPath, secret, {protocol = require('../../../lib/session-transport/frames').PROTOCOL, resume, wrongSecret} = {}) {
   const c = await connect(socketPath);
   const nc = handshake.newChallenge();
   c.send('H', {protocol, nc: nc.toString('base64')});

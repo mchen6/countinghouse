@@ -39,14 +39,15 @@ describe('sessions 39: a session\'s declines ride its shim record, and come back
     s.connected = true;
     frames[id] = [];
     s.record = (entry) => { if (s.connected) frames[id].push(['record', entry]); };
-    s.forget = () => { if (s.connected) frames[id].push(['forget']); };
+    s.replace = (entries) => { if (s.connected) frames[id].push(['replace', entries]); };
     s.tightenings = (ok, after) => frames[id].push(['tightenings', ok, after]);
     reg.emit('session', s);
     return s;
   };
-  const lastRecord = (id) => { const r = frames[id].filter((f) => f[0] === 'record'); return r.length === 0 ? null : r[r.length - 1][1]; };
-  // (what the shim holds now: its frames played in order, a forget erasing what came before)
-  const held = (id) => frames[id].reduce((h, f) => (f[0] === 'forget' ? null : f[0] === 'record' ? f[1] : h), null);
+  // (the last snapshot's entry, whichever frame carried it: a record adds one, a replace is the whole set)
+  const lastRecord = (id) => { const r = frames[id].filter((f) => f[0] === 'record' || (f[0] === 'replace' && f[1].length > 0)); if (r.length === 0) return null; const f = r[r.length - 1]; return f[0] === 'record' ? f[1] : f[1][f[1].length - 1]; };
+  // (what the shim holds now: its frames played in order, a replace the whole set)
+  const held = (id) => frames[id].reduce((h, f) => (f[0] === 'replace' ? (f[1].length > 0 ? f[1][f[1].length - 1] : null) : f[0] === 'record' ? f[1] : h), null);
   const reset = () => { sessions.resetForTests(); settings.resetForTests(); jobSessions.resetForTests(); notices.resetForTests(); settingsTool.resetForTests(); confirm.resetForTests(); };
   beforeEach(() => {
     saved = {maxOutputBytes: options.maxOutputBytes, requestTimeout: options.requestTimeout};
@@ -223,7 +224,7 @@ describe('sessions 39b: the wire vector recordDeclines is kept', () => {
     s.client = {status: 'ok', conditions: 'yes', repo: null};
     s.notify = () => {}; s.connected = true;
     const told = [];
-    s.record = () => {}; s.forget = () => {}; s.tightenings = (ok, after) => told.push([ok, after]);
+    s.record = () => {}; s.replace = () => {}; s.tightenings = (ok, after) => told.push([ok, after]);
     reg.emit('session', s);
     s.emit('replay', [entry]);
     assert.deepStrictEqual(told, [[true, 'replay']]);

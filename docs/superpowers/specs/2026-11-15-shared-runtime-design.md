@@ -96,7 +96,7 @@ This is the interface between A's Rust shim and the runtime's session listener (
 
 | Kind | Name | Direction | Payload | Cap |
 |---|---|---|---|---|
-| `H` | HELLO | shim → runtime | JSON `{protocol: 1, nc}` | 507 (the whole frame within the 512 bytes read before HELLO) |
+| `H` | HELLO | shim → runtime | JSON `{protocol: 2, nc}` | 507 (the whole frame within the 512 bytes read before HELLO) |
 | `P` | PROVE | runtime → shim | JSON `{ns, ms}` | 4096 |
 | `A` | AUTH | shim → runtime | JSON `{mc, resume?}` | 4096 |
 | `W` | WELCOME | runtime → shim | JSON `{session, resumeToken, runtimeVersion, maxToRuntime, maxToShim}` | 4096 |
@@ -122,20 +122,22 @@ This is the interface between A's Rust shim and the runtime's session listener (
   - A check that fails stops the attach, naming what and why. The vectors give the cases.
 
 **The handshake: each side proves the secret, and the secret is never sent.**
-1. **HELLO** `{protocol: 1, nc}`, where `nc` is 32 random bytes.
+1. **HELLO** `{protocol: 2, nc}`, where `nc` is 32 random bytes. Protocol 2 replaced `forget` with `replace`; a protocol-1
+   shim (from before) is refused PROTOCOL before any session, and counted in the run directory (`protocol-refusals.json`: refusals, never a number of
+   sessions, since an old shim retries) for ch-local's status.
 2. **PROVE** `{ns, ms}`, where `ns` is 32 random bytes and `ms = HMAC-SHA256(secret, "ch-server" ‖ p ‖ nc ‖ ns)`. The labels are their ASCII bytes, `p` is the HELLO's `protocol` as one byte, and `nc` and `ns` are their raw 32 bytes. So a MAC made for one protocol is never accepted for another.
 3. **The shim checks `ms`** in constant time. On a mismatch it closes and sends nothing more on that connection. A runtime that restarted between the shim's read of the secret and its connect has a new secret, so this can be a race, not an impostor. The shim re-reads `daemon.json` and the secret (with their checks) and tries again, within the 20 s of retries below. It relays no client byte until a PROVE checks.
 4. **AUTH** `{mc, resume?}`, where `mc = HMAC-SHA256(secret, "ch-client" ‖ p ‖ ns ‖ nc)` and `resume` is the last WELCOME's `resumeToken`, if the shim has one.
 5. **The runtime checks `mc`** in constant time, then answers WELCOME, or REFUSED and closes.
 
-A HELLO whose `protocol` the runtime doesn't speak gets REFUSED `{code: "PROTOCOL", supported: [1]}`.
+A HELLO whose `protocol` the runtime doesn't speak gets REFUSED `{code: "PROTOCOL", supported: [2]}`.
 
 **REFUSED codes:**
 
 | Code | When | The shim then |
 |---|---|---|
 | `BAD_PROOF` | `mc` didn't match | re-reads `daemon.json` and the secret and retries within the 20 s (a restart race); after that, says the runtime refused it |
-| `PROTOCOL` | unsupported `protocol` | stops; says the shim and the runtime are different releases |
+| `PROTOCOL` | unsupported `protocol` | before a checked PROVE (the peer proved nothing, so it may be a squatter): keeps retrying and answers each request meanwhile that the runtime and the session are different releases, naming the restart; never ends the session for it |
 
 **Before a PROVE checks, the shim trusts nothing from the runtime.** The only frame it accepts in place of PROVE is REFUSED with code `PROTOCOL`. It shows fixed text of its own for it ("this shim and the runtime are different releases") and never the frame's `message`, since an unproven peer could be anyone. Any other frame, or any other code, before a checked PROVE is treated as a wrong `ms`: re-read the files and retry.
 | `RESUME_REFUSED` | the token is unknown or used, or its session is still connected | opens a new session (AUTH without `resume`, on a new connection) and replays its records |
@@ -200,10 +202,10 @@ A HELLO whose `protocol` the runtime doesn't speak gets REFUSED `{code: "PROTOCO
 | `client` | shim → runtime | `seq`? (the `conditions?` it answers); `status`: `"ok"` or `"failed"`; and when ok: `conditions` (`"yes"` or `"no"`), `repo` (`"owner/name"` or null), `token` (base64 MAC, or null when the environment chooses none), and optionally `credentials` (an object of a pack credential's variable name to its base64 MAC); when failed: `why` | The child's line (section 5). Sent right after WELCOME (the connection's first frame), after each reconnect, and in answer to each `conditions?`. With records held the order is `client`, then `settled`, then `replay`. |
 | `conditions?` | runtime → shim | `seq` | Run the child again and answer with `client` carrying this `seq`. The runtime sends it before each form and again at the confirmation. It waits **12 s**, longer than the shim's 10 s for the child, so a slow Windows ancestry read still answers. No answer by then counts as `"no"`: no form. |
 | `settled` | runtime → shim | | The first `client` frame is accepted. The shim forwards client lines from here. |
-| `replay` | shim → runtime | `entries`: array | After `settled`, on every connection while the shim holds records (a new session, or a resumed one, which may not have read the replay sent before its loss): the records the shim kept, as it received them. The shim sends it before any client line it held. A replay before the first `client` frame closes the connection unsettled; once settled, the runtime takes one replay per connection, whenever it comes; a second closes the connection. |
+| `replay` | shim → runtime | `entries`: array | After `settled`, on **every** connection (protocol 2): the records the shim holds, or an empty list when it holds none. Until this replay is judged, the runtime only adds (`record`); the empty list is how the runtime learns it may replace. |
 | `bye` | shim → runtime | | The client's stdin ended. The runtime ends the session. |
 | `record` | runtime → shim | `entry`: an opaque JSON value | Keep this for replay. At most 64 entries and 16 KiB in all; the oldest goes first. |
-| `forget` | runtime → shim | | Drop every record (a terminal change ended them all). |
+| `replace` | runtime → shim | `entries`: the records, all | Hold exactly these records, at once (an empty list: none). One frame, so a cut leaves the old set or the new one, never less; one that can't be read keeps what was held, marked lost. Sent only after the session's replay is judged kept; before that the runtime only adds (`record`). |
 | `tightenings` | runtime → shim | `kept`: boolean; `after`: `"replay"` or `"restore"` | The answer to each `replay` (an empty one too), sent before the snapshot that follows it: `kept` when every entry applied or the session is already at least as tight (a value above a cap's max is looser than any the session may run at), not when one couldn't apply (malformed, not a cap, below the cap's min). Also sent, `kept: false` and `after: "restore"`, when a session resumed after a runtime restart has a tightening in the daemon's row that can't be applied: at its settle, before any wait in the restore, and again at every later attach, and to a second shim for the same session id; the shim refuses on it whenever it comes. The shim holds client lines from `settled` until the answer to its replay (at most 10 s; none counts as not kept), forwards them on `kept`, and on not kept refuses the session, as for a record it lost. Not kept also refuses the session in the runtime itself: every request it sends is answered `SESSION_TIGHTENINGS_LOST` and a notification is dropped, so a shim that ignores this op runs nothing either. |
 | `cancelled` | runtime → shim | `seq`: the request's | The client cancelled that call, which will have no answer: forget its seq, so no crash answer is made for it, and a close waiting on it ends once nothing is left (MCP completeness section 13). Optional: an older shim ignores it, as it ignores any op it doesn't know. |
 | `drain` | runtime → shim | | Forward no new request; relay answers until the runtime closes, then reconnect. |
