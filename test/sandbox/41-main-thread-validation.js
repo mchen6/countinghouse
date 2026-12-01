@@ -75,7 +75,9 @@ function asWorkerMode(answer) {
 
 const SERVER_ARGS = ['--authConfigPath', AUTH, '--loadModule', CALLEE, '--loadModule', CALLER];
 // The default sandbox, and none.
-const MAIN_ROUTED = [{label: 'the default sandbox', args: []}, {label: 'no module sandbox', args: ['--moduleSandbox', 'off']}];
+// (audit, where a module trying to turn off its worker's validation gets
+// furthest: under enforce its require('worker_threads') is refused first)
+const MAIN_ROUTED = [{label: 'audit', args: ['--moduleSandbox', 'audit']}, {label: 'no module sandbox', args: ['--moduleSandbox', 'off']}];
 
 describe('sandbox 41: a module\'s input and output are checked on the main thread', function() {
   this.timeout(120000);
@@ -225,9 +227,29 @@ describe('sandbox 41: a module\'s input and output are checked on the main threa
     });
   }));
 
-  describe('worker mode, the default sandbox and direct peer channels', () => {
+  // (the same module under the enforce default: its attempt to turn off its
+  // worker's validation is refused before it can act -- the lockdown refuses
+  // its require('worker_threads') -- and every answer is still the main
+  // thread's; the audit cases above show the furthest it gets)
+  describe('worker mode, the enforce default', () => {
     let server = null;
     before(async () => { server = await startServer(PORT, SERVER_ARGS.concat(['--workerThread'])); });
+    after(() => stopServer(server));
+
+    it('the tamper is refused, nothing turned off; every client call is still single-thread mode\'s answer', async () => {
+      const r = await invoke('tamper', {});
+      assert.strictEqual(r.body.output, undefined, JSON.stringify(r.body));
+      for (const name of Object.keys(REFUSALS)) {
+        const a = await REFUSALS[name]();
+        assert.deepStrictEqual({status: a.status, body: a.body}, asWorkerMode(singleThread[name]), name);
+      }
+      assert.deepStrictEqual(await count(), {takes: 0, tampered: false});
+    });
+  });
+
+  describe('worker mode, audit and direct peer channels', () => {
+    let server = null;
+    before(async () => { server = await startServer(PORT, SERVER_ARGS.concat(['--workerThread', '--moduleSandbox', 'audit'])); });
     after(() => stopServer(server));
 
     it('before any tamper, every client call is worker mode\'s answer (as it was when the worker checked it)', async () => {
