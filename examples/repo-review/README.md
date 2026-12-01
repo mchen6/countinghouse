@@ -93,9 +93,11 @@ it into a real setup without moving the other modules' config files too.
 That default is the operator's: repo-scan never infers it (with no
 `defaultRoot`, `path` is required), and it refuses a filesystem root.
 repo-scan reads a directory outside its own, which the default
-`--moduleSandbox enforce` doesn't allow: a directory chosen per setup can't
-be declared in its package.json. So the demo starts it with
-`--moduleSandbox audit`, which lets those reads run and logs them. Call it
+`--moduleSandbox enforce` allows only once that directory is declared in
+repo-scan's package.json and approved in `--modulePolicy` (as log-triage's
+README shows for a log directory). The demo's directory changes per setup,
+so it starts with `--moduleSandbox audit` instead, which lets those reads run
+and logs them. Call it
 with the demo key:
 
 ```sh
