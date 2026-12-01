@@ -27,6 +27,17 @@ const CI_STEP = ['mocha ./test/test1.js', 'mocha ./test/test2.js', 'mocha ./test
   'mocha --exit ./test/composition/*.js', 'mocha --exit ./test/roles/*.js', 'mocha --exit ./test/usage/*.js', 'mocha --exit ./test/session-runtime/*.js', 'mocha --exit ./test/sandbox/*.js', 'mocha --exit ./test/remote/*.js',
   'mocha --exit ./test/single-thread/*.js', 'mocha ./test/test8.js', 'npm run test:peer-standalone', 'mocha ./test/test6.js'];
 
+// mocha's options as a run in ROOT loads them (its config file found the way
+// mocha finds it), in a child process whose platform reads as `platform`
+function mochaOptions(platform) {
+  const preload = `Object.defineProperty(process, 'platform', {value: ${JSON.stringify(platform)}});`;
+  const r = require('child_process').spawnSync(process.execPath,
+    ['-e', `${preload} const o = require('mocha/lib/cli/options').loadOptions([]); process.stdout.write(JSON.stringify({timeout: o.timeout, require: o.require}));`],
+    {cwd: ROOT, encoding: 'utf8', timeout: 20000});
+  assert.strictEqual(r.status, 0, r.stderr);
+  return JSON.parse(r.stdout);
+}
+
 describe('validation 08: the test folders are listed once', () => {
   it('npm test runs exactly the runs the old script line ran, in order', () => {
     assert.deepStrictEqual(plan({ci: false}).map(asLine), NPM_TEST.split(' && '));
@@ -34,6 +45,17 @@ describe('validation 08: the test folders are listed once', () => {
 
   it('CI runs exactly the runs its functional step listed, in order (stdio has its own job; test7 is a benchmark)', () => {
     assert.deepStrictEqual(plan({ci: true}).map(asLine), CI_STEP);
+  });
+
+  // Windows runners under load passed mocha's 2 s default on tests unrelated
+  // to the change (stdio 43, local-kv 01): every run on Windows -- the stdio
+  // and local-store jobs, and npm test -- takes a higher default from the
+  // one config file, never a bump test by test nor a workflow change. A
+  // test's own this.timeout() still wins. Elsewhere the default is mocha's.
+  it('on Windows every run\'s default timeout is 10 s; elsewhere mocha\'s own; the helpers every run requires are kept', () => {
+    const HELPERS = ['test/helpers/require-thread-flag.js', 'test/helpers/port-guard.js', 'test/helpers/stop-servers.js'];
+    assert.deepStrictEqual(mochaOptions('win32'), {timeout: 10000, require: HELPERS});
+    for (const platform of ['linux', 'darwin']) assert.deepStrictEqual(mochaOptions(platform), {timeout: 2000, require: HELPERS}, platform);
   });
 
   it('package.json and ci.yml both read the list, and neither keeps a folder list of its own', () => {
