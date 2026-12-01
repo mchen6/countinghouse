@@ -169,6 +169,10 @@ describe('stdio 53: the private check, from the vectors shared with ch-local', f
       icacls(root, ['/inheritance:r', '/grant:r', `*${me}:(OI)(CI)F`, '*S-1-5-18:(OI)(CI)F']);
       const file = path.join(root, 'secret.json');
       fs.writeFileSync(file, '{}');
+      // (owned by this user, so the missing access list is the only problem: an admin runner's files are owned by
+      // Administrators, which a refusal's kind takes as another owner)
+      icacls(file, ['/setowner', `*${me}`]);
+      assert.strictEqual(lib.fileAcl(file).owner, me);
       powershell("$a = [System.IO.File]::GetAccessControl($env:CH_ACL_PATH); $a.SetSecurityDescriptorSddlForm('D:NO_ACCESS_CONTROL', 'Access'); [System.IO.File]::SetAccessControl($env:CH_ACL_PATH, $a)", file);
       const plainLine = new RegExp(`has no access list \\(as on a FAT32 or exFAT drive\\), so anyone could read or change it; the test file must be readable by this user only`);
       // (its kind: 'acl-w', others may have written it -- a reload never reads it unchecked)
@@ -194,6 +198,10 @@ describe('stdio 53: the private check, from the vectors shared with ch-local', f
       for (const [grant, kind] of [['(W)', 'acl-w'], ['(R)', 'acl']]) {
         const file = path.join(root, `secret-${kind}.json`);
         fs.writeFileSync(file, '{"ok":1}');
+        // (owned by this user, so the grant under test is the only problem: an admin runner's files are owned by
+        // Administrators, which the refusal's kind takes as another owner, ahead of the grant)
+        icacls(file, ['/setowner', `*${me}`]);
+        assert.strictEqual(lib.fileAcl(file).owner, me);
         icacls(file, ['/grant', `*S-1-1-0:${grant}`]);
         let refused = null;
         try { read(file); } catch (e) { refused = e; }

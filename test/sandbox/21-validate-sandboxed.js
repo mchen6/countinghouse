@@ -131,6 +131,25 @@ describe('sandbox 21: countinghouse_validate_module in a sandboxed worker', func
     assert.ok(r.out.problems.some((p) => p.stage === 'declarations' && /SVG is refused/.test(p.message)), r.text.slice(0, 1500));
   });
 
+  // A remote that declares the tools it is used for is validated in the sandboxed worker too, under enforce and audit:
+  // the tool-name check runs there (its require is the worker's, made when the file loads -- #647's Fable high, H1)
+  it('a module whose remote declares its tools validates in the sandboxed worker, under enforce and audit', async () => {
+    base = base || mkdtemp('validate-');
+    const dir = path.join(base, 'declares-tools');
+    fs.cpSync(path.join(ROOT, 'test', 'fixtures', 'declares-everything'), dir, {recursive: true});
+    const pkgPath = path.join(dir, 'package.json');
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+    pkg.countinghouse = Object.assign({}, pkg.countinghouse, {remotes: [{name: 'github', url: 'https://api.githubcopilot.com/mcp/', credential: 'GITHUB_TOKEN', tools: ['actions_list', 'list_commits']}]});
+    fs.writeFileSync(pkgPath, JSON.stringify(pkg));
+    for (const mode of ['enforce', 'audit']) {
+      await start(mode);
+      const r = seenBy(await validate(testPort(9666), dir));
+      assert.strictEqual(r.out.ok, true, `${mode}: ${r.text.slice(0, 1500)}`);
+      assert.match(r.text, /to call only \\?"actions_list\\?", \\?"list_commits\\?"/, mode);
+      stopServer(server); server = null;
+    }
+  });
+
   it('off: a child process with a clean environment (no server secret)', async () => {
     await start('off');
     const r = seenBy(await validate(testPort(9666), PROBE));

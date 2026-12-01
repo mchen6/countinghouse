@@ -220,7 +220,8 @@ describe('composition 18: the caller\'s timeout, the worker\'s timer, and the me
   const runs = async () => toolOutput((await mcp(READER, COUNT, {})).result).n;
   const balance = () => request(URL).get('/balance').set('X-CH-Key', KEY).then((r) => r.body.balance);
   // sandbox: 'off' lets the probe reach the worker's options; the message
-  // rate applies under the sandbox ('audit', the worker-thread default)
+  // rate applies under the sandbox (audit or enforce, the worker-thread
+  // default)
   const start = (flags, sandbox = 'off') => startServer(PORT, ['--workerThread', '--authProvider', 'file', '--authConfigPath', path.join(base, 'auth.json'),
     '--mcpToolCallCost', '1', '--moduleSandbox', sandbox, '--moduleDataPath', path.join(base, 'store')].concat(flags, [
     '--loadModule', path.join(ROOT, 'test', 'fixtures', 'token-callee'), '--loadModule', path.join(ROOT, 'test', 'fixtures', 'token-forge')]));

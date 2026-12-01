@@ -44,7 +44,9 @@ function writeAuth() {
 
 function startServer(cb) {
   writeAuth();
-  const server = exec(`"./bin/countinghouse" --workerThread --bindAddr 127.0.0.1 --port ${PORT
+  // (--moduleSandbox audit: repo-scan reads outside its own directory, which
+  // the default enforce doesn't allow -- examples/repo-review/README.md)
+  const server = exec(`"./bin/countinghouse" --workerThread --moduleSandbox audit --bindAddr 127.0.0.1 --port ${PORT
        } --authProvider file --authConfigPath ${AUTH_PATH} --mcpToolCallCost 1` +
        ' --loadModule ./examples/repo-review/repo-scan' +
        ' --loadModule ./examples/repo-review/secret-detect' +

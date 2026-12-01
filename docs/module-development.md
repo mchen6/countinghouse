@@ -246,7 +246,7 @@ own code, return `ctx.error(...)` (with the runtime's error as its
 `cause` if you want to keep it). Any sandbox mode freezes the error class
 in the module's worker and keeps the runtime's way of issuing errors out
 of the module's reach; only `enforce` also blocks a module from requiring
-countinghouse's own files. `audit`, the worker default, records such a
+countinghouse's own files. `audit`, an operator's explicit choice, records such a
 require but allows it, and single-thread mode and `--moduleSandbox off`
 have no sandbox ([security model](security-model.md)): there a module can
 forge this as it can do anything else.
@@ -641,7 +641,7 @@ ignores any other one.
 |---|---|---|
 | `calls` | `["<module>/<service>.<action>", ...]` | The actions of other modules this one may `ctx.call`. An address that is not here is refused ([Calling other modules](#calling-other-modules)). A scenario's parts are the modules it names. |
 | `permissions` | `{fs, net, env, limits}` | What its worker may reach under the sandbox: paths, hosts, environment variables, and memory, blocking and disk limits ([Declaring permissions](#declaring-permissions)). |
-| `remotes` | `[{name, transport, url, headers, credential}]` | The remote MCP server it calls, one per module in this version ([Calling a remote MCP server](#calling-a-remote-mcp-server)). |
+| `remotes` | `[{name, transport, url, headers, credential, tools}]` | The remote MCP server it calls, one per module in this version ([Calling a remote MCP server](#calling-a-remote-mcp-server)). |
 | `role` | `"scenario"` or `"part"` | A scenario is listed and loads its parts. A part loaded by a scenario is not listed ([Roles](module-authoring.md#roles-scenarios-and-parts)). Any other value counts as no role. In the single-identity profile (`--stdio`, the shared runtime) only scenarios are listed; on a hosted server a module with no role is listed as any module is. |
 | `settings` | `{"<name>": {type, values, min, max, maxLength, format, default, required, confirm, title, description}}` | The settings a user may choose for your module, such as units or a default repository ([Module settings](#module-settings)). An invalid declaration refuses the load (`SETTINGS_DECLARATION_INVALID`). |
 | `state` | `"shared"` (the default) or `"per-session"` | Whether the module keeps state per user session. `per-session` gives it, on the shared runtime, a worker, `ctx.redis` keys and `/data` and `/tmp` of its own per session (see [Modules that keep state per session](#modules-that-keep-state-per-session)). It is refused on the HTTP hosting profile (`MODULE_NEEDS_SESSIONS`); under `--stdio`, one session, it runs as a shared module. Any other value refuses the load (`MODULE_STATE_INVALID`); a reload that changes it is refused (`MODULE_STATE_CHANGED`). |
@@ -1526,7 +1526,8 @@ The full form:
       "url": "https://api.githubcopilot.com/mcp/",
       "headers": {"X-MCP-Toolsets": "actions,repos"},
       "credential": {"env": "COUNTINGHOUSE_GITHUB_TOKEN",
-                     "header": "Authorization", "scheme": "Bearer"}
+                     "header": "Authorization", "scheme": "Bearer"},
+      "tools": ["actions_list", "get_job_logs", "list_commits"]
     }
   ]
 }
@@ -1554,6 +1555,13 @@ The full form:
   a version of this module that sends it to another origin, or asks for it
   under another name, gets nothing until it is bound again
   (`REMOTE_CREDENTIAL_NOT_ALLOWED`, saying which).
+- `tools` (optional): the remote's tools the module calls, 1 to 64 names
+  as the remote lists them (up to 128 characters each, plain text),
+  compared exactly. The runtime calls no other tool on that remote: any
+  other is refused (`REMOTE_TOOL_UNDECLARED`) before the call is charged or
+  the remote hears of it. So the runtime calls no tool but these with the
+  credential; it still sends the credential when it connects and lists the
+  remote's tools.
 - The remotes are part of the module's pin: a supervised restart uses the
   remotes the last load, reload or restart took, never a `package.json`
   changed since.
@@ -1570,7 +1578,8 @@ const result = await ctx.call('remote:github/actions_list', {method: 'list_workf
 ```
 
 The result is the MCP `CallToolResult` as the server sent it, with nothing
-parsed and nothing stripped. A tool's own error (`isError: true`) is a
+parsed, except that if the server writes the remote's credential back, it
+is replaced with `<credential>` (see the security model). A tool's own error (`isError: true`) is a
 result, so the module can read its text. Only a failure to get an answer
 rejects, with a code:
 
@@ -1584,6 +1593,7 @@ rejects, with a code:
 | `REMOTE_ADDRESS_REFUSED` | the host resolves to a loopback, private or Redis-endpoint address | no |
 | `REMOTE_UNDECLARED` | the module declares no remote by that name | no |
 | `REMOTE_ARGS_INVALID` | not an address `remote:<name>/<tool>`, or the arguments are not a plain JSON object | no |
+| `REMOTE_TOOL_UNDECLARED` | the remote declares `tools`, and this tool isn't one of them | no |
 | `REMOTE_CREDENTIAL_NOT_ALLOWED` | the operator's file does not allow the variable for this origin (version 1), or binds no key to this module for this origin and variable (version 2); the remote is disabled | no |
 | `REMOTE_CREDENTIAL_MISSING` | the variable is allowed but was not set when the module loaded | no |
 

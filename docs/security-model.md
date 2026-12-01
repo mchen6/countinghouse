@@ -151,7 +151,7 @@ Known limits of this rule:
   reachable through the require cache until the runtime's own loads move
   off it (#194).
 
-**Modes.** `--moduleSandbox off|audit|enforce`, default `audit`. The sandbox
+**Modes.** `--moduleSandbox off|audit|enforce`, default `enforce` (`audit` up to 8.0.0). The sandbox
 needs worker mode; without it the mode is `off`. countinghouse 8 needs Node
 22.16 or later. Below 24.15 a compatibility shim routes `require.resolve`
 through the sandbox's hooks (`lib/resolve-shim.js`); multi-tenant hosting of
@@ -163,7 +163,7 @@ all); only before any `require` has run in the worker does it take Node's
 default list (`require`, `node`, `node-addons`, `module-sync`). A plain
 `require` always resolves with its own.
 
-| | `off` | `audit` (default) | `enforce` |
+| | `off` | `audit` | `enforce` (default) |
 |---|---|---|---|
 | Virtual paths, file broker, bridge | yes | yes | yes |
 | Link rules, main-thread protection | yes | yes | yes |
@@ -299,7 +299,9 @@ Through them a module can start a process or a thread the sandbox does not
 hold, or run native code, and so read the always-denied files and the
 protected paths, or change anything the OS user can. Only `enforce` confines
 a module, and `enforce` too is a sandbox, not a security boundary: a module
-that escapes it runs with the runtime's rights. The runtime's own default is `--moduleSandbox audit`. ch-local
+that escapes it runs with the runtime's rights. The runtime's own default is `--moduleSandbox enforce`; `audit` is an
+operator's explicit choice, and on Windows with no free drive letter the
+runtime refuses to start rather than run under it. ch-local
 starts packs under `enforce` by default: there `audit` is a loosening the
 user confirms, which an operator's ceiling can forbid and an own module
 refuses, and on Windows it falls back to `audit` only where `enforce` is
@@ -939,6 +941,61 @@ command, `countinghouse-meter` (`--storePath <dir>` for the local store,
 `--store redis` for Redis's), reads the key from `COUNTINGHOUSE_SEED_KEY`,
 never from its arguments, and prints only the fingerprint. No metering
 answer carries the key: `GET /balance` answers the balance alone.
+
+A charge lost after its call ran is kept, not only logged. When a charge's
+store fails it (a full disk, Redis down), or the charge is still unanswered
+when the runtime stops, it goes in the billing journal:
+`<own dir>/.billing-journal/journal.jsonl`, where the own dir is
+`--moduleDataPath`, or `--storePath` in the single-identity profile. The
+journal is local even under Redis, owner-only, and appended synced. Its
+directory's name starts with a dot, so no module's data directory can be
+it. Each entry names the ledger record by its fingerprint, as
+`metering.json` does, never the key; an entry settled or dismissed is taken
+out of the file at the next settle round.
+- **Owed:** a charge the store surely didn't take. The local ledger's
+  failures are all of this kind; on Redis, it's a reply that says the
+  command didn't run (such as `OOM` or `READONLY`, or the record refused),
+  or a command never sent. The runtime settles it once the ledger takes writes
+  again, exactly once: the record keeps the highest entry it settled for
+  each runtime process, compared and set in the same atomic step as the
+  charge.
+- **Unsure:** a charge that may have landed, such as a Redis command sent
+  whose reply was lost. It's never settled automatically, since that could
+  charge twice. `countinghouse-meter journal --dataDir <own dir>` lists it,
+  and `journal settle <id>` or `journal dismiss <id>` decides it.
+- **Refused:** an entry whose record can't take it, or whose record is
+  gone (a gone record is never recreated with a negative balance to take
+  it). It's kept and listed for the operator, who repairs the record, sets
+  the balance by hand and then runs `journal dismiss <id>`. A gone record
+  can't be told from one not made yet. So the first charge of a new key, if
+  it's lost before the key's record exists, is refused and listed too: the
+  operator sets that key's balance with `countinghouse-meter set`, taking
+  the charge into account, then dismisses the entry. For the same reason,
+  `journal settle` pointed at the wrong ledger (`--storePath` or
+  `--redisUrl`) refuses rather than charging there.
+
+The journal fails closed:
+- A journal that can't be written refuses billed calls (`LEDGER_UNWRITABLE`)
+  until a probe succeeds, at most once a second: an empty synced append to
+  the journal file, and a small file written in its directory.
+- A journal that can't be read refuses billed calls and balance checks:
+  `LEDGER_UNREADABLE` when the read fails now (read again within a
+  second), and `LEDGER_CORRUPT`, until the runtime restarts, when a line in
+  it is not one. A corrupt file is copied aside into a directory the
+  runtime made (one copy of each content), and never removed.
+
+Three limits remain:
+- A hard crash (SIGKILL, out of memory, a power loss) inside one store
+  round trip undercharges at most the calls in flight at the crash. A clean
+  stop drains first, and journals what is still pending.
+- On Redis, a charge whose reply was lost is listed for the operator rather
+  than charged: at most the calls in flight when the connection dropped.
+- If a charge can't be written and the journal can't be written either,
+  the charge is only logged, as "not journaled". A journal write that
+  failed after its bytes reached the file can leave the entry there anyway;
+  it's then settled once, like any other.
+
+A charge owed by a runtime whose data directory is gone is lost with it.
 
 The store's files are written back every 5 seconds, and at a clean stop. So
 a runtime killed without one (SIGKILL, a power loss) can lose up to the
@@ -2191,9 +2248,32 @@ the main thread's, not the module's (spec:
   put in a worker message, the worker's environment, a log line, an error
   message or a result. `COUNTINGHOUSE_*` variables are still never handed
   to a worker; a remote's credential may be one of them, because only the
-  main thread reads it. One limit: a remote that echoes a credential back
-  with extra whitespace can get it into the local log line; the fix comes
-  in 1.1.
+  main thread reads it. A remote that writes the credential back in its
+  answer (a tool's text, its structured content, its `_meta`, a tool's name
+  or schema) has it replaced with `<credential>` before a module sees it:
+  the header's value and each part of it of 8 or more characters (never
+  an Authorization header's scheme, such as `Bearer`), as written,
+  URL-encoded (upper- or lower-case, or with `/` left as is), or base64
+  (standard or URL-safe, padded or not), and any of those with `/` written
+  `\/`, as JSON may write it. Not caught: a credential under 8 characters,
+  a part of one cut short, a form that holds it inside more text before
+  encoding (base64 of `user:<token>`, say), or one escaped another way (an
+  `=` written `\u003d`). And a remote that echoes a credential back with
+  extra whitespace can get it into the local log line, until a later
+  release fixes it.
+- **The tools it is used for.** A remote may declare `tools`: then the
+  runtime calls no other tool on it with the credential, and refuses any
+  other before the call is charged or the remote hears of it. The
+  credential still goes on the connection and the listing of the remote's
+  tools. A declaration without `tools` lets the module call every tool the
+  remote serves.
+- **One connection and session for every key.** On a runtime that serves
+  several keys, a module's remote is reached through one connection and one
+  MCP session that all of them share, as they share its credential. A
+  remote that keeps state per session (a chosen project, session resources)
+  keeps it for every key alike. Separate connections per key are planned;
+  until then, serve keys that must not share it from separate runtimes. The
+  runtime says so once, when it loads such a module.
 - **The threat it answers.** A declaration is the module author's, and the
   token is the user's. If the declaration alone decided what is read, any
   installed module could name `GITHUB_TOKEN` and a `url` of its own, and
