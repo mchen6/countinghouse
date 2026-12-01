@@ -5,6 +5,7 @@
     "project plugin or marketplace",
     "plugin hook present",
     "client settings unreadable",
+    "client settings took too long to check",
     "no conditions known",
     "not an interactive session",
     "project directory unknown"
