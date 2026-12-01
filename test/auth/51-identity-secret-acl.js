@@ -82,7 +82,7 @@ describe('auth 51: the identity secret on Windows: owner and ACL, not mode bits'
       execFileSync('icacls', [file, '/grant', '*S-1-1-0:(R)'], {stdio: 'ignore'});
       const third = start(dir);
       assert.strictEqual(third.status, 2);
-      assert.match(third.stderr, /is accessible by S-1-1-0; the identity secret must be readable by this user only; to make it so, in Windows PowerShell \(powershell\.exe\):\n  icacls '.*' \/inheritance:r \/grant:r '\*S-1-5-21-[0-9-]+:F' '\*S-1-5-18:F'\n[^]*PurgeAccessRules\(\[System\.Security\.Principal\.SecurityIdentifier\]'S-1-1-0'\)/);
+      assert.match(third.stderr, /is accessible by S-1-1-0; the identity secret must be readable by this user only\. Someone else may already have read it: make a new one\. To make it private, in Windows PowerShell \(powershell\.exe\):\n  icacls '.*' \/inheritance:r \/grant:r '\*S-1-5-21-[0-9-]+:F' '\*S-1-5-18:F'\n[^]*PurgeAccessRules\(\[System\.Security\.Principal\.SecurityIdentifier\]'S-1-1-0'\)/);
     } finally {
       fs.rmSync(dir, {recursive: true, force: true});
     }
