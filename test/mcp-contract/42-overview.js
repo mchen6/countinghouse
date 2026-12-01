@@ -104,9 +104,9 @@ describe('mcp-contract 42: countinghouse_overview (B-firstrun)', () => {
       // (hosted, with no settings tool: no pointer to one)
       const hostedOff = overview.build({version: '1', packs: [pack({name: 'p-off', module: 'm-off', loaded: false, held: {reason: 'off', root: null, via: null}})]});
       assert.deepStrictEqual([hostedOff.packs[0].state, hostedOff.packs[0].next], ['off', undefined]);
-      // (the user's own module turned off: get lists no on/off row for one, so no pointer to it)
+      // (the user's own module turned off: get lists its on/off row too, so the same pointer)
       const ownOff = overview.build({version: '1', settingsProfile: true, launcher: L, packs: [pack({name: 'mine', module: 'mine', own: true, loaded: false, held: {reason: 'off', root: null, via: null}})]});
-      assert.deepStrictEqual([ownOff.packs[0].state, ownOff.packs[0].next], ['off', undefined]);
+      assert.deepStrictEqual([ownOff.packs[0].state, ownOff.packs[0].next], ['off', 'Turned off. countinghouse_settings get lists its on/off setting, enabled.mine, and whether and how it can be turned on.']);
       assert.deepStrictEqual([by['p-cred'].state, by['p-cred'].next], ['not loaded', overview.FIXED.credential('m-cred', L)]);
       assert.strictEqual(by['p-part'].next, overview.FIXED.credential('ch-access-github', L));
       assert.strictEqual(by['p-pin'].next, overview.FIXED.notLoaded(L));
