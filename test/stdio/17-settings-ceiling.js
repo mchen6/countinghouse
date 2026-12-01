@@ -199,7 +199,11 @@ describe('stdio 17: the operator\'s ceiling (part 3, section 4)', () => {
   (process.platform === 'win32' ? it : it.skip)('Windows: an operator-made folder with no ceiling file yet is none', function() {
     this.timeout(30000);
     const icacls = (p, args) => require('child_process').execFileSync(path.win32.join(require('../../lib/settings-ceiling').windowsDir(), 'System32', 'icacls.exe'), [p, ...args], {windowsHide: true});
+    const winAcl = require('../../lib/win-acl');
+    const SYSTEM_SID = 'S-1-5-18';
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-ceiling-op-'));
+    // (the runner's own account: on CI the built-in Administrator, S-1-5-21-...-500, an account and not the group)
+    const me = winAcl.fileAcl(dir).user;
     try {
       try {
         icacls(dir, ['/setowner', `*${ADMINS}`]);
@@ -208,9 +212,18 @@ describe('stdio 17: the operator\'s ceiling (part 3, section 4)', () => {
         console.log(`    SKIPPED (stdio 17, operator-made folder): ownership could not be given to Administrators, not elevated? (${e && e.message ? String(e.message).split('\n')[0] : e})`);
         this.skip();
       }
-      icacls(dir, ['/inheritance:r', '/grant:r', `*${ADMINS}:(OI)(CI)F`, '*S-1-5-18:(OI)(CI)F']);
+      // (exactly as an operator's: nothing inherited, Administrators and SYSTEM only -- the account that made it removed,
+      // one /remove a call)
+      icacls(dir, ['/inheritance:r', '/grant:r', `*${ADMINS}:(OI)(CI)F`, `*${SYSTEM_SID}:(OI)(CI)F`]);
+      if (me !== ADMINS && me !== SYSTEM_SID) icacls(dir, ['/remove:g', `*${me}`]);
+      // (read back first: the folder is what the test says it is)
+      const back = winAcl.fileAcl(dir);
+      assert.strictEqual(back.owner, ADMINS, JSON.stringify(back));
+      assert.deepStrictEqual([...new Set(back.rules.map((r) => r.sid))].sort(), [ADMINS, SYSTEM_SID].sort(), JSON.stringify(back));
       assert.deepStrictEqual(readCeiling({file: path.join(dir, 'ceiling.json')}), {state: 'none'});
     } finally {
+      // (this account given the folder back, so it can be removed: best effort)
+      try { icacls(dir, ['/grant', `*${me}:(OI)(CI)F`]); } catch (e) { /* removed below as Administrators may */ }
       fs.rmSync(dir, {recursive: true, force: true});
     }
   });
