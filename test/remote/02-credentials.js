@@ -215,6 +215,14 @@ describe('remote 02: version 2, by module', () => {
     // (a URL that differs in no part shown -- a bare '?' -- still says what changed)
     const q = load({'@countinghouse/ch-access-github': {[ORIGIN]: {GITHUB_TOKEN: {...EP, url: `${ORIGIN}/mcp/?`}}}});
     assert.deepStrictEqual(credentials.resolveModuleCredential(decl({tools: ['actions_list']}), env, entryOf(q, '@countinghouse/ch-access-github'), 'x').changes, ['its URL changed']);
+    // (a header name as long as a declaration's may be; a hop-by-hop or transport-set one no declaration can have)
+    assert.doesNotThrow(() => load({'@countinghouse/ch-access-github': {[ORIGIN]: {GITHUB_TOKEN: {...EP, headers: {['X'.repeat(200)]: 'v'}}}}}));
+    for (const name of ['Connection', 'transfer-encoding', 'Host', 'mcp-session-id']) {
+      assert.throws(() => load({'@countinghouse/ch-access-github': {[ORIGIN]: {GITHUB_TOKEN: {...EP, headers: {[name]: 'v'}}}}}), /GITHUB_TOKEN/, name);
+    }
+    // (a slot with no start binding recorded is refused, never "anything narrows")
+    assert.strictEqual(credentials.withinStart(undefined, {...EP}), false);
+    assert.strictEqual(credentials.withinStart({slot: SLOT1, url: null, headers: null, tools: null}, {...EP}), true, 'a bare start: anything narrows');
     // (many headers, as a declaration may have: a binding can say what it says)
     const many = Object.fromEntries(Array.from({length: 40}, (_, i) => [`X-H${i}`, 'v'.repeat(2000)]));
     assert.doesNotThrow(() => load({'@countinghouse/ch-access-github': {[ORIGIN]: {GITHUB_TOKEN: {...EP, headers: many}}}}));
