@@ -57,7 +57,7 @@ describe('remote 01: the remotes declaration', () => {
   it('tools: the validate meaning names them, and a refused declaration\'s fix form keeps them (a placeholder for a bad list)', () => {
     const {meaningOf, fixFormOf} = require('../../lib/remote/declaration');
     const g = parse(one({tools: ['actions_list', 'list_commits']})).remotes[0];
-    assert.strictEqual(meaningOf(g), 'sends the credential COUNTINGHOUSE_GITHUB_TOKEN to https://api.githubcopilot.com as "Authorization: Bearer <value>", for the tools "actions_list", "list_commits"');
+    assert.strictEqual(meaningOf(g), 'sends the credential COUNTINGHOUSE_GITHUB_TOKEN to https://api.githubcopilot.com as "Authorization: Bearer <value>", when it connects and lists the tools, and to call only "actions_list", "list_commits"');
     assert.match(fixFormOf(one({tools: ['bell\u0007']})), /"tools":\["<tool>"\]/);
     assert.match(fixFormOf(pkgWith([{name: 'github', url: 'https://api.githubcopilot.com/mcp/', credential: 'GITHUB_TOKEN', tools: ['actions_list']}])), /^the shortest form is \{"name":"github","url":"https:\/\/api\.githubcopilot\.com\/mcp\/","credential":"GITHUB_TOKEN","tools":\["actions_list"\]\}/);
   });
