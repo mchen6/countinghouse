@@ -70,7 +70,7 @@ describe('store 04: a write whose lock was taken over before it was put down', f
       // (each time: the lock taken over and let go before this write is put down)
       const got = await new Promise((resolve) => f.update('a', () => { runs++; fs.unlinkSync(lock); fs.writeFileSync(file, JSON.stringify({b: runs})); return 'A'; }, (err, value) => resolve({err, value})));
       assert.strictEqual(got.err && got.err.code, 'ELOCKLOST', got.err && got.err.message);
-      assert.strictEqual(got.err.message, `the store lock ${lock} was taken over by another holder before this write completed`);
+      assert.strictEqual(got.err.message, `this process could not confirm its hold on the store lock ${lock} before this write completed (another holder may have taken it over)`);
       assert.strictEqual(runs, 2);
       assert.deepStrictEqual(JSON.parse(fs.readFileSync(file, 'utf8')), {b: 2}, 'never put down over the taker\'s');
     } finally { f.close(); }
@@ -198,20 +198,41 @@ describe('store 04: a write whose lock was taken over before it was put down', f
     const live = sleeper();
     try {
       const theirs = takerLock(live.pid);
-      withStoreLock(dir, () => { forTests.clock({wall: 121000}); fs.writeFileSync(lock, theirs); });
+      // (the past-cap release goes through the takeover's exclusion: its intent file counted, so the path is shown to run)
+      const write = fs.writeFileSync;
+      let intents = 0;
+      fs.writeFileSync = function(target) { if (path.basename(String(target)).startsWith('.lock.takeover.')) intents++; return write.apply(this, arguments); };
+      try {
+        withStoreLock(dir, () => { forTests.clock({wall: 121000}); write(lock, theirs); });
+      } finally { fs.writeFileSync = write; }
+      assert.ok(intents >= 1, 'the release past the cap went through the takeover\'s exclusion');
       assert.strictEqual(fs.readFileSync(lock, 'utf8'), theirs, 'the release removed the taker\'s lock');
     } finally { live.kill('SIGKILL'); }
   });
 
-  it('assertHeld: its own hold passes; no hold, or a hold taken over, is ELOCKLOST', () => {
+  it('assertHeld: its own hold passes; no hold is ENOHOLD (another spelling too); a hold taken over is ELOCKLOST', () => {
     const {assertHeld} = require(MOD);
     const dir = lostTmp.mkdtemp('ch-store04-lost-'); const lock = path.join(dir, '.lock');
-    assert.throws(() => assertHeld(dir), {code: 'ELOCKLOST'});
+    assert.throws(() => assertHeld(dir), {code: 'ENOHOLD', message: `no hold on the store lock ${lock} in this process`});
     withStoreLock(dir, () => {
       assertHeld(dir);
+      assert.throws(() => assertHeld(dir + path.sep), {code: 'ENOHOLD'}, 'the same path string as withStoreLock was given');
       fs.unlinkSync(lock);
       assert.throws(() => assertHeld(dir), {code: 'ELOCKLOST'});
     });
+  });
+
+  it('assertHeld: past the cap is ELOCKLOST, except for a store whose live holders are never stale', () => {
+    const {assertHeld, tryLock} = require(MOD);
+    for (const [liveHolderStale, code] of [[true, 'ELOCKLOST'], [false, null]]) {
+      const dir = lostTmp.mkdtemp('ch-store04-lost-');
+      const release = tryLock(dir, {liveHolderStale});
+      assert.strictEqual(typeof(release), 'function', 'taken');
+      try {
+        forTests.clock({mono: 121000});
+        if (code == null) assertHeld(dir); else assert.throws(() => assertHeld(dir), {code});
+      } finally { forTests.clock(); release(); }
+    }
   });
 
   lostTmp.hooks();
