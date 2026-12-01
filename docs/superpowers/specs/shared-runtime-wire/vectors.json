@@ -994,7 +994,7 @@
           "kept": [
             {
               "name": "@countinghouse/ch-step-shared",
-              "dir": "/home/example/.countinghouse/module-store/@countinghouse/ch-step-shared/1.0.0/node_modules/@countinghouse/ch-step-shared",
+              "dir": "/home/example/.countinghouse/module-store/@countinghouse/ch-step-shared/1.0.0",
               "heldBy": "@countinghouse/ch-pack-other"
             }
           ]
@@ -1025,8 +1025,8 @@
           "code": "CONTROL_LOADED_ALREADY",
           "message": "@countinghouse/ch-pack-example is loaded already; reload it",
           "modules": {
-            "@countinghouse/ch-pack-example": "/home/example/.countinghouse/module-store/@countinghouse/ch-pack-example/1.0.0/node_modules/@countinghouse/ch-pack-example",
-            "@countinghouse/ch-step-shared": "/home/example/.countinghouse/module-store/@countinghouse/ch-step-shared/1.0.0/node_modules/@countinghouse/ch-step-shared"
+            "@countinghouse/ch-pack-example": "/home/example/.countinghouse/module-store/@countinghouse/ch-pack-example/1.0.0",
+            "@countinghouse/ch-step-shared": "/home/example/.countinghouse/module-store/@countinghouse/ch-step-shared/1.0.0"
           }
         }
       }
@@ -1062,7 +1062,7 @@
           "kept": [
             {
               "name": "@countinghouse/ch-step-shared",
-              "dir": "/home/example/.countinghouse/module-store/@countinghouse/ch-step-shared/1.0.0/node_modules/@countinghouse/ch-step-shared\u202e",
+              "dir": "/home/example/.countinghouse/module-store/@countinghouse/ch-step-shared/1.0.0\u202e",
               "heldBy": null
             }
           ]
@@ -1074,7 +1074,7 @@
           "kept": [
             {
               "name": "Not A Name",
-              "dir": "/home/example/.countinghouse/module-store/@countinghouse/ch-step-shared/1.0.0/node_modules/@countinghouse/ch-step-shared",
+              "dir": "/home/example/.countinghouse/module-store/@countinghouse/ch-step-shared/1.0.0",
               "heldBy": null
             }
           ]

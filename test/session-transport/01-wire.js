@@ -38,6 +38,34 @@ describe('sessions 01: the wire (contract 2)', () => {
     }
   });
 
+  // (a module's directory in the control answers' examples is the one ch-local names a placed version by,
+  // <store>/<name>/<version> -- a scoped name two directories -- whose real path the runtime answers: never a path
+  // inside it, which a reader would take for the store's layout)
+  it('the control answers\' example directories are a store version\'s own: <store>/<name>/<version>', () => {
+    // (every absolute dir an example gives, accepted or not: each is a version's own directory, of the module it names
+    // where that is a package name, a deliberate fault -- a character appended -- at most after it)
+    const STORE = /^\/home\/example\/\.countinghouse\/module-store\/((?:@[a-z0-9-]+\/)?[a-z0-9-]+)\/\d+\.\d+\.\d+/;
+    const dirs = [];
+    const from = (named, dir) => { if (typeof dir === 'string' && dir.startsWith('/')) dirs.push([named, dir]); };
+    for (const v of V.controlAnswers.accepted) {
+      for (const k of v.answer.kept || []) from(k.name, k.dir);
+      for (const [name, dir] of Object.entries(v.answer.modules || {})) from(name, dir);
+    }
+    for (const v of V.controlAnswers.unvouched) {
+      for (const k of (v.fields || {}).kept || []) from(k.name, k.dir);
+      for (const [name, dir] of Object.entries(v.modules || (v.fields || {}).modules || {})) from(name, dir);
+    }
+    assert.ok(dirs.length >= 5, JSON.stringify(dirs));
+    for (const [named, dir] of dirs) {
+      const m = STORE.exec(dir);
+      assert.ok(m != null, `${named}: ${dir} is not <store>/<name>/<version>`);
+      // (of the module named, where the example names a package; nothing after the version but a deliberate fault)
+      if (/^[@a-z]/.test(named)) assert.strictEqual(m[1], named, `${dir} names ${named}`);
+      if (/^[\x20-\x7e]*$/.test(dir)) assert.strictEqual(dir, m[0], `${named}: nothing after the version`);
+    }
+    assert.ok(!JSON.stringify(V.controlAnswers).includes('node_modules'), 'no example names a path inside a version');
+  });
+
   // (the answer to a session refused because it lost one of its
   // tightenings, from the shim or the runtime alike: not
   // SESSION_CANT_FALL_BACK's, which say the shared runtime failed)
