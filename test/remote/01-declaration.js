@@ -30,6 +30,28 @@ describe('remote 01: the remotes declaration', () => {
     assert.deepStrictEqual(g.credential, {env: 'COUNTINGHOUSE_GITHUB_TOKEN', header: 'Authorization', scheme: 'Bearer'});
   });
 
+  // R-1-1-pack1-per-tool-remote: a remote names the tools it is used for, so its credential goes to those only
+  it('tools: the remote tools it is used for, as a list of names, kept exactly', () => {
+    const r = parse(one({tools: ['actions_list', 'get_job_logs', 'list_commits']}));
+    assert.deepStrictEqual(r.problems, []);
+    assert.deepStrictEqual(r.remotes[0].tools, ['actions_list', 'get_job_logs', 'list_commits']);
+    // (absent, until every declaration names them: R-1-1-remote-tools-required makes it required)
+    assert.strictEqual(parse(pkgWith([GITHUB])).remotes[0].tools, null);
+  });
+
+  it('tools: a list that isn\'t 1 to 64 names, a name that isn\'t one, or one named twice is refused, by position', () => {
+    const at = 'countinghouse.remotes[0].tools';
+    const shape = `${at} must be a list of 1 to 64 tool names`;
+    for (const [tools, problem] of [
+      ['actions_list', shape], [[], shape], [Array.from({length: 65}, (_, i) => `t${i}`), shape],
+      [['actions_list', 'has space'], `${at}[1] is not a tool name`], [[42], `${at}[0] is not a tool name`],
+      [['x'.repeat(129)], `${at}[0] is not a tool name`], [['a', 'b', 'a'], `${at}[2] names a tool already listed`]]) {
+      const r = parse(one({tools}));
+      assert.deepStrictEqual([r.remotes, r.problems], [[], [problem]], JSON.stringify(tools).slice(0, 60));
+    }
+    assert.deepStrictEqual(parse(one({tools: Array.from({length: 64}, (_, i) => `t${i}`)})).problems, [], '64 is allowed');
+  });
+
   // M6 (#413 rev 3 section 16, rule 7): a credential is one variable
   it('a fallbackEnv is refused: it is no longer read', () => {
     const r = parse(one({credential: {env: 'COUNTINGHOUSE_GITHUB_TOKEN', fallbackEnv: 'GITHUB_TOKEN'}}));
