@@ -469,9 +469,12 @@ describe('store 04: a refused rename is tried again for a moment before the writ
       assert.ok(forTests.leftTmps().some((t) => t.includes('.tmp-')), JSON.stringify(forTests.leftTmps()));
       fs.renameSync = realRename;
       fs.unlinkSync = realUnlink;
-      // (the next take removes it)
+      // (another copy's write temp, which this one never made: never removed -- only the names this copy recorded are)
+      const theirs = path.join(dir, `m.json.tmp-${process.pid}-${'f'.repeat(16)}-1`);
+      fs.writeFileSync(theirs, '{}');
+      // (the next take removes this copy's own)
       withStoreLock(dir, () => {});
-      assert.deepStrictEqual(temps(dir), []);
+      assert.deepStrictEqual(temps(dir), [path.basename(theirs)]);
       assert.ok(!forTests.leftTmps().some((t) => t.includes('m.json.tmp-')));
     } finally { fs.unlinkSync = realUnlink; f.close(); }
   });
