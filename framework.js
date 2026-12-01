@@ -415,8 +415,11 @@ if (process.permission != null) {
 var logger = require('./lib/logger');
 logger.createLogger();
 
-// Module sandbox mode checks. An explicit mode that cannot work is a startup
-// error; the default quietly downgrades (lib/cli-options.js).
+// Module sandbox mode checks. A mode that cannot work is a startup error,
+// the default enforce included: the runtime never loosens to audit by itself
+// (an operator chooses it, --moduleSandbox audit). Without workers the
+// default is off, as the sandbox applies only to module workers, and that is
+// said at every start (lib/cli-options.js).
 if (['off', 'audit', 'enforce'].indexOf(options.moduleSandbox) === -1) {
   console.error('--moduleSandbox must be one of off, audit, enforce (got "' + options.moduleSandbox + '")');
   process.exit(2);
