@@ -942,6 +942,61 @@ command, `countinghouse-meter` (`--storePath <dir>` for the local store,
 never from its arguments, and prints only the fingerprint. No metering
 answer carries the key: `GET /balance` answers the balance alone.
 
+A charge lost after its call ran is kept, not only logged. When a charge's
+store fails it (a full disk, Redis down), or the charge is still unanswered
+when the runtime stops, it goes in the billing journal:
+`<own dir>/.billing-journal/journal.jsonl`, where the own dir is
+`--moduleDataPath`, or `--storePath` in the single-identity profile. The
+journal is local even under Redis, owner-only, and appended synced. Its
+directory's name starts with a dot, so no module's data directory can be
+it. Each entry names the ledger record by its fingerprint, as
+`metering.json` does, never the key; an entry settled or dismissed is taken
+out of the file at the next settle round.
+- **Owed:** a charge the store surely didn't take. The local ledger's
+  failures are all of this kind; on Redis, it's a reply that says the
+  command didn't run (such as `OOM` or `READONLY`, or the record refused),
+  or a command never sent. The runtime settles it once the ledger takes writes
+  again, exactly once: the record keeps the highest entry it settled for
+  each runtime process, compared and set in the same atomic step as the
+  charge.
+- **Unsure:** a charge that may have landed, such as a Redis command sent
+  whose reply was lost. It's never settled automatically, since that could
+  charge twice. `countinghouse-meter journal --dataDir <own dir>` lists it,
+  and `journal settle <id>` or `journal dismiss <id>` decides it.
+- **Refused:** an entry whose record can't take it, or whose record is
+  gone (a gone record is never recreated with a negative balance to take
+  it). It's kept and listed for the operator, who repairs the record, sets
+  the balance by hand and then runs `journal dismiss <id>`. A gone record
+  can't be told from one not made yet. So the first charge of a new key, if
+  it's lost before the key's record exists, is refused and listed too: the
+  operator sets that key's balance with `countinghouse-meter set`, taking
+  the charge into account, then dismisses the entry. For the same reason,
+  `journal settle` pointed at the wrong ledger (`--storePath` or
+  `--redisUrl`) refuses rather than charging there.
+
+The journal fails closed:
+- A journal that can't be written refuses billed calls (`LEDGER_UNWRITABLE`)
+  until a probe succeeds, at most once a second: an empty synced append to
+  the journal file, and a small file written in its directory.
+- A journal that can't be read refuses billed calls and balance checks:
+  `LEDGER_UNREADABLE` when the read fails now (read again within a
+  second), and `LEDGER_CORRUPT`, until the runtime restarts, when a line in
+  it is not one. A corrupt file is copied aside into a directory the
+  runtime made (one copy of each content), and never removed.
+
+Three limits remain:
+- A hard crash (SIGKILL, out of memory, a power loss) inside one store
+  round trip undercharges at most the calls in flight at the crash. A clean
+  stop drains first, and journals what is still pending.
+- On Redis, a charge whose reply was lost is listed for the operator rather
+  than charged: at most the calls in flight when the connection dropped.
+- If a charge can't be written and the journal can't be written either,
+  the charge is only logged, as "not journaled". A journal write that
+  failed after its bytes reached the file can leave the entry there anyway;
+  it's then settled once, like any other.
+
+A charge owed by a runtime whose data directory is gone is lost with it.
+
 The store's files are written back every 5 seconds, and at a clean stop. So
 a runtime killed without one (SIGKILL, a power loss) can lose up to the
 last 5 seconds of `ctx.redis` writes, per-session or not. Redis has its own
