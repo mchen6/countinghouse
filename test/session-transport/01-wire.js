@@ -38,6 +38,21 @@ describe('sessions 01: the wire (contract 2)', () => {
     }
   });
 
+  // (a module's directory in the control answers' examples is the one ch-local names a placed version by,
+  // <store>/<name>/<version> -- a scoped name two directories -- whose real path the runtime answers: never a path
+  // inside it, which a reader would take for the store's layout)
+  it('the control answers\' example directories are a store version\'s own: <store>/<name>/<version>', () => {
+    const store = '/home/example/.countinghouse/module-store';
+    const dirs = [];
+    for (const v of V.controlAnswers.accepted) {
+      for (const k of v.answer.kept || []) dirs.push([k.name, k.dir]);
+      for (const [name, dir] of Object.entries(v.answer.modules || {})) dirs.push([name, dir]);
+    }
+    assert.ok(dirs.length >= 3, JSON.stringify(dirs));
+    for (const [name, dir] of dirs) assert.strictEqual(dir, `${store}/${name}/1.0.0`, name);
+    assert.ok(!JSON.stringify(V.controlAnswers).includes('node_modules'), 'no example names a path inside a version');
+  });
+
   // (the answer to a session refused because it lost one of its
   // tightenings, from the shim or the runtime alike: not
   // SESSION_CANT_FALL_BACK's, which say the shared runtime failed)

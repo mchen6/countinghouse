@@ -323,7 +323,9 @@ const out = {
     const store = '/home/example/.countinghouse/module-store';
     const scenario = '@countinghouse/ch-pack-example';
     const part = '@countinghouse/ch-step-shared';
-    const at = (name) => `${store}/${name}/1.0.0/node_modules/${name}`;
+    // (the directory ch-local names a module version by, in its store: <store>/<name>/<version>, a scoped name two
+    // directories; the runtime answers its real path)
+    const at = (name) => `${store}/${name}/1.0.0`;
     const B = String.fromCharCode(92);
     return {
       rule: 'ready names the codes this runtime answers with (CONTROL_CODES, sorted); a code not among them is unconfirmed. A load or reload answers ok with exactly tools (tool names: [a-z0-9_]{1,128}, at most 4096) and kept ([{name, dir, heldBy}]: each module the load found running and did not load, dir the directory it runs from, heldBy a unit holding it or null); an unload with tools only. A loaded-already refusal carries modules ({name: dir}). A dir is an absolute path of at most 4096 characters with no control, line-separator, bidi or zero-width character; a name is a package name (moduleMessages.packagePattern). An answer whose field fails its check is CONTROL_NOT_KNOWN: nothing is taken as done.',
