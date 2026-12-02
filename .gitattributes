@@ -3,3 +3,6 @@
 # merge and is removed by hand; GitHub's merge button ignores this file.
 CHANGELOG.md merge=union
 test/ports.md merge=union
+# A vendored file pinned by its sha256: checked out byte for byte, never
+# with CRLF line endings.
+test/validation/fixtures-mcp-server-schema-*.json -text

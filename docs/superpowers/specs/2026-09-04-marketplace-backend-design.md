@@ -101,7 +101,7 @@ private registry dependency entirely. `--regUrl`, defaulting to
 trace.
 
 **Not the MCP registry.** `server.json` targets the MCP registry schema
-(`2025-09-29`), and that is correct — but it lists **countinghouse itself**
+(`2025-09-29` then; `2025-12-11` since), and that is correct — but it lists **countinghouse itself**
 as an MCP server. A module hosted *inside* countinghouse is not separately an
 MCP server. The MCP registry answers "how do I find countinghouse," not "how
 do I find a module for it." Conflating the two is a category error this
