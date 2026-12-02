@@ -602,6 +602,12 @@ describe('module-loading 24: the validator pool', function() {
       };
     };
     const SLOW = 2 * TIMEOUT_MS;
+    // until a validator of `p` runs a request in `phase`, with a bound (never a fixed sleep)
+    const underWay = async (p, phase) => {
+      const seen = () => p.slots.some((x) => x != null && x.current != null && x.current.phase === phase);
+      for (let w = 0; !seen() && w < 10000; w += 5) await new Promise((r) => setTimeout(r, 5));
+      assert.ok(seen(), `a request in ${phase} under way`);
+    };
     const noMarks = (p, m, caller) => assert.deepStrictEqual([(p.strikes.get(m.name) || []).length, (p.callerStalls.get(`${caller}\n${m.name}`) || []).length], [0, 0], 'no strike, no caller stall');
 
     it('a call whose action is not compiled where it lands waits for that compile under the compile budget, then has its own deadline: served, no strike, no caller stall; after a replacement, the same where it lands', async () => {
@@ -744,7 +750,7 @@ describe('module-loading 24: the validator pool', function() {
         for (const slot of p.slots) holdPosts(slot, 'compile', 3 * TIMEOUT_MS);
         // call X's input compiling; then call Z's output (its handler has run), the same caller
         const x = callCheck(p, m, {n: 1}, 'u_a');
-        await new Promise((r) => setTimeout(r, 20));
+        await underWay(p, 'compile');
         const z = p.check(done.key, SERVICE, 'a', 'output', {output: {}}, 'u_a', Date.now() + 120000);
         assert.deepStrictEqual(await Promise.all([x, z]), [null, null], 'Z\'s output served, never refused for X\'s compile');
       } finally {
@@ -761,12 +767,31 @@ describe('module-loading 24: the validator pool', function() {
         holdPosts(p.slots[0], 'compile', 3000);
         errors.length = 0;
         const x = callCheck(p, m, {n: 1}, 'u_a');
-        await new Promise((r) => setTimeout(r, 20));
+        await underWay(p, 'compile');
         const y = callCheck(p, m, {n: 2}, 'u_a');
         assert.deepStrictEqual((await Promise.all([x, y])).map(codeOf), ['VALIDATION_TIMEOUT', 'VALIDATION_TIMEOUT']);
         const waited = errors.map((e) => e.match(new RegExp(`^validator: ${m.name}/a: input not validated: its wait in the queue \\((\\d+) ms\\)`))).find((x) => x != null);
         assert.ok(waited != null, JSON.stringify(errors));
         assert.ok(Number(waited[1]) > TIMEOUT_MS && Number(waited[1]) <= 2 * TIMEOUT_MS, `its bound ${waited[1]} ms: moved to the compile's end, never past it`);
+        noMarks(p, m, 'u_a');
+      } finally {
+        p.close();
+      }
+    });
+
+    it('a sibling held behind a compile that ends near its budget has time for that compile\'s check and its own: served', async () => {
+      // the compile ends just inside its budget, and each check is held back: the sibling's moved bound (the
+      // compile's end) passes before the first check is answered
+      const p = newPool({size: 1, compileMs: 2 * TIMEOUT_MS});
+      try {
+        await warmed(p);
+        const m = moduleWith(PLAIN, {}, {type: 'object'}, p);
+        holdPosts(p.slots[0], 'compile', 2 * TIMEOUT_MS - 100);
+        holdPosts(p.slots[0], 'check', 200);
+        const x = callCheck(p, m, {n: 1}, 'u_a');
+        await underWay(p, 'compile');
+        const y = callCheck(p, m, {n: 2}, 'u_a');
+        assert.deepStrictEqual(await Promise.all([x, y]), [null, null], 'both served');
         noMarks(p, m, 'u_a');
       } finally {
         p.close();
@@ -819,7 +844,7 @@ describe('module-loading 24: the validator pool', function() {
         await warmed(p);
         errors.length = 0;
         const stalled = checkFrom(p, staller, STALLING, 'u_b');
-        await new Promise((r) => setTimeout(r, 20));
+        await underWay(p, 'run');
         const sent = p.stats.sent;
         assert.strictEqual(codeOf(await callCheck(p, m, {n: 1}, 'u_a', Date.now() + 100)), 'VALIDATION_TIMEOUT');
         assert.ok(errors.some((e) => new RegExp(`^validator: ${m.name}/a: input not validated: its call's own deadline \\(\\d+ ms\\); it waited \\d+ ms in the queue$`).test(e)), JSON.stringify(errors));
@@ -842,6 +867,10 @@ describe('module-loading 24: the validator pool', function() {
       before(async () => {
         shared = vp().pool();
         await warmed(shared);
+        // the call path loaded once (its lazy requires: run alone, this file's first call through sendCounted loads
+        // them, which can take longer than a test's deadline): a call already past its deadline, answered at once
+        await new Promise((resolve) => dmLib().sendCounted(targetFor('k-load', []), {deviceID: 'd1', serviceID: SERVICE, actionName: 'a',
+          args: {input: {n: 1}}, caller: 'u_load'}, () => resolve(), null, Date.now() - 1, {deviceMap: {}}));
       });
       after(() => vp().closeShared());
       // a target that answers at once, so a call wrongly sent never hangs the test
