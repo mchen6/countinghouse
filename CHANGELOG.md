@@ -10,6 +10,7 @@ the auth config.
 
 ## Unreleased
 
+- A module's direct call to another module, when the runtime refuses it, now gets the runtime's own refusal instead of an untyped failure: PEER_CALLEE_BUSY ("Refused: the called module was busy; try again", retryable) when the called module is busy, or PEER_CHANNEL_TIMEOUT when the calling module's notice of the call reached the runtime more than 1 s after the called module asked to start it (for example, because the caller was stalled).
 - When one module calls another directly, a refusal the called module makes up itself now reaches the caller as an ordinary failure of that module ("Device interface call threw an exception"), never as a runtime refusal, so a module can't pass off its own error as the runtime's. And when a calling module fails with an error of its own after the runtime refused one of its direct calls, whoever called it is told that refusal too ("Before it failed, the runtime refused its call to another module: …"), as already happens for calls the runtime routes.
 - A --redisUrl that isn't a Redis URL (a port that is no number, or another scheme) printed the whole URL, password included, as a Node warning, and countinghouse-meter could send the password to Redis's default port on the same host. Now the runtime stops at start and the meter refuses it before connecting; both name the option, never its value.
 - With a rediss:// --redisUrl, the job queue now connects over TLS, as the runtime's other Redis connections already did; before, it connected without TLS and sent the password unencrypted.

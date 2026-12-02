@@ -40,6 +40,19 @@ describe('sandbox 14: main-thread message bounds', () => {
     assert.deepStrictEqual(posted, [{command: 'rate-limited-reply', msgID: 7}]);
   });
 
+  it('hands a callee\'s refused metering request to the peer broker, which answers it (and the call\'s caller); with none, a rate-limited reply', () => {
+    const {wm, posted} = exhausted();
+    const handed = [];
+    wm.on('peer-metering-rate-limited', (m) => handed.push(m));
+    let served = false;
+    wm.on('peer-metering-request', () => { served = true; });
+    wm.onWorkerMessage({id: 9, category: 'child', command: 'peer-metering-request', data: {channel: '1:2', invokeId: 5}});
+    assert.deepStrictEqual([served, posted, handed], [false, [], [{data: {channel: '1:2', invokeId: 5}, id: 9}]]);
+    const plain = exhausted();
+    plain.wm.onWorkerMessage({id: 10, category: 'child', command: 'peer-metering-request', data: {channel: '1:2', invokeId: 6}});
+    assert.deepStrictEqual(plain.posted, [{command: 'rate-limited-reply', msgID: 10}]);
+  });
+
   it('answers a refused peer-channel-request with a RATE_LIMITED deny', () => {
     const {wm, posted} = exhausted();
     let seen = false;
