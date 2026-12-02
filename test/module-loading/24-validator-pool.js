@@ -382,7 +382,7 @@ describe('module-loading 24: the validator pool', function() {
       assert.match(dm, /const caller = \(message != null && typeof\(message\.caller\) === 'string'\) \? sessionsLib\(\)\.validationCallerOf\(message\.caller, session\) : null;/);
       assert.strictEqual((dm.match(/\bsendCounted\(/g) || []).length, 4, 'its definition and three sends');
       // each send's session: the hop's token's, the job run's, the call's
-      for (const tail of [/\}, tokenEntry\.session, this\.deadline, settingsDM\);/, /\}, runSession, \(fullMs != null\)/, /\}, this\.sessionId, this\.deadline, settingsDM\);/]) assert.match(dm, tail);
+      for (const tail of [/\}, tokenEntry\.session, \(\) => this\.deadline, settingsDM\);/, /\}, runSession, \(fullMs != null\)/, /\}, this\.sessionId, \(\) => this\.deadline, settingsDM\);/]) assert.match(dm, tail);
       assert.match(lib('peer-channel-broker.js'), /const caller = sessionsLib\(\)\.validationCallerOf\(deviceManagerLib\(\)\.hopCallerOf\(entry\.callerWM, tokenEntry\.billingKey\), tokenEntry\.session\);/);
       const gw = lib('mcp', 'gateway.js');
       assert.match(gw, /promptsLib\.checkArguments\(entry, args, sessionsLib\(\)\.validationCallerOf\(caller, session\)\)/);
@@ -584,25 +584,41 @@ describe('module-loading 24: the validator pool', function() {
     // check there spent its whole deadline compiling. A compile is the
     // runtime's own wait: for a call with a deadline of its own (every call
     // sendCounted sends), it runs under the compile budget, bounded by that
-    // deadline, and the check then has its own deadline.
-    // slow to compile (seconds), quick to validate once compiled
-    const slowProps = () => Object.fromEntries(Array.from({length: 1500}, (_, i) => [`p${i}`, {type: 'string', maxLength: 10, pattern: `^x${i}`}]));
-    // a call's check, with its call's own deadline far off
-    const callCheck = (p, m, input, caller, notAfter = Date.now() + 120000) => p.check(m.key, SERVICE, 'a', 'input', {input: input}, caller, notAfter);
+    // deadline, and the check then has its own deadline. A slow compile is
+    // injected: its worker's compile posts held back (holdPosts), so no
+    // machine is too fast for the case under test.
+    const PLAIN = {type: 'object', properties: {n: {type: 'integer'}}};
     const ACTION = `${SERVICE}\na`;
     const compiledIn = (slot, m) => { const c = slot.compiled.get(m.key); return c === 'all' || (c != null && c.has(ACTION)); };
+    // a call's check, with its call's own deadline far off
+    const callCheck = (p, m, input, caller, notAfter = Date.now() + 120000) => p.check(m.key, SERVICE, 'a', 'input', {input: input}, caller, notAfter);
+    // its worker's posts of `type` held back `ms` (null: never sent), the rest as they are
+    const holdPosts = (slot, type, ms) => {
+      const real = slot.worker.postMessage.bind(slot.worker);
+      slot.worker.postMessage = (msg, ...rest) => {
+        if (msg == null || msg.type !== type) return real(msg, ...rest);
+        if (ms != null) setTimeout(() => real(msg, ...rest), ms);
+        return undefined;
+      };
+    };
+    const SLOW = 2 * TIMEOUT_MS;
+    const noMarks = (p, m, caller) => assert.deepStrictEqual([(p.strikes.get(m.name) || []).length, (p.callerStalls.get(`${caller}\n${m.name}`) || []).length], [0, 0], 'no strike, no caller stall');
+
     it('a call whose action is not compiled where it lands waits for that compile under the compile budget, then has its own deadline: served, no strike, no caller stall; after a replacement, the same where it lands', async () => {
       // one validator and its spare: which one compiled what is known
       const p = newPool({size: 1, compileMs: 30000});
       try {
         await warmed(p);
-        const m = moduleWith({type: 'object', properties: slowProps()}, {}, {type: 'object'}, p);
         const staller = moduleWith(STALL, {}, {type: 'object'}, p);
-        const stalls = (caller) => (p.callerStalls.get(`${caller}\n${m.name}`) || []).length;
+        assert.strictEqual(await p.warm(staller.key), null);
+        const m = moduleWith(PLAIN, {}, {type: 'object'}, p);
+        holdPosts(p.slots[0], 'compile', SLOW);
         assert.ok(!compiledIn(p.slots[0], m), 'not compiled where it lands: the call compiles it');
-        assert.strictEqual(await callCheck(p, m, {p1: 'x1'}, 'u_a'), null, 'served once compiled');
+        let t = Date.now();
+        assert.strictEqual(await callCheck(p, m, {n: 1}, 'u_a'), null, 'served once compiled');
+        assert.ok(Date.now() - t >= SLOW, 'it waited for its compile, past its own deadline');
         assert.ok(compiledIn(p.slots[0], m));
-        assert.deepStrictEqual([(p.strikes.get(m.name) || []).length, stalls('u_a')], [0, 0], 'no strike, no caller stall');
+        noMarks(p, m, 'u_a');
         // the validator replaced: the spare takes its place at once and warms
         // nothing (homes), so m's first call there compiles its action, and is
         // served all the same
@@ -614,9 +630,12 @@ describe('module-loading 24: the validator pool', function() {
         assert.ok(errors.some((e) => new RegExp(`^validator: ${staller.name}/a: input not validated: (its deadline|its wait in the queue) \\(${TIMEOUT_MS} ms\\); its validator idle \\d+ s before it, checking \\d+ ms$`).test(e)), JSON.stringify(errors));
         await warmed(p);
         assert.ok(!compiledIn(p.slots[0], m), 'the spare in its place never compiled it');
-        assert.strictEqual(await callCheck(p, m, {p1: 'x1'}, 'u_c'), null, 'served where it landed');
+        holdPosts(p.slots[0], 'compile', SLOW);
+        t = Date.now();
+        assert.strictEqual(await callCheck(p, m, {n: 1}, 'u_c'), null, 'served where it landed');
+        assert.ok(Date.now() - t >= SLOW);
         assert.ok(compiledIn(p.slots[0], m));
-        assert.deepStrictEqual([(p.strikes.get(m.name) || []).length, stalls('u_c')], [0, 0], 'no strike, no caller stall, after the replacement');
+        noMarks(p, m, 'u_c');
       } finally {
         p.close();
       }
@@ -626,13 +645,14 @@ describe('module-loading 24: the validator pool', function() {
       const p = newPool({size: 1, compileMs: 30000});
       try {
         await warmed(p);
-        const m = moduleWith({type: 'object', properties: slowProps()}, {}, {type: 'object'}, p);
+        const m = moduleWith(PLAIN, {}, {type: 'object'}, p);
+        holdPosts(p.slots[0], 'compile', SLOW);
         errors.length = 0;
-        assert.strictEqual(codeOf(await checkFrom(p, m, {p1: 'x1'}, 'u_a')), 'VALIDATION_TIMEOUT');
+        assert.strictEqual(codeOf(await checkFrom(p, m, {n: 1}, 'u_a')), 'VALIDATION_TIMEOUT');
         assert.ok(errors.some((e) => e.startsWith(`validator: ${m.name}/a: input not validated: its action still compiling (${TIMEOUT_MS} ms); its validator idle `)), JSON.stringify(errors));
         assert.strictEqual((p.strikes.get(m.name) || []).length, 0);
         await warmed(p);
-        assert.strictEqual(await checkFrom(p, m, {p1: 'x1'}, 'u_a'), null, 'served once the compile is done');
+        assert.strictEqual(await checkFrom(p, m, {n: 1}, 'u_a'), null, 'served once the compile is done');
       } finally {
         p.close();
       }
@@ -642,34 +662,169 @@ describe('module-loading 24: the validator pool', function() {
       const p = newPool({size: 1, compileMs: 200});
       try {
         await warmed(p);
-        const m = moduleWith({type: 'object', properties: slowProps()}, {}, {type: 'object'}, p);
+        const m = moduleWith(PLAIN, {}, {type: 'object'}, p);
+        holdPosts(p.slots[0], 'compile', 3 * 200);
         errors.length = 0;
-        const answer = await callCheck(p, m, {p1: 'x1'}, 'u_a');
+        const answer = await callCheck(p, m, {n: 1}, 'u_a');
         assert.strictEqual(codeOf(answer), 'VALIDATION_TIMEOUT');
         assert.strictEqual(answer[0].message, `${m.name}/a: its input was not validated within 200 ms, so the call was refused`);
-        assert.deepStrictEqual([(p.strikes.get(m.name) || []).length, (p.callerStalls.get(`u_a\n${m.name}`) || []).length], [0, 0]);
+        noMarks(p, m, 'u_a');
         assert.ok(errors.some((e) => new RegExp(`^validator: ${m.name}/a: input not validated: its action still compiling \\(200 ms\\); its validator idle \\d+ s before it, compiling \\d+ ms$`).test(e)), JSON.stringify(errors));
       } finally {
         p.close();
       }
     });
 
-    it('a call\'s own deadline bounds every wait: its check is let go just after it, never sent to a validator to check, with no strike and no caller stall', async () => {
+    it('a call\'s own deadline bounds a compile: its check is let go just after it, never sent to a validator to check, with no strike and no caller stall', async () => {
       const p = newPool({size: 1, compileMs: 30000});
       try {
         await warmed(p);
-        const m = moduleWith({type: 'object', properties: slowProps()}, {}, {type: 'object'}, p);
+        const m = moduleWith(PLAIN, {}, {type: 'object'}, p);
+        holdPosts(p.slots[0], 'compile', 1000);
         errors.length = 0;
         const sent = p.stats.sent;
         const notAfter = Date.now() + 150;
-        const answer = await callCheck(p, m, {p1: 'x1'}, 'u_a', notAfter);
-        assert.strictEqual(codeOf(answer), 'VALIDATION_TIMEOUT');
+        assert.strictEqual(codeOf(await callCheck(p, m, {n: 1}, 'u_a', notAfter)), 'VALIDATION_TIMEOUT');
         assert.ok(Date.now() >= notAfter, 'never before the call\'s own deadline');
         assert.ok(errors.some((e) => e.startsWith(`validator: ${m.name}/a: input not validated: its call's own deadline (`)), JSON.stringify(errors));
         // the compile goes on in the background; the check is never sent
         await warmed(p);
         assert.strictEqual(p.stats.sent, sent, 'never checked for a call past its deadline');
-        assert.deepStrictEqual([(p.strikes.get(m.name) || []).length, (p.callerStalls.get(`u_a\n${m.name}`) || []).length], [0, 0]);
+        noMarks(p, m, 'u_a');
+      } finally {
+        p.close();
+      }
+    });
+
+    it('a call\'s own deadline read through a getter: a tightening is read at the check\'s next step, and it is let go, never sent', async () => {
+      const p = newPool({size: 1, compileMs: 30000});
+      try {
+        await warmed(p);
+        const m = moduleWith(PLAIN, {}, {type: 'object'}, p);
+        holdPosts(p.slots[0], 'compile', 1000);
+        errors.length = 0;
+        let deadline = Date.now() + 60000;
+        const sent = p.stats.sent;
+        const answer = p.check(m.key, SERVICE, 'a', 'input', {input: {n: 1}}, 'u_a', () => deadline);
+        deadline = Date.now() + 100;
+        assert.strictEqual(codeOf(await answer), 'VALIDATION_TIMEOUT');
+        assert.strictEqual(p.stats.sent, sent, 'never sent');
+        assert.ok(Date.now() >= deadline);
+        assert.ok(errors.some((e) => e.startsWith(`validator: ${m.name}/a: input not validated: its call's own deadline (`)), JSON.stringify(errors));
+      } finally {
+        p.close();
+      }
+    });
+
+    // A compile's request holds its caller's one validation in flight and its
+    // module's share: a request queued behind it waits until that compile's
+    // end (the Fable high on the compile budget, its important 1)
+    it('a sibling queued behind its caller\'s compile waits for it, then is served (two calls of one caller after a replacement)', async () => {
+      const p = newPool({size: 2, compileMs: 30000});
+      try {
+        await warmed(p);
+        const m = moduleWith(PLAIN, {}, {type: 'object'}, p);
+        for (const slot of p.slots) holdPosts(slot, 'compile', 3 * TIMEOUT_MS);
+        const [x, y] = await Promise.all([callCheck(p, m, {n: 1}, 'u_a'), callCheck(p, m, {n: 2}, 'u_a')]);
+        assert.deepStrictEqual([x, y], [null, null], 'both served');
+        noMarks(p, m, 'u_a');
+      } finally {
+        p.close();
+      }
+    });
+
+    it('a running call\'s output check queued behind another call\'s compile of its caller is served, after its handler ran', async () => {
+      const p = newPool({size: 2, compileMs: 30000});
+      try {
+        await warmed(p);
+        const done = moduleWith(PLAIN, {}, {type: 'object'}, p);
+        assert.strictEqual(await p.warm(done.key), null);
+        await warmed(p);
+        const m = moduleWith(PLAIN, {}, {type: 'object'}, p);
+        for (const slot of p.slots) holdPosts(slot, 'compile', 3 * TIMEOUT_MS);
+        // call X's input compiling; then call Z's output (its handler has run), the same caller
+        const x = callCheck(p, m, {n: 1}, 'u_a');
+        await new Promise((r) => setTimeout(r, 20));
+        const z = p.check(done.key, SERVICE, 'a', 'output', {output: {}}, 'u_a', Date.now() + 120000);
+        assert.deepStrictEqual(await Promise.all([x, z]), [null, null], 'Z\'s output served, never refused for X\'s compile');
+      } finally {
+        p.close();
+      }
+    });
+
+    it('a caller\'s compile that overruns its budget: its sibling still waiting is refused at that compile\'s end, never later', async () => {
+      // (the compile budget over the check's deadline: the sibling's bound is moved to the compile's end)
+      const p = newPool({size: 1, compileMs: 2 * TIMEOUT_MS});
+      try {
+        await warmed(p);
+        const m = moduleWith(PLAIN, {}, {type: 'object'}, p);
+        holdPosts(p.slots[0], 'compile', 3000);
+        errors.length = 0;
+        const x = callCheck(p, m, {n: 1}, 'u_a');
+        await new Promise((r) => setTimeout(r, 20));
+        const y = callCheck(p, m, {n: 2}, 'u_a');
+        assert.deepStrictEqual((await Promise.all([x, y])).map(codeOf), ['VALIDATION_TIMEOUT', 'VALIDATION_TIMEOUT']);
+        const waited = errors.map((e) => e.match(new RegExp(`^validator: ${m.name}/a: input not validated: its wait in the queue \\((\\d+) ms\\)`))).find((x) => x != null);
+        assert.ok(waited != null, JSON.stringify(errors));
+        assert.ok(Number(waited[1]) > TIMEOUT_MS && Number(waited[1]) <= 2 * TIMEOUT_MS, `its bound ${waited[1]} ms: moved to the compile's end, never past it`);
+        noMarks(p, m, 'u_a');
+      } finally {
+        p.close();
+      }
+    });
+
+    // The deadline's other branches (its important 2)
+    it('a stalling input with its call\'s deadline near: let go at the deadline, its caller\'s stall counted only after a full budget', async () => {
+      const p = newPool({size: 1});
+      try {
+        await warmed(p);
+        const m = moduleWith(STALL, {}, {type: 'object'}, p);
+        assert.strictEqual(await p.warm(m.key), null);
+        await warmed(p);
+        errors.length = 0;
+        const stalls = () => (p.callerStalls.get(`u_a\n${m.name}`) || []).length;
+        const notAfter = Date.now() + 100;
+        assert.strictEqual(codeOf(await callCheck(p, m, STALLING, 'u_a', notAfter)), 'VALIDATION_TIMEOUT');
+        assert.ok(errors.some((e) => e.startsWith(`validator: ${m.name}/a: input not validated: its call's own deadline (`)), JSON.stringify(errors));
+        assert.strictEqual(stalls(), 0, 'not yet: judged on a full budget of its own');
+        await counted(stalls, 1);
+      } finally {
+        p.close();
+      }
+    });
+
+    it('a stalling input after its compile is refused as its deadline, with one caller stall', async () => {
+      const p = newPool({size: 1, compileMs: 30000});
+      try {
+        await warmed(p);
+        const m = moduleWith(STALL, {}, {type: 'object'}, p);
+        holdPosts(p.slots[0], 'compile', 100);
+        errors.length = 0;
+        assert.strictEqual(codeOf(await callCheck(p, m, STALLING, 'u_a')), 'VALIDATION_TIMEOUT');
+        await counted(() => (p.callerStalls.get(`u_a\n${m.name}`) || []).length, 1);
+        assert.ok(errors.some((e) => new RegExp(`^validator: ${m.name}/a: input not validated: its deadline \\(${TIMEOUT_MS} ms\\); its validator idle \\d+ s before it, checking \\d+ ms$`).test(e)), JSON.stringify(errors));
+        assert.strictEqual((p.strikes.get(m.name) || []).length, 0);
+      } finally {
+        p.close();
+      }
+    });
+
+    it('a check still queued at its call\'s own deadline is let go there, never sent', async () => {
+      const p = newPool({size: 1});
+      try {
+        await warmed(p);
+        const staller = moduleWith(STALL, {}, {type: 'object'}, p);
+        const m = moduleWith(PLAIN, {}, {type: 'object'}, p);
+        for (const x of [staller, m]) assert.strictEqual(await p.warm(x.key), null);
+        await warmed(p);
+        errors.length = 0;
+        const stalled = checkFrom(p, staller, STALLING, 'u_b');
+        await new Promise((r) => setTimeout(r, 20));
+        const sent = p.stats.sent;
+        assert.strictEqual(codeOf(await callCheck(p, m, {n: 1}, 'u_a', Date.now() + 100)), 'VALIDATION_TIMEOUT');
+        assert.ok(errors.some((e) => new RegExp(`^validator: ${m.name}/a: input not validated: its call's own deadline \\(\\d+ ms\\); it waited \\d+ ms in the queue$`).test(e)), JSON.stringify(errors));
+        assert.strictEqual(p.stats.sent, sent, 'never sent');
+        await stalled;
       } finally {
         p.close();
       }
@@ -680,48 +835,106 @@ describe('module-loading 24: the validator pool', function() {
     // module is never sent the call: sendCounted hands the pool the call's
     // deadline, and never sends an input checked after it
     describe('through sendCounted: a call past its own deadline is never sent to its module', () => {
+      const vp = () => require('../../lib/validator-pool');
       const dmLib = () => require('../../lib/device-manager');
       const moduleSpec = () => require('../../lib/module-spec');
+      let shared = null;
+      before(async () => {
+        shared = vp().pool();
+        await warmed(shared);
+      });
+      after(() => vp().closeShared());
+      // a target that answers at once, so a call wrongly sent never hangs the test
       const targetFor = (key, sent) => Object.assign(Object.create(require('../../lib/worker-message').prototype), {workerId: 4801, worker: {},
-        moduleSpec: {deviceID: 'd1', key: key, names: {[SERVICE]: new Set(['a'])}}, sendInvokeActionMessage: (m) => { sent.push(m); }});
-      const callOf = (target, deadline) => new Promise((resolve) => dmLib().sendCounted(target, {deviceID: 'd1', serviceID: SERVICE, actionName: 'a',
-        args: {input: {p1: 'x1'}}, caller: 'u_a'}, (err) => resolve({at: Date.now(), code: err && err.code}), null, deadline, {deviceMap: {}}));
-
-      it('its input still compiling at the deadline: answered no sooner than its timer, never sent', async () => {
-        const shared = require('../../lib/validator-pool').pool();
+        moduleSpec: {deviceID: 'd1', key: key, names: {[SERVICE]: new Set(['a'])}}, sendInvokeActionMessage: (m, cb) => { sent.push(m); setImmediate(() => cb(null, {output: {}})); }});
+      const callOf = (target, deadline, args = {input: {n: 1}}, extra = {}) => new Promise((resolve) => dmLib().sendCounted(target, Object.assign({deviceID: 'd1', serviceID: SERVICE, actionName: 'a',
+        args: args, caller: 'u_a'}, extra), (err) => resolve({at: Date.now(), code: err && err.code}), null, deadline, {deviceMap: {}}));
+      const registered = (schema) => {
         const name = `pool-module-${++names}`;
         const key = `${name}#${names}`;
         const api = {device: {friendlyName: name, serviceList: {[SERVICE]: {actionList: [{name: 'a', input: {schema: '/s/a/input'}, output: {schema: '/s/a/output'}}]}}}};
-        shared.register(key, name, JSON.stringify(api), JSON.stringify({$id: '#/', s: {a: {input: {type: 'object', properties: slowProps()}, output: {type: 'object'}}}}));
+        shared.register(key, name, JSON.stringify(api), JSON.stringify({$id: '#/', s: {a: {input: schema, output: {type: 'object'}}}}));
+        return {key, name};
+      };
+      const stubbed = async (which, fn, work) => {
+        const real = moduleSpec()[which];
+        moduleSpec()[which] = fn;
+        try { return await work(); } finally { moduleSpec()[which] = real; }
+      };
+      const passAfter = (deadline, value) => new Promise((resolve) => { const wait = () => (Date.now() >= deadline ? resolve(value) : setTimeout(wait, 10)); wait(); });
+
+      it('its input still compiling at the deadline: answered no sooner than its timer, never sent', async () => {
+        const m = registered(PLAIN);
+        for (const slot of shared.slots) holdPosts(slot, 'compile', 1500);
         try {
-          await warmed(shared);
           const sent = [];
           errors.length = 0;
           const deadline = Date.now() + 200;
-          const answered = await callOf(targetFor(key, sent), deadline);
+          const answered = await callOf(targetFor(m.key, sent), deadline);
           assert.strictEqual(answered.code, 'VALIDATION_TIMEOUT');
-          // (the pool was handed the call's deadline: it let the check go there, not at its own 1 s)
-          assert.ok(errors.some((e) => e.startsWith(`validator: ${name}/a: input not validated: its call's own deadline (`)), JSON.stringify(errors));
           assert.ok(answered.at >= deadline, `${answered.at - deadline} ms: never before the call's own timer, which answers it first`);
+          // (the pool was handed the call's deadline: it let the check go there, not at its own 1 s)
+          assert.ok(errors.some((e) => e.startsWith(`validator: ${m.name}/a: input not validated: its call's own deadline (`)), JSON.stringify(errors));
           await warmed(shared);
           assert.deepStrictEqual(sent, [], 'its module never sent the call');
         } finally {
-          shared.forget(key);
+          shared.forget(m.key);
         }
       });
 
       it('its input passing only after the deadline (the moment its check is let go in): never sent, the usual timeout answer', async () => {
-        const real = moduleSpec().validate;
         const deadline = Date.now() + 100;
-        moduleSpec().validate = () => new Promise((resolve) => { const wait = () => (Date.now() >= deadline ? resolve(null) : setTimeout(wait, 10)); wait(); });
-        try {
-          const sent = [];
-          const answered = await callOf(targetFor('k-late', sent), deadline);
-          assert.strictEqual(answered.code, 'DEVICE_NOT_RESPONDING');
-          assert.deepStrictEqual(sent, [], 'its module never sent the call');
-        } finally {
-          moduleSpec().validate = real;
-        }
+        const sent = [];
+        const answered = await stubbed('validate', () => passAfter(deadline, null), () => callOf(targetFor('k-late', sent), deadline));
+        assert.strictEqual(answered.code, 'DEVICE_NOT_RESPONDING');
+        assert.deepStrictEqual(sent, [], 'its module never sent the call');
+      });
+
+      it('a hop\'s input bytes passing only after the deadline: never sent, the usual timeout answer', async () => {
+        const deadline = Date.now() + 100;
+        const sent = [];
+        const answered = await stubbed('validateSerialized', () => passAfter(deadline, {refused: null, buffer: new ArrayBuffer(8)}),
+          () => callOf(targetFor('k-late-hop', sent), deadline, {inputBytes: new ArrayBuffer(8)}));
+        assert.strictEqual(answered.code, 'DEVICE_NOT_RESPONDING');
+        assert.deepStrictEqual(sent, [], 'its module never sent the hop');
+      });
+
+      it('a job run\'s input passing after its deadline: its own JOB_TIMEOUT, never sent', async () => {
+        const deadline = Date.now() + 100;
+        const sent = [];
+        const answered = await stubbed('validate', () => passAfter(deadline, null),
+          () => callOf(targetFor('k-late-run', sent), deadline, {input: {n: 1}}, {timeoutAnswer: () => require('../../lib/job-control-common').timeoutError(100)}));
+        assert.strictEqual(answered.code, 'JOB_TIMEOUT');
+        assert.deepStrictEqual(sent, []);
+      });
+
+      it('already past its deadline: answered at once, never checked nor sent', async () => {
+        const sent = [];
+        let checked = 0;
+        const answered = await stubbed('validate', () => { checked += 1; return Promise.resolve(null); }, () => callOf(targetFor('k-past', sent), Date.now() - 1));
+        assert.deepStrictEqual([answered.code, checked, sent.length], ['DEVICE_NOT_RESPONDING', 0, 0]);
+      });
+
+      it('its deadline is read through a getter: a tightening before its check passes keeps it from its module', async () => {
+        let deadline = Date.now() + 60000;
+        const sent = [];
+        const answered = await stubbed('validate', () => { deadline = Date.now() - 1; return Promise.resolve(null); }, () => callOf(targetFor('k-tight', sent), () => deadline));
+        assert.strictEqual(answered.code, 'DEVICE_NOT_RESPONDING');
+        assert.deepStrictEqual(sent, []);
+      });
+
+      it('the output checks are handed the call\'s deadline too (a value and bytes)', async () => {
+        const seen = [];
+        const deadline = Date.now() + 60000;
+        const record = (which) => (checked, side, value, caller, notAfter) => { seen.push([which, side, typeof notAfter === 'function' ? notAfter() : notAfter]); return Promise.resolve(side === 'output' && which === 'validateSerialized' ? {refused: null, buffer: value} : null); };
+        const {SerializedResult} = require('../../lib/serialized-result');
+        await stubbed('validate', record('validate'), () => callOf(targetFor('k-out', []), deadline));
+        assert.deepStrictEqual(seen.filter((x) => x[1] === 'output'), [['validate', 'output', deadline]]);
+        seen.length = 0;
+        const target = targetFor('k-out-bytes', []);
+        target.sendInvokeActionMessage = (m, cb) => setImmediate(() => cb(null, new SerializedResult(new ArrayBuffer(8))));
+        await stubbed('validate', record('validate'), () => stubbed('validateSerialized', record('validateSerialized'), () => callOf(target, deadline)));
+        assert.deepStrictEqual(seen.filter((x) => x[1] === 'output'), [['validateSerialized', 'output', deadline]]);
       });
     });
 
