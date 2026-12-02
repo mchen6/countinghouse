@@ -10,6 +10,7 @@ the auth config.
 
 ## Unreleased
 
+- When one module calls another directly, a refusal the called module makes up itself now reaches the caller as an ordinary failure of that module ("Device interface call threw an exception"), never as a runtime refusal, so a module can't pass off its own error as the runtime's. And when a calling module fails with an error of its own after the runtime refused one of its direct calls, whoever called it is told that refusal too ("Before it failed, the runtime refused its call to another module: …"), as already happens for calls the runtime routes.
 - A --redisUrl that isn't a Redis URL (a port that is no number, or another scheme) printed the whole URL, password included, as a Node warning, and countinghouse-meter could send the password to Redis's default port on the same host. Now the runtime stops at start and the meter refuses it before connecting; both name the option, never its value.
 - With a rediss:// --redisUrl, the job queue now connects over TLS, as the runtime's other Redis connections already did; before, it connected without TLS and sent the password unencrypted.
 - The job queue also logs in as the --redisUrl's user (a Redis ACL user); before, it always used the default user, so it couldn't log in where that user is disabled.
