@@ -11,6 +11,8 @@ the auth config.
 ## Unreleased
 
 - A --redisUrl that isn't a Redis URL (a port that is no number, or another scheme) printed the whole URL, password included, as a Node warning, and countinghouse-meter could send the password to Redis's default port on the same host. Now the runtime stops at start and the meter refuses it before connecting; both name the option, never its value.
+- With a rediss:// --redisUrl, the job queue now connects over TLS, as the runtime's other Redis connections already did; before, it connected without TLS and sent the password unencrypted.
+- The job queue also logs in as the --redisUrl's user (a Redis ACL user); before, it always used the default user, so it couldn't log in where that user is disabled.
 - On a shared runtime, a session can now turn the module sandbox on (enforce) or automatic upgrades off for every session, from the next start, as a change at a terminal would; turning either the other way is still done at a terminal.
 - `countinghouse-meter set` refuses a key whose free-call record can't be used, or whose record isn't one: it writes nothing and says why. Before, it set the balance and kept that record, so every billed call of the key was still refused. `--resetFreeCalls` sets the balance and clears the key's remaining free calls for good (every call it makes is then charged to its balance). On Redis, a key that isn't a hash is refused with its type named, never deleted.
 - A session refused because ch-local couldn't check the client's configuration (it couldn't be read, or the check took too long) is now told so, "this client's configuration could not be checked (...)", not that the configuration could answer forms by itself. ch-local's new reason, "client settings took too long to check", is accepted.
