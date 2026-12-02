@@ -241,8 +241,8 @@ describe('remote 03: the client', function() {
     assert.strictEqual(await codeOf(c.call('echo_text', {})), 'REMOTE_PROTOCOL');
   });
 
-  it('a gateway outage is retryable: 502 and 503 are REMOTE_UNREACHABLE, 504 REMOTE_TIMEOUT, 500 REMOTE_PROTOCOL', async () => {
-    for (const [status, code] of [['502', 'REMOTE_UNREACHABLE'], ['503', 'REMOTE_UNREACHABLE'], ['504', 'REMOTE_TIMEOUT'], ['500', 'REMOTE_PROTOCOL']]) {
+  it('a gateway outage is retryable: 502 and 503 are REMOTE_UNREACHABLE, 504 REMOTE_TIMEOUT; 500 and 501 REMOTE_SERVER_FAILED', async () => {
+    for (const [status, code] of [['502', 'REMOTE_UNREACHABLE'], ['503', 'REMOTE_UNREACHABLE'], ['504', 'REMOTE_TIMEOUT'], ['500', 'REMOTE_SERVER_FAILED'], ['501', 'REMOTE_SERVER_FAILED']]) {
       server.setMode(status);
       c = client();
       assert.strictEqual(await codeOf(c.call('echo_text', {})), code, status);
@@ -250,12 +250,38 @@ describe('remote 03: the client', function() {
     }
   });
 
-  it('the bare token is scrubbed from a message the server wrote', async () => {
+  it('the bare token is scrubbed from a message the server wrote, which is never in the error\'s text: its detail only', async () => {
     server.setMode('echo400');
     c = client();
     const e = await c.call('echo_text', {}).then(() => null, (err) => err);
-    assert.ok(e != null && !e.message.includes(TOKEN), e && e.message);
-    assert.ok(e.message.includes('<credential>'), e.message);
+    assert.ok(e != null && !e.message.includes(TOKEN) && !e.message.includes('invalid token'), e && e.message);
+    assert.ok(typeof e.detail === 'string' && !e.detail.includes(TOKEN) && e.detail.includes('<credential>'), e.detail);
+  });
+
+  // An HTTP status that isn't an MCP answer, said by its class: the status, never the remote's own text
+  it('a 4xx is REMOTE_REQUEST_REFUSED, a 400 with its likely cause; 408 REMOTE_TIMEOUT; 429 and a lost session\'s 404 stay REMOTE_PROTOCOL', async () => {
+    for (const [status, code, text] of [
+      ['400', 'REMOTE_REQUEST_REFUSED', 'The remote MCP server refused the request (HTTP 400); a malformed credential is one possible cause'],
+      ['422', 'REMOTE_REQUEST_REFUSED', 'The remote MCP server refused the request (HTTP 422)'],
+      ['405', 'REMOTE_REQUEST_REFUSED', 'The remote MCP server refused the request (HTTP 405)'],
+      ['408', 'REMOTE_TIMEOUT', null],
+      ['429', 'REMOTE_PROTOCOL', null]]) {
+      server.setMode(status);
+      c = client();
+      const e = await c.call('echo_text', {}).then(() => null, (err) => err);
+      assert.strictEqual(e && e.code, code, status);
+      if (text != null) assert.strictEqual(e.message, text, status);
+      await c.close();
+    }
+  });
+
+  it('a 5xx other than a gateway\'s is REMOTE_SERVER_FAILED, retryable, with its status', async () => {
+    server.setMode('500');
+    c = client();
+    const e = await c.call('echo_text', {}).then(() => null, (err) => err);
+    assert.strictEqual(e.message, 'The remote MCP server failed on its side (HTTP 500); asking again later may work');
+    assert.strictEqual(require('../../lib/error-catalogue').CODES.REMOTE_SERVER_FAILED.retryable, true);
+    assert.strictEqual(require('../../lib/error-catalogue').CODES.REMOTE_REQUEST_REFUSED.retryable, false);
   });
 
   // A remote that writes the credential back into a tool's result (its text, its structured

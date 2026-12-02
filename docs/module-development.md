@@ -1586,9 +1586,11 @@ rejects, with a code:
 | Code | When | Retryable |
 |---|---|---|
 | `REMOTE_UNREACHABLE` | DNS, connection or TLS failure, a redirect to another origin (refused; one within the same origin is followed, at most 5), a 502 or 503, or the module was reloaded during the call | yes |
-| `REMOTE_TIMEOUT` | no answer within `--remoteTimeout`, or a 504 | yes |
+| `REMOTE_TIMEOUT` | no answer within `--remoteTimeout`, or a 504 or 408 | yes |
 | `REMOTE_AUTH_FAILED` | the server answered 401 or 403; the message names the variable, never its value | no |
-| `REMOTE_PROTOCOL` | an answer that is not valid MCP | no |
+| `REMOTE_PROTOCOL` | an answer that is not valid MCP, a 429 (a rate limit), or a 404 to a session the server no longer knows | no |
+| `REMOTE_REQUEST_REFUSED` | the server answered another 4xx (400, 405, 422 …); the message gives the status, and for a 400 its likely cause, never the server's own text | no |
+| `REMOTE_SERVER_FAILED` | the server answered a 5xx other than 502, 503 or 504; the message gives the status | yes |
 | `REMOTE_RESULT_TOO_LARGE` | an answer over `--remoteMaxBytes` | no |
 | `REMOTE_ADDRESS_REFUSED` | the host resolves to a loopback, private or Redis-endpoint address | no |
 | `REMOTE_UNDECLARED` | the module declares no remote by that name | no |
