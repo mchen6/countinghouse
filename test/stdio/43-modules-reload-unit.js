@@ -843,15 +843,16 @@ describe('stdio 43: the module form\'s reload on the unit machinery (M4a items 3
   });
 
   // A reload's answer says what it kept, as a load's does: each module of the reloaded units' closures it found
-  // running and neither switched nor added, the directory it runs from, and a unit outside the reloaded ones holding
-  // it (any one) or null. Made and checked before anything switches.
-  describe('a reload\'s kept: what it found running and did not switch', () => {
+  // running outside them (another unit holds it, or none does) and did not switch, the directory it runs from, and
+  // that unit (any one) or null. The units' own modules it leaves as they are are not listed. Made and checked before
+  // anything changes.
+  describe('a reload\'s kept: what it found running outside its units and did not switch', () => {
     const S = '@t/ch-pack-s';
     const P = '@t/ch-step-p';
     const K = '@t/ch-step-k';
     const byName = (kept) => Object.fromEntries(kept.map((k) => [k.name, k]));
 
-    it('a module another unnamed unit holds, named from another directory: kept where it runs, held by that unit; the own unchanged ones held by none', async () => {
+    it('a module another unnamed unit holds, named from another directory: kept where it runs, held by that unit; the units\' own unchanged ones not listed', async () => {
       const {mm, dm} = runtime();
       await loadBoth(mm, dm, '1.0.0');
       writeModule(at('@t/ch-pack-y', '1.0.0'), {name: '@t/ch-pack-y', version: '1.0.0', role: 'part', calls: ['ch-step-k/svc.run']});
@@ -859,17 +860,14 @@ describe('stdio 43: the module form\'s reload on the unit machinery (M4a items 3
       const moved = writeModule(path.join(store, 'moved-kept', 'ch-step-k'), {name: K, version: '1.0.0', role: 'part'});
       const runs = mm.modules[K].modulePath;
       const r = await mip.reloadPack(mm, {type: 'reload', names: [S], dirs: {[S]: at(S, '1.0.0'), [P]: at(P, '1.0.0'), [K]: moved}}, dm);
-      const kept = byName(r.kept);
-      assert.deepStrictEqual(kept[K], {name: K, dir: runs, heldBy: '@t/ch-pack-y'});
-      assert.deepStrictEqual(kept[P], {name: P, dir: mm.modules[P].modulePath, heldBy: null});
-      assert.deepStrictEqual(Object.keys(kept).sort(), [S, K, P].sort());
+      assert.deepStrictEqual(r.kept, [{name: K, dir: runs, heldBy: '@t/ch-pack-y'}]);
     });
 
-    it('a switched module is not kept: only what it left running', async () => {
+    it('a reload of its own unit alone, switched or not, keeps nothing outside it', async () => {
       const {mm, dm} = runtime();
       await loadBoth(mm, dm, '1.0.0');
-      const r = await reloadTo(mm, dm, '2.0.0');
-      assert.deepStrictEqual(r.kept.map((k) => k.name), [K]);
+      assert.deepStrictEqual((await reloadTo(mm, dm, '2.0.0')).kept, []);
+      assert.deepStrictEqual((await reloadTo(mm, dm, '2.0.0')).kept, []);
     });
 
     it('a module running outside any unit: kept where it runs, held by none', async () => {
@@ -885,13 +883,20 @@ describe('stdio 43: the module form\'s reload on the unit machinery (M4a items 3
     it('a module it would keep whose directory nothing here can say: refused before anything switches (CONTROL_KEPT_UNKNOWN)', async () => {
       const {mm, dm, log} = runtime({supervised: true});
       await loadBoth(mm, dm, '1.0.0');
-      // (restarting, held by its unit, and neither the supervisor's record nor the unit's saying where it runs)
+      // (held by another unit too, restarting, and no record -- the supervisor's, either unit's -- saying where it runs)
+      writeModule(at('@t/ch-pack-y', '1.0.0'), {name: '@t/ch-pack-y', version: '1.0.0', role: 'part', calls: ['ch-step-k/svc.run']});
+      await mip.loadPack(mm, {type: 'load', name: '@t/ch-pack-y', dirs: {'@t/ch-pack-y': at('@t/ch-pack-y', '1.0.0'), [K]: at(K, '1.0.0')}}, dm);
       delete mm.modules[K];
       mm.supervisor.records[K] = {state: 'restarting', version: '1.0.0'};
-      mm.packsInPlace.get(S).modules.get(K).path = null;
+      for (const u of [S, '@t/ch-pack-y']) mm.packsInPlace.get(u).modules.get(K).path = null;
       log.length = 0;
       await assert.rejects(reloadTo(mm, dm, '2.0.0'), (e) => e.code === 'CONTROL_KEPT_UNKNOWN');
       assert.ok(!log.some((l) => l.startsWith('held ')), `nothing switched: ${log.join('; ')}`);
+      // (the operation gate free, nothing marked loading: once the directory is known again, the same reload goes through)
+      assert.ok(mm.packsLoading == null || mm.packsLoading.size === 0, 'no loading mark left');
+      mm.packsInPlace.get('@t/ch-pack-y').modules.get(K).path = at(K, '1.0.0');
+      const r = await reloadTo(mm, dm, '2.0.0');
+      assert.deepStrictEqual(r.kept, [{name: K, dir: at(K, '1.0.0'), heldBy: '@t/ch-pack-y'}]);
     });
   });
 });
