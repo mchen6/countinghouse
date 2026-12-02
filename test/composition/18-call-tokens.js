@@ -544,7 +544,8 @@ describe('composition 18: the token store and the peer path\'s checks (unit)', f
 
     // (a cached ctx.serviceClient hop makes no device query: its announcement
     // is the main thread's one record that the call went ahead)
-    it('an announcement refused (RATE_LIMITED, over its share) is no call let through: the caller\'s kept refusal stays', () => {
+    // (and it is the call's own refusal now, as a routed hop's rate limit is: the newer refusal kept, never a clear)
+    it('an announcement refused (RATE_LIMITED, over its share) is no call let through: the caller\'s refusal, never a clear', () => {
       cli.setOptions({workerThread: true, mcpToolCallCost: 1, maxOutputBytes: 4 * 1024 * 1024});
       const big = () => bytes({input: {s: 'x'.repeat(4 * 1024 * 1024 - 64)}});
       for (let i = 0; i < 4; i++) broker.handleAnnouncement(Object.assign({channel: pair(), invokeId: 80 + i, token: tokens().issue(ENTRY(caller.workerId)), epoch: EPOCH, inputBytes: big()}, TARGET), caller);
@@ -552,7 +553,7 @@ describe('composition 18: the token store and the peer path\'s checks (unit)', f
       tokens().noteRefused(t, 'DEVICE_NOT_FOUND', 'module', caller.workerId);
       broker.handleAnnouncement(Object.assign({channel: pair(), invokeId: 84, token: t, epoch: EPOCH, inputBytes: big()}, TARGET), caller);
       assert.deepStrictEqual(caller.refusals.map((r) => [r.invokeId, r.errCode]), [[84, 'RATE_LIMITED']]);
-      assert.deepStrictEqual(tokens().refusedOf(t), {code: 'DEVICE_NOT_FOUND', to: 'module'});
+      assert.deepStrictEqual(tokens().refusedOf(t), {code: 'RATE_LIMITED', to: 'module'});
     });
     // A part's note passes to its caller only on a drop for a failed call (drop's failed): the hop's error, its timer, a
     // worker ended (dropFor), a peer invoke failed; never when the part answered. dropFor passes a token's note only when

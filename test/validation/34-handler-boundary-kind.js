@@ -70,6 +70,16 @@ describe('validation 34: what leaves a module handler is the module\'s answer (#
   before(preloadLibs(['device-manager', 'job-control-common', 'mcp/gateway', 'mcp/tool-registry', 'listing-scope',
     'sessions', 'session-module-record', 'metering/local-provider', 'store', 'rate-limit-gate']));
 
+  // (a code the part's handler threw crosses with its mark; ctx.call issues a fresh error from it, which kept the code and lost
+  // the mark: the composer then held the part's own throw as the runtime's -- on either path, the one place both pass)
+  it('ctx.call: a code the part\'s handler threw reaches the composer still marked the handler\'s, never the runtime\'s', () =>
+    withServiceClient(partRefuses(CountinghouseError.fromReplyFields({errCode: 'RUNTIME_BUSY', errMsg: 'the part chose these words', errFromHandler: true})), async () => {
+      const refusal = await callRefusal();
+      assert.strictEqual(refusal.code, 'RUNTIME_BUSY');
+      assert.strictEqual(fromHandler(refusal), true, 'the mark kept');
+      assert.deepStrictEqual([kindOf(refusal), statusOf(refusal)], ['module', 500]);
+    }));
+
   it('ctx.call: a refusal before the invoke (the part\'s device query, DEVICE_NOT_FOUND), passed on by the composer, answers 500, kind module', () =>
     withServiceClient(queryRefuses('DEVICE_NOT_FOUND'), async () => {
       const refusal = await callRefusal();

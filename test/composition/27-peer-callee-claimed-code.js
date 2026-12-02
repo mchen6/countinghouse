@@ -173,11 +173,12 @@ describe('composition 27: what the main thread hands a composer on the peer path
     assert.strictEqual(passedOn(big, 'INPUT_TOO_LARGE'), 'INPUT_TOO_LARGE');
   });
 
-  it('(c) a match refused (the caller\'s declaration gone, the charge not recordable): recorded on the announcing call\'s token', async () => {
+  it('(c) a match refused (the caller\'s declaration gone, the charge not recordable): answered to the caller by the main thread, and recorded on its token', async () => {
     const CHUtil = require('../../lib/countinghouse-util');
     const savedCi = CHUtil.ci;
     const replies = [];
-    const caller = callerOf(65);
+    const results = [];
+    const caller = callerOf(65, {sendPeerResultToChild: (m) => results.push(m)});
     const callee = {workerId: 66, moduleName: 'part', moduleSpec: {}, bindings: {}, sendPeerMeteringReplyToChild: (m) => replies.push(m)};
     const b = new PeerChannelBroker({deviceMap: {'d-part': callee}});
     b.channelRegistry['65:66'] = {callerWM: caller, calleeWM: callee, grants: {}};
@@ -200,12 +201,148 @@ describe('composition 27: what the main thread hands a composer on the peer path
       b.handleAnnouncement({channel: '65:66', invokeId: 2, token: ledger, deviceID: 'd-part', serviceID: 'svc', actionName: 'act', epoch: 'e', inputBytes: bytesOf('')}, caller);
       b.handleMeteringRequest({channel: '65:66', invokeId: 2}, 'm2', callee);
       await until(() => replies.length === 2);
-      assert.deepStrictEqual(replies.map((r) => r.errCode), ['CTX_CALL_UNDECLARED', 'LEDGER_UNREACHABLE'], JSON.stringify(replies));
+      // (the caller answered by the main thread, on its own message: the callee told only that it was, so it says nothing on the port)
+      assert.deepStrictEqual(results.map((r) => [r.channel, r.invokeId, r.epoch, r.errCode]), [['65:66', 1, 'e', 'CTX_CALL_UNDECLARED'], ['65:66', 2, 'e', 'LEDGER_UNREACHABLE']], JSON.stringify(results));
+      assert.deepStrictEqual(replies.map((r) => [r.errCode, r.answered]), [['CTX_CALL_UNDECLARED', true], ['LEDGER_UNREACHABLE', true]], JSON.stringify(replies));
       assert.deepStrictEqual([tokens().handedTo(undeclared, 'CTX_CALL_UNDECLARED') != null, tokens().handedTo(ledger, 'LEDGER_UNREACHABLE') != null], [true, true]);
       assert.strictEqual(passedOn(ledger, 'LEDGER_UNREACHABLE'), 'LEDGER_UNREACHABLE');
+      // (and as the call's own refusal, which its failing is said to have had, as on the routed path)
+      assert.deepStrictEqual([tokens().refusedOf(undeclared), tokens().refusedOf(ledger)], [{code: 'CTX_CALL_UNDECLARED', to: 'module'}, {code: 'LEDGER_UNREACHABLE', to: 'module'}]);
     } finally {
       Object.assign(moduleSpec, savedSpec);
       CHUtil.ci = savedCi;
     }
+  });
+});
+
+// What the main thread refuses a composer's call with on the direct peer path is that call's own refusal, as on the routed
+// path (call-tokens noteRefused): the end caller of a composer that then fails untyped is told what the runtime refused one of
+// its calls with, and a part's refusal passes up to its caller's call when the part fails -- only while that call has not moved
+// on since (its seq). And every code the main thread hands a call is kept: none crowds out a later one.
+describe('composition 27: the peer path\'s refusals, as the routed path\'s', () => {
+  const PeerChannelBroker = require('../../lib/peer-channel-broker');
+  const {toArrayBuffer} = require('../../lib/serialized-result');
+  const issued = [];
+  afterEach(() => { for (const t of issued.splice(0)) tokens().drop(t); });
+  const token = (workerId, extra = {}) => { const t = tokens().issue(Object.assign({billingKey: 'k', identityKey: 'id-k', workerId: workerId, deviceID: 'd-caller'}, extra)); issued.push(t); return t; };
+  const callerOf = (workerId, declared = new Set(['d-part|svc|act'])) => ({workerId: workerId, bindings: {'d-caller': {identity: null, module: 'caller', targets: declared}},
+    sendPeerAnnounceRefusedToChild: () => {}});
+  const announce = (b, caller, channel, invokeId, t, action = 'act') => b.handleAnnouncement({channel: channel, invokeId: invokeId, token: t, deviceID: 'd-part',
+    serviceID: 'svc', actionName: action, epoch: 'e', inputBytes: toArrayBuffer(serialize({input: {}}))}, caller);
+  const broker = (caller, callee, channel) => {
+    const b = new PeerChannelBroker({deviceMap: {'d-part': callee}});
+    b.channelRegistry[channel] = {callerWM: caller, calleeWM: callee, grants: {}};
+    return b;
+  };
+
+  it('an announcement refused is the call\'s own refusal; one of its calls going through after clears it', () => {
+    const caller = callerOf(71);
+    const callee = {workerId: 72, moduleName: 'part'};
+    const b = broker(caller, callee, '71:72');
+    const t = token(71);
+    announce(b, caller, '71:72', 1, t, 'other');
+    assert.deepStrictEqual(tokens().refusedOf(t), {code: 'CTX_CALL_UNDECLARED', to: 'module'});
+    announce(b, caller, '71:72', 2, t);
+    assert.strictEqual(tokens().refusedOf(t), null, 'cleared by the call that went through');
+  });
+
+  it('a match refused as not ready is the callee\'s state: said as another module\'s', () => {
+    const {meterId} = require('../../lib/key-fingerprint');
+    const results = [];
+    const caller = Object.assign(callerOf(73), {sendPeerResultToChild: (m) => results.push(m)});
+    const replies = [];
+    // (the callee's verdict not delivered: no binding for its device yet)
+    const callee = {workerId: 74, moduleName: 'part', moduleSpec: {}, bindings: {}, sendPeerMeteringReplyToChild: (m) => replies.push(m)};
+    const b = broker(caller, callee, '73:74');
+    // (a channel that grants the caller this device: so the answer is not ready, never not granted)
+    b.channelRegistry['73:74'].grants = {g: {deviceID: 'd-part', meters: new Set([meterId('id-k')])}};
+    const t = token(73);
+    announce(b, caller, '73:74', 1, t);
+    b.handleMeteringRequest({channel: '73:74', invokeId: 1}, 'm1', callee);
+    assert.deepStrictEqual(replies.map((r) => [r.errCode, r.answered]), [['CTX_CALL_NOT_READY', true]], JSON.stringify(replies));
+    assert.deepStrictEqual(results.map((r) => r.errCode), ['CTX_CALL_NOT_READY']);
+    assert.deepStrictEqual(tokens().refusedOf(t), {code: 'CTX_CALL_NOT_READY', to: 'module', state: true});
+  });
+
+  it('a part\'s refusal passes up to its caller\'s call when the part fails, unless that call has moved on since', () => {
+    for (const movedOn of [false, true]) {
+      // the composer's call; the part's token for its matched invoke, chained to it, as issueMatched issues it
+      const outer = token(81);
+      const part = token(82, {parent: outer, deviceID: 'd-part'});
+      if (movedOn) tokens().noteThrough(outer, 81);
+      // the part's own peer call refused at its announcement (the part is the caller of another channel)
+      const partCaller = Object.assign(callerOf(82), {bindings: {'d-part': {identity: null, module: 'part', targets: new Set()}}});
+      const b = broker(partCaller, {workerId: 83, moduleName: 'deep'}, '82:83');
+      b.handleAnnouncement({channel: '82:83', invokeId: 1, token: part, deviceID: 'd-part', serviceID: 'svc', actionName: 'act', epoch: 'e',
+        inputBytes: toArrayBuffer(serialize({input: {}}))}, partCaller);
+      assert.deepStrictEqual(tokens().refusedOf(part), {code: 'CTX_CALL_UNDECLARED', to: 'module'}, 'the part\'s own');
+      // the part then fails: its invoke reported not served, its token dropped as failed (forgetUnbilled)
+      tokens().drop(part, {failed: true});
+      assert.deepStrictEqual(tokens().refusedOf(outer), movedOn ? null : {code: 'CTX_CALL_UNDECLARED', to: 'module', further: true}, `moved on: ${movedOn}`);
+    }
+  });
+
+  // (the async match refusals: the input's check answering after the caller's deadline; a caller worker that can't be sent
+  // its answer)
+  describe('a match refused late, or to a caller that can\'t be answered', () => {
+    const moduleSpec = require('../../lib/module-spec');
+    let saved = null;
+    beforeEach(() => { saved = {checkInput: moduleSpec.checkInput, validateSerialized: moduleSpec.validateSerialized}; });
+    afterEach(() => { Object.assign(moduleSpec, saved); });
+    const until = async (done) => { const end = Date.now() + 5000; while (!done() && Date.now() < end) await new Promise((r) => setTimeout(r, 5)); };
+    const setup = (callerExtra) => {
+      const replies = [];
+      const caller = Object.assign(callerOf(75), callerExtra);
+      const callee = {workerId: 76, moduleName: 'part', moduleSpec: {}, bindings: {'d-part': {identity: null, module: 'part', targets: new Set()}},
+        sendPeerMeteringReplyToChild: (m) => replies.push(m)};
+      return {replies, caller, callee, b: broker(caller, callee, '75:76')};
+    };
+
+    it('a refusal that comes after the caller\'s deadline is only handed to it, never its own refusal', async () => {
+      let release = null;
+      moduleSpec.checkInput = (own, deviceID, serviceID, actionName) => ({key: 'k', serviceID: serviceID, actionName: actionName});
+      moduleSpec.validateSerialized = () => new Promise((r) => { release = () => r({refused: [new CountinghouseError('INPUT_DATA_VALIDATION_FAIL', 'late')], buffer: null}); });
+      const results = [];
+      const {replies, caller, callee, b} = setup({sendPeerResultToChild: (m) => results.push(m)});
+      const t = token(75);
+      b.handleAnnouncement({channel: '75:76', invokeId: 1, token: t, deviceID: 'd-part', serviceID: 'svc', actionName: 'act', epoch: 'e', timeLeftMs: 40,
+        inputBytes: toArrayBuffer(serialize({input: {}}))}, caller);
+      b.handleMeteringRequest({channel: '75:76', invokeId: 1}, 'm1', callee);
+      await until(() => release != null);
+      // (past the deadline the announcement set: by the clock, as main decides it)
+      const end = Date.now() + 60;
+      while (Date.now() < end) await new Promise((r) => setTimeout(r, 10));
+      release();
+      await until(() => replies.length === 1);
+      assert.strictEqual(replies[0].errCode, 'INPUT_DATA_VALIDATION_FAIL');
+      assert.strictEqual(tokens().refusedOf(t), null, 'not its own refusal');
+      assert.ok(tokens().handedTo(t, 'INPUT_DATA_VALIDATION_FAIL') != null, 'handed');
+    });
+
+    it('a caller worker that can\'t be sent its answer: the callee is not told answered, so it says the refusal on the port', () => {
+      for (const extra of [{}, {sendPeerResultToChild: () => { throw new Error('DataCloneError'); }}]) {
+        const {replies, caller, callee, b} = setup(extra);
+        const t = token(75);
+        announce(b, caller, '75:76', 1, t);
+        // (the callee's device not its: refused at the match, synchronously)
+        b.dm.deviceMap['d-part'] = {workerId: 99};
+        b.handleMeteringRequest({channel: '75:76', invokeId: 1}, 'm1', callee);
+        assert.strictEqual(replies.length, 1, JSON.stringify(replies));
+        assert.strictEqual(replies[0].answered, undefined, JSON.stringify(replies[0]));
+      }
+    });
+  });
+
+  it('every code the main thread hands a call is kept: sixteen others never crowd out a later genuine one', () => {
+    const {CODES} = require('../../lib/error-catalogue');
+    const t = token(91);
+    const others = Object.keys(CODES).filter((c) => c !== 'ASK_PENDING').slice(0, 20);
+    for (const c of others) tokens().noteHanded(t, c, 91, `words for ${c}`);
+    tokens().noteHanded(t, 'ASK_PENDING', 91, 'the runtime\'s words');
+    const got = tokens().handedTo(t, 'ASK_PENDING');
+    assert.ok(got != null, 'kept');
+    // (its words past the first sixteen: the catalogue's own, as an unrecorded code's)
+    assert.strictEqual(got.message, null);
+    assert.deepStrictEqual(others.slice(0, 16).map((c) => tokens().handedTo(t, c).message), others.slice(0, 16).map((c) => `words for ${c}`));
   });
 });

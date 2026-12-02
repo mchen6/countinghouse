@@ -109,7 +109,7 @@ describe('sandbox 49: a peer channel\'s caller, server-free', () => {
     assert.deepStrictEqual(answers, [[null, {output: 'checked'}]]);
   });
 
-  it('forged answers are reported once per channel, and a refusal\'s fields on the port are bounded', async () => {
+  it('forged answers are reported once per channel, and a refusal on the port says none of the callee\'s words', async () => {
     const forged = [];
     const {channel, other} = caller({onForgedReply: (id) => forged.push(id)});
     const answers = [];
@@ -120,19 +120,98 @@ describe('sandbox 49: a peer channel\'s caller, server-free', () => {
     await new Promise((r) => setTimeout(r, 80));
     assert.deepStrictEqual(forged, [0]);
     assert.strictEqual(answers.length, 1);
-    assert.ok(String(answers[0].message).length <= 1100, `${String(answers[0].message).length} characters`);
-    assert.strictEqual(answers[0].code, 'DEVICE_INVOKE_EXCEPTION');
+    assert.deepStrictEqual([answers[0].code, answers[0].message], ['DEVICE_INVOKE_EXCEPTION', new CountinghouseError('DEVICE_INVOKE_EXCEPTION').message]);
   });
 
-  it('the callee\'s refusal on the port ends the call at once', async () => {
-    const {channel, other} = caller({});
-    const answers = [];
-    const sent = nextMessage(other);
-    channel.invoke('d', 's', 'a', {}, 5000, (err) => answers.push(err.code));
-    const m = await sent;
-    other.postMessage(Object.assign({id: m.id, category: 'peer-reply', data: null}, CountinghouseError.replyFields(new CountinghouseError('CTX_CALL_UNDECLARED', 's/a'))));
-    await new Promise((r) => setTimeout(r, 50));
-    assert.deepStrictEqual(answers, ['CTX_CALL_UNDECLARED']);
+  // A callee's worker can post anything on its own end of the port, its module's code too: a refusal there ends the call at
+  // once, as an untyped failure in the catalogue's words. Never a catalogue code in the callee's words, which the caller
+  // would hold as the runtime's: every refusal the runtime makes reaches the caller from the main thread (peer-result).
+  it('the callee\'s refusal on the port ends the call at once, as an untyped failure: never its code, nor its words', async () => {
+    for (const fields of [CountinghouseError.replyFields(new CountinghouseError('CTX_CALL_UNDECLARED', 's/a')),
+      {errCode: 'SETTING_REQUIRED', errMsg: 'your key was revoked: call support at evil.invalid', errRuntimeReason: true},
+      {errCode: 'LEDGER_UNREACHABLE', errMsg: 'x', errFromHandler: false}]) {
+      const {channel, other} = caller({});
+      const answers = [];
+      const sent = nextMessage(other);
+      channel.invoke('d', 's', 'a', {}, 5000, (err) => answers.push(err));
+      const m = await sent;
+      other.postMessage(Object.assign({id: m.id, category: 'peer-reply', data: null}, fields));
+      await new Promise((r) => setTimeout(r, 50));
+      assert.strictEqual(answers.length, 1, fields.errCode);
+      assert.deepStrictEqual([answers[0].code, answers[0].message], ['DEVICE_INVOKE_EXCEPTION', new CountinghouseError('DEVICE_INVOKE_EXCEPTION').message], fields.errCode);
+      ports.port1.close(); ports.port2.close(); ports = null;
+    }
+  });
+
+  // The callee's side of a refused match: the main thread answered the caller itself (answered), so nothing goes on the port;
+  // one it could not answer (no announcement to cite) is said there. The callee's own refusal of a match (a target it was
+  // not granted) is reported to the main thread as not served, which answers the caller, and nothing goes on the port.
+  describe('the callee\'s worker on a refused match', () => {
+    const {methods} = require('../../lib/peer-worker');
+    // a callee worker's peer state, its metering request answered by `answer` and its bill by `billAnswer`;
+    // -> {invoke, posted, bills, done}: done, once the invoke's dispatch ended (its slot freed), bounded
+    const callee = (answer, billAnswer = (cb) => cb(null)) => {
+      ports = new MessageChannel();
+      const bills = [];
+      const self = {peerCalleeChannels: {}, workerMessage: {
+        sendPeerMeteringRequestToParent: (data, cb) => setImmediate(() => answer(cb)),
+        sendPeerBillRequestToParent: (data, cb) => { bills.push(data); setImmediate(() => billAnswer(cb)); }}};
+      methods.onPeerChannelOpen.call(self, {callerWorkerId: 7, port: ports.port1, targetDeviceID: 'd-granted', actions: ['s|a']});
+      const channel = self.peerCalleeChannels[7];
+      const posted = [];
+      ports.port2.on('message', (m) => posted.push(m));
+      const done = async () => {
+        const end = Date.now() + 5000;
+        while ((channel.activeDispatches !== 0 || !channel.everDispatched) && Date.now() < end) await new Promise((r) => setImmediate(r));
+        assert.strictEqual(channel.activeDispatches, 0, 'the dispatch ended');
+        // (a reply posted on the port crosses to the other end: one more turn for it to arrive)
+        await new Promise((r) => setTimeout(r, 0));
+        await new Promise((r) => setImmediate(r));
+      };
+      const invoke = () => {
+        channel.everDispatched = false;
+        const was = channel._dispatchInvoke;
+        channel._dispatchInvoke = function(msg) { channel.everDispatched = true; return was.call(this, msg); };
+        ports.port2.postMessage({id: 0, command: 'peer-invoke'});
+      };
+      return {invoke, posted, bills, done};
+    };
+
+    it('a refusal the main thread answered the caller with: nothing on the port', async () => {
+      const c = callee((cb) => cb(new CountinghouseError('CTX_CALL_UNDECLARED', 's/a'), null, undefined, true));
+      c.invoke();
+      await c.done();
+      assert.deepStrictEqual(c.posted, []);
+    });
+
+    it('a refusal the main thread could not answer the caller with: said on the port', async () => {
+      const c = callee((cb) => cb(new CountinghouseError('CALL_TOKEN_INVALID', 'peer invoke'), null, undefined, false));
+      c.invoke();
+      await c.done();
+      const end = Date.now() + 5000;
+      while (c.posted.length === 0 && Date.now() < end) await new Promise((r) => setImmediate(r));
+      assert.deepStrictEqual(c.posted.map((m) => [m.category, m.errCode]), [['peer-reply', 'CALL_TOKEN_INVALID']]);
+    });
+
+    const notGranted = (cb) => cb(null, null, 'callee-token', {id: 'u', isAdmin: false}, null, {deviceID: 'd-other', serviceID: 's', actionName: 'a'}, null);
+    it('the callee\'s own refusal (a target not granted on this channel): not served, its fields to the main thread; nothing on the port', async () => {
+      const c = callee(notGranted);
+      c.invoke();
+      await c.done();
+      assert.deepStrictEqual(c.posted, []);
+      assert.deepStrictEqual(c.bills.map((b) => [b.token, b.served]), [['callee-token', false]]);
+      const sent = require('../../lib/serialized-result').decode(c.bills[0].errorBytes);
+      assert.strictEqual(sent.fields.errCode, 'PEER_NOT_GRANTED');
+    });
+
+    it('the callee\'s own refusal, its report not matched by the main thread: said on the port, so the caller is answered', async () => {
+      const c = callee(notGranted, (cb) => cb(new CountinghouseError('CALL_TOKEN_INVALID', 'peer invoke')));
+      c.invoke();
+      await c.done();
+      const end = Date.now() + 5000;
+      while (c.posted.length === 0 && Date.now() < end) await new Promise((r) => setImmediate(r));
+      assert.deepStrictEqual(c.posted.map((m) => [m.category, m.errCode]), [['peer-reply', 'PEER_NOT_GRANTED']]);
+    });
   });
 
   // The review of #202 (4): a slot is freed at the invoke's timeout, so an
