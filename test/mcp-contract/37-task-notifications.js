@@ -550,10 +550,24 @@ function spawnedSuite(label, extraArgs, port, {full = true} = {}) {
       await tick(1500);
       // (a working notice may come first: the first pass's start can reach
       // the hub after the listen opened)
-      const seq = notices(s).map((n) => n.status);
+      const all = notices(s);
+      const seq = all.map((n) => n.status);
       const from = seq.indexOf('input_required');
-      assert.ok(seq.slice(0, from).every((x) => x === 'working'), JSON.stringify(seq));
-      assert.deepStrictEqual(seq.slice(from), ['input_required', 'working', 'completed'], JSON.stringify(seq));
+      assert.ok(from >= 0 && seq.slice(0, from).every((x) => x === 'working'), JSON.stringify(seq));
+      // After the answer: one or more working, then completed once, last. The
+      // run again can be told working twice (on Redis, queued and then taken
+      // by a worker: lib/job-control.js 'waiting' and 'active'), and the hub
+      // sends the later view too when it differs and the pass outlasts the
+      // window (TASK_NOTICE_MS). Each is a view of its own: the hub never
+      // sends the same one twice; a few at most, so a storm still fails.
+      const after = all.slice(from + 1);
+      const working = after.slice(0, -1);
+      assert.deepStrictEqual(after.map((n) => n.status), [...working.map(() => 'working'), 'completed'], JSON.stringify(seq));
+      assert.ok(working.length >= 1 && working.length <= 3, JSON.stringify(seq));
+      for (let i = 1; i < working.length; i++) {
+        assert.notDeepStrictEqual(working[i], working[i - 1], 'never the same view twice');
+        assert.ok(Date.parse(working[i].lastUpdatedAt) >= Date.parse(working[i - 1].lastUpdatedAt), JSON.stringify(working));
+      }
       const done = notices(s).find((n) => n.status === 'completed');
       assert.deepStrictEqual(done.result, (await get(KEY_A, t)).result, 'tasks/get\'s own result');
       assert.deepStrictEqual(done.result.structuredContent.answer, {yes: true});
