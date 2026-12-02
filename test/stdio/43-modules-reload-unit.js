@@ -419,7 +419,7 @@ describe('stdio 43: the module form\'s reload on the unit machinery (M4a items 3
     assert.strictEqual(log.filter((l) => l === `loaded ${P}@1.0.0`).length, 1, `switched once, never loaded again through the link: ${log.join('; ')}`);
   });
 
-  it('a kept module running from a real directory outside the roots is recorded at the directory asked, never there', async () => {
+  it('a kept module running from a real directory outside the roots is recorded with nothing to go back to, never there nor at the directory asked', async () => {
     const {mm, dm} = runtime();
     await loadBoth(mm, dm, '1.0.0');
     writeModule(at('@t/ch-pack-y', '1.0.0'), {name: '@t/ch-pack-y', version: '1.0.0', role: 'part', calls: ['ch-step-k/svc.run']});
@@ -427,7 +427,24 @@ describe('stdio 43: the module form\'s reload on the unit machinery (M4a items 3
     const outside = writeModule(path.join(root, 'outside-k', 'ch-step-k'), {name: '@t/ch-step-k', version: '1.0.0', role: 'part'});
     mm.modules['@t/ch-step-k'].modulePath = fs.realpathSync.native(outside);
     await reloadTo(mm, dm, '1.0.0');
-    assert.strictEqual(mm.packsInPlace.get('@t/ch-pack-s').modules.get('@t/ch-step-k').path, fs.realpathSync.native(at('@t/ch-step-k', '1.0.0')));
+    assert.strictEqual(mm.packsInPlace.get('@t/ch-pack-s').modules.get('@t/ch-step-k').path, null);
+  });
+
+  it('a module recorded with nothing to go back to: a later failed switch of it leaves it uncertain, never loads it from the directory asked', async () => {
+    const {mm, dm, log} = runtime({failVersion: '2.0.0', failName: '@t/ch-step-k'});
+    await loadBoth(mm, dm, '1.0.0');
+    writeModule(at('@t/ch-pack-y', '1.0.0'), {name: '@t/ch-pack-y', version: '1.0.0', role: 'part', calls: ['ch-step-k/svc.run']});
+    await mip.loadPack(mm, {type: 'load', name: '@t/ch-pack-y', dirs: {'@t/ch-pack-y': at('@t/ch-pack-y', '1.0.0'), '@t/ch-step-k': at('@t/ch-step-k', '1.0.0')}}, dm);
+    const outside = writeModule(path.join(root, 'outside-k2', 'ch-step-k'), {name: '@t/ch-step-k', version: '1.0.0', role: 'part'});
+    mm.modules['@t/ch-step-k'].modulePath = fs.realpathSync.native(outside);
+    await reloadTo(mm, dm, '1.0.0');
+    await mip.unloadPack(mm, {type: 'unload', name: '@t/ch-pack-y'});
+    writeModule(at('@t/ch-step-k', '2.0.0'), {name: '@t/ch-step-k', version: '2.0.0', role: 'part'});
+    log.length = 0;
+    await assert.rejects(mip.reloadPack(mm, {type: 'reload', names: ['@t/ch-pack-s'],
+      dirs: {'@t/ch-pack-s': at('@t/ch-pack-s', '1.0.0'), '@t/ch-step-p': at('@t/ch-step-p', '1.0.0'), '@t/ch-step-k': at('@t/ch-step-k', '2.0.0')}}, dm),
+    (e) => e.code === 'CONTROL_MODULE_UNCERTAIN');
+    assert.ok(!log.includes('loaded @t/ch-step-k@1.0.0'), `never loaded back from the directory asked: ${log.join('; ')}`);
   });
 
   it('a module these units don\'t hold, running outside any, is kept where it runs, though the reload names another directory', async () => {
@@ -850,7 +867,6 @@ describe('stdio 43: the module form\'s reload on the unit machinery (M4a items 3
     const S = '@t/ch-pack-s';
     const P = '@t/ch-step-p';
     const K = '@t/ch-step-k';
-    const byName = (kept) => Object.fromEntries(kept.map((k) => [k.name, k]));
 
     it('a module another unnamed unit holds, named from another directory: kept where it runs, held by that unit; the units\' own unchanged ones not listed', async () => {
       const {mm, dm} = runtime();
@@ -877,7 +893,39 @@ describe('stdio 43: the module form\'s reload on the unit machinery (M4a items 3
       const runs = mm.modules[K].modulePath;
       const moved = writeModule(path.join(store, 'moved-kept-o', 'ch-step-k'), {name: K, version: '1.0.0', role: 'part'});
       const r = await mip.reloadPack(mm, {type: 'reload', names: [S], dirs: {[S]: at(S, '1.0.0'), [P]: at(P, '1.0.0'), [K]: moved}}, dm);
-      assert.deepStrictEqual(byName(r.kept)[K], {name: K, dir: runs, heldBy: null});
+      assert.deepStrictEqual(r.kept, [{name: K, dir: runs, heldBy: null}]);
+    });
+
+    it('a kept directory the channel can\'t say (a hidden character): refused before anything switches, the reload\'s and the load\'s (CONTROL_FAILED)', async () => {
+      const {mm, dm, log} = runtime();
+      await loadBoth(mm, dm, '1.0.0');
+      writeModule(at('@t/ch-pack-y', '1.0.0'), {name: '@t/ch-pack-y', version: '1.0.0', role: 'part', calls: ['ch-step-k/svc.run']});
+      await mip.loadPack(mm, {type: 'load', name: '@t/ch-pack-y', dirs: {'@t/ch-pack-y': at('@t/ch-pack-y', '1.0.0'), [K]: at(K, '1.0.0')}}, dm);
+      mm.modules[K].modulePath = `${mm.modules[K].modulePath}​`;
+      log.length = 0;
+      await assert.rejects(reloadTo(mm, dm, '2.0.0'), (e) => e.code === 'CONTROL_FAILED' && /within the channel's bounds/.test(e.message));
+      assert.ok(!log.some((l) => l.startsWith('held ') || l.startsWith('loaded ')), `nothing switched: ${log.join('; ')}`);
+      writeModule(at('@t/ch-pack-z', '1.0.0'), {name: '@t/ch-pack-z', version: '1.0.0', role: 'part', calls: ['ch-step-k/svc.run']});
+      await assert.rejects(mip.loadPack(mm, {type: 'load', name: '@t/ch-pack-z', dirs: {'@t/ch-pack-z': at('@t/ch-pack-z', '1.0.0'), [K]: at(K, '1.0.0')}}, dm),
+        (e) => e.code === 'CONTROL_FAILED' && /within the channel's bounds/.test(e.message));
+      assert.ok(!log.includes('loaded @t/ch-pack-z@1.0.0'), 'nothing loaded');
+    });
+
+    it('a kept module that ends while the reload runs: the record and the answer say the directory it last ran from, read once', async () => {
+      const {mm, dm} = runtime();
+      await loadBoth(mm, dm, '1.0.0');
+      writeModule(at('@t/ch-pack-y', '1.0.0'), {name: '@t/ch-pack-y', version: '1.0.0', role: 'part', calls: ['ch-step-k/svc.run']});
+      await mip.loadPack(mm, {type: 'load', name: '@t/ch-pack-y', dirs: {'@t/ch-pack-y': at('@t/ch-pack-y', '1.0.0'), [K]: at(K, '1.0.0')}}, dm);
+      const ran = mm.modules[K].modulePath;
+      const moved = writeModule(path.join(store, 'moved-ends', 'ch-step-k'), {name: K, version: '1.0.0', role: 'part'});
+      // (K ends -- off the map -- while P is switched)
+      const byWorker = mm.loadModuleByWorker;
+      let ended = false;
+      mm.loadModuleByWorker = (p, name, version, cb, opts) => { if (name === P) { delete mm.modules[K]; ended = true; } return byWorker(p, name, version, cb, opts); };
+      const r = await mip.reloadPack(mm, {type: 'reload', names: [S], dirs: {[S]: at(S, '2.0.0'), [P]: at(P, '2.0.0'), [K]: moved}}, dm);
+      assert.deepStrictEqual(r.kept, [{name: K, dir: ran, heldBy: '@t/ch-pack-y'}]);
+      assert.ok(ended, 'K ended while P was switched');
+      assert.strictEqual(mm.packsInPlace.get(S).modules.get(K).path, ran, 'recorded where it last ran, as answered');
     });
 
     it('a unit\'s own module it leaves as it is, whose directory nothing here can say: refused too, though not listed', async () => {
