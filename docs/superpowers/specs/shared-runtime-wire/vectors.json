@@ -675,6 +675,7 @@
       "project plugin or marketplace",
       "plugin hook present",
       "client settings unreadable",
+      "client settings took too long to check",
       "no conditions known",
       "not an interactive session",
       "project directory unknown"
@@ -705,6 +706,12 @@
         "why": "a reason with no place",
         "value": {
           "reason": "not an interactive session"
+        }
+      },
+      {
+        "why": "a check past its time",
+        "value": {
+          "reason": "client settings took too long to check"
         }
       }
     ],

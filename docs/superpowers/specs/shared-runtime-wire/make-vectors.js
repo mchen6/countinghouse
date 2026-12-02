@@ -261,12 +261,13 @@ const out = {
     // the one definition of a hidden character (a RegExp class body, with
     // the u flag): ch-local's cleaner and each rule check use it
     hiddenClass: HIDDEN_CLASS,
-    reasons: ['client hook present', 'project plugin or marketplace', 'plugin hook present', 'client settings unreadable', 'no conditions known', 'not an interactive session', 'project directory unknown'],
+    reasons: ['client hook present', 'project plugin or marketplace', 'plugin hook present', 'client settings unreadable', 'client settings took too long to check', 'no conditions known', 'not an interactive session', 'project directory unknown'],
     accepted: [
       {why: 'a hook in the user\'s settings', value: {reason: 'client hook present', at: '~/.claude/settings.json'}},
       {why: 'a plugin with a hook', value: {reason: 'plugin hook present', at: '~/.claude/plugins/cache/example-market/example-plugin/1.0.0'}},
       {why: 'a directory whose name starts with two dots is still under the home', value: {reason: 'client hook present', at: '~/..dotfiles/.claude/settings.json'}},
-      {why: 'a reason with no place', value: {reason: 'not an interactive session'}}
+      {why: 'a reason with no place', value: {reason: 'not an interactive session'}},
+      {why: 'a check past its time', value: {reason: 'client settings took too long to check'}}
     ],
     refused: [
       {why: 'not an object', value: 'client hook present'},
