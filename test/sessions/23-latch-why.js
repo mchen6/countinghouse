@@ -50,6 +50,9 @@ describe('sessions 23: the latch says why (conditionsWhy)', () => {
   // every other reason, one added later too, says the configuration could not be checked)
   it('as a sentence: only a finding could answer forms by itself; every other reason could not be checked', () => {
     const found = ['client hook present', 'plugin hook present', 'project plugin or marketplace'];
+    // (each finding a reason of the closed set, and exactly these three said as found)
+    assert.deepStrictEqual(found.filter((r) => !conditionsWhy.REASONS.includes(r)), []);
+    assert.strictEqual(conditionsWhy.REASONS.filter((r) => /could answer forms by itself/.test(conditionsWhy.said({reason: r}))).length, 3);
     for (const reason of conditionsWhy.REASONS) {
       const by = found.includes(reason) ? 'could answer forms by itself' : 'could not be checked';
       assert.strictEqual(conditionsWhy.said({reason}), `this client's configuration ${by} (${reason})`, reason);
