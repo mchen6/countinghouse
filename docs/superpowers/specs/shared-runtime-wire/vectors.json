@@ -1376,7 +1376,9 @@
                   "slot": "GITHUB_TOKEN",
                   "url": "https://api.example.com/mcp/",
                   "headers": {},
-                  "tools": null
+                  "tools": [
+                    "list_issues"
+                  ]
                 }
               }
             }
@@ -1400,7 +1402,9 @@
                   "slot": "COUNTINGHOUSE_CREDENTIAL_1",
                   "url": "https://api.example.com/mcp/",
                   "headers": {},
-                  "tools": null,
+                  "tools": [
+                    "list_issues"
+                  ],
                   "scheme": "Bearer"
                 }
               }

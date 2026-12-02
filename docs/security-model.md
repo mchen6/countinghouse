@@ -2302,7 +2302,7 @@ the main thread's, not the module's (spec:
   variable and origin gets nothing, and so does a version of the bound
   module that sends it to another origin or under another name.
 - **Bound to the endpoint and tools it was given for.** A version 2 binding
-  may name them: `{slot, url, headers, tools}`. A version of the module
+  names them: `{slot, url, headers, tools}`, never a bare slot. A version of the module
   whose remote declares another URL or other declared headers (names
   compared without case), or a tool outside the bound list, gets no key
   until the binding is made again; the refusal names what changed, never a

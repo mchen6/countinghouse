@@ -1499,20 +1499,22 @@ Declare it in `package.json`. The shortest declaration:
 ```json
 "countinghouse": {
   "remotes": [
-    {"name": "github", "url": "https://api.githubcopilot.com/mcp/", "credential": "GITHUB_TOKEN"}
+    {"name": "github", "url": "https://api.githubcopilot.com/mcp/", "credential": "GITHUB_TOKEN",
+     "tools": ["list_issues"]}
   ]
 }
 ```
 
-`"credential": "GITHUB_TOKEN"` means `{"env": "GITHUB_TOKEN"}`, with the
-header `Authorization` and the scheme `Bearer`; `transport` defaults to
-`"streamable-http"`. The load keeps the expanded form, and
+`tools`, the remote's tools the module calls, is required: a remote that
+names none is refused at load. `"credential": "GITHUB_TOKEN"` means
+`{"env": "GITHUB_TOKEN"}`, with the header `Authorization` and the scheme
+`Bearer`; `transport` defaults to `"streamable-http"`. The load keeps the expanded form, and
 `countinghouse-validate` prints it for every remote, with where its
 credential goes:
 
 ```
-remote github: {"name":"github","transport":"streamable-http","url":"https://api.githubcopilot.com/mcp/","credential":{"env":"GITHUB_TOKEN","header":"Authorization","scheme":"Bearer"}}
-  sends the credential GITHUB_TOKEN to https://api.githubcopilot.com as "Authorization: Bearer <value>"
+remote github: {"name":"github","transport":"streamable-http","url":"https://api.githubcopilot.com/mcp/","tools":["list_issues"],"credential":{"env":"GITHUB_TOKEN","header":"Authorization","scheme":"Bearer"}}
+  sends the credential GITHUB_TOKEN to https://api.githubcopilot.com as "Authorization: Bearer <value>", when it connects and lists the tools, and to call only "list_issues"
 ```
 
 The full form:
