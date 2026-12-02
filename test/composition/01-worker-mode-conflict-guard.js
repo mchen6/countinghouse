@@ -93,6 +93,24 @@ describe('worker-mode registration from the main thread\'s spec: conflict guard'
     assert.strictEqual(deviceManager.deviceMap[deviceID], existingEntry);
   });
 
+  // a device purged at its startup verdict is no longer "purged" once its module registers a device under the ID again (a reload
+  // that passed): decided as any listed device, never the one answer it had while purged
+  it('a registration under an ID purged at its startup verdict clears the mark', async () => {
+    const deviceManager = new DeviceManager(stubModuleManager());
+    const wm = await workerWithSpec('purged-then-back', 'p-module', '/modules/p');
+    const deviceID = wm.moduleSpec.deviceID;
+    // registered, then purged at its startup verdict as the pass purges it (out of the map, marked with its owner)
+    assert.strictEqual(deviceManager.registerFromSpec(wm), true);
+    delete deviceManager.deviceMap[deviceID];
+    deviceManager.purgedAtVerdict.set(deviceID, deviceManager.moduleOfDevice(deviceID));
+    // (the control: marked, its module owning it)
+    assert.ok(deviceManager.purgedNow(deviceID) === true, 'marked');
+    assert.strictEqual(deviceManager.registerFromSpec(wm), true);
+    assert.ok(deviceManager.purgedAtVerdict.has(deviceID) === false, 'the registration cleared the mark');
+    delete deviceManager.deviceMap[deviceID];
+    assert.ok(deviceManager.purgedNow(deviceID) === false, 'out of the map again (a restart): not purged');
+  });
+
   it('a non-conflicting registration completes normally', async () => {
     const deviceManager = new DeviceManager(stubModuleManager());
     const wm = await workerWithSpec('unique-name', 'a-module', '/modules/a');
