@@ -67,7 +67,7 @@ describe('store 03: --store, --storePath, --meter (LM1 B2)', function() {
     const secret = ['pw', 'xyz', String(process.pid)].join('');
     for (const bad of [`redis://user:${secret}@127.0.0.1:abc/0`, `http://user:${secret}@127.0.0.1/0`, `not a url ${secret}`,
       `redis://user:${secret}@h%41:1`, `redis://:${secret}%zz@127.0.0.1:1`]) {
-      const run = spawnSync(process.execPath, [path.join(ROOT, 'framework.js'), '--workerThread', '--bindAddr', '127.0.0.1', '--port', String(testPort(9730)), '--redisUrl', bad],
+      const run = spawnSync(process.execPath, [path.join(ROOT, 'framework.js'), '--workerThread', '--moduleSandbox', 'enforce', '--bindAddr', '127.0.0.1', '--port', String(testPort(9730)), '--redisUrl', bad],
         {cwd: ROOT, encoding: 'utf8', timeout: 20000, killSignal: 'SIGKILL'});
       assert.strictEqual(run.status, 2, `${run.signal} ${run.stderr.replace(secret, '<secret>').slice(0, 400)}`);
       assert.ok(/--redisUrl is not a valid Redis URL/.test(run.stderr), run.stderr.replace(secret, '<secret>'));
