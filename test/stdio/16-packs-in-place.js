@@ -49,7 +49,7 @@ function writeModule(dir, {name, version = '1.0.0', role, calls, remotes, servic
 // sharedVersion, sharedBroken: the shared part at another version, whose
 // handler file is missing, so its spawn is refused (lib/module-manager.js
 // spawnModuleWorker's layout check, after a reload has unloaded the old one).
-function packVersion(home, scenario, tool, version, {slow = false, remote = false, base = path.join(home, 'packs'), brokenPart = false,
+function packVersion(home, scenario, tool, version, {slow = false, base = path.join(home, 'packs'), brokenPart = false,
   sharedVersion = '1.0.0', sharedBroken = false} = {}) {
   const nm = path.join(base, scenario, version, 'node_modules');
   const shared = writeModule(path.join(nm, 'ch-step-shared'), {name: 'ch-step-shared', version: sharedVersion, role: 'part', service: 'stepService',
@@ -64,8 +64,7 @@ function packVersion(home, scenario, tool, version, {slow = false, remote = fals
     ? `module.exports = async (input, ctx) => { await new Promise((r) => setTimeout(r, Number(input.sleepMs) || 0)); const p = await ctx.call('ch-step-shared/stepService.run', {}); return {output: {version: '${version}', part: p.output.part}}; };\n`
     : `module.exports = async (input, ctx) => { const p = await ctx.call('ch-step-shared/stepService.run', {}); return {output: {version: '${version}', part: p.output.part}}; };\n`;
   return writeModule(path.join(nm, scenario), {name: scenario, version, role: 'scenario', service: 'packService',
-    calls: ['ch-step-shared/stepService.run'].concat(brokenPart ? ['ch-step-broken/brokenService.run'] : []), actions: {[tool]: body},
-    remotes: remote ? [{name: 'needs', transport: 'streamable-http', url: 'https://remote.invalid/mcp', credential: {env: 'CH_TEST_PACK_TOKEN'}}] : undefined});
+    calls: ['ch-step-shared/stepService.run'].concat(brokenPart ? ['ch-step-broken/brokenService.run'] : []), actions: {[tool]: body}});
 }
 
 describe('stdio 16: packs loaded, unloaded and reloaded in place', function() {

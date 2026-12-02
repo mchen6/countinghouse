@@ -14,7 +14,7 @@ const TOKEN = `ghp_${'A'.repeat(36)}`;
 const OTHER = `ghp_${'B'.repeat(36)}`;
 
 const remoteFor = (url, credential) => {
-  const r = parseRemotes({name: 'm', countinghouse: {remotes: [{name: 'gh', transport: 'streamable-http', url: url, credential: credential}]}},
+  const r = parseRemotes({name: 'm', countinghouse: {remotes: [{name: 'gh', transport: 'streamable-http', url: url, credential: credential, tools: ['actions_list']}]}},
     {debug: true, redisEndpoint: {host: '127.0.0.1', port: 6379}});
   assert.deepStrictEqual(r.problems, []);
   return r.remotes[0];
@@ -119,17 +119,19 @@ describe('remote 02: version 2, by module', () => {
     return file;
   };
   const load = (modules) => credentials.loadFile(v2file(modules));
-  const BOUND = {'@countinghouse/ch-access-github': {[ORIGIN]: {GITHUB_TOKEN: SLOT1}}};
-  const short = (url, variable) => parseRemotes({name: 'm', countinghouse: {remotes: [{name: 'gh', url: url, credential: variable}]}},
+  // a binding as the file writes it: its slot, and the endpoint and tools the key is for (by default GHV2's own)
+  const bind = (slot, origin = ORIGIN, tools = ['actions_list']) => ({slot: slot, url: `${origin}/mcp/`, headers: {}, tools: tools});
+  const BOUND = {'@countinghouse/ch-access-github': {[ORIGIN]: {GITHUB_TOKEN: bind(SLOT1)}}};
+  const short = (url, variable) => parseRemotes({name: 'm', countinghouse: {remotes: [{name: 'gh', url: url, credential: variable, tools: ['actions_list']}]}},
     {debug: true, redisEndpoint: null}).remotes[0];
   const GHV2 = short(`${ORIGIN}/mcp/`, 'GITHUB_TOKEN');
   const entryOf = (loaded, name) => loaded.modules.get(name);
 
   it('parses version 2 into module -> origin -> variable -> slot, and the slots it fixes', () => {
-    const l = load(Object.assign({}, BOUND, {'@acme/tracker-access': {'https://api.tracker.example': {TRACKER_KEY: SLOT2}}}));
+    const l = load(Object.assign({}, BOUND, {'@acme/tracker-access': {'https://api.tracker.example': {TRACKER_KEY: bind(SLOT2, 'https://api.tracker.example')}}}));
     assert.strictEqual(l.version, 2);
-    assert.deepStrictEqual(entryOf(l, '@countinghouse/ch-access-github').get(ORIGIN).get('GITHUB_TOKEN'), {slot: SLOT1, url: null, headers: null, tools: null});
-    assert.deepStrictEqual(l.slots.get(SLOT2), {module: '@acme/tracker-access', origin: 'https://api.tracker.example', variable: 'TRACKER_KEY', binding: {slot: SLOT2, url: null, headers: null, tools: null}});
+    assert.deepStrictEqual(entryOf(l, '@countinghouse/ch-access-github').get(ORIGIN).get('GITHUB_TOKEN'), bind(SLOT1));
+    assert.deepStrictEqual(l.slots.get(SLOT2), {module: '@acme/tracker-access', origin: 'https://api.tracker.example', variable: 'TRACKER_KEY', binding: bind(SLOT2, 'https://api.tracker.example')});
     assert.strictEqual(load({}).modules.size, 0, 'an empty version 2 file binds nothing');
   });
 
@@ -142,24 +144,27 @@ describe('remote 02: version 2, by module', () => {
 
   it('refuses any environment name that is not a slot, and every other malformed version 2 file, naming the file and never a value', () => {
     const bad = [
-      {m: {[ORIGIN]: {GITHUB_TOKEN: 'COUNTINGHOUSE_IDENTITY_SECRET'}}},
-      {m: {[ORIGIN]: {GITHUB_TOKEN: 'PATH'}}},
-      {m: {[ORIGIN]: {GITHUB_TOKEN: 'COUNTINGHOUSE_CREDENTIAL_0'}}},
-      {m: {[ORIGIN]: {GITHUB_TOKEN: 'COUNTINGHOUSE_CREDENTIAL_01'}}},
-      {m: {[ORIGIN]: {GITHUB_TOKEN: 'COUNTINGHOUSE_CREDENTIAL_10000'}}},
-      {m: {[ORIGIN]: {GITHUB_TOKEN: 'countinghouse_credential_1'}}},
+      {m: {[ORIGIN]: {GITHUB_TOKEN: bind('COUNTINGHOUSE_IDENTITY_SECRET')}}},
+      {m: {[ORIGIN]: {GITHUB_TOKEN: bind('PATH')}}},
+      {m: {[ORIGIN]: {GITHUB_TOKEN: bind('COUNTINGHOUSE_CREDENTIAL_0')}}},
+      {m: {[ORIGIN]: {GITHUB_TOKEN: bind('COUNTINGHOUSE_CREDENTIAL_01')}}},
+      {m: {[ORIGIN]: {GITHUB_TOKEN: bind('COUNTINGHOUSE_CREDENTIAL_10000')}}},
+      {m: {[ORIGIN]: {GITHUB_TOKEN: bind('countinghouse_credential_1')}}},
+      {m: {[ORIGIN]: {GITHUB_TOKEN: bind(1)}}},
       {m: {[ORIGIN]: {GITHUB_TOKEN: 1}}},
-      {m: {[ORIGIN]: {'NOT A VAR': SLOT1}}},
+      {m: {[ORIGIN]: {GITHUB_TOKEN: SLOT1}}},                                         // a bare slot: no endpoint, no tools
+      {m: {[ORIGIN]: {GITHUB_TOKEN: {...bind(SLOT1), tools: null}}}},                 // no tool list: every tool
+      {m: {[ORIGIN]: {'NOT A VAR': bind(SLOT1)}}},
       {m: {[ORIGIN]: ['GITHUB_TOKEN']}},
-      {m: {[`${ORIGIN}/mcp`]: {GITHUB_TOKEN: SLOT1}}},
-      {m: {'http://example.com': {GITHUB_TOKEN: SLOT1}}},
-      {m: {'https://*.example.com': {GITHUB_TOKEN: SLOT1}}},
-      {'Bad Name': {[ORIGIN]: {GITHUB_TOKEN: SLOT1}}},
-      {'@scope': {[ORIGIN]: {GITHUB_TOKEN: SLOT1}}},
-      {'../x': {[ORIGIN]: {GITHUB_TOKEN: SLOT1}}},
+      {m: {[`${ORIGIN}/mcp`]: {GITHUB_TOKEN: bind(SLOT1)}}},
+      {m: {'http://example.com': {GITHUB_TOKEN: bind(SLOT1, 'http://example.com')}}},
+      {m: {'https://*.example.com': {GITHUB_TOKEN: bind(SLOT1, 'https://*.example.com')}}},
+      {'Bad Name': {[ORIGIN]: {GITHUB_TOKEN: bind(SLOT1)}}},
+      {'@scope': {[ORIGIN]: {GITHUB_TOKEN: bind(SLOT1)}}},
+      {'../x': {[ORIGIN]: {GITHUB_TOKEN: bind(SLOT1)}}},
       {m: []},
-      {a: {[ORIGIN]: {GITHUB_TOKEN: SLOT1}}, b: {[ORIGIN]: {GITHUB_TOKEN: SLOT1}}},       // one slot for two bindings
-      {a: {[ORIGIN]: {A: SLOT1, B: SLOT1}}}
+      {a: {[ORIGIN]: {GITHUB_TOKEN: bind(SLOT1)}}, b: {[ORIGIN]: {GITHUB_TOKEN: bind(SLOT1)}}},       // one slot for two bindings
+      {a: {[ORIGIN]: {A: bind(SLOT1), B: bind(SLOT1)}}}
     ];
     bad.forEach((b) => assert.throws(() => load(b), (e) => /--remoteCredentials/.test(e.message), JSON.stringify(b)));
     const shapes = ['{"version": 2}', '{"version": 2, "modules": []}', '{"version": 3, "modules": {}}', '{"version": 2, "modules": {}, "x": 1}',
@@ -195,7 +200,7 @@ describe('remote 02: version 2, by module', () => {
 
   // A binding names the endpoint its key was given for: the remote's whole URL, its declared headers and its tools.
   // Another server at the origin, other headers, or a tool outside the list gets no key until rebound ('new-endpoint',
-  // 'new-tools'), saying what changed; a narrower list gets it; a bare slot binds no endpoint (today's behaviour).
+  // 'new-tools'), saying what changed; a narrower list gets it; a bare slot, or a binding with no tool list, is refused.
   it('a binding\'s endpoint: the same URL, headers and tools within it get the key; a change gets none, saying what', () => {
     const EP = {slot: SLOT1, url: `${ORIGIN}/mcp/`, headers: {'X-MCP-Readonly': 'true'}, tools: ['actions_list', 'get_job_logs', 'list_commits']};
     const l = load({'@countinghouse/ch-access-github': {[ORIGIN]: {GITHUB_TOKEN: EP}}});
@@ -208,7 +213,9 @@ describe('remote 02: version 2, by module', () => {
     const got = (d) => credentials.resolveModuleCredential(d, env, e, 'x');
     assert.strictEqual(got(decl({tools: ['list_commits', 'actions_list']})).value, `Bearer ${TOKEN}`, 'narrower, in another order; a header name\'s case is no change');
     assert.deepStrictEqual(got(decl({tools: ['actions_list', 'create_issue']})), {missing: 'not-allowed', why: 'new-tools', variable: 'GITHUB_TOKEN', origin: ORIGIN, tools: ['create_issue']});
-    assert.deepStrictEqual(got(decl({})), {missing: 'not-allowed', why: 'new-tools', variable: 'GITHUB_TOKEN', origin: ORIGIN, tools: null}, 'no list: every tool');
+    // (no list: the declaration is refused; a remote with none -- which a declaration never has -- gets none, fail closed)
+    assert.strictEqual(decl({}), undefined, 'a declaration with no tools is refused');
+    assert.deepStrictEqual(got({...decl({tools: ['actions_list']}), tools: null}), {missing: 'not-allowed', why: 'new-tools', variable: 'GITHUB_TOKEN', origin: ORIGIN, tools: []}, 'no list: none');
     assert.deepStrictEqual(got(decl({path: '/other/', headers: {}, tools: ['actions_list']})),
       {missing: 'not-allowed', why: 'new-endpoint', variable: 'GITHUB_TOKEN', origin: ORIGIN, changes: ['the path is now /other/', 'the header X-MCP-Readonly is no longer sent']});
     assert.deepStrictEqual(got(decl({headers: {'X-MCP-Readonly': 'false'}, tools: ['actions_list']})).changes, ['the header X-MCP-Readonly has another value']);
@@ -225,28 +232,27 @@ describe('remote 02: version 2, by module', () => {
     }
     // (a slot with no start binding recorded is refused, never "anything narrows")
     assert.strictEqual(credentials.withinStart(undefined, {...EP}), false);
-    assert.strictEqual(credentials.withinStart({slot: SLOT1, url: null, headers: null, tools: null}, {...EP}), true, 'a bare start: anything narrows');
+    assert.strictEqual(credentials.withinStart({slot: SLOT1, url: null, headers: null, tools: null}, {...EP}), false, 'a bare start: nothing narrows it');
     // (many headers, as a declaration may have: a binding can say what it says)
     const many = Object.fromEntries(Array.from({length: 32}, (_, i) => [`X-H${i}`, 'v'.repeat(1024)]));
     assert.doesNotThrow(() => load({'@countinghouse/ch-access-github': {[ORIGIN]: {GITHUB_TOKEN: {...EP, headers: many}}}}));
-    // (a bound null list is every tool: any declaration's list is within it)
-    const wide = load({'@countinghouse/ch-access-github': {[ORIGIN]: {GITHUB_TOKEN: {...EP, tools: null}}}});
-    assert.strictEqual(credentials.resolveModuleCredential(decl({tools: ['create_issue']}), env, entryOf(wide, '@countinghouse/ch-access-github'), 'x').value, `Bearer ${TOKEN}`);
-    // (a bare slot binds no endpoint: today's behaviour, never more)
-    assert.strictEqual(credentials.resolveModuleCredential(decl({path: '/other/', tools: ['create_issue']}), env, entryOf(load(BOUND), '@countinghouse/ch-access-github'), 'x').value, `Bearer ${TOKEN}`);
+    // (a bound null list would be every tool: refused, naming the binding)
+    assert.throws(() => load({'@countinghouse/ch-access-github': {[ORIGIN]: {GITHUB_TOKEN: {...EP, tools: null}}}}), /GITHUB_TOKEN\.tools must be a list/);
+    // (a bare slot would bind no endpoint: refused, naming the binding)
+    assert.throws(() => load({'@countinghouse/ch-access-github': {[ORIGIN]: {GITHUB_TOKEN: SLOT1}}}), /GITHUB_TOKEN must be exactly \{"slot", "url", "headers", "tools"\}/);
   });
 
   it('a binding\'s endpoint is checked as a declaration is: its slot, its URL on its origin, its headers, its tools, nothing else', () => {
     const EP = {slot: SLOT1, url: `${ORIGIN}/mcp/`, headers: {}, tools: ['a']};
     for (const bad of [{...EP, tools: []}, {...EP, tools: 'a'}, {...EP, tools: ['a', 'a']}, {...EP, tools: ['‮x']}, {...EP, url: 'https://other.invalid/mcp/'},
       {...EP, url: 'not a url'}, {...EP, headers: {'bad name': 'v'}}, {...EP, headers: {A: 1}},
-      {slot: SLOT1, tools: ['a']}, {...EP, more: 1}, {...EP, slot: 'GITHUB_TOKEN'}, {...EP, headers: {'X-A': '1', 'x-a': '2'}}, {...EP, headers: {A: 'line\nbreak'}}]) {
+      {slot: SLOT1, tools: ['a']}, {...EP, tools: null}, SLOT1, {...EP, more: 1}, {...EP, slot: 'GITHUB_TOKEN'}, {...EP, headers: {'X-A': '1', 'x-a': '2'}}, {...EP, headers: {A: 'line\nbreak'}}]) {
       assert.throws(() => load({'@countinghouse/ch-access-github': {[ORIGIN]: {GITHUB_TOKEN: bad}}}), /GITHUB_TOKEN/, JSON.stringify(bad));
     }
   });
 
   it('two modules with one variable name and two values each send their own', () => {
-    const l = load({a: {[ORIGIN]: {GITHUB_TOKEN: SLOT1}}, b: {[ORIGIN]: {GITHUB_TOKEN: SLOT2}}});
+    const l = load({a: {[ORIGIN]: {GITHUB_TOKEN: bind(SLOT1)}}, b: {[ORIGIN]: {GITHUB_TOKEN: bind(SLOT2)}}});
     const env = {[SLOT1]: TOKEN, [SLOT2]: OTHER};
     assert.strictEqual(credentials.resolveModuleCredential(GHV2, env, entryOf(l, 'a'), 'a').value, `Bearer ${TOKEN}`);
     assert.strictEqual(credentials.resolveModuleCredential(GHV2, env, entryOf(l, 'b'), 'b').value, `Bearer ${OTHER}`);
@@ -257,10 +263,10 @@ describe('remote 02: version 2, by module', () => {
     const e = entryOf(l, '@countinghouse/ch-access-github');
     assert.deepStrictEqual(credentials.resolveModuleCredential(GHV2, {[SLOT1]: ''}, e, 'x'),
       {missing: 'unset', variable: 'GITHUB_TOKEN', origin: ORIGIN});
-    const both = load({m: {[ORIGIN]: {GITHUB_TOKEN: SLOT1, COUNTINGHOUSE_GITHUB_TOKEN: SLOT2}}});
+    const both = load({m: {[ORIGIN]: {GITHUB_TOKEN: bind(SLOT1), COUNTINGHOUSE_GITHUB_TOKEN: bind(SLOT2)}}});
     assert.deepStrictEqual(credentials.resolveModuleCredential(GHV2, {[SLOT2]: OTHER}, entryOf(both, 'm'), 'm'),
       {missing: 'unset', variable: 'GITHUB_TOKEN', origin: ORIGIN});
-    const another = load({m: {[ORIGIN]: {COUNTINGHOUSE_GITHUB_TOKEN: SLOT2}}});
+    const another = load({m: {[ORIGIN]: {COUNTINGHOUSE_GITHUB_TOKEN: bind(SLOT2)}}});
     assert.deepStrictEqual(credentials.resolveModuleCredential(GHV2, {[SLOT2]: OTHER}, entryOf(another, 'm'), 'm'),
       {missing: 'not-allowed', why: 'new-variable', variable: 'GITHUB_TOKEN', origin: ORIGIN});
   });
@@ -275,7 +281,9 @@ describe('remote 02: version 2, by module', () => {
 
   describe('the start\'s file fixes the slots', () => {
     let saved = null;
-    beforeEach(() => { saved = credentials.snapshot(); credentials.configure(v2file(Object.assign({}, BOUND, {b: {'https://api.b.example': {B_KEY: SLOT2}}}))); });
+    const B = 'https://api.b.example';
+    const B_BOUND = bind(SLOT2, B, ['x']);
+    beforeEach(() => { saved = credentials.snapshot(); credentials.configure(v2file(Object.assign({}, BOUND, {b: {[B]: {B_KEY: B_BOUND}}}))); });
     afterEach(() => credentials.restore(saved));
 
     it('the start\'s bindings are each module\'s allowance', () => {
@@ -286,7 +294,7 @@ describe('remote 02: version 2, by module', () => {
     });
 
     it('a later entry that repeats the start\'s is taken; it is set and dropped by module', () => {
-      const m = credentials.checkEntry('b', {'https://api.b.example': {B_KEY: SLOT2}});
+      const m = credentials.checkEntry('b', {[B]: {B_KEY: B_BOUND}});
       assert.strictEqual(m.get('https://api.b.example').get('B_KEY').slot, SLOT2);
       // dropped at its unload: the start's own binding stays (M4a's
       // medium review, finding 2); a module the start bound nothing for
@@ -303,13 +311,14 @@ describe('remote 02: version 2, by module', () => {
 
     it('a later entry naming a slot the start did not name, or one named for another module, variable or origin, is refused', () => {
       const refused = [
-        ['b', {'https://api.b.example': {B_KEY: 'COUNTINGHOUSE_CREDENTIAL_3'}}],
-        ['b', {[ORIGIN]: {GITHUB_TOKEN: SLOT1}}],                              // the slot of another module
-        ['b', {'https://api.b.example': {OTHER_KEY: SLOT2}}],                  // another variable
-        ['b', {'https://api.other.example': {B_KEY: SLOT2}}],                  // another origin
-        ['@evil/copycat', {[ORIGIN]: {GITHUB_TOKEN: SLOT1}}],
-        ['b', {'https://api.b.example': {B_KEY: 'PATH'}}],
-        ['b', {'https://api.b.example': ['B_KEY']}]
+        ['b', {[B]: {B_KEY: {...B_BOUND, slot: 'COUNTINGHOUSE_CREDENTIAL_3'}}}],
+        ['b', {[ORIGIN]: {GITHUB_TOKEN: bind(SLOT1)}}],                        // the slot of another module
+        ['b', {[B]: {OTHER_KEY: B_BOUND}}],                                    // another variable
+        ['b', {'https://api.other.example': {B_KEY: bind(SLOT2, 'https://api.other.example', ['x'])}}],   // another origin
+        ['@evil/copycat', {[ORIGIN]: {GITHUB_TOKEN: bind(SLOT1)}}],
+        ['b', {[B]: {B_KEY: {...B_BOUND, slot: 'PATH'}}}],
+        ['b', {[B]: {B_KEY: SLOT2}}],                                          // a bare slot, even the start's
+        ['b', {[B]: ['B_KEY']}]
       ];
       refused.forEach(([name, obj]) => assert.throws(() => credentials.checkEntry(name, obj), JSON.stringify([name, obj])));
     });
@@ -317,27 +326,30 @@ describe('remote 02: version 2, by module', () => {
     it('a later entry never widens what the start bound: a bare slot, another URL or headers, a wider or no tool list are refused; the same or narrower is taken', () => {
       const C = 'https://api.c.example';
       const EP = {slot: 'COUNTINGHOUSE_CREDENTIAL_3', url: `${C}/mcp/`, headers: {'X-Ro': 'true'}, tools: ['a', 'b']};
-      credentials.configure(v2file(Object.assign({}, BOUND, {b: {'https://api.b.example': {B_KEY: SLOT2}}, c: {[C]: {C_KEY: EP}}, d: {[C]: {D_KEY: {...EP, slot: 'COUNTINGHOUSE_CREDENTIAL_4', tools: null}}}})));
+      credentials.configure(v2file(Object.assign({}, BOUND, {b: {[B]: {B_KEY: B_BOUND}}, c: {[C]: {C_KEY: EP}}})));
       const later = (b, name = 'c', v = 'C_KEY') => credentials.checkEntry(name, {[C]: {[v]: b}});
-      for (const wider of [EP.slot, {...EP, tools: null}, {...EP, tools: ['a', 'b', 'c']}, {...EP, url: `${C}/other/`}, {...EP, headers: {}}, {...EP, headers: {'X-Ro': 'false'}}]) {
+      for (const wider of [{...EP, tools: ['a', 'b', 'c']}, {...EP, url: `${C}/other/`}, {...EP, headers: {}}, {...EP, headers: {'X-Ro': 'false'}}]) {
         assert.throws(() => later(wider), /wider than the start's/, JSON.stringify(wider));
       }
+      // (a bare slot, or no tool list, is refused as the start's file would refuse it: no binding names every tool)
+      assert.throws(() => later(EP.slot), /C_KEY must be exactly \{"slot", "url", "headers", "tools"\}/);
+      assert.throws(() => later({...EP, tools: null}), /C_KEY\.tools must be a list/);
       assert.deepStrictEqual(later(EP).get(C).get('C_KEY'), EP);
       assert.deepStrictEqual(later({...EP, tools: ['b']}).get(C).get('C_KEY').tools, ['b'], 'narrower');
       assert.deepStrictEqual(later({...EP, headers: {'x-ro': 'true'}}).get(C).get('C_KEY').tools, ['a', 'b'], 'a header name\'s case is no change');
-      // (bound for every tool: a list narrows it; still not a bare slot)
+      // (bound for every tool -- no list -- at the start: the start's file is refused, so no later list can narrow it)
       const D = {...EP, slot: 'COUNTINGHOUSE_CREDENTIAL_4'};
-      assert.deepStrictEqual(later({...D, tools: ['z']}, 'd', 'D_KEY').get(C).get('D_KEY').tools, ['z']);
-      assert.throws(() => later(D.slot, 'd', 'D_KEY'), /wider than the start's/);
-      // (a bare slot at the start: an endpoint narrows it)
-      assert.strictEqual(credentials.checkEntry('b', {'https://api.b.example': {B_KEY: {slot: SLOT2, url: 'https://api.b.example/mcp', headers: {}, tools: ['x']}}}).get('https://api.b.example').get('B_KEY').tools[0], 'x');
+      assert.throws(() => credentials.loadFile(v2file({d: {[C]: {D_KEY: {...D, tools: null}}}})), /D_KEY\.tools must be a list/);
+      // (a bare slot at the start: refused too, never "anything narrows it")
+      assert.throws(() => credentials.loadFile(v2file({b: {[B]: {B_KEY: SLOT2}}})), /B_KEY must be exactly \{"slot", "url", "headers", "tools"\}/);
+      assert.strictEqual(credentials.checkEntry('b', {[B]: {B_KEY: B_BOUND}}).get(B).get('B_KEY').tools[0], 'x');
     });
 
     it('a binding of a variable that holds no secret (PATH, HOME, LANG, LC_*, TZ, ...) is refused, naming it; in a later entry too', () => {
       for (const name of ['PATH', 'HOME', 'USER', 'LANG', 'TZ', 'TMPDIR', 'LC_ALL']) {
-        assert.throws(() => load({m: {[ORIGIN]: {[name]: SLOT1}}}), (e) => /--remoteCredentials/.test(e.message) && e.message.includes(`${name} is not a credential`), name);
+        assert.throws(() => load({m: {[ORIGIN]: {[name]: bind(SLOT1)}}}), (e) => /--remoteCredentials/.test(e.message) && e.message.includes(`${name} is not a credential`), name);
       }
-      assert.throws(() => credentials.checkEntry('b', {'https://api.b.example': {PATH: SLOT2}}), /PATH is not a credential/);
+      assert.throws(() => credentials.checkEntry('b', {[B]: {PATH: B_BOUND}}), /PATH is not a credential/);
     });
 
     it('the names denied to workers under version 2: the slots and every variable name the file binds (#422 high review, 2)', () => {
@@ -375,7 +387,7 @@ describe('remote 02: the allowance at start', function() {
   it('a version 2 file whose environment name is not a slot stops the start (M3)', () => {
     for (const name of ['COUNTINGHOUSE_IDENTITY_SECRET', 'PATH', 'COUNTINGHOUSE_CREDENTIAL_0']) {
       const file = path.join(tmpDirs.mkdtemp('ch-remote-02-'), 'v2.json');
-      fs.writeFileSync(file, JSON.stringify({version: 2, modules: {m: {'https://api.githubcopilot.com': {GITHUB_TOKEN: name}}}}));
+      fs.writeFileSync(file, JSON.stringify({version: 2, modules: {m: {'https://api.githubcopilot.com': {GITHUB_TOKEN: {slot: name, url: 'https://api.githubcopilot.com/mcp/', headers: {}, tools: ['actions_list']}}}}}));
       const r = start(['--remoteCredentials', file]);
       assert.strictEqual(r.status, 2, `${name}: ${r.stderr}`);
       assert.ok(r.stderr.includes('--remoteCredentials') && r.stderr.includes(file), r.stderr);
@@ -435,7 +447,7 @@ describe('remote 02: countinghouse-validate reads the declaration', () => {
     (err != null ? reject(err) : resolve(result.problems.filter((p) => p.stage === 'countinghouse.remotes')))));
 
   it('reports a bad declaration', async () => {
-    const problems = await remotesProblems(withRemotes([{name: 'gh', transport: 'streamable-http', url: 'http://example.com/mcp'}]));
+    const problems = await remotesProblems(withRemotes([{name: 'gh', transport: 'streamable-http', url: 'http://example.com/mcp', tools: ['actions_list']}]));
     assert.strictEqual(problems.length, 1, JSON.stringify(problems));
     assert.ok(problems[0].message.includes('remotes[0].url'), problems[0].message);
   });
@@ -443,8 +455,14 @@ describe('remote 02: countinghouse-validate reads the declaration', () => {
   it('accepts the first pack\'s declaration', async () => {
     const problems = await remotesProblems(withRemotes([{name: 'github', transport: 'streamable-http', url: 'https://api.githubcopilot.com/mcp/',
       headers: {'X-MCP-Toolsets': 'actions,repos'},
-      credential: {env: 'COUNTINGHOUSE_GITHUB_TOKEN', header: 'Authorization', scheme: 'Bearer'}}]));
+      credential: {env: 'COUNTINGHOUSE_GITHUB_TOKEN', header: 'Authorization', scheme: 'Bearer'}, tools: ['actions_list', 'list_commits']}]));
     assert.deepStrictEqual(problems, []);
+  });
+
+  it('reports a declaration that names no tools', async () => {
+    const problems = await remotesProblems(withRemotes([{name: 'gh', url: 'https://api.githubcopilot.com/mcp/', credential: 'GITHUB_TOKEN'}]));
+    assert.strictEqual(problems.length, 1, JSON.stringify(problems));
+    assert.ok(problems[0].message.includes('remotes[0] names no tools'), problems[0].message);
   });
   tmpDirs.hooks();
 });
