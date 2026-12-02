@@ -29,7 +29,9 @@ describe('validation 39: a bare DEVICE_INVOKE_EXCEPTION says why', () => {
     it('the same words built as a handler\'s untyped throw is built (lib/handler-answer.js), unmarked, stay the bare head', () => {
       for (const reason of CountinghouseError.WORKER_REASONS) assert.strictEqual(across(new CountinghouseError('DEVICE_INVOKE_EXCEPTION', reason)).message, HEAD, reason);
     });
-    it('on the peer path too: the mark crosses a callee\'s port refusal and a main refusal the caller\'s worker is handed', () => {
+    // (a refusal on the port is the callee worker's own say, which its module can write, the mark too: never the runtime's
+    // reason, marked or not -- only the main thread's answer carries it)
+    it('on the peer path too: the mark crosses a main refusal the caller\'s worker is handed; one on the port is the bare head, marked or not', () => {
       const reason = 'a hop\'s input could not be read';
       const wire = CountinghouseError.replyFields(CountinghouseError.runtimeReason('DEVICE_INVOKE_EXCEPTION', reason));
       // (the caller's end of the port: lib/peer-channel.js)
@@ -38,7 +40,7 @@ describe('validation 39: a bare DEVICE_INVOKE_EXCEPTION says why', () => {
       const end = Object.create(PeerChannel.prototype);
       end.pending = {7: {}}; end._settle = (id, err) => { got = err; };
       end._handleReply(Object.assign({id: 7, category: 'peer-reply', data: null}, wire));
-      assert.strictEqual(CountinghouseError.fromReply(got).message, raised('DEVICE_INVOKE_EXCEPTION', reason));
+      assert.strictEqual(CountinghouseError.fromReply(got).message, HEAD);
       // (the caller's worker, handed main's answer: lib/peer-worker.js)
       const {methods, registerPeerMaps} = require('../../lib/peer-worker');
       let delivered = null;
@@ -252,7 +254,7 @@ describe('validation 39: a bare DEVICE_INVOKE_EXCEPTION says why', () => {
         assert.deepStrictEqual(callTokens.refusedOf(o), {code, to: 'remote'}, code); callTokens.drop(o);
       }
       // (REMOTE_RESULT_TOO_LARGE among them: a remote can send its marker in its own error, so it is never said as the runtime's)
-      for (const code of ['REMOTE_UNREACHABLE', 'REMOTE_TIMEOUT', 'REMOTE_AUTH_FAILED', 'REMOTE_PROTOCOL', 'REMOTE_RESULT_TOO_LARGE']) {
+      for (const code of ['REMOTE_UNREACHABLE', 'REMOTE_TIMEOUT', 'REMOTE_AUTH_FAILED', 'REMOTE_PROTOCOL', 'REMOTE_RESULT_TOO_LARGE', 'REMOTE_REQUEST_REFUSED', 'REMOTE_SERVER_FAILED']) {
         const o = issue(); callTokens.noteRefused(o, 'REMOTE_UNDECLARED', 'remote', W); callTokens.noteRefused(o, code, 'remote', W);
         assert.strictEqual(callTokens.refusedOf(o), null, code); callTokens.drop(o);
       }
