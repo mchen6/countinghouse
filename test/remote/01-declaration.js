@@ -2,7 +2,7 @@
 // section 1): package.json's countinghouse.remotes, parsed and refused at
 // load with the declaration's position and field.
 const assert = require('assert');
-const {parseRemotes} = require('../../lib/remote/declaration');
+const {parseRemotes, fixFormOf} = require('../../lib/remote/declaration');
 
 // The first pack's declaration, as @countinghouse/ch-access-github writes it.
 const GITHUB = {
@@ -10,8 +10,11 @@ const GITHUB = {
   transport: 'streamable-http',
   url: 'https://api.githubcopilot.com/mcp/',
   headers: {'X-MCP-Toolsets': 'actions,repos'},
-  credential: {env: 'COUNTINGHOUSE_GITHUB_TOKEN', header: 'Authorization', scheme: 'Bearer'}
+  credential: {env: 'COUNTINGHOUSE_GITHUB_TOKEN', header: 'Authorization', scheme: 'Bearer'},
+  tools: ['actions_list', 'get_job_logs', 'list_commits']
 };
+// (the same with no tools: refused, as every remote names its tools)
+const NO_TOOLS = (() => { const r = Object.assign({}, GITHUB); delete r.tools; return r; })();
 const REDIS = {host: '127.0.0.1', port: 6379};
 const pkgWith = (remotes) => ({name: 'm', countinghouse: {role: 'part', remotes: remotes}});
 const one = (fields) => pkgWith([Object.assign({}, GITHUB, fields)]);
@@ -35,8 +38,10 @@ describe('remote 01: the remotes declaration', () => {
     const r = parse(one({tools: ['actions_list', 'get_job_logs', 'list_commits']}));
     assert.deepStrictEqual(r.problems, []);
     assert.deepStrictEqual(r.remotes[0].tools, ['actions_list', 'get_job_logs', 'list_commits']);
-    // (absent: every tool, until every declaration names them)
-    assert.strictEqual(parse(pkgWith([GITHUB])).remotes[0].tools, null);
+    // (absent: refused, naming the field; its fix form asks for the list -- a remote's key goes to named tools only)
+    const absent = parse(pkgWith([NO_TOOLS]));
+    assert.deepStrictEqual([absent.remotes, absent.problems], [[], ['countinghouse.remotes[0] names no tools: list the remote tools the module calls, as "tools": ["<tool>", ...]']]);
+    assert.match(fixFormOf(pkgWith([NO_TOOLS])), /"tools":\["<tool>"\]/);
   });
 
   // (the same caps a binding has -- URL 2048, 32 headers, a name of 128 and a value of 1024 -- so every declaration can
@@ -74,7 +79,7 @@ describe('remote 01: the remotes declaration', () => {
   });
 
   it('tools: the validate meaning names them, and a refused declaration\'s fix form keeps them (a placeholder for a bad list)', () => {
-    const {meaningOf, fixFormOf} = require('../../lib/remote/declaration');
+    const {meaningOf} = require('../../lib/remote/declaration');
     const g = parse(one({tools: ['actions_list', 'list_commits']})).remotes[0];
     assert.strictEqual(meaningOf(g), 'sends the credential COUNTINGHOUSE_GITHUB_TOKEN to https://api.githubcopilot.com as "Authorization: Bearer <value>", when it connects and lists the tools, and to call only "actions_list", "list_commits"');
     assert.match(fixFormOf(one({tools: ['bell\u0007']})), /"tools":\["<tool>"\]/);
@@ -100,23 +105,23 @@ describe('remote 01: the remotes declaration', () => {
 
   // M3 (#413 section 6.1): the shortest declaration, and what it expands to.
   it('the short form: a string credential and no transport parse to the expanded form', () => {
-    const short = {name: 'github', url: 'https://api.githubcopilot.com/mcp/', credential: 'GITHUB_TOKEN'};
+    const short = {name: 'github', url: 'https://api.githubcopilot.com/mcp/', credential: 'GITHUB_TOKEN', tools: ['actions_list']};
     const r = parse(pkgWith([short]));
     assert.deepStrictEqual(r.problems, []);
     const g = r.remotes[0];
     assert.deepStrictEqual(g.credential, {env: 'GITHUB_TOKEN', header: 'Authorization', scheme: 'Bearer'});
     assert.strictEqual(g.origin, 'https://api.githubcopilot.com');
-    assert.strictEqual(JSON.stringify(g.declared), '{"name":"github","transport":"streamable-http","url":"https://api.githubcopilot.com/mcp/",' +
+    assert.strictEqual(JSON.stringify(g.declared), '{"name":"github","transport":"streamable-http","url":"https://api.githubcopilot.com/mcp/","tools":["actions_list"],' +
       '"credential":{"env":"GITHUB_TOKEN","header":"Authorization","scheme":"Bearer"}}');
   });
 
   it('the expanded form keeps headers when given, and has no credential when none is declared', () => {
     const g = parse(pkgWith([GITHUB])).remotes[0];
     assert.deepStrictEqual(g.declared, {name: 'github', transport: 'streamable-http', url: 'https://api.githubcopilot.com/mcp/',
-      headers: {'X-MCP-Toolsets': 'actions,repos'},
+      tools: ['actions_list', 'get_job_logs', 'list_commits'], headers: {'X-MCP-Toolsets': 'actions,repos'},
       credential: {env: 'COUNTINGHOUSE_GITHUB_TOKEN', header: 'Authorization', scheme: 'Bearer'}});
-    const none = {name: 'open', url: 'https://example.com/mcp'};
-    assert.deepStrictEqual(parse(pkgWith([none])).remotes[0].declared, {name: 'open', transport: 'streamable-http', url: 'https://example.com/mcp'});
+    const none = {name: 'open', url: 'https://example.com/mcp', tools: ['search']};
+    assert.deepStrictEqual(parse(pkgWith([none])).remotes[0].declared, {name: 'open', transport: 'streamable-http', url: 'https://example.com/mcp', tools: ['search']});
   });
 
   it('a string credential that is not a variable name is refused, by position; a given transport must still be streamable-http', () => {

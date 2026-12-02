@@ -57,7 +57,9 @@ describe('remote 15: the remotes are pinned', function() {
     fs.writeFileSync(path.join(dir, 'handlers', 'probeService', 'callArgs.js'),
       'module.exports = async () => { setTimeout(() => process.exit(3), 50); return {output: {result: {}}}; };\n');
     const allow = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-remote-15f-')), 'allow.json');
-    fs.writeFileSync(allow, JSON.stringify({version: 2, modules: {[NAME]: {[`http://127.0.0.1:${BOUND}`]: {CH_TEST_REMOTE_TOKEN: 'COUNTINGHOUSE_CREDENTIAL_1'}}}}));
+    // (bound to the declared endpoint and tools: the remote's whole URL, its declared headers, its tools)
+    const binding = {slot: 'COUNTINGHOUSE_CREDENTIAL_1', url: `http://127.0.0.1:${BOUND}/mcp`, headers: pkg.countinghouse.remotes[0].headers, tools: pkg.countinghouse.remotes[0].tools};
+    fs.writeFileSync(allow, JSON.stringify({version: 2, modules: {[NAME]: {[`http://127.0.0.1:${BOUND}`]: {CH_TEST_REMOTE_TOKEN: binding}}}}));
     server = await startServer(PORT, ['--debug', '--debugKey', KEY, '--workerThread', '--moduleSandbox', 'audit',
       '--remoteCredentials', allow, '--loadModule', dir], {env: {COUNTINGHOUSE_CREDENTIAL_1: TOKEN}});
   });
