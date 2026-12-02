@@ -475,8 +475,8 @@
     ]
   },
   "failedJson": {
-    "rule": "exactly {v, at, exit, signal, reason}: v 1; at a positive safe integer; exit a safe integer or null; signal ^SIG[A-Z0-9]+$ or null; reason \"restarts-exhausted\" or \"never-listened\"; no key extra, missing or twice; read with daemon.json's trust checks, at most 512 bytes; fresh when now - 600000 <= at <= now + 60000; a fresh valid file means no daemon is spawned and the session runs its own runtime; anything else is ignored",
-    "freshPastMs": 600000,
+    "rule": "exactly {v, at, exit, signal, reason}: v 1; at a positive safe integer; exit a safe integer or null; signal ^SIG[A-Z0-9]+$ or null; reason \"restarts-exhausted\" or \"never-listened\"; no key extra, missing or twice; read with daemon.json's trust checks, at most 512 bytes; fresh when now - 120000 <= at <= now + 60000; a fresh valid file means no daemon is spawned and the session runs its own runtime; anything else is ignored",
+    "freshPastMs": 120000,
     "freshFutureMs": 60000,
     "accepted": [
       {
@@ -491,7 +491,7 @@
       },
       {
         "why": "the past edge",
-        "atOffsetMs": -600000,
+        "atOffsetMs": -120000,
         "value": {
           "v": 1,
           "exit": null,
@@ -513,7 +513,7 @@
     "ignored": [
       {
         "why": "stale",
-        "atOffsetMs": -600001,
+        "atOffsetMs": -120001,
         "value": {
           "v": 1,
           "exit": 1,

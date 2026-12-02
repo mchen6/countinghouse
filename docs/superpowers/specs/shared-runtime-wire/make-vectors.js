@@ -184,16 +184,16 @@ const out = {
   // from the reader's now, in ms; a `text` case is raw bytes, its "<at>"
   // replaced by now + atOffsetMs.
   failedJson: {
-    rule: 'exactly {v, at, exit, signal, reason}: v 1; at a positive safe integer; exit a safe integer or null; signal ^SIG[A-Z0-9]+$ or null; reason "restarts-exhausted" or "never-listened"; no key extra, missing or twice; read with daemon.json\'s trust checks, at most 512 bytes; fresh when now - 600000 <= at <= now + 60000; a fresh valid file means no daemon is spawned and the session runs its own runtime; anything else is ignored',
-    freshPastMs: 600000,
+    rule: 'exactly {v, at, exit, signal, reason}: v 1; at a positive safe integer; exit a safe integer or null; signal ^SIG[A-Z0-9]+$ or null; reason "restarts-exhausted" or "never-listened"; no key extra, missing or twice; read with daemon.json\'s trust checks, at most 512 bytes; fresh when now - 120000 <= at <= now + 60000; a fresh valid file means no daemon is spawned and the session runs its own runtime; anything else is ignored',
+    freshPastMs: 120000,
     freshFutureMs: 60000,
     accepted: [
       {why: 'now', atOffsetMs: 0, value: {v: 1, exit: 1, signal: null, reason: 'restarts-exhausted'}},
-      {why: 'the past edge', atOffsetMs: -600000, value: {v: 1, exit: null, signal: 'SIGKILL', reason: 'restarts-exhausted'}},
+      {why: 'the past edge', atOffsetMs: -120000, value: {v: 1, exit: null, signal: 'SIGKILL', reason: 'restarts-exhausted'}},
       {why: 'the future edge', atOffsetMs: 60000, value: {v: 1, exit: null, signal: null, reason: 'never-listened'}}
     ],
     ignored: [
-      {why: 'stale', atOffsetMs: -600001, value: {v: 1, exit: 1, signal: null, reason: 'restarts-exhausted'}},
+      {why: 'stale', atOffsetMs: -120001, value: {v: 1, exit: 1, signal: null, reason: 'restarts-exhausted'}},
       {why: 'from the future', atOffsetMs: 60001, value: {v: 1, exit: 1, signal: null, reason: 'restarts-exhausted'}},
       {why: 'an extra key', atOffsetMs: 0, value: {v: 1, exit: 1, signal: null, reason: 'restarts-exhausted', path: '/tmp/x'}},
       {why: 'a missing key (signal)', atOffsetMs: 0, value: {v: 1, exit: 1, reason: 'restarts-exhausted'}},
