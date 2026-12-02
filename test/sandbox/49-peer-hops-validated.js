@@ -160,13 +160,17 @@ describe('sandbox 49: a peer channel\'s caller, server-free', () => {
       const channel = self.peerCalleeChannels[7];
       const posted = [];
       ports.port2.on('message', (m) => posted.push(m));
+      // (then a sentinel on the callee's end, after any reply: a port keeps its order, so once the sentinel is here, any reply
+      // the dispatch posted is too)
       const done = async () => {
         const end = Date.now() + 5000;
         while ((channel.activeDispatches !== 0 || !channel.everDispatched) && Date.now() < end) await new Promise((r) => setImmediate(r));
         assert.strictEqual(channel.activeDispatches, 0, 'the dispatch ended');
-        // (a reply posted on the port crosses to the other end: one more turn for it to arrive)
-        await new Promise((r) => setTimeout(r, 0));
-        await new Promise((r) => setImmediate(r));
+        ports.port1.postMessage({sentinel: true});
+        while (!posted.some((m) => m.sentinel === true) && Date.now() < end) await new Promise((r) => setImmediate(r));
+        assert.ok(posted.some((m) => m.sentinel === true), 'the sentinel arrived');
+        const i = posted.findIndex((m) => m.sentinel === true);
+        posted.splice(i, 1);
       };
       const invoke = () => {
         channel.everDispatched = false;
@@ -188,8 +192,6 @@ describe('sandbox 49: a peer channel\'s caller, server-free', () => {
       const c = callee((cb) => cb(new CountinghouseError('CALL_TOKEN_INVALID', 'peer invoke'), null, undefined, false));
       c.invoke();
       await c.done();
-      const end = Date.now() + 5000;
-      while (c.posted.length === 0 && Date.now() < end) await new Promise((r) => setImmediate(r));
       assert.deepStrictEqual(c.posted.map((m) => [m.category, m.errCode]), [['peer-reply', 'CALL_TOKEN_INVALID']]);
     });
 
@@ -208,9 +210,16 @@ describe('sandbox 49: a peer channel\'s caller, server-free', () => {
       const c = callee(notGranted, (cb) => cb(new CountinghouseError('CALL_TOKEN_INVALID', 'peer invoke')));
       c.invoke();
       await c.done();
-      const end = Date.now() + 5000;
-      while (c.posted.length === 0 && Date.now() < end) await new Promise((r) => setImmediate(r));
       assert.deepStrictEqual(c.posted.map((m) => [m.category, m.errCode]), [['peer-reply', 'PEER_NOT_GRANTED']]);
+    });
+
+    // The worker's own read of the main thread's metering reply (lib/lean-worker.js, the peer-metering-reply case), which
+    // runs only inside a worker: read as source, as sandbox 64 reads its files. A refusal's answered mark must reach the
+    // callee's callback, as the message's own field, or the callee would say on the port what the main thread answered.
+    it('the worker hands a metering refusal\'s answered mark to the callee, read as the message\'s own field', () => {
+      const src = require('fs').readFileSync(require('path').join(__dirname, '..', '..', 'lib', 'lean-worker.js'), 'utf8');
+      assert.match(src, /\nconst ownFieldOf\s*= portScope\.ownField;\n/, 'taken at load');
+      assert.match(src, /callback\(CountinghouseError\.fromReplyFields\(msg\), null, msg\.token, ownFieldOf\(msg, 'answered'\) === true\);/);
     });
   });
 

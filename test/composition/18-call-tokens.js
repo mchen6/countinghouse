@@ -511,11 +511,19 @@ describe('composition 18: the token store and the peer path\'s checks (unit)', f
     const pair = () => `${caller.workerId}:${callee.workerId}`;
     const EPOCH = 'e1';
     const TARGET = {deviceID: 'd-callee', serviceID: 'svc', actionName: 'bump'};
-    const meter = (invokeId, msgID) => broker.handleMeteringRequest({channel: pair(), invokeId: invokeId}, msgID, callee);
+    const invokeOf = new Map();
+    const meter = (invokeId, msgID) => { invokeOf.set(msgID, invokeId); return broker.handleMeteringRequest({channel: pair(), invokeId: invokeId}, msgID, callee); };
     const announce = (invokeId, token, from, target) => broker.handleAnnouncement(Object.assign({channel: pair(), invokeId: invokeId, token: token, epoch: EPOCH,
       inputBytes: bytes({input: {}})}, target || TARGET), from || caller);
     const bill = (token, msgID) => broker.handleBillRequest({token: token, outputBytes: bytes({output: {ok: true}})}, msgID, callee);
-    const replyTo = (msgID) => callee.replies.find((r) => r.msgID === msgID);
+    // (a refusal the main thread answered the caller with itself: the callee is told only that, so what was refused is what
+    // the caller was sent for that invoke)
+    const replyTo = (msgID) => {
+      const r = callee.replies.find((x) => x.msgID === msgID);
+      if (r == null || r.answered !== true) return r;
+      const sent = caller.results.filter((x) => x.invokeId === invokeOf.get(msgID)).pop();
+      return (sent != null) ? Object.assign({}, r, {errCode: sent.errCode, errMsg: sent.errMsg}) : r;
+    };
     const refused = (r) => r != null && r.errCode === 'CALL_TOKEN_INVALID';
     const served = (msgID) => { const r = replyTo(msgID); return r != null && !refused(r) && typeof(r.token) === 'string'; };
 
@@ -3562,7 +3570,8 @@ describe('composition 18: the token store and the peer path\'s checks (unit)', f
       const moduleSpec = require('../../lib/module-spec');
       const replies = [];
       const callee = Object.assign(worker(CALLEE, []), {ended: null, moduleSpec: {}, sendPeerMeteringReplyToChild: (m) => replies.push(m)});
-      const callerWM = Object.assign(worker(CALLER, []), {ended: null, bindings: {[CALLER]: {identity: 'caller-id', module: 'S', targets: new Set([`${CALLEE}|svc|act`])}}});
+      const results = [];
+      const callerWM = Object.assign(worker(CALLER, []), {ended: null, sendPeerResultToChild: (m) => results.push(m), bindings: {[CALLER]: {identity: 'caller-id', module: 'S', targets: new Set([`${CALLEE}|svc|act`])}}});
       const b = new PeerChannelBroker({deviceMap: {[CALLEE]: callee}});
       const pairKey = `${callerWM.workerId}:${callee.workerId}`;
       b.channelRegistry[pairKey] = {callerWM: callerWM, calleeWM: callee, grants: {}};
@@ -3576,7 +3585,8 @@ describe('composition 18: the token store and the peer path\'s checks (unit)', f
         const {serialize, toArrayBuffer} = require('../../lib/serialized-result');
         b.handleAnnouncement({channel: pairKey, invokeId: 1, token: token, epoch: 'e', deviceID: CALLEE, serviceID: 'svc', actionName: 'act', inputBytes: toArrayBuffer(serialize({input: {}}))}, callerWM);
         b.handleMeteringRequest({channel: pairKey, invokeId: 1}, 'mp', callee);
-        assert.deepStrictEqual([replies.length, replies[0] && replies[0].errCode, checked], [1, 'CTX_CALL_NOT_READY', 0], JSON.stringify(replies));
+        // (answered to the caller by the main thread; the callee told only that)
+        assert.deepStrictEqual([replies.length, replies[0] && replies[0].answered, results[0] && results[0].errCode, checked], [1, true, 'CTX_CALL_NOT_READY', 0], JSON.stringify(replies));
       } finally {
         moduleSpec.checkInput = savedCheck;
         tokens().drop(token);
@@ -3587,7 +3597,8 @@ describe('composition 18: the token store and the peer path\'s checks (unit)', f
       const PeerChannelBroker = require('../../lib/peer-channel-broker');
       const replies = [];
       const callee = Object.assign(worker(CALLEE, []), {ended: null, moduleSpec: {}, sendPeerMeteringReplyToChild: (m) => replies.push(m)});
-      const callerWM = Object.assign(worker(CALLER, []), {ended: null, bindings: {[CALLER]: {identity: 'caller-id', module: 'S', targets: new Set([`${CALLEE}|svc|act`])}}});
+      const results = [];
+      const callerWM = Object.assign(worker(CALLER, []), {ended: null, sendPeerResultToChild: (m) => results.push(m), bindings: {[CALLER]: {identity: 'caller-id', module: 'S', targets: new Set([`${CALLEE}|svc|act`])}}});
       const b = new PeerChannelBroker({deviceMap: {[CALLEE]: callee}});
       const pairKey = `${callerWM.workerId}:${callee.workerId}`;
       b.channelRegistry[pairKey] = {callerWM: callerWM, calleeWM: callee, grants: {}};
@@ -3597,7 +3608,7 @@ describe('composition 18: the token store and the peer path\'s checks (unit)', f
         const {serialize, toArrayBuffer} = require('../../lib/serialized-result');
         b.handleAnnouncement({channel: pairKey, invokeId: 1, token: token, epoch: 'e', deviceID: CALLEE, serviceID: 'svc', actionName: 'act', inputBytes: toArrayBuffer(serialize({input: {}}))}, callerWM);
         b.handleMeteringRequest({channel: pairKey, invokeId: 1}, 'mq', callee);
-        assert.deepStrictEqual([replies.length, replies[0] && replies[0].errCode], [1, 'PEER_NOT_GRANTED'], JSON.stringify(replies));
+        assert.deepStrictEqual([replies.length, replies[0] && replies[0].answered, results[0] && results[0].errCode], [1, true, 'PEER_NOT_GRANTED'], JSON.stringify(replies));
       } finally {
         tokens().drop(token);
       }
@@ -3717,7 +3728,8 @@ describe('composition 18: the token store and the peer path\'s checks (unit)', f
       const PeerChannelBroker = require('../../lib/peer-channel-broker');
       const replies = [];
       const callee = Object.assign(worker(CALLEE, []), {ended: null, moduleSpec: {}, sendPeerMeteringReplyToChild: (m) => replies.push(m)});
-      const callerWM = Object.assign(worker(CALLER, []), {ended: null, bindings: {[CALLER]: {identity: 'caller-id', module: 'S', targets: new Set([`${CALLEE}|svc|act`])}}});
+      const results = [];
+      const callerWM = Object.assign(worker(CALLER, []), {ended: null, sendPeerResultToChild: (m) => results.push(m), bindings: {[CALLER]: {identity: 'caller-id', module: 'S', targets: new Set([`${CALLEE}|svc|act`])}}});
       const b = new PeerChannelBroker({deviceMap: {[CALLEE]: callee}});
       const pairKey = `${callerWM.workerId}:${callee.workerId}`;
       b.channelRegistry[pairKey] = {callerWM: callerWM, calleeWM: callee, grants: {}};
@@ -3727,7 +3739,7 @@ describe('composition 18: the token store and the peer path\'s checks (unit)', f
         const {serialize, toArrayBuffer} = require('../../lib/serialized-result');
         b.handleAnnouncement({channel: pairKey, invokeId: 1, token: token, epoch: 'e', deviceID: CALLEE, serviceID: 'svc', actionName: 'act', inputBytes: toArrayBuffer(serialize({input: {}}))}, callerWM);
         b.handleMeteringRequest({channel: pairKey, invokeId: 1}, 'mr', callee);
-        assert.deepStrictEqual([replies.length, replies[0] && replies[0].errCode], [1, 'CTX_CALL_NOT_READY'], JSON.stringify(replies));
+        assert.deepStrictEqual([replies.length, replies[0] && replies[0].answered, results[0] && results[0].errCode], [1, true, 'CTX_CALL_NOT_READY'], JSON.stringify(replies));
       } finally {
         tokens().drop(token);
       }
