@@ -88,6 +88,20 @@ describe('sessions 07: a session\'s values on its calls, in flight included (sha
     const {err, ms} = await fired;
     assert.strictEqual(err.code, 'DEVICE_NOT_RESPONDING');
     assert.ok(ms >= 150 && ms < 2000, `${ms} ms`);
+    // (the limit in force when it fired, and what to do: business's words)
+    assert.strictEqual(err.message, 'The request ran past this runtime\'s time limit (0.2 s) and was stopped; ask again, or raise the limit (requestTimeout)');
+  });
+
+  it('a raise after a tightening never moves the deadline later, and the answer names the limit that stopped it', async () => {
+    const call = callOf(A);
+    const fired = new Promise((resolve) => { call.callback = (err) => resolve(err); });
+    call.installTimer(() => {});
+    settings.set(A, 'requestTimeout', 200);
+    Session.rearmSession(A);
+    loosen(A, 'requestTimeout', 60000);
+    Session.rearmSession(A);
+    const err = await fired;
+    assert.strictEqual(err.message, 'The request ran past this runtime\'s time limit (0.2 s) and was stopped; ask again, or raise the limit (requestTimeout)');
   });
 
   it('a terminal tightening re-arms every call under way (rearmAll)', async () => {

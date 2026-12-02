@@ -942,6 +942,15 @@ command, `countinghouse-meter` (`--storePath <dir>` for the local store,
 never from its arguments, and prints only the fingerprint. No metering
 answer carries the key: `GET /balance` answers the balance alone.
 
+A key whose usage record can't be used (its free-call record isn't JSON of
+an object or a list with every number finite, or the record isn't one) is
+refused on every billed call, and `countinghouse-meter set` refuses it
+too: it writes nothing and names the fault. `--resetFreeCalls` sets the
+balance and clears that key's remaining free calls for good (nothing
+grants them again): every call it makes is then charged to its balance. On
+Redis, a key that isn't a hash is refused with its type named, and never
+deleted, with the flag or without.
+
 A charge lost after its call ran is kept, not only logged. When a charge's
 store fails it (a full disk, Redis down), or the charge is still unanswered
 when the runtime stops, it goes in the billing journal:
@@ -2299,6 +2308,15 @@ the main thread's, not the module's (spec:
   a later entry may only repeat one. Another module that declares the same
   variable and origin gets nothing, and so does a version of the bound
   module that sends it to another origin or under another name.
+- **Bound to the endpoint and tools it was given for.** A version 2 binding
+  may name them: `{slot, url, headers, tools}`. A version of the module
+  whose remote declares another URL or other declared headers (names
+  compared without case), or a tool outside the bound list, gets no key
+  until the binding is made again; the refusal names what changed, never a
+  query or a header's value. A later entry for a slot may only repeat or
+  narrow the start's binding, never widen it. The credential's own header
+  and scheme are not bound: a change there sends the key to the same bound
+  URL, for the same tools.
 - **Never in a worker's environment** (under `--moduleSandbox audit` and
   `enforce`; with the sandbox off, or in single-thread mode, a module shares
   the runtime's environment and this does not hold). A variable a

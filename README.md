@@ -305,3 +305,6 @@ with history intact.
 ## License
 
 Apache-2.0.
+
+Listed on [Glama](https://glama.ai/mcp/servers/mchen6/countinghouse)
+[![mchen6/countinghouse MCP server](https://glama.ai/mcp/servers/mchen6/countinghouse/badges/score.svg)](https://glama.ai/mcp/servers/mchen6/countinghouse)

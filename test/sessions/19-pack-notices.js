@@ -619,13 +619,19 @@ describe('sessions 19: ch-local\'s pack and module messages: every session is to
       });
 
       // (a present module whose directory nothing here records: refused before
-      // anything loads, never a load done and answered as not known)
-      it('a load that would keep a module whose directory isn\'t known is refused before anything loads', async() => {
+      // anything loads, never a load done and answered as not known; by a code
+      // of its own, a passing state, never CONTROL_FAILED, which ch-local reads
+      // as a refusal a restart won't fix)
+      it('a load that would keep a module whose directory isn\'t known is refused before anything loads, CONTROL_KEPT_UNKNOWN', async() => {
         const h = crashedPartRuntime();
         h.mm.modules[PART] = {packageInfo: null};
         try {
-          await assert.rejects(load(h), (e) => e.code === 'CONTROL_FAILED' && /the directory @countinghouse\/ch-step-x, which it would keep, runs from isn't known$/.test(e.message));
+          await assert.rejects(load(h), (e) => e.code === 'CONTROL_KEPT_UNKNOWN' && /the directory @countinghouse\/ch-step-x, which it would keep, runs from isn't known$/.test(e.message));
           assert.deepStrictEqual(unitsOf(h.mm), []);
+          // (a passing state: once where it runs is known again, the same load goes through, keeping it there)
+          h.mm.modules[PART] = {packageInfo: {name: PART, version: '1.0.0'}, modulePath: fs.realpathSync.native(twoDirs()[PART])};
+          const r = await load(h);
+          assert.deepStrictEqual(r.kept.map((k) => [k.name, k.dir]), [[PART, fs.realpathSync.native(twoDirs()[PART])]]);
         } finally { delete h.mm.modules[PART]; }
       });
 

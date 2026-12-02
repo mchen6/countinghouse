@@ -1,6 +1,6 @@
 // Under CH_TEST_PORT_BASE (test/helpers/run-local.js), no server a test
 // spawns listens outside the run's block (#192). Loaded for every mocha run
-// (.mocharc.json). With a base, it wraps child_process's spawn calls and
+// (.mocharc.js). With a base, it wraps child_process's spawn calls and
 // refuses one whose --port is a test port (test/ports.md's 9500-9999) that
 // testPort did not hand out (test/helpers/test-env.js). A port the OS
 // assigned (listen(0), above that range) can't collide, and passes. Without
