@@ -252,7 +252,7 @@ describe('validation 39: a bare DEVICE_INVOKE_EXCEPTION says why', () => {
         assert.deepStrictEqual(callTokens.refusedOf(o), {code, to: 'remote'}, code); callTokens.drop(o);
       }
       // (REMOTE_RESULT_TOO_LARGE among them: a remote can send its marker in its own error, so it is never said as the runtime's)
-      for (const code of ['REMOTE_UNREACHABLE', 'REMOTE_TIMEOUT', 'REMOTE_AUTH_FAILED', 'REMOTE_PROTOCOL', 'REMOTE_RESULT_TOO_LARGE']) {
+      for (const code of ['REMOTE_UNREACHABLE', 'REMOTE_TIMEOUT', 'REMOTE_AUTH_FAILED', 'REMOTE_PROTOCOL', 'REMOTE_RESULT_TOO_LARGE', 'REMOTE_REQUEST_REFUSED', 'REMOTE_SERVER_FAILED']) {
         const o = issue(); callTokens.noteRefused(o, 'REMOTE_UNDECLARED', 'remote', W); callTokens.noteRefused(o, code, 'remote', W);
         assert.strictEqual(callTokens.refusedOf(o), null, code); callTokens.drop(o);
       }
