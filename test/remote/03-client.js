@@ -12,7 +12,8 @@ const PORT = 9686;
 const REDIRECT_PORT = 9687;
 const TOKEN = `ghp_${'A'.repeat(36)}`;
 const remote = (port) => parseRemotes({countinghouse: {remotes: [{name: 'probe', transport: 'streamable-http',
-  url: `http://127.0.0.1:${port}/mcp`, headers: {'X-MCP-Toolsets': 'actions,repos'}, credential: {env: 'CH_TEST_REMOTE_TOKEN'}}]}},
+  url: `http://127.0.0.1:${port}/mcp`, headers: {'X-MCP-Toolsets': 'actions,repos'}, credential: {env: 'CH_TEST_REMOTE_TOKEN'},
+  tools: ['echo_text', 'fails', 'structured', 'big', 'big_sse', 'sse_text', 'slow']}]}},
 {debug: true}).remotes[0];
 const CREDENTIAL = {header: 'Authorization', value: `Bearer ${TOKEN}`, scheme: 'Bearer', source: 'CH_TEST_REMOTE_TOKEN'};
 const client = (opts) => createRemoteClient(remote(PORT), CREDENTIAL, Object.assign({timeoutMs: 10000, maxBytes: 16 * 1024 * 1024, debug: true}, opts));

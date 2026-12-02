@@ -160,9 +160,9 @@ describe('composition 22: declarations pinned before the module runs, and every 
       assert.ok(lines.some((l) => l.includes('{"name":"r4","origin":"https://r4.example"}] and 1 more')), lines.join('\n'));
     });
 
-    // a widened tool list is named, as an added call is: each tool added, or "every tool" when the list is gone (#647's
+    // a widened tool list is named, as an added call is: each tool added, or "it will not load" when the list is gone (#647's
     // Fable high, L4); a narrowed one adds nothing
-    it('a remote\'s tools added since the last pin are named in the log; a list dropped is every tool', () => {
+    it('a remote\'s tools added since the last pin are named in the log; a list dropped is named as not loading', () => {
       const p = pins();
       const write4 = (tools) => fs.writeFileSync(path.join(mod, 'package.json'), JSON.stringify({name: 'm', countinghouse: {calls: [A],
         remotes: [{name: 'gh', url: 'https://a.example/mcp', ...(tools !== undefined ? {tools} : {})}]}}));
@@ -174,7 +174,7 @@ describe('composition 22: declarations pinned before the module runs, and every 
       lines = [];
       write4(undefined);
       p.pin('m', mod, false);
-      assert.ok(lines.some((l) => /^module sandbox: m: remote gh: no tool list now \(every tool\) since its last pin/.test(l)), lines.join('\n'));
+      assert.ok(lines.some((l) => /^module sandbox: m: remote gh: no tool list now \(it will not load\) since its last pin/.test(l)), lines.join('\n'));
       lines = [];
       write4(['list_commits']);
       p.pin('m', mod, true);

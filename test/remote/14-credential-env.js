@@ -92,7 +92,8 @@ describe('remote 14: a name a credentials allowance reads is never copied to a w
     const saved = credentials.snapshot();
     const tmp = tmpDirs.mkdtemp('ch-remote-14b-');
     const file = path.join(tmp, 'allow.json');
-    fs.writeFileSync(file, JSON.stringify({version: 2, modules: {'some-module': {'https://api.githubcopilot.com': {GITHUB_TOKEN: SLOT1}}}}));
+    const binding = {slot: SLOT1, url: 'https://api.githubcopilot.com/mcp/', headers: {}, tools: ['actions_list']};
+    fs.writeFileSync(file, JSON.stringify({version: 2, modules: {'some-module': {'https://api.githubcopilot.com': {GITHUB_TOKEN: binding}}}}));
     try {
       credentials.configure(file);
       const c = build(dir, NAME, {mode: 'audit', modulePolicy: null, serverEnv: SERVER_ENV, redisUrl: null,

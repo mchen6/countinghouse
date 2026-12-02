@@ -184,16 +184,16 @@ const out = {
   // from the reader's now, in ms; a `text` case is raw bytes, its "<at>"
   // replaced by now + atOffsetMs.
   failedJson: {
-    rule: 'exactly {v, at, exit, signal, reason}: v 1; at a positive safe integer; exit a safe integer or null; signal ^SIG[A-Z0-9]+$ or null; reason "restarts-exhausted" or "never-listened"; no key extra, missing or twice; read with daemon.json\'s trust checks, at most 512 bytes; fresh when now - 600000 <= at <= now + 60000; a fresh valid file means no daemon is spawned and the session runs its own runtime; anything else is ignored',
-    freshPastMs: 600000,
+    rule: 'exactly {v, at, exit, signal, reason}: v 1; at a positive safe integer; exit a safe integer or null; signal ^SIG[A-Z0-9]+$ or null; reason "restarts-exhausted" or "never-listened"; no key extra, missing or twice; read with daemon.json\'s trust checks, at most 512 bytes; fresh when now - 120000 <= at <= now + 60000; a fresh valid file means no daemon is spawned and the session runs its own runtime; anything else is ignored',
+    freshPastMs: 120000,
     freshFutureMs: 60000,
     accepted: [
       {why: 'now', atOffsetMs: 0, value: {v: 1, exit: 1, signal: null, reason: 'restarts-exhausted'}},
-      {why: 'the past edge', atOffsetMs: -600000, value: {v: 1, exit: null, signal: 'SIGKILL', reason: 'restarts-exhausted'}},
+      {why: 'the past edge', atOffsetMs: -120000, value: {v: 1, exit: null, signal: 'SIGKILL', reason: 'restarts-exhausted'}},
       {why: 'the future edge', atOffsetMs: 60000, value: {v: 1, exit: null, signal: null, reason: 'never-listened'}}
     ],
     ignored: [
-      {why: 'stale', atOffsetMs: -600001, value: {v: 1, exit: 1, signal: null, reason: 'restarts-exhausted'}},
+      {why: 'stale', atOffsetMs: -120001, value: {v: 1, exit: 1, signal: null, reason: 'restarts-exhausted'}},
       {why: 'from the future', atOffsetMs: 60001, value: {v: 1, exit: 1, signal: null, reason: 'restarts-exhausted'}},
       {why: 'an extra key', atOffsetMs: 0, value: {v: 1, exit: 1, signal: null, reason: 'restarts-exhausted', path: '/tmp/x'}},
       {why: 'a missing key (signal)', atOffsetMs: 0, value: {v: 1, exit: 1, reason: 'restarts-exhausted'}},
@@ -358,15 +358,12 @@ const out = {
     const scenario = '@countinghouse/ch-pack-example';
     const part = '@countinghouse/ch-step-shared';
     const slot = 'COUNTINGHOUSE_CREDENTIAL_1';
-    const creds = {'@countinghouse/ch-access-example': {'https://api.example.com': {EXAMPLE_TOKEN: slot}}};
     return {
-      rule: 'load names one top-level module (name) and reload one or more (names), each by its package name, with dirs: the absolute directory of each module of their closures, by package name, 1 to 64; credentials (optional) is the per-module allowance of the version 2 --remoteCredentials file, each binding a slot, or {slot, url, headers, tools} naming one (the endpoint and tools the key was given for), each package one dirs names; a binding is the one the start\'s file gave that slot or narrower, never wider. unload names one top-level module; its notice is told once, as given, on the next result of any tool, unless it carries reason: "off" (the module turned off), the runtime serves the settings tool (the single-identity profile with --settingsFile) and its settings file holds enabled.<name> false, when it tells every session its own off text instead: what went with it (the callers loaded at that unload; one unloaded before it is told by its own unload) and the one way back, at a terminal. With reason: "calls" and because: <the package it went with>, on such a runtime whose settings file holds enabled.<because> false, it tells "<name> unloaded: it calls <because>, which is turned off for all your sessions (turning <because> on brings it back)." reason and because are optional and not checked: any other value, or none, is the notice as given. A module-form message carries no scenario, pack, global or remoteCredentials. notice: module a package name or null, and text. reread: what is module-settings or held-back (the --heldBackFile list), and it carries nothing but id, type and what. module-stopped (the runtime to ch-local, unasked, no id): name, code, when start or restart',
+      rule: 'load names one top-level module (name) and reload one or more (names), each by its package name, with dirs: the absolute directory of each module of their closures, by package name, 1 to 64; credentials (optional) is the per-module allowance of the version 2 --remoteCredentials file, each binding {slot, url, headers, tools}: its slot, and the endpoint and tools (a list) the key was given for, each package one dirs names; a binding is the one the start\'s file gave that slot or narrower, never wider. unload names one top-level module; its notice is told once, as given, on the next result of any tool, unless it carries reason: "off" (the module turned off), the runtime serves the settings tool (the single-identity profile with --settingsFile) and its settings file holds enabled.<name> false, when it tells every session its own off text instead: what went with it (the callers loaded at that unload; one unloaded before it is told by its own unload) and the one way back, at a terminal. With reason: "calls" and because: <the package it went with>, on such a runtime whose settings file holds enabled.<because> false, it tells "<name> unloaded: it calls <because>, which is turned off for all your sessions (turning <because> on brings it back)." reason and because are optional and not checked: any other value, or none, is the notice as given. A module-form message carries no scenario, pack, global or remoteCredentials. notice: module a package name or null, and text. reread: what is module-settings or held-back (the --heldBackFile list), and it carries nothing but id, type and what. module-stopped (the runtime to ch-local, unasked, no id): name, code, when start or restart',
       packagePattern: '^(?:@[a-z0-9~-][a-z0-9._~-]*/)?[a-z0-9~-][a-z0-9._~-]*$',
       slotPattern: '^COUNTINGHOUSE_CREDENTIAL_[1-9][0-9]{0,3}$',
       accepted: [
         {why: 'a load', message: {id: 1, type: 'load', name: scenario, dirs: {[scenario]: dir(scenario, '1.0.0'), [part]: dir(part, '1.0.0')}, notice: 'example added 1.0.0'}},
-        {why: 'a load with credentials', message: {id: 2, type: 'load', name: '@countinghouse/ch-access-example',
-          dirs: {'@countinghouse/ch-access-example': dir('@countinghouse/ch-access-example', '0.2.0')}, credentials: creds}},
         {why: 'a load with a credential bound to its endpoint and tools', message: {id: 23, type: 'load', name: '@countinghouse/ch-access-example',
           dirs: {'@countinghouse/ch-access-example': dir('@countinghouse/ch-access-example', '0.2.0')},
           credentials: {'@countinghouse/ch-access-example': {'https://api.example.com': {EXAMPLE_TOKEN: {slot, url: 'https://api.example.com/mcp/', headers: {'X-Readonly': 'true'}, tools: ['search']}}}}}},
@@ -388,15 +385,21 @@ const out = {
         {why: 'a directory that is not absolute', reason: 'dirs', message: {id: 12, type: 'load', name: scenario, dirs: {[scenario]: 'module-store/x'}}},
         {why: 'a name that is not a package name', reason: 'name', message: {id: 13, type: 'load', name: 'Example Pack', dirs: {'Example Pack': dir('x', '1.0.0')}}},
         {why: 'a reload with names empty', reason: 'names', message: {id: 14, type: 'reload', names: [], dirs: {[scenario]: dir(scenario, '1.0.0')}}},
-        {why: 'a credentials environment name that is not a slot', reason: 'credentials', message: {id: 15, type: 'load', name: '@countinghouse/ch-access-example',
+        {why: 'a credential bound to its endpoint whose slot is out of range (0)', reason: 'credentials', message: {id: 15, type: 'load', name: '@countinghouse/ch-access-example',
           dirs: {'@countinghouse/ch-access-example': dir('@countinghouse/ch-access-example', '0.2.0')},
-          credentials: {'@countinghouse/ch-access-example': {'https://api.example.com': {EXAMPLE_TOKEN: 'GITHUB_TOKEN'}}}}},
+          credentials: {'@countinghouse/ch-access-example': {'https://api.example.com': {EXAMPLE_TOKEN: {slot: 'COUNTINGHOUSE_CREDENTIAL_0', url: 'https://api.example.com/mcp/', headers: {}, tools: ['list_issues']}}}}}},
+        {why: 'a credential that is a bare slot, naming no endpoint or tools', reason: 'credentials', message: {id: 2, type: 'load', name: '@countinghouse/ch-access-example',
+          dirs: {'@countinghouse/ch-access-example': dir('@countinghouse/ch-access-example', '0.2.0')},
+          credentials: {'@countinghouse/ch-access-example': {'https://api.example.com': {EXAMPLE_TOKEN: slot}}}}},
+        {why: 'a credential bound to its endpoint with no tool list', reason: 'credentials', message: {id: 26, type: 'load', name: '@countinghouse/ch-access-example',
+          dirs: {'@countinghouse/ch-access-example': dir('@countinghouse/ch-access-example', '0.2.0')},
+          credentials: {'@countinghouse/ch-access-example': {'https://api.example.com': {EXAMPLE_TOKEN: {slot, url: 'https://api.example.com/mcp/', headers: {}, tools: null}}}}}},
         {why: 'a credential bound to its endpoint whose slot is not a slot', reason: 'credentials', message: {id: 24, type: 'load', name: '@countinghouse/ch-access-example',
           dirs: {'@countinghouse/ch-access-example': dir('@countinghouse/ch-access-example', '0.2.0')},
-          credentials: {'@countinghouse/ch-access-example': {'https://api.example.com': {EXAMPLE_TOKEN: {slot: 'GITHUB_TOKEN', url: 'https://api.example.com/mcp/', headers: {}, tools: null}}}}}},
+          credentials: {'@countinghouse/ch-access-example': {'https://api.example.com': {EXAMPLE_TOKEN: {slot: 'GITHUB_TOKEN', url: 'https://api.example.com/mcp/', headers: {}, tools: ['list_issues']}}}}}},
         {why: 'a credential bound to its endpoint with a field beside slot, url, headers and tools', reason: 'credentials', message: {id: 25, type: 'load', name: '@countinghouse/ch-access-example',
           dirs: {'@countinghouse/ch-access-example': dir('@countinghouse/ch-access-example', '0.2.0')},
-          credentials: {'@countinghouse/ch-access-example': {'https://api.example.com': {EXAMPLE_TOKEN: {slot, url: 'https://api.example.com/mcp/', headers: {}, tools: null, scheme: 'Bearer'}}}}}},
+          credentials: {'@countinghouse/ch-access-example': {'https://api.example.com': {EXAMPLE_TOKEN: {slot, url: 'https://api.example.com/mcp/', headers: {}, tools: ['list_issues'], scheme: 'Bearer'}}}}}},
         {why: 'a leftover pack field', reason: 'old-field', message: {id: 16, type: 'load', name: scenario, dirs: {[scenario]: dir(scenario, '1.0.0')}, pack: 'example'}},
         {why: 'a leftover global field', reason: 'old-field', message: {id: 17, type: 'reload', names: [scenario], dirs: {[scenario]: dir(scenario, '1.0.0')}, global: true}},
         {why: 'a leftover remoteCredentials field', reason: 'old-field', message: {id: 18, type: 'load', name: scenario, dirs: {[scenario]: dir(scenario, '1.0.0')},

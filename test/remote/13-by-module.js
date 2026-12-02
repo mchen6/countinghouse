@@ -45,7 +45,8 @@ const v2file = (modules) => {
   fs.writeFileSync(file, JSON.stringify({version: 2, modules: modules}));
   return file;
 };
-const BOUND = {'remote-bound': {[ORIGIN]: {CH_TEST_REMOTE_TOKEN: SLOT1}}};
+// (bound to remote-probe's endpoint and tools as the fixture declares them: its whole URL, its headers, its tools)
+const BOUND = {'remote-bound': {[ORIGIN]: {CH_TEST_REMOTE_TOKEN: {slot: SLOT1, url: `${ORIGIN}/mcp`, headers: {'X-MCP-Toolsets': 'actions,repos'}, tools: ['echo_text', 'fails', 'slow']}}}};
 
 // this file's temporary trees, in os.tmpdir() (a module a runtime loads
 // stays outside the runtime's tree) and removed (test/helpers/test-tmp.js
@@ -110,8 +111,9 @@ describe('remote 13: a version 2 binding, at registration', function() {
       ': run `ch-local credentials add remote-bound` at a terminal');
   });
 
-  // A binding names the endpoint and tools its key was given for: a version that widens the tools, drops the list, or
-  // moves the server or its headers gets nothing, saying what, in the words the user reads (business's words)
+  // A binding names the endpoint and tools its key was given for: a version that widens the tools, or moves the server
+  // or its headers gets nothing, saying what, in the words the user reads (business's words); one that drops the list
+  // is refused at its declaration
   it('the bound module widening its tools, dropping the list, or changing its endpoint gets nothing, saying what', () => {
     chLocal();
     const was = credentials.snapshot();
@@ -123,8 +125,9 @@ describe('remote 13: a version 2 binding, at registration', function() {
       assert.ok(!(within.disabled || []).some((d) => d.code === 'REMOTE_CREDENTIAL_NOT_ALLOWED'), JSON.stringify(within.disabled));
       assert.strictEqual(disabledOf(remoteRegistry.register('remote-bound', probe('remote-bound', 'CH_TEST_REMOTE_TOKEN', null, {tools: ['echo_text', 'fails']}), {version: '1.5.0'})).detail,
         `remote-bound 1.5.0 asks to use its credential CH_TEST_REMOTE_TOKEN for tools you haven't allowed (fails); it gets no key until you allow it${hint}`);
-      assert.strictEqual(disabledOf(remoteRegistry.register('remote-bound', probe('remote-bound', 'CH_TEST_REMOTE_TOKEN'), {version: '1.6.0'})).detail,
-        `remote-bound 1.6.0 asks to use its credential CH_TEST_REMOTE_TOKEN for every tool on its remote, which you haven't allowed; it gets no key until you allow it${hint}`);
+      // (no list: the declaration is refused, so the remote is never registered to get a key)
+      assert.deepStrictEqual(remoteRegistry.register('remote-bound', probe('remote-bound', 'CH_TEST_REMOTE_TOKEN', null, {tools: undefined}), {version: '1.6.0'}).problems,
+        ['countinghouse.remotes[0] names no tools: list the remote tools the module calls, as "tools": ["<tool>", ...]']);
       assert.strictEqual(disabledOf(remoteRegistry.register('remote-bound', probe('remote-bound', 'CH_TEST_REMOTE_TOKEN', `${ORIGIN}/other`, {headers: {}, tools: ['echo_text']}), {version: '1.7.0'})).detail,
         `remote-bound 1.7.0 asks to send its credential CH_TEST_REMOTE_TOKEN to ${ORIGIN} differently from what you allowed (the path is now /other; the header X-MCP-Toolsets is no longer sent); it gets no key until you allow it${hint}`);
     } finally {
