@@ -45,7 +45,6 @@ const DEFAULT_REDIS_URL = 'redis://127.0.0.1:6379';
 const CLI_CONNECT_MS = 10000;
 const USAGE = 'usage: COUNTINGHOUSE_SEED_KEY=<key> countinghouse-meter set (--storePath <dir> | [--store redis] [--redisUrl <url>]) --balance <n> [--resetFreeCalls]\n' +
   "  --resetFreeCalls  clear this key's remaining free calls for good (every call it makes is then charged to its balance); needed when its free-call record can't be used";
-// (words passed by business)
 const recordRefused = (id, reason) => `the usage record of ${id} can't be used: ${reason}. Nothing was written. ` +
   'To set its balance and clear its remaining free calls for good (nothing grants them again), run this again with --resetFreeCalls: ' +
   'every call this key makes is then charged to its balance.';

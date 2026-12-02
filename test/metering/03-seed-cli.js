@@ -244,7 +244,6 @@ describe('metering 03: seeding a balance (bin/countinghouse-meter.js)', function
   // written, the record's fault named (never a value), and --resetFreeCalls
   // -- an explicit operator flag, never implied -- clears the key's remaining
   // free calls for good (nothing grants them again), said in its line.
-  // Words passed by business.
   const REFUSED = (id, reason) => `countinghouse-meter: the usage record of ${id} can't be used: ${reason}. Nothing was written. ` +
     'To set its balance and clear its remaining free calls for good (nothing grants them again), run this again with --resetFreeCalls: ' +
     'every call this key makes is then charged to its balance.\n';
