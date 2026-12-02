@@ -215,7 +215,7 @@ describe('remote 02: version 2, by module', () => {
     assert.deepStrictEqual(got(decl({tools: ['actions_list', 'create_issue']})), {missing: 'not-allowed', why: 'new-tools', variable: 'GITHUB_TOKEN', origin: ORIGIN, tools: ['create_issue']});
     // (no list: the declaration is refused; a remote with none -- which a declaration never has -- gets none, fail closed)
     assert.strictEqual(decl({}), undefined, 'a declaration with no tools is refused');
-    assert.deepStrictEqual(got({...decl({tools: ['actions_list']}), tools: null}), {missing: 'not-allowed', why: 'new-tools', variable: 'GITHUB_TOKEN', origin: ORIGIN, tools: null}, 'no list: none');
+    assert.deepStrictEqual(got({...decl({tools: ['actions_list']}), tools: null}), {missing: 'not-allowed', why: 'new-tools', variable: 'GITHUB_TOKEN', origin: ORIGIN, tools: []}, 'no list: none');
     assert.deepStrictEqual(got(decl({path: '/other/', headers: {}, tools: ['actions_list']})),
       {missing: 'not-allowed', why: 'new-endpoint', variable: 'GITHUB_TOKEN', origin: ORIGIN, changes: ['the path is now /other/', 'the header X-MCP-Readonly is no longer sent']});
     assert.deepStrictEqual(got(decl({headers: {'X-MCP-Readonly': 'false'}, tools: ['actions_list']})).changes, ['the header X-MCP-Readonly has another value']);

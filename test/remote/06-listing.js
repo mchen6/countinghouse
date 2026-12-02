@@ -71,6 +71,39 @@ describe('remote 06: tools/list at load, in the registry', function() {
     assert.strictEqual((await registry.listing('listing-probe', 'probe')).sha256, first.sha256);
   });
 
+  // (fail closed, both arms: a registered remote whose tools are not a list -- which no load makes, parseRemotes refuses
+  // it -- is listed nothing and called for nothing. Pinned through a fresh copy of the registry whose parse yields one,
+  // with no credential, so the call reaches the tool check itself)
+  it('a remote registered with no tool list is listed nothing and refused every call', async () => {
+    remote = await startRemoteServer(REMOTE);
+    const declPath = require.resolve('../../lib/remote/declaration');
+    const idxPath = require.resolve('../../lib/remote');
+    const realDecl = require.cache[declPath].exports;
+    const realIdx = require.cache[idxPath];
+    let fresh;
+    delete require.cache[idxPath];
+    require.cache[declPath].exports = {...realDecl, parseRemotes: (...a) => {
+      const p = realDecl.parseRemotes(...a);
+      for (const r of p.remotes) { r.tools = null; r.credential = null; }
+      return p;
+    }};
+    try {
+      fresh = require(idxPath);
+    } finally {
+      require.cache[declPath].exports = realDecl;
+      if (realIdx != null) require.cache[idxPath] = realIdx; else delete require.cache[idxPath];
+    }
+    try {
+      fresh.register('listing-null', PROBE);
+      const listed = await fresh.listing('listing-null', 'probe');
+      assert.ok(listed != null, 'listed at load');
+      assert.deepStrictEqual(listed.tools, [], 'no list: none of the remote\'s tools');
+      await assert.rejects(fresh.callRemote('listing-null', 'probe', 'echo_text', {}, {billingKey: KEY}), (e) => e.code === 'REMOTE_TOOL_UNDECLARED');
+    } finally {
+      await fresh.unregister('listing-null');
+    }
+  });
+
   it('a declared tool missing from the list is called all the same', async () => {
     remote = await startRemoteServer(REMOTE);
     registry.register('listing-probe', PROBE);

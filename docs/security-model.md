@@ -2269,8 +2269,8 @@ the main thread's, not the module's (spec:
   names none is refused at load: the runtime calls no other tool on it with
   the credential, and refuses any other before the call is charged or the
   remote hears of it. The credential still goes on the connection and the
-  listing of the remote's tools, which the module sees as the declared ones
-  only. A version 2 binding names the tools the key was given for, never
+  listing of the remote's tools, which the runtime records with the declared
+  ones only. A version 2 binding names the tools the key was given for, never
   "every tool"; a version 1 file binds no endpoint, and its calls are held
   to the declared tools all the same.
 - **One connection and session for every key.** On a runtime that serves

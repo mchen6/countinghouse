@@ -1563,7 +1563,7 @@ The full form:
   other is refused (`REMOTE_TOOL_UNDECLARED`) before the call is charged or
   the remote hears of it. So the runtime calls no tool but these with the
   credential; it still sends the credential when it connects and lists the
-  remote's tools, and the listing the module sees holds only these. A remote
+  remote's tools, and the listing the runtime records holds only these. A remote
   that names none is refused at load.
 - The URL is at most 2048 characters, and the headers at most 32, each name
   up to 128 characters and each value up to 1024: the bounds a binding of
