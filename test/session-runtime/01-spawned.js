@@ -293,6 +293,36 @@ describe('session-runtime 01: the runtime on --sessionSocket, spawned', function
     a.c.end();
   });
 
+  // the sandbox enforced and automatic upgrades off, through the gateway, from a shared runtime's session: a tightening,
+  // made for every session's next start, said so, its line naming the session; its retry too; the other way the terminal's
+  it('the sandbox enforced and automatic upgrades off from a shared runtime\'s session: written for every session; the other way refused', async() => {
+    const settingsFile = path.join(home, 'settings.json');
+    const historyFile = path.join(home, 'history.jsonl');
+    fs.writeFileSync(settingsFile, JSON.stringify({version: 1, values: {moduleSandbox: 'audit', autoUpgrade: true}}));
+    r = runtime(home, ['--settingsFile', settingsFile]);
+    const secret = await listening(r);
+    const a = await shim.session(r.socket, secret);
+    const call = (args, extra = {}) => request(a.c, 'tools/call', Object.assign({name: 'countinghouse_settings', arguments: args}, extra));
+    const lines = () => fs.readFileSync(historyFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    const sandbox = await call({action: 'set', name: 'moduleSandbox', value: 'enforce'});
+    assert.ok(sandbox.result.isError !== true, JSON.stringify(sandbox));
+    assert.deepStrictEqual([sandbox.result.structuredContent.new, sandbox.result.structuredContent.applies, sandbox.result.structuredContent.scope], ['enforce', 'next start', 'every session of this user']);
+    const line = lines().pop();
+    assert.deepStrictEqual([line.setting, line.new, line.scope, typeof line.session], ['moduleSandbox', 'enforce', 'every session', 'string']);
+    // (its retry, a form never sent: made as the set is)
+    const auto = await call({action: 'set', name: 'autoUpgrade', value: 'off'}, {requestState: 'x', inputResponses: {}});
+    assert.ok(auto.result.isError !== true, JSON.stringify(auto));
+    assert.deepStrictEqual([auto.result.structuredContent.new, auto.result.structuredContent.scope], ['off', 'every session of this user']);
+    const stored = JSON.parse(fs.readFileSync(settingsFile, 'utf8')).values;
+    assert.deepStrictEqual([stored.moduleSandbox, stored.autoUpgrade], ['enforce', false]);
+    for (const [name, value] of [['moduleSandbox', 'audit'], ['autoUpgrade', 'on']]) {
+      const back = await call({action: 'set', name, value});
+      assert.strictEqual(back.result._meta['countinghouse/code'], 'SETTING_TERMINAL_ONLY_SHARED', JSON.stringify(back));
+    }
+    assert.deepStrictEqual(JSON.parse(fs.readFileSync(settingsFile, 'utf8')).values, stored, 'unchanged');
+    a.c.end();
+  });
+
   // B2 Task 5, with real sessions over the listener and the shim's wire: the
   // test's runtime preloads test/fixtures/session-elicitation-preload.js (a
   // tested range for claude-code; production's is empty until the hand test)

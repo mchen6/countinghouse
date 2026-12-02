@@ -47,6 +47,15 @@ describe('sessions 23: the latch says why (conditionsWhy)', () => {
     assert.strictEqual(conditionsWhy.said(null), 'this client could not be confirmed');
   });
 
+  // (a configuration that couldn't be checked -- unreadable, or past the scan's time -- says so, never that it could
+  // answer forms by itself)
+  it('as a sentence: a configuration that couldn\'t be checked says so, for both such reasons', () => {
+    assert.ok(conditionsWhy.REASONS.includes('client settings took too long to check'));
+    assert.strictEqual(conditionsWhy.said({reason: 'client settings unreadable'}), 'this client\'s configuration could not be checked (client settings unreadable)');
+    assert.strictEqual(conditionsWhy.said({reason: 'client settings took too long to check'}), 'this client\'s configuration could not be checked (client settings took too long to check)');
+    assert.strictEqual(conditionsWhy.said({reason: 'client settings unreadable', at: '~/.claude/settings.json'}), 'this client\'s configuration could not be checked (client settings unreadable: ~/.claude/settings.json)');
+  });
+
   // /code-review of #337, 1: the rule the runtime holds is in lib/ (docs/ is not in the package), and it is
   // the shared vectors' rule
   it('the rule the runtime ships with is the shared vectors\' rule', () => {
