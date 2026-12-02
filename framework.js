@@ -318,6 +318,11 @@ if (options.store === 'local' && options.redisUrlExplicit === true) {
   console.error('--store local keeps no Redis, and --redisUrl names one: choose one');
   process.exit(2);
 }
+// a --redisUrl that isn't a Redis URL: refused, naming the option, never its value (lib/redis-url.js)
+if (options.store === 'redis' && require('./lib/redis-url').redisUrlOf(options.redisUrl) == null) {
+  console.error(require('./lib/redis-url').NOT_A_REDIS_URL);
+  process.exit(2);
+}
 var bindAddress = require('./lib/bind-address');
 if (options.debug === true && options.debugKey == null && !bindAddress.isLoopback(bindAddress.hostIp())) {
   console.error('--debug without --debugKey accepts every request as an admin, so it binds only to loopback; ' +
