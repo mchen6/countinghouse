@@ -880,6 +880,17 @@ describe('stdio 43: the module form\'s reload on the unit machinery (M4a items 3
       assert.deepStrictEqual(byName(r.kept)[K], {name: K, dir: runs, heldBy: null});
     });
 
+    it('a unit\'s own module it leaves as it is, whose directory nothing here can say: refused too, though not listed', async () => {
+      const {mm, dm, log} = runtime({supervised: true});
+      await loadBoth(mm, dm, '1.0.0');
+      delete mm.modules[K];
+      mm.supervisor.records[K] = {state: 'restarting', version: '1.0.0'};
+      mm.packsInPlace.get(S).modules.get(K).path = null;
+      log.length = 0;
+      await assert.rejects(reloadTo(mm, dm, '2.0.0'), (e) => e.code === 'CONTROL_KEPT_UNKNOWN');
+      assert.ok(!log.some((l) => l.startsWith('held ')), `nothing switched: ${log.join('; ')}`);
+    });
+
     it('a module it would keep whose directory nothing here can say: refused before anything switches (CONTROL_KEPT_UNKNOWN)', async () => {
       const {mm, dm, log} = runtime({supervised: true});
       await loadBoth(mm, dm, '1.0.0');
