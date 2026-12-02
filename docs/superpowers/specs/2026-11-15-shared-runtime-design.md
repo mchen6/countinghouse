@@ -610,8 +610,8 @@ A daemon that gave up says so in `<home>/run/daemon/failed.json`, so the shims f
   - `v` is exactly 1; `at` is a positive safe integer; `exit` is a safe integer or null; `signal` matches `^SIG[A-Z0-9]+$` or is null; `reason` is one of the two strings.
   - The key set is exact: none extra, none missing, none twice. It holds no path, environment or stderr text.
 - **Read** by the shim with `daemon.json`'s trust checks (the 0700 directory, 0600, the euid's, no links, at most 512 bytes; on Windows the owner and DACL equivalents). It's read at two points: after the `daemon.json` check fails, and again under the start lock, immediately before a spawn. So a daemon that gives up between the two never gets a fresh daemon started behind it.
-- **Fresh** means `now − 600 000 ≤ at ≤ now + 60 000` (ms). A fresh, valid file means no daemon is spawned, and the session runs its own runtime. Anything else (stale, from the future, unreadable or invalid) is ignored, and the shim goes on as before.
-- **Cleared** by the next daemon whose runtime listens. So the shared mode comes back after 10 minutes, or as soon as a new daemon succeeds.
+- **Fresh** means `now − 120 000 ≤ at ≤ now + 60 000` (ms). A fresh, valid file means no daemon is spawned, and the session runs its own runtime. Anything else (stale, from the future, unreadable or invalid) is ignored, and the shim goes on as before.
+- **Cleared** by the next daemon whose runtime listens, or by ch-local's `restart` before it starts one. So the shared mode comes back after 2 minutes, or as soon as a new daemon succeeds.
 - **The fallback at startup:** before the shim has read anything from stdin, it runs `start --stdio --own-runtime --home <home> <its arguments>` with the shim's stdin, waits, and exits with its code. That's today's pass-through path (on Windows, a spawn, since there's no exec). It says on stderr only: `the shared runtime failed (<reason>); this session runs its own`, with `reason` the enum alone.
 - **The fallback mid-session:** a session that was live loses the daemon, reattaches, and finds a fresh `failed.json`. Its in-flight requests already had their crash answers (section 1).
   - **Never looser.** A session's tightenings live only in the runtime's memory and the shim's records, never in `settings.json`. A per-session runtime starts at the file's values and takes no `replay` (it speaks MCP on stdio, with no `C` frames). So **a shim holding any record refuses the mid-session fallback**:
@@ -623,7 +623,7 @@ A daemon that gave up says so in `<home>/run/daemon/failed.json`, so the shims f
     2. then sends the lines it held, then relays stdin as it comes.
 
     The per-session runtime needs nothing new. The replay, and dropping its answer, are the shim's.
-- **Vectors** (`failedJson`, `sessionCantFallBackAnswer` and, for a lost tightening (the shim's refusal or the runtime's, the same bytes), `sessionTighteningsLostAnswer` in `shared-runtime-wire/make-vectors.js`): valid at both edges (`at` = now − 600 000 and now + 60 000); stale (now − 600 001); future (now + 60 001); an extra key; a missing key; `at` as a string; `at` as a float; `signal` `"KILL"` without `SIG`; a duplicate key. Plus the cases: a mid-session fallback with a record is refused; one without replays `initialize` first.
+- **Vectors** (`failedJson`, `sessionCantFallBackAnswer` and, for a lost tightening (the shim's refusal or the runtime's, the same bytes), `sessionTighteningsLostAnswer` in `shared-runtime-wire/make-vectors.js`): valid at both edges (`at` = now − 120 000 and now + 60 000); stale (now − 120 001); future (now + 60 001); an extra key; a missing key; `at` as a string; `at` as a float; `signal` `"KILL"` without `SIG`; a duplicate key. Plus the cases: a mid-session fallback with a record is refused; one without replays `initialize` first.
 
 ## 7. Windows and macOS
 

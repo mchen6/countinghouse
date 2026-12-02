@@ -346,7 +346,7 @@ describe('stdio 12: control answers, as the shared wire vectors give them', () =
   const run = async (handler, msg) => {
     let listener = null;
     const sent = [];
-    startChannel({load: handler, unload: handler}, {on: (fn) => { listener = fn; }, off: () => {}, send: (m) => sent.push(m)});
+    startChannel({load: handler, reload: handler, unload: handler}, {on: (fn) => { listener = fn; }, off: () => {}, send: (m) => sent.push(m)});
     listener(msg);
     await new Promise((r) => setTimeout(r, 30));
     return sent.filter((m) => m.type !== 'ready');
@@ -368,8 +368,10 @@ describe('stdio 12: control answers, as the shared wire vectors give them', () =
     assert.deepStrictEqual(V.codes, Object.keys(CONTROL_CODES).filter((c) => CONTROL_CODES[c].ask !== true).sort());
   });
   it('each accepted answer goes out as the vectors give it; each unvouched one is CONTROL_NOT_KNOWN', async () => {
+    assert.ok(V.accepted.some((v) => /^a reload/.test(v.why)), 'a reload\'s answer is among them');
     for (const {why, answer} of V.accepted) {
-      const type = answer.tools != null && answer.kept === undefined ? 'unload' : 'load';
+      // (a reload's answer carries kept as a load's does)
+      const type = /^a reload/.test(why) ? 'reload' : answer.tools != null && answer.kept === undefined ? 'unload' : 'load';
       const handler = answer.ok
         ? async () => ({tools: answer.tools, ...(answer.kept !== undefined ? {kept: answer.kept} : {})})
         : async () => { throw Object.assign(refusal(answer.code, answer.message), {controlFields: {modules: answer.modules}}); };
@@ -380,8 +382,10 @@ describe('stdio 12: control answers, as the shared wire vectors give them', () =
       const handler = modules != null
         ? async () => { throw Object.assign(refusal('CONTROL_LOADED_ALREADY', 'loaded already'), {controlFields: {modules}}); }
         : async () => fields;
-      const [out] = await run(handler, {id: 9, type: 'load', name: 'x'});
-      assert.deepStrictEqual([out.ok, out.code], [false, 'CONTROL_NOT_KNOWN'], why);
+      for (const type of modules != null ? ['load'] : ['load', 'reload']) {
+        const [out] = await run(handler, {id: 9, type, name: 'x'});
+        assert.deepStrictEqual([out.ok, out.code], [false, 'CONTROL_NOT_KNOWN'], `${type}: ${why}`);
+      }
     }
   });
 });

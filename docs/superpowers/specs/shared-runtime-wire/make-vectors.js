@@ -184,16 +184,16 @@ const out = {
   // from the reader's now, in ms; a `text` case is raw bytes, its "<at>"
   // replaced by now + atOffsetMs.
   failedJson: {
-    rule: 'exactly {v, at, exit, signal, reason}: v 1; at a positive safe integer; exit a safe integer or null; signal ^SIG[A-Z0-9]+$ or null; reason "restarts-exhausted" or "never-listened"; no key extra, missing or twice; read with daemon.json\'s trust checks, at most 512 bytes; fresh when now - 600000 <= at <= now + 60000; a fresh valid file means no daemon is spawned and the session runs its own runtime; anything else is ignored',
-    freshPastMs: 600000,
+    rule: 'exactly {v, at, exit, signal, reason}: v 1; at a positive safe integer; exit a safe integer or null; signal ^SIG[A-Z0-9]+$ or null; reason "restarts-exhausted" or "never-listened"; no key extra, missing or twice; read with daemon.json\'s trust checks, at most 512 bytes; fresh when now - 120000 <= at <= now + 60000; a fresh valid file means no daemon is spawned and the session runs its own runtime; anything else is ignored',
+    freshPastMs: 120000,
     freshFutureMs: 60000,
     accepted: [
       {why: 'now', atOffsetMs: 0, value: {v: 1, exit: 1, signal: null, reason: 'restarts-exhausted'}},
-      {why: 'the past edge', atOffsetMs: -600000, value: {v: 1, exit: null, signal: 'SIGKILL', reason: 'restarts-exhausted'}},
+      {why: 'the past edge', atOffsetMs: -120000, value: {v: 1, exit: null, signal: 'SIGKILL', reason: 'restarts-exhausted'}},
       {why: 'the future edge', atOffsetMs: 60000, value: {v: 1, exit: null, signal: null, reason: 'never-listened'}}
     ],
     ignored: [
-      {why: 'stale', atOffsetMs: -600001, value: {v: 1, exit: 1, signal: null, reason: 'restarts-exhausted'}},
+      {why: 'stale', atOffsetMs: -120001, value: {v: 1, exit: 1, signal: null, reason: 'restarts-exhausted'}},
       {why: 'from the future', atOffsetMs: 60001, value: {v: 1, exit: 1, signal: null, reason: 'restarts-exhausted'}},
       {why: 'an extra key', atOffsetMs: 0, value: {v: 1, exit: 1, signal: null, reason: 'restarts-exhausted', path: '/tmp/x'}},
       {why: 'a missing key (signal)', atOffsetMs: 0, value: {v: 1, exit: 1, reason: 'restarts-exhausted'}},
@@ -317,7 +317,7 @@ const out = {
   // their closures; the runtime tells module-stopped unasked. The pack form
   // is gone (M6): its fields are refused (old-field).
   // What the runtime answers a module operation with, read by both sides:
-  // ready's codes, and a load's kept, a loaded-already refusal's modules and an
+  // ready's codes, and a load's or a reload's kept, a loaded-already refusal's modules and an
   // ok answer's tools, each module named by the directory main spawned it
   // from (its real path), never a version a module's package.json says.
   controlAnswers: (() => {
@@ -329,14 +329,18 @@ const out = {
     const at = (name) => `${store}/${name}/1.0.0`;
     const B = String.fromCharCode(92);
     return {
-      rule: 'ready names the codes this runtime answers with (CONTROL_CODES, sorted); a code not among them is unconfirmed. A load or reload answers ok with exactly tools (tool names: [a-z0-9_]{1,128}, at most 4096) and kept ([{name, dir, heldBy}]: each module the load found running and did not load, dir the directory it runs from, heldBy a unit holding it or null); an unload with tools only. A loaded-already refusal carries modules ({name: dir}). A dir is an absolute path of at most 4096 characters with no control, line-separator, bidi or zero-width character; a name is a package name (moduleMessages.packagePattern). An answer whose field fails its check is CONTROL_NOT_KNOWN: nothing is taken as done.',
+      rule: 'ready names the codes this runtime answers with (CONTROL_CODES, sorted); a code not among them is unconfirmed. A load or reload answers ok with exactly tools (tool names: [a-z0-9_]{1,128}, at most 4096) and kept ([{name, dir, heldBy}]: each module the load found running and did not load, or the reload found running outside the units it names (a part one of them shares with a unit it does not name included) and did not switch; dir the directory it runs from, heldBy a unit other than the loaded or reloaded ones holding it, or null for none); an unload with tools only. A loaded-already refusal carries modules ({name: dir}). A dir is an absolute path of at most 4096 characters with no control, line-separator, bidi or zero-width character; a name is a package name (moduleMessages.packagePattern). An answer whose field fails its check is CONTROL_NOT_KNOWN: nothing is taken as done.',
       // (lib/control-channel.js CONTROL_CODES, those ready names; test/stdio/12 holds the two equal)
       codes: ['CONTROL_APPLIES_AT_START', 'CONTROL_BAD_RESTORE', 'CONTROL_BUSY', 'CONTROL_FAILED', 'CONTROL_KEPT_UNKNOWN', 'CONTROL_LOADED_ALREADY', 'CONTROL_MODULE_UNCERTAIN', 'CONTROL_NOT_KNOWN', 'CONTROL_NOT_LIVE', 'CONTROL_NOT_LOADED', 'CONTROL_NOT_READY', 'CONTROL_OPERATION_UNDER_WAY', 'CONTROL_RESTORE_DONE', 'CONTROL_STILL_UNLOADING', 'CONTROL_UNKNOWN', 'CONTROL_UNKNOWN_SETTING'],
       accepted: [
         {why: 'a load that kept a part another unit holds', answer: {id: 1, ok: true, tools: ['ch_pack_example_run'], kept: [{name: part, dir: at(part), heldBy: '@countinghouse/ch-pack-other'}]}},
         {why: 'a load that kept nothing', answer: {id: 2, ok: true, tools: [], kept: []}},
         {why: 'an unload', answer: {id: 3, ok: true, tools: []}},
-        {why: 'loaded already, with what runs of it', answer: {id: 4, ok: false, code: 'CONTROL_LOADED_ALREADY', message: `${scenario} is loaded already; reload it`, modules: {[scenario]: at(scenario), [part]: at(part)}}}
+        {why: 'loaded already, with what runs of it', answer: {id: 4, ok: false, code: 'CONTROL_LOADED_ALREADY', message: `${scenario} is loaded already; reload it`, modules: {[scenario]: at(scenario), [part]: at(part)}}},
+        // (a reload names a part from another directory than the one it runs from; another unit holds it, so it is kept
+        // where it runs: kept says that directory; the unit's own modules it leaves as they are are not listed)
+        {why: 'a reload that kept a part another unit holds, at the directory it runs from', answer: {id: 5, ok: true, tools: ['ch_pack_example_run'], kept: [{name: part, dir: at(part), heldBy: '@countinghouse/ch-pack-other'}]}},
+        {why: 'a reload that kept nothing outside its units', answer: {id: 6, ok: true, tools: ['ch_pack_example_run'], kept: []}}
       ],
       unvouched: [
         {why: 'kept naming a version, not a dir', fields: {kept: [{name: part, version: '1.0.0', heldBy: null}]}},
