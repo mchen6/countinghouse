@@ -92,9 +92,9 @@ describe('remote 03: the client', function() {
         await c.call('echo_text', {text: 'x'}).catch((e) => { err = e; });
         assert.ok(err != null, `${what} ${wire}: rejected`);
         assert.strictEqual(err.code, 'REMOTE_PROTOCOL', `${what} ${wire}: ${err.code}`);
-        // (what the remote sent is in the detail, never in the text a module is given)
+        // (what the remote sent is in no text: not the module's, not the log's)
         assert.ok(!/MCP error/.test(err.message) && err.message.startsWith("The remote MCP server's answer is not a valid MCP response"), err.message);
-        assert.match(err.detail, /MCP error -3200[01]/);
+        assert.ok(err.logged != null && !/MCP error/.test(JSON.stringify(err.logged)), JSON.stringify(err.logged));
         await c.close();
         c = null;
       }
@@ -257,7 +257,9 @@ describe('remote 03: the client', function() {
     c = client();
     const e = await c.call('echo_text', {}).then(() => null, (err) => err);
     assert.ok(e != null && !e.message.includes(TOKEN) && !e.message.includes('invalid token'), e && e.message);
-    assert.ok(typeof e.detail === 'string' && !e.detail.includes(TOKEN) && e.detail.includes('<credential>'), e.detail);
+    // (what is logged of it: the status, the origin and how many bytes, never what)
+    assert.ok(e.logged != null && e.logged.status === 400 && e.logged.bytes > 0, JSON.stringify(e.logged));
+    assert.ok(!JSON.stringify(e.logged).includes('invalid token') && !JSON.stringify(e.logged).includes(TOKEN), JSON.stringify(e.logged));
   });
 
   // An HTTP status that isn't an MCP answer, said by its class: the status, never the remote's own text

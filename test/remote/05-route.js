@@ -90,7 +90,12 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
           ['echo400', 'REMOTE_REQUEST_REFUSED', 'The remote MCP server refused the request (HTTP 400); a malformed credential is one possible cause'],
           ['501', 'REMOTE_REQUEST_REFUSED', 'The remote MCP server refused the request (HTTP 501)'],
           ['500', 'REMOTE_SERVER_FAILED', 'The remote MCP server failed on its side (HTTP 500); asking again later may work'],
-          ['429', 'REMOTE_PROTOCOL', `The remote MCP server's answer is not a valid MCP response: probe at http://127.0.0.1:${REMOTE}`]]) {
+          ['429', 'REMOTE_PROTOCOL', `The remote MCP server's answer is not a valid MCP response: probe at http://127.0.0.1:${REMOTE}`],
+          // (statuses that keep an older code: their text the runtime's own too, the body -- here the token -- and a
+          // redirect's Location never in it)
+          ['echo503', 'REMOTE_UNREACHABLE', `The remote MCP server could not be reached (DNS, connection or TLS failure, or a redirect to another origin, which is refused): probe at http://127.0.0.1:${REMOTE}`],
+          ['504', 'REMOTE_TIMEOUT', `The remote MCP server did not answer within --remoteTimeout: probe at http://127.0.0.1:${REMOTE}`],
+          ['redirect', 'REMOTE_UNREACHABLE', `The remote MCP server could not be reached (DNS, connection or TLS failure, or a redirect to another origin, which is refused): probe at http://127.0.0.1:${REMOTE}`]]) {
           remote.setMode(mode);
           const out = await call(port, 'remote-probe', 'callTool', {tool: 'echo_text', args: {}});
           assert.deepStrictEqual([out.code, out.message], [code, text], mode);
