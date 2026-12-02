@@ -124,8 +124,11 @@ for (const {mode, port} of [{mode: 'enforce', port: testPort(9754)}, {mode: 'aud
 // the port, reads what arrives on it, and posts a replayed invoke (the
 // first call's id) and a guessed one while a legitimate hop runs. Neither
 // forged invoke is served (the callee ran two sinks, the module's own), each
-// is refused on the port, the legitimate hop answers with its own result,
-// and no token is seen.
+// reaches the main thread and is refused there, the legitimate hop answers
+// with its own result, and no token is seen. The main thread answers a
+// caller only at its announcement, and a forged invoke has none: nothing is
+// said on the forger's own port, and its record is bounded by the broker's
+// caps.
 describe('sandbox 63: a peer port module code takes from Node\'s own array (enforce)', function() {
   this.timeout(120000);
   const port = testPort(9756);
@@ -149,10 +152,13 @@ describe('sandbox 63: a peer port module code takes from Node\'s own array (enfo
     assert.deepStrictEqual(out.legit, {length: 'ch-sandbox-63-legit'.length, sha256: sha('ch-sandbox-63-legit')}, shown);
     // only the module's own two sinks ran: neither forged invoke was served
     assert.strictEqual(out.runs, 2, shown);
-    // each forged invoke refused on the port, with no data
+    // each forged invoke reached the main thread and was refused there, recorded for an announcement that never comes
+    // (lib/peer-channel-broker.js recordRefused); never served on the port
+    const refusedAt = (id) => new RegExp(`peer channel \\d+:\\d+ invoke ${id}: refused PEER_CHANNEL_TIMEOUT before the caller's announcement arrived`).test(server.output);
     for (const id of [0, 424242]) {
-      const reply = out.read.find((m) => m.id === id && m.category === 'peer-reply');
-      assert.ok(reply != null && typeof(reply.errCode) === 'string' && reply.data === null, `invoke ${id} refused on the port: ${shown}`);
+      for (const until = Date.now() + 10000; !refusedAt(id) && Date.now() < until;) await new Promise((r) => setTimeout(r, 50));
+      assert.ok(refusedAt(id), `invoke ${id} refused by the main thread: ${server.output.slice(-2000)}`);
+      assert.ok(!out.read.some((m) => m.id === id && m.category === 'peer-reply' && m.data != null), `invoke ${id} never served: ${shown}`);
     }
     // nothing on the port held a token
     assert.strictEqual(out.tokensSeen, 0, shown);
