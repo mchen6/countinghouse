@@ -17,7 +17,7 @@ const resolverFor = (map) => (hostname, options, cb) => {
   return (options != null && options.all) ? cb(null, [entry]) : cb(null, entry.address, entry.family);
 };
 const remoteAt = (url, debug) => {
-  const r = parseRemotes({countinghouse: {remotes: [{name: 'probe', transport: 'streamable-http', url: url}]}},
+  const r = parseRemotes({countinghouse: {remotes: [{name: 'probe', transport: 'streamable-http', url: url, tools: ['echo_text']}]}},
     {debug: debug, redisEndpoint: {host: '127.0.0.1', port: 6379}});
   assert.deepStrictEqual(r.problems, []);
   return r.remotes[0];

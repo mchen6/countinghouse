@@ -252,7 +252,7 @@ describe('sessions 01: the wire (contract 2)', () => {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-wire-creds-'));
       try {
         const withCreds = V.moduleMessages.accepted.filter((a) => a.message.credentials != null);
-        assert.ok(withCreds.length >= 2, 'the bare and the endpoint form');
+        assert.ok(withCreds.length >= 1, 'the endpoint form');
         for (const {why, message} of withCreds) {
           const file = path.join(dir, 'remote-credentials.json');
           fs.writeFileSync(file, JSON.stringify({version: 2, modules: message.credentials}));

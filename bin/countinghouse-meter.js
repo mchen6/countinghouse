@@ -85,13 +85,22 @@ function storeChoice() {
 }
 
 // A provider on the ledger the options name, for journal settle
+// The Redis the CLI connects to: --redisUrl, else the default; one that isn't a Redis URL refused before anything
+// connects, named, never shown (lib/redis-url.js)
+function redisUrlForCli() {
+  const url = argv.redisUrl != null ? argv.redisUrl : DEFAULT_REDIS_URL;
+  const {redisUrlOf, NOT_A_REDIS_URL} = require('../lib/redis-url');
+  if (redisUrlOf(url) == null) fail(NOT_A_REDIS_URL);
+  return url;
+}
+
 function ledgerProvider() {
   const store = storeChoice();
   if (store === 'local') {
     const LocalMeteringProvider = require('../lib/metering/local-provider');
     try { return new LocalMeteringProvider({storePath: path.resolve(argv.storePath), meter: true}); } catch (err) { return fail(`the ledger could not be opened (${err.code || 'error'})`); }
   }
-  const client = require('../lib/redis-resilient').createClient(argv.redisUrl != null ? argv.redisUrl : DEFAULT_REDIS_URL, {db: 0},
+  const client = require('../lib/redis-resilient').createClient(redisUrlForCli(), {db: 0},
     CLI_CONNECT_MS, {commandDeadlineMs: CLI_CONNECT_MS});
   client.on('error', (err) => fail(`Redis could not be reached (${err.code || 'error'})`));
   const RedisMeteringProvider = require('../lib/metering/redis-provider');
@@ -174,7 +183,7 @@ function runSet() {
     // does (a Redis still loading its data), and no longer than that for the
     // write's answer. A resilient client emits no 'error' for a refused
     // connection: its queued write is answered NR_CLOSED at the bound.
-    const client = require('../lib/redis-resilient').createClient(argv.redisUrl != null ? argv.redisUrl : DEFAULT_REDIS_URL, {db: 0},
+    const client = require('../lib/redis-resilient').createClient(redisUrlForCli(), {db: 0},
       CLI_CONNECT_MS, {commandDeadlineMs: CLI_CONNECT_MS});
     // (the error's code only: a connection string can hold a password; a
     // refused connect is named by its own code, which 'reconnecting' carries)

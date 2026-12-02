@@ -18,12 +18,14 @@ const REMOTE = testPort(9728);
 const KEY = 'remote-counting-key';
 const TOKEN = `ghp_${'A'.repeat(36)}`;
 
+// remote-probe at this port, declaring too the tool this file calls that the remote serves unlisted (mixed)
 function probeAt(port) {
   const dir = path.join(tmpDirs.mkdtemp('ch-remote-07-'), 'remote-probe');
   fs.cpSync(path.join(ROOT, 'test', 'fixtures', 'remote-probe'), dir, {recursive: true});
   const pkgPath = path.join(dir, 'package.json');
   const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
   pkg.countinghouse.remotes[0].url = `http://127.0.0.1:${port}/mcp`;
+  pkg.countinghouse.remotes[0].tools = pkg.countinghouse.remotes[0].tools.concat(['mixed']);
   fs.writeFileSync(pkgPath, JSON.stringify(pkg));
   return dir;
 }

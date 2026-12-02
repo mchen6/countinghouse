@@ -405,4 +405,17 @@ describe('metering 03: seeding a balance (bin/countinghouse-meter.js)', function
   }
 
   trees.hooks();
+
+  // (a --redisUrl that isn't a Redis URL: refused before anything connects, its value never printed -- node_redis's
+  // url.parse printed it whole, password included, and an unread port fell back to Redis's default one)
+  it('a --redisUrl that is not a Redis URL is refused before connecting, its value never printed', () => {
+    const secret = ['pw', 'xyz', String(process.pid)].join('');
+    for (const bad of [`redis://user:${secret}@127.0.0.1:abc/0`, `http://user:${secret}@127.0.0.1/0`]) {
+      const run = meter(['set', '--store', 'redis', '--redisUrl', bad, '--balance', '1'], {COUNTINGHOUSE_SEED_KEY: 'k'});
+      assert.strictEqual(run.status, 2, run.stderr.replace(secret, '<secret>'));
+      assert.ok(/--redisUrl is not a valid Redis URL/.test(run.stderr), run.stderr.replace(secret, '<secret>'));
+      assert.ok(!run.stderr.includes(secret) && !run.stdout.includes(secret), 'its value never printed');
+      assert.ok(!/DEP0170|WRONGPASS/.test(run.stderr), run.stderr.replace(secret, '<secret>'));
+    }
+  });
 });
