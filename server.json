@@ -1,5 +1,5 @@
 {
-  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-09-29/server.schema.json",
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.mchen6/countinghouse",
   "description": "Multi-tenant runtime for MCP tools, with metering and per-key access control",
   "version": "8.0.0",

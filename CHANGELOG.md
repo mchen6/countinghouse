@@ -10,6 +10,7 @@ the auth config.
 
 ## Unreleased
 
+- `server.json` follows the MCP Registry's current schema (2025-12-11), and `package.json` names the registry entry (`mcpName`), which the registry checks against the npm package before it lists it.
 - A session refused because ch-local couldn't check the client's configuration (it couldn't be read, the check took too long, the client isn't Claude Code, the session isn't interactive, or the project folder isn't known) is now told so, "this client's configuration could not be checked (...)", not that the configuration could answer forms by itself. ch-local's new reason, "client settings took too long to check", is accepted.
 - On a shared runtime, a session can now turn the module sandbox on (enforce) or automatic upgrades off for every session, from the next start, as a change at a terminal would; turning either the other way is still done at a terminal.
 - `countinghouse-meter set` refuses a key whose free-call record can't be used, or whose record isn't one: it writes nothing and says why. Before, it set the balance and kept that record, so every billed call of the key was still refused. `--resetFreeCalls` sets the balance and clears the key's remaining free calls for good (every call it makes is then charged to its balance). On Redis, a key that isn't a hash is refused with its type named, never deleted.
