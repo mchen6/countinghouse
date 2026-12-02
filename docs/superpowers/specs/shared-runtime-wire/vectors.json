@@ -971,7 +971,7 @@
     ]
   },
   "controlAnswers": {
-    "rule": "ready names the codes this runtime answers with (CONTROL_CODES, sorted); a code not among them is unconfirmed. A load or reload answers ok with exactly tools (tool names: [a-z0-9_]{1,128}, at most 4096) and kept ([{name, dir, heldBy}]: each module the load found running and did not load, dir the directory it runs from, heldBy a unit holding it or null); an unload with tools only. A loaded-already refusal carries modules ({name: dir}). A dir is an absolute path of at most 4096 characters with no control, line-separator, bidi or zero-width character; a name is a package name (moduleMessages.packagePattern). An answer whose field fails its check is CONTROL_NOT_KNOWN: nothing is taken as done.",
+    "rule": "ready names the codes this runtime answers with (CONTROL_CODES, sorted); a code not among them is unconfirmed. A load or reload answers ok with exactly tools (tool names: [a-z0-9_]{1,128}, at most 4096) and kept ([{name, dir, heldBy}]: each module the load found running and did not load, or the reload found running outside the units it names (a part one of them shares with a unit it does not name included) and did not switch; dir the directory it runs from, heldBy a unit other than the loaded or reloaded ones holding it, or null for none); an unload with tools only. A loaded-already refusal carries modules ({name: dir}). A dir is an absolute path of at most 4096 characters with no control, line-separator, bidi or zero-width character; a name is a package name (moduleMessages.packagePattern). An answer whose field fails its check is CONTROL_NOT_KNOWN: nothing is taken as done.",
     "codes": [
       "CONTROL_APPLIES_AT_START",
       "CONTROL_BAD_RESTORE",
@@ -1036,6 +1036,34 @@
             "@countinghouse/ch-pack-example": "/home/example/.countinghouse/module-store/@countinghouse/ch-pack-example/1.0.0",
             "@countinghouse/ch-step-shared": "/home/example/.countinghouse/module-store/@countinghouse/ch-step-shared/1.0.0"
           }
+        }
+      },
+      {
+        "why": "a reload that kept a part another unit holds, at the directory it runs from",
+        "answer": {
+          "id": 5,
+          "ok": true,
+          "tools": [
+            "ch_pack_example_run"
+          ],
+          "kept": [
+            {
+              "name": "@countinghouse/ch-step-shared",
+              "dir": "/home/example/.countinghouse/module-store/@countinghouse/ch-step-shared/1.0.0",
+              "heldBy": "@countinghouse/ch-pack-other"
+            }
+          ]
+        }
+      },
+      {
+        "why": "a reload that kept nothing outside its units",
+        "answer": {
+          "id": 6,
+          "ok": true,
+          "tools": [
+            "ch_pack_example_run"
+          ],
+          "kept": []
         }
       }
     ],
