@@ -92,7 +92,9 @@ describe('remote 03: the client', function() {
         await c.call('echo_text', {text: 'x'}).catch((e) => { err = e; });
         assert.ok(err != null, `${what} ${wire}: rejected`);
         assert.strictEqual(err.code, 'REMOTE_PROTOCOL', `${what} ${wire}: ${err.code}`);
-        assert.match(err.message, /MCP error -3200[01]/);
+        // (what the remote sent is in the detail, never in the text a module is given)
+        assert.ok(!/MCP error/.test(err.message) && err.message.startsWith("The remote MCP server's answer is not a valid MCP response"), err.message);
+        assert.match(err.detail, /MCP error -3200[01]/);
         await c.close();
         c = null;
       }
@@ -241,8 +243,8 @@ describe('remote 03: the client', function() {
     assert.strictEqual(await codeOf(c.call('echo_text', {})), 'REMOTE_PROTOCOL');
   });
 
-  it('a gateway outage is retryable: 502 and 503 are REMOTE_UNREACHABLE, 504 REMOTE_TIMEOUT; 500 and 501 REMOTE_SERVER_FAILED', async () => {
-    for (const [status, code] of [['502', 'REMOTE_UNREACHABLE'], ['503', 'REMOTE_UNREACHABLE'], ['504', 'REMOTE_TIMEOUT'], ['500', 'REMOTE_SERVER_FAILED'], ['501', 'REMOTE_SERVER_FAILED']]) {
+  it('a gateway outage is retryable: 502 and 503 are REMOTE_UNREACHABLE, 504 REMOTE_TIMEOUT; 500 and 505 REMOTE_SERVER_FAILED; 501 REMOTE_REQUEST_REFUSED', async () => {
+    for (const [status, code] of [['502', 'REMOTE_UNREACHABLE'], ['503', 'REMOTE_UNREACHABLE'], ['504', 'REMOTE_TIMEOUT'], ['500', 'REMOTE_SERVER_FAILED'], ['505', 'REMOTE_SERVER_FAILED'], ['501', 'REMOTE_REQUEST_REFUSED']]) {
       server.setMode(status);
       c = client();
       assert.strictEqual(await codeOf(c.call('echo_text', {})), code, status);
@@ -264,6 +266,7 @@ describe('remote 03: the client', function() {
       ['400', 'REMOTE_REQUEST_REFUSED', 'The remote MCP server refused the request (HTTP 400); a malformed credential is one possible cause'],
       ['422', 'REMOTE_REQUEST_REFUSED', 'The remote MCP server refused the request (HTTP 422)'],
       ['405', 'REMOTE_REQUEST_REFUSED', 'The remote MCP server refused the request (HTTP 405)'],
+      ['501', 'REMOTE_REQUEST_REFUSED', 'The remote MCP server refused the request (HTTP 501)'],
       ['408', 'REMOTE_TIMEOUT', null],
       ['429', 'REMOTE_PROTOCOL', null]]) {
       server.setMode(status);
