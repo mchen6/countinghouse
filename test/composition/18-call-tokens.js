@@ -2948,6 +2948,63 @@ describe('composition 18: the token store and the peer path\'s checks (unit)', f
       assert.strictEqual(answer.code, 'MODULE_NOT_LISTED');
     });
 
+    // A device purged at its startup verdict, its module still loaded (so it owns the device): answered as one never hosted on every
+    // path -- the routes' scope (missing: the one answer, as a held call gets), and the device manager's own missing answer (not
+    // found, whatever its module's worker is doing now) -- never DEVICE_NOT_FOUND on REST, nor a restart's code, which would tell
+    // "installed but purged" from "never hosted". The mark is its module's: gone when that module goes or another owns the ID.
+    // (Each control is the same device without the mark's condition: listed, or the supervisor's own code.)
+    describe('a device purged at its startup verdict, its module still loaded', () => {
+      const {CountinghouseError} = require('../../lib/countinghouse-error');
+      const {scopeOf, notAvailable} = require('../../lib/listing-scope');
+      const purgedOne = async (id, mod) => {
+        const dm = manager({[id]: proxy(id, [])}, (cb) => cb(new Error('a target not declared')), [], {n: 0});
+        let owner = mod;
+        dm.moduleOfDevice = () => owner;
+        const restarting = {on: false};
+        dm.moduleManager = {modules: {[mod]: {}},
+          supervisor: {errorForDevice: (d) => (restarting.on && d === id ? {code: 'MODULE_RESTARTING', module: mod, reason: 'restarting'} : null)}};
+        dm.verificationPass(null);
+        await turns();
+        assert.ok(dm.deviceMap[id] == null, 'purged at its verdict');
+        return {dm, ci: {deviceManager: dm}, restarting, setOwner: (o) => { owner = o; }};
+      };
+
+      it('over REST, a fresh call is the route\'s one answer, as a held call\'s; a device of a loaded module never purged stays listed', async () => {
+        const {oneAnswerFor} = require('../../lib/routes/invoke-action');
+        const {dm, ci} = await purgedOne('d-h45', 'm-h45');
+        assert.strictEqual(scopeOf(ci, 'd-h45'), 'missing');
+        const answer = oneAnswerFor(ci, 'd-h45')(new CountinghouseError('DEVICE_NOT_FOUND', 'd-h45'));
+        assert.deepStrictEqual([answer.code, answer.message], [notAvailable().code, notAvailable().message]);
+        // (the control: the same module's device never purged, out of the map -- still loading, listed)
+        assert.strictEqual(scopeOf(ci, 'd-h46'), 'listed');
+        assert.ok(dm.purgedNow('d-h45') === true && dm.purgedNow('d-h46') === false);
+      });
+
+      it('while its module\'s worker restarts, the device manager\'s missing answer is not found, as one never hosted', async () => {
+        const {dm, restarting} = await purgedOne('d-h47', 'm-h47');
+        restarting.on = true;
+        assert.deepStrictEqual([dm.missingDeviceError('d-h47').code, dm.missingDeviceErrorForHop('d-h47').code], ['DEVICE_NOT_FOUND', 'DEVICE_NOT_FOUND']);
+        // (the control: a device of that module never purged, restarting -- the supervisor's own code)
+        dm.moduleManager.supervisor.errorForDevice = () => ({code: 'MODULE_RESTARTING', module: 'm-h47', reason: 'restarting'});
+        assert.strictEqual(dm.missingDeviceError('d-h48').code, 'MODULE_RESTARTING');
+      });
+
+      it('the mark goes with its module: once it is unloaded, or once another module owns the ID, the ID is decided as any other', async () => {
+        const {dm, ci, setOwner} = await purgedOne('d-h49', 'm-h49');
+        setOwner('m-other');
+        dm.moduleManager.modules['m-other'] = {};
+        assert.ok(dm.purgedNow('d-h49') === false, 'another module owns it');
+        assert.strictEqual(scopeOf(ci, 'd-h49'), 'listed');
+        setOwner('m-h49');
+        assert.ok(dm.purgedNow('d-h49') === true, 'its own module owns it again: still marked');
+        let ended = false;
+        DeviceManager.prototype.onPurgeDevice.call(dm, dm.moduleManager.modules['m-h49'], 'MODULE UNLOADED', () => { ended = true; });
+        await until(() => ended, 5000, 'the unload ended');
+        assert.ok(dm.purgedAtVerdict.has('d-h49') === false, 'its unload clears the mark');
+        assert.strictEqual(scopeOf(ci, 'd-h49'), 'listed', 'its module still loaded in this stub: listed, as any device it owns');
+      });
+    });
+
     it('the held-call test hook writes nothing without the suite\'s marker, whatever COUNTINGHOUSE_TEST_HELD_LOG says', async () => {
       const saved = {marker: process.env.COUNTINGHOUSE_TEST_REQUIRE_THREAD_FLAG, held: process.env.COUNTINGHOUSE_TEST_HELD_LOG};
       const savedI = LOG.I;

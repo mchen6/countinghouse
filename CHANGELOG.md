@@ -10,6 +10,7 @@ the auth config.
 
 ## Unreleased
 
+- A REST call to a device removed at the runtime's start because it failed its composition check (its module still loaded) now gets the same answer as a device that isn't hosted, MODULE_NOT_LISTED. Before, it answered DEVICE_NOT_FOUND, so a caller could tell an installed module whose device was removed from one never hosted.
 - When one module calls another directly, a refusal the called module makes up itself now reaches the caller as an ordinary failure of that module ("Device interface call threw an exception"), never as a runtime refusal, so a module can't pass off its own error as the runtime's. And when a calling module fails with an error of its own after the runtime refused one of its direct calls, whoever called it is told that refusal too ("Before it failed, the runtime refused its call to another module: …"), as already happens for calls the runtime routes.
 - A --redisUrl that isn't a Redis URL (a port that is no number, or another scheme) printed the whole URL, password included, as a Node warning, and countinghouse-meter could send the password to Redis's default port on the same host. Now the runtime stops at start and the meter refuses it before connecting; both name the option, never its value.
 - With a rediss:// --redisUrl, the job queue now connects over TLS, as the runtime's other Redis connections already did; before, it connected without TLS and sent the password unencrypted.

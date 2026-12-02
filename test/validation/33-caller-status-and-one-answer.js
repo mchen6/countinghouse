@@ -25,9 +25,11 @@ const GONE_LATE = 'bbbbbbbb-0000-5000-8000-000000000004';
 // a per-session device in shared mode: listed, but REST has no session to
 // reach it with (workerFor answers DEVICE_NOT_FOUND), #482's high, 3
 const PER_SESSION = 'bbbbbbbb-0000-5000-8000-000000000005';
+// a device purged at its startup verdict, its module still loaded
+const PURGED = 'bbbbbbbb-0000-5000-8000-000000000006';
 const SERVICE = 'urn:x:service';
 const device = (name, role) => ({packageInfo: {name, countinghouse: role != null ? {role} : {}}});
-const MODULE_OF = {[LISTED]: 'listed-mod', [PART]: 'part-mod', [GONE_LATE]: 'gone-mod', [PER_SESSION]: 'session-mod'};
+const MODULE_OF = {[LISTED]: 'listed-mod', [PART]: 'part-mod', [GONE_LATE]: 'gone-mod', [PER_SESSION]: 'session-mod', [PURGED]: 'purged-mod'};
 
 describe('validation 33: one status rule; one answer for a name the caller can\'t use (post-rel caller 400)', () => {
   // every lib a case or a hook below requires, loaded once, under its own
@@ -210,9 +212,12 @@ describe('validation 33: one status rule; one answer for a name the caller can\'
       deviceMap: {[LISTED]: device('listed-mod', null), [PART]: device('part-mod', 'part'), [GONE_LATE]: device('gone-mod', null),
         // a per-session module's record (shared mode)
         [PER_SESSION]: Object.assign(Object.create(require('../../lib/session-module-record').SessionModuleRecord.prototype), device('session-mod', null))},
-      moduleOfDevice: () => null,
+      // (a device purged at its startup verdict: out of the map, its module still loaded and owning it)
+      moduleOfDevice: (id) => (id === PURGED ? 'purged-mod' : null),
+      purgedAtVerdict: new Map([[PURGED, 'purged-mod']]),
+      purgedNow: (id) => require('../../lib/device-manager').prototype.purgedNow.call(dm, id),
       packageOfModule: () => null,
-      moduleManager: {unlisted: new Set(['part-mod']), modules: {}},
+      moduleManager: {unlisted: new Set(['part-mod']), modules: {'purged-mod': {}}},
       schemaPartsOf: () => ({spec: null, schemaDoc: null})
     };
     const cdif = {
@@ -324,6 +329,25 @@ describe('validation 33: one status rule; one answer for a name the caller can\'
         });
       }
     }
+
+    // a device purged at its startup verdict, its module still loaded: the one answer before any dispatch, byte for byte as one
+    // never hosted (never DEVICE_NOT_FOUND: "installed but purged" is not told apart); the control, the same device unmarked, is
+    // listed and dispatched
+    it('a device purged at its startup verdict, its module still loaded, is the one answer on every route, as one never hosted', async () => {
+      for (const route of ROUTES) {
+        invoked = [];
+        const missing = await call(route, NOWHERE);
+        const purged = await call(route, PURGED);
+        assert.deepStrictEqual({route: route.name, purged}, {route: route.name, purged: missing});
+        assert.deepStrictEqual(invoked, [], `${route.name}: nothing dispatched`);
+      }
+      dm.purgedAtVerdict.delete(PURGED);
+      try {
+        invoked = [];
+        await call(ROUTES[0], PURGED);
+        assert.deepStrictEqual(invoked.map((c) => c[0]), [PURGED], 'unmarked: listed, dispatched (the control)');
+      } finally { dm.purgedAtVerdict.set(PURGED, 'purged-mod'); }
+    });
 
     // #482's high, round 2, 6: decided at the route, before any limiter
     it('a per-session device in shared mode (listed; REST has no session to reach it) is the one answer before any dispatch; a listed device still loading keeps its own', async () => {
