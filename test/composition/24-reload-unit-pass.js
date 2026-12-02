@@ -200,3 +200,78 @@ describe('composition 24: a reload unit\'s pass (M4a items 1, 2, 6, 7)', () => {
     });
   });
 });
+
+// The suite's composition hook (COUNTINGHOUSE_TEST_COMPOSITION_DELAY_MS, with
+// ..._LATER=1 on a later pass, under the suite's own marker) delays a
+// verdict's delivery, never a tightening: in single-thread mode a failed
+// re-verification's clear of the device's composition is made at once, as
+// the worker path's clearBinding on main is, and only the verdict's delivery
+// (READY_LINE's count) waits for the hook; a bind the hook delays never
+// lands over a later verdict. An environment variable may only add refusals
+// (CLAUDE.md).
+describe('composition 24: a failed re-verification in single-thread mode, under the test hook\'s delay', () => {
+  const handlerCtx = require('../../lib/handler-ctx');
+  const DELAY_MS = 400;
+  const VARS = {COUNTINGHOUSE_TEST_REQUIRE_THREAD_FLAG: '1', COUNTINGHOUSE_TEST_COMPOSITION_DELAY_MS: String(DELAY_MS), COUNTINGHOUSE_TEST_COMPOSITION_DELAY_LATER: '1'};
+  const saved = {};
+  let savedE = null;
+  let savedI = null;
+  before(() => {
+    for (const [k, v] of Object.entries(VARS)) { saved[k] = process.env[k]; process.env[k] = v; }
+    savedE = LOG.E; LOG.E = () => {};
+    savedI = LOG.I; LOG.I = () => {};
+  });
+  after(() => {
+    for (const k of Object.keys(VARS)) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; }
+    LOG.E = savedE; LOG.I = savedI;
+  });
+  // a single-thread device, bound, on a device manager whose verification answers `verdicts` in turn
+  const setUp = (verdicts) => {
+    const name = 'st';
+    const deviceID = callAddress.deviceIDForName(name);
+    const dev = {moduleName: name, spec: {}, packageInfo: {name, countinghouse: {calls: ['x/svc.act']}}, modulePath: `/m/${name}`};
+    handlerCtx.setComposition(dev, {identity: 'key', allowed: {}, targets: []});
+    const dm = Object.create(DeviceManager.prototype);
+    Object.assign(dm, {deviceMap: {[deviceID]: dev}, notifyDeviceLoad: {}, allDevicesLoaded: true, _compositionStartupDone: true, moduleManager: null});
+    dm.verifyComposition = (id, spec, packageInfo, modulePath, moduleName, cb) => {
+      const v = verdicts.shift();
+      return v === 'fail' ? cb(new Error(`${moduleName}: no grant`)) : cb(null, {identity: 'key', allowed: {}, targets: []});
+    };
+    const ready = {n: 0};
+    dm.announceReady = () => { ready.n++; };
+    dm.announceDiscovered = () => {};
+    return {dev, dm, ready};
+  };
+  // (every delivery the hook holds, let go: bounded, on every path)
+  const settled = async (ready, n) => {
+    const end = Date.now() + 5000;
+    while (ready.n < n && Date.now() < end) await new Promise((r) => setTimeout(r, 20));
+  };
+
+  it('its composition is cleared at once, whatever the delay; only the verdict\'s delivery waits for the hook', async () => {
+    const {dev, dm, ready} = setUp(['fail']);
+    try {
+      dm.verificationPass(null);
+      assert.strictEqual(dev._composition, null, 'the composition a failed re-verification clears was still held');
+      assert.strictEqual(ready.n, 0, 'the verdict was delivered at once: the hook did not run');
+    } finally {
+      await settled(ready, 1);
+    }
+    assert.strictEqual(ready.n, 1, 'the verdict was never delivered');
+  });
+
+  it('a bind the hook delays never lands over a later failed verdict: the device stays unbound after both deliveries', async () => {
+    const {dev, dm, ready} = setUp(['bound', 'fail']);
+    try {
+      dm.verificationPass(null);
+      // (the second pass within the first's delay: its clear at once)
+      await new Promise((r) => setTimeout(r, DELAY_MS / 4));
+      dm.verificationPass(null);
+      assert.strictEqual(dev._composition, null);
+    } finally {
+      await settled(ready, 2);
+    }
+    assert.strictEqual(ready.n, 2, 'both verdicts delivered');
+    assert.strictEqual(dev._composition, null, 'the first pass\'s delayed bind landed over the later failed verdict');
+  });
+});

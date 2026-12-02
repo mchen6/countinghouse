@@ -458,7 +458,7 @@ describe('validation 06: the high review of #37 -- c17', () => {
       s.logAPICall = () => {};
       let got = null;
       s.localCallback = (err) => { got = err; };
-      Session.prototype.callback.call(s, new CountinghouseError('DEVICE_NOT_RESPONDING'), null);
+      Session.prototype.callback.call(s, CountinghouseError.withFields('DEVICE_NOT_RESPONDING', {seconds: '30'}), null);
       process.stdout.write(JSON.stringify({code: got && got.code, message: got && got.message}));
       process.exit(0);
     `;
@@ -466,7 +466,7 @@ describe('validation 06: the high review of #37 -- c17', () => {
     assert.strictEqual(run.status, 0, run.stderr);
     const got = JSON.parse(run.stdout);
     assert.strictEqual(got.code, 'DEVICE_NOT_RESPONDING', run.stdout);
-    assert.strictEqual(got.message, new CountinghouseError('DEVICE_NOT_RESPONDING').message);
+    assert.strictEqual(got.message, 'The request ran past this runtime\'s time limit (30 s) and was stopped; ask again, or raise the limit (requestTimeout)');
   });
 });
 

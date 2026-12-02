@@ -261,12 +261,13 @@ const out = {
     // the one definition of a hidden character (a RegExp class body, with
     // the u flag): ch-local's cleaner and each rule check use it
     hiddenClass: HIDDEN_CLASS,
-    reasons: ['client hook present', 'project plugin or marketplace', 'plugin hook present', 'client settings unreadable', 'no conditions known', 'not an interactive session', 'project directory unknown'],
+    reasons: ['client hook present', 'project plugin or marketplace', 'plugin hook present', 'client settings unreadable', 'client settings took too long to check', 'no conditions known', 'not an interactive session', 'project directory unknown'],
     accepted: [
       {why: 'a hook in the user\'s settings', value: {reason: 'client hook present', at: '~/.claude/settings.json'}},
       {why: 'a plugin with a hook', value: {reason: 'plugin hook present', at: '~/.claude/plugins/cache/example-market/example-plugin/1.0.0'}},
       {why: 'a directory whose name starts with two dots is still under the home', value: {reason: 'client hook present', at: '~/..dotfiles/.claude/settings.json'}},
-      {why: 'a reason with no place', value: {reason: 'not an interactive session'}}
+      {why: 'a reason with no place', value: {reason: 'not an interactive session'}},
+      {why: 'a check past its time', value: {reason: 'client settings took too long to check'}}
     ],
     refused: [
       {why: 'not an object', value: 'client hook present'},
@@ -323,12 +324,14 @@ const out = {
     const store = '/home/example/.countinghouse/module-store';
     const scenario = '@countinghouse/ch-pack-example';
     const part = '@countinghouse/ch-step-shared';
-    const at = (name) => `${store}/${name}/1.0.0/node_modules/${name}`;
+    // (the directory ch-local names a module version by, in its store: <store>/<name>/<version>, a scoped name two
+    // directories; the runtime answers its real path)
+    const at = (name) => `${store}/${name}/1.0.0`;
     const B = String.fromCharCode(92);
     return {
       rule: 'ready names the codes this runtime answers with (CONTROL_CODES, sorted); a code not among them is unconfirmed. A load or reload answers ok with exactly tools (tool names: [a-z0-9_]{1,128}, at most 4096) and kept ([{name, dir, heldBy}]: each module the load found running and did not load, dir the directory it runs from, heldBy a unit holding it or null); an unload with tools only. A loaded-already refusal carries modules ({name: dir}). A dir is an absolute path of at most 4096 characters with no control, line-separator, bidi or zero-width character; a name is a package name (moduleMessages.packagePattern). An answer whose field fails its check is CONTROL_NOT_KNOWN: nothing is taken as done.',
       // (lib/control-channel.js CONTROL_CODES, those ready names; test/stdio/12 holds the two equal)
-      codes: ['CONTROL_APPLIES_AT_START', 'CONTROL_BAD_RESTORE', 'CONTROL_BUSY', 'CONTROL_FAILED', 'CONTROL_LOADED_ALREADY', 'CONTROL_MODULE_UNCERTAIN', 'CONTROL_NOT_KNOWN', 'CONTROL_NOT_LIVE', 'CONTROL_NOT_LOADED', 'CONTROL_NOT_READY', 'CONTROL_OPERATION_UNDER_WAY', 'CONTROL_RESTORE_DONE', 'CONTROL_STILL_UNLOADING', 'CONTROL_UNKNOWN', 'CONTROL_UNKNOWN_SETTING'],
+      codes: ['CONTROL_APPLIES_AT_START', 'CONTROL_BAD_RESTORE', 'CONTROL_BUSY', 'CONTROL_FAILED', 'CONTROL_KEPT_UNKNOWN', 'CONTROL_LOADED_ALREADY', 'CONTROL_MODULE_UNCERTAIN', 'CONTROL_NOT_KNOWN', 'CONTROL_NOT_LIVE', 'CONTROL_NOT_LOADED', 'CONTROL_NOT_READY', 'CONTROL_OPERATION_UNDER_WAY', 'CONTROL_RESTORE_DONE', 'CONTROL_STILL_UNLOADING', 'CONTROL_UNKNOWN', 'CONTROL_UNKNOWN_SETTING'],
       accepted: [
         {why: 'a load that kept a part another unit holds', answer: {id: 1, ok: true, tools: ['ch_pack_example_run'], kept: [{name: part, dir: at(part), heldBy: '@countinghouse/ch-pack-other'}]}},
         {why: 'a load that kept nothing', answer: {id: 2, ok: true, tools: [], kept: []}},
@@ -353,13 +356,16 @@ const out = {
     const slot = 'COUNTINGHOUSE_CREDENTIAL_1';
     const creds = {'@countinghouse/ch-access-example': {'https://api.example.com': {EXAMPLE_TOKEN: slot}}};
     return {
-      rule: 'load names one top-level module (name) and reload one or more (names), each by its package name, with dirs: the absolute directory of each module of their closures, by package name, 1 to 64; credentials (optional) is the per-module allowance of the version 2 --remoteCredentials file, each environment name a slot, each package one dirs names. unload names one top-level module; its notice is told once, as given, on the next result of any tool, unless it carries reason: "off" (the module turned off), the runtime serves the settings tool (the single-identity profile with --settingsFile) and its settings file holds enabled.<name> false, when it tells every session its own off text instead: what went with it (the callers loaded at that unload; one unloaded before it is told by its own unload) and the one way back, at a terminal. With reason: "calls" and because: <the package it went with>, on such a runtime whose settings file holds enabled.<because> false, it tells "<name> unloaded: it calls <because>, which is turned off for all your sessions (turning <because> on brings it back)." reason and because are optional and not checked: any other value, or none, is the notice as given. A module-form message carries no scenario, pack, global or remoteCredentials. notice: module a package name or null, and text. reread: what is module-settings or held-back (the --heldBackFile list), and it carries nothing but id, type and what. module-stopped (the runtime to ch-local, unasked, no id): name, code, when start or restart',
+      rule: 'load names one top-level module (name) and reload one or more (names), each by its package name, with dirs: the absolute directory of each module of their closures, by package name, 1 to 64; credentials (optional) is the per-module allowance of the version 2 --remoteCredentials file, each binding a slot, or {slot, url, headers, tools} naming one (the endpoint and tools the key was given for), each package one dirs names; a binding is the one the start\'s file gave that slot or narrower, never wider. unload names one top-level module; its notice is told once, as given, on the next result of any tool, unless it carries reason: "off" (the module turned off), the runtime serves the settings tool (the single-identity profile with --settingsFile) and its settings file holds enabled.<name> false, when it tells every session its own off text instead: what went with it (the callers loaded at that unload; one unloaded before it is told by its own unload) and the one way back, at a terminal. With reason: "calls" and because: <the package it went with>, on such a runtime whose settings file holds enabled.<because> false, it tells "<name> unloaded: it calls <because>, which is turned off for all your sessions (turning <because> on brings it back)." reason and because are optional and not checked: any other value, or none, is the notice as given. A module-form message carries no scenario, pack, global or remoteCredentials. notice: module a package name or null, and text. reread: what is module-settings or held-back (the --heldBackFile list), and it carries nothing but id, type and what. module-stopped (the runtime to ch-local, unasked, no id): name, code, when start or restart',
       packagePattern: '^(?:@[a-z0-9~-][a-z0-9._~-]*/)?[a-z0-9~-][a-z0-9._~-]*$',
       slotPattern: '^COUNTINGHOUSE_CREDENTIAL_[1-9][0-9]{0,3}$',
       accepted: [
         {why: 'a load', message: {id: 1, type: 'load', name: scenario, dirs: {[scenario]: dir(scenario, '1.0.0'), [part]: dir(part, '1.0.0')}, notice: 'example added 1.0.0'}},
         {why: 'a load with credentials', message: {id: 2, type: 'load', name: '@countinghouse/ch-access-example',
           dirs: {'@countinghouse/ch-access-example': dir('@countinghouse/ch-access-example', '0.2.0')}, credentials: creds}},
+        {why: 'a load with a credential bound to its endpoint and tools', message: {id: 23, type: 'load', name: '@countinghouse/ch-access-example',
+          dirs: {'@countinghouse/ch-access-example': dir('@countinghouse/ch-access-example', '0.2.0')},
+          credentials: {'@countinghouse/ch-access-example': {'https://api.example.com': {EXAMPLE_TOKEN: {slot, url: 'https://api.example.com/mcp/', headers: {'X-Readonly': 'true'}, tools: ['search']}}}}}},
         {why: 'a reload of two names that share a part', message: {id: 3, type: 'reload', names: [scenario, '@countinghouse/ch-pack-other'],
           dirs: {[scenario]: dir(scenario, '1.1.0'), '@countinghouse/ch-pack-other': dir('@countinghouse/ch-pack-other', '2.0.0'), [part]: dir(part, '1.1.0')}}},
         {why: 'a reload of three names over two shared parts', message: {id: 4, type: 'reload', names: ['@t/s1', '@t/s2', '@t/s3'],
@@ -381,6 +387,12 @@ const out = {
         {why: 'a credentials environment name that is not a slot', reason: 'credentials', message: {id: 15, type: 'load', name: '@countinghouse/ch-access-example',
           dirs: {'@countinghouse/ch-access-example': dir('@countinghouse/ch-access-example', '0.2.0')},
           credentials: {'@countinghouse/ch-access-example': {'https://api.example.com': {EXAMPLE_TOKEN: 'GITHUB_TOKEN'}}}}},
+        {why: 'a credential bound to its endpoint whose slot is not a slot', reason: 'credentials', message: {id: 24, type: 'load', name: '@countinghouse/ch-access-example',
+          dirs: {'@countinghouse/ch-access-example': dir('@countinghouse/ch-access-example', '0.2.0')},
+          credentials: {'@countinghouse/ch-access-example': {'https://api.example.com': {EXAMPLE_TOKEN: {slot: 'GITHUB_TOKEN', url: 'https://api.example.com/mcp/', headers: {}, tools: null}}}}}},
+        {why: 'a credential bound to its endpoint with a field beside slot, url, headers and tools', reason: 'credentials', message: {id: 25, type: 'load', name: '@countinghouse/ch-access-example',
+          dirs: {'@countinghouse/ch-access-example': dir('@countinghouse/ch-access-example', '0.2.0')},
+          credentials: {'@countinghouse/ch-access-example': {'https://api.example.com': {EXAMPLE_TOKEN: {slot, url: 'https://api.example.com/mcp/', headers: {}, tools: null, scheme: 'Bearer'}}}}}},
         {why: 'a leftover pack field', reason: 'old-field', message: {id: 16, type: 'load', name: scenario, dirs: {[scenario]: dir(scenario, '1.0.0')}, pack: 'example'}},
         {why: 'a leftover global field', reason: 'old-field', message: {id: 17, type: 'reload', names: [scenario], dirs: {[scenario]: dir(scenario, '1.0.0')}, global: true}},
         {why: 'a leftover remoteCredentials field', reason: 'old-field', message: {id: 18, type: 'load', name: scenario, dirs: {[scenario]: dir(scenario, '1.0.0')},
