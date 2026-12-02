@@ -62,12 +62,12 @@ function startRemoteServer(port, opts) {
       state.headers.push(req.headers);
       state.paths.push(req.url);
       if (state.mode === '401') { res.writeHead(401, {'content-type': 'text/plain'}); return res.end('unauthorized'); }
-      if (state.mode === 'redirect') { res.writeHead(302, {location: o.redirectTo}); return res.end(); }
+      if (state.mode === 'redirect') { res.writeHead(302, {location: o.redirectTo != null ? o.redirectTo : 'http://elsewhere.invalid/mcp?leaked=location'}); return res.end(); }
       if (state.mode === 'redirect-same' && req.url !== '/moved') { res.writeHead(307, {location: `http://127.0.0.1:${port}/moved`}); return res.end(); }
       if (state.mode === 'garbage') { res.writeHead(200, {'content-type': 'application/json'}); return res.end('not json'); }
       if (/^\d{3}$/.test(state.mode)) { res.writeHead(Number(state.mode), {'content-type': 'text/plain'}); return res.end('status'); }
-      if (state.mode === 'echo400') {
-        res.writeHead(400, {'content-type': 'text/plain'});
+      if (/^echo\d{3}$/.test(state.mode)) {
+        res.writeHead(Number(state.mode.slice(4)), {'content-type': 'text/plain'});
         return res.end(`invalid token ${String(req.headers.authorization || '').split(' ').pop()}`);
       }
       if (state.mode === 'slowall') await new Promise((resolve) => setTimeout(resolve, 600));

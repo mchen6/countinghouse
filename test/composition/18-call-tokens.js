@@ -511,11 +511,19 @@ describe('composition 18: the token store and the peer path\'s checks (unit)', f
     const pair = () => `${caller.workerId}:${callee.workerId}`;
     const EPOCH = 'e1';
     const TARGET = {deviceID: 'd-callee', serviceID: 'svc', actionName: 'bump'};
-    const meter = (invokeId, msgID) => broker.handleMeteringRequest({channel: pair(), invokeId: invokeId}, msgID, callee);
+    const invokeOf = new Map();
+    const meter = (invokeId, msgID) => { invokeOf.set(msgID, invokeId); return broker.handleMeteringRequest({channel: pair(), invokeId: invokeId}, msgID, callee); };
     const announce = (invokeId, token, from, target) => broker.handleAnnouncement(Object.assign({channel: pair(), invokeId: invokeId, token: token, epoch: EPOCH,
       inputBytes: bytes({input: {}})}, target || TARGET), from || caller);
     const bill = (token, msgID) => broker.handleBillRequest({token: token, outputBytes: bytes({output: {ok: true}})}, msgID, callee);
-    const replyTo = (msgID) => callee.replies.find((r) => r.msgID === msgID);
+    // (a refusal the main thread answered the caller with itself: the callee is told only that, so what was refused is what
+    // the caller was sent for that invoke)
+    const replyTo = (msgID) => {
+      const r = callee.replies.find((x) => x.msgID === msgID);
+      if (r == null || r.answered !== true) return r;
+      const sent = caller.results.filter((x) => x.invokeId === invokeOf.get(msgID)).pop();
+      return (sent != null) ? Object.assign({}, r, {errCode: sent.errCode, errMsg: sent.errMsg}) : r;
+    };
     const refused = (r) => r != null && r.errCode === 'CALL_TOKEN_INVALID';
     const served = (msgID) => { const r = replyTo(msgID); return r != null && !refused(r) && typeof(r.token) === 'string'; };
 
@@ -544,7 +552,8 @@ describe('composition 18: the token store and the peer path\'s checks (unit)', f
 
     // (a cached ctx.serviceClient hop makes no device query: its announcement
     // is the main thread's one record that the call went ahead)
-    it('an announcement refused (RATE_LIMITED, over its share) is no call let through: the caller\'s kept refusal stays', () => {
+    // (and it is the call's own refusal now, as a routed hop's rate limit is: the newer refusal kept, never a clear)
+    it('an announcement refused (RATE_LIMITED, over its share) is no call let through: the caller\'s refusal, never a clear', () => {
       cli.setOptions({workerThread: true, mcpToolCallCost: 1, maxOutputBytes: 4 * 1024 * 1024});
       const big = () => bytes({input: {s: 'x'.repeat(4 * 1024 * 1024 - 64)}});
       for (let i = 0; i < 4; i++) broker.handleAnnouncement(Object.assign({channel: pair(), invokeId: 80 + i, token: tokens().issue(ENTRY(caller.workerId)), epoch: EPOCH, inputBytes: big()}, TARGET), caller);
@@ -552,7 +561,7 @@ describe('composition 18: the token store and the peer path\'s checks (unit)', f
       tokens().noteRefused(t, 'DEVICE_NOT_FOUND', 'module', caller.workerId);
       broker.handleAnnouncement(Object.assign({channel: pair(), invokeId: 84, token: t, epoch: EPOCH, inputBytes: big()}, TARGET), caller);
       assert.deepStrictEqual(caller.refusals.map((r) => [r.invokeId, r.errCode]), [[84, 'RATE_LIMITED']]);
-      assert.deepStrictEqual(tokens().refusedOf(t), {code: 'DEVICE_NOT_FOUND', to: 'module'});
+      assert.deepStrictEqual(tokens().refusedOf(t), {code: 'RATE_LIMITED', to: 'module'});
     });
     // A part's note passes to its caller only on a drop for a failed call (drop's failed): the hop's error, its timer, a
     // worker ended (dropFor), a peer invoke failed; never when the part answered. dropFor passes a token's note only when
@@ -2939,6 +2948,63 @@ describe('composition 18: the token store and the peer path\'s checks (unit)', f
       assert.strictEqual(answer.code, 'MODULE_NOT_LISTED');
     });
 
+    // A device purged at its startup verdict, its module still loaded (so it owns the device): answered as one never hosted on every
+    // path -- the routes' scope (missing: the one answer, as a held call gets), and the device manager's own missing answer (not
+    // found, whatever its module's worker is doing now) -- never DEVICE_NOT_FOUND on REST, nor a restart's code, which would tell
+    // "installed but purged" from "never hosted". The mark is its module's: gone when that module goes or another owns the ID.
+    // (Each control is the same device without the mark's condition: listed, or the supervisor's own code.)
+    describe('a device purged at its startup verdict, its module still loaded', () => {
+      const {CountinghouseError} = require('../../lib/countinghouse-error');
+      const {scopeOf, notAvailable} = require('../../lib/listing-scope');
+      const purgedOne = async (id, mod) => {
+        const dm = manager({[id]: proxy(id, [])}, (cb) => cb(new Error('a target not declared')), [], {n: 0});
+        let owner = mod;
+        dm.moduleOfDevice = () => owner;
+        const restarting = {on: false};
+        dm.moduleManager = {modules: {[mod]: {}},
+          supervisor: {errorForDevice: (d) => (restarting.on && d === id ? {code: 'MODULE_RESTARTING', module: mod, reason: 'restarting'} : null)}};
+        dm.verificationPass(null);
+        await turns();
+        assert.ok(dm.deviceMap[id] == null, 'purged at its verdict');
+        return {dm, ci: {deviceManager: dm}, restarting, setOwner: (o) => { owner = o; }};
+      };
+
+      it('over REST, a fresh call is the route\'s one answer, as a held call\'s; a device of a loaded module never purged stays listed', async () => {
+        const {oneAnswerFor} = require('../../lib/routes/invoke-action');
+        const {dm, ci} = await purgedOne('d-h45', 'm-h45');
+        assert.strictEqual(scopeOf(ci, 'd-h45'), 'missing');
+        const answer = oneAnswerFor(ci, 'd-h45')(new CountinghouseError('DEVICE_NOT_FOUND', 'd-h45'));
+        assert.deepStrictEqual([answer.code, answer.message], [notAvailable().code, notAvailable().message]);
+        // (the control: the same module's device never purged, out of the map -- still loading, listed)
+        assert.strictEqual(scopeOf(ci, 'd-h46'), 'listed');
+        assert.ok(dm.purgedNow('d-h45') === true && dm.purgedNow('d-h46') === false);
+      });
+
+      it('while its module\'s worker restarts, the device manager\'s missing answer is not found, as one never hosted', async () => {
+        const {dm, restarting} = await purgedOne('d-h47', 'm-h47');
+        restarting.on = true;
+        assert.deepStrictEqual([dm.missingDeviceError('d-h47').code, dm.missingDeviceErrorForHop('d-h47').code], ['DEVICE_NOT_FOUND', 'DEVICE_NOT_FOUND']);
+        // (the control: a device of that module never purged, restarting -- the supervisor's own code)
+        dm.moduleManager.supervisor.errorForDevice = () => ({code: 'MODULE_RESTARTING', module: 'm-h47', reason: 'restarting'});
+        assert.strictEqual(dm.missingDeviceError('d-h48').code, 'MODULE_RESTARTING');
+      });
+
+      it('the mark goes with its module: once it is unloaded, or once another module owns the ID, the ID is decided as any other', async () => {
+        const {dm, ci, setOwner} = await purgedOne('d-h49', 'm-h49');
+        setOwner('m-other');
+        dm.moduleManager.modules['m-other'] = {};
+        assert.ok(dm.purgedNow('d-h49') === false, 'another module owns it');
+        assert.strictEqual(scopeOf(ci, 'd-h49'), 'listed');
+        setOwner('m-h49');
+        assert.ok(dm.purgedNow('d-h49') === true, 'its own module owns it again: still marked');
+        let ended = false;
+        DeviceManager.prototype.onPurgeDevice.call(dm, dm.moduleManager.modules['m-h49'], 'MODULE UNLOADED', () => { ended = true; });
+        await until(() => ended, 5000, 'the unload ended');
+        assert.ok(dm.purgedAtVerdict.has('d-h49') === false, 'its unload clears the mark');
+        assert.strictEqual(scopeOf(ci, 'd-h49'), 'listed', 'its module still loaded in this stub: listed, as any device it owns');
+      });
+    });
+
     it('the held-call test hook writes nothing without the suite\'s marker, whatever COUNTINGHOUSE_TEST_HELD_LOG says', async () => {
       const saved = {marker: process.env.COUNTINGHOUSE_TEST_REQUIRE_THREAD_FLAG, held: process.env.COUNTINGHOUSE_TEST_HELD_LOG};
       const savedI = LOG.I;
@@ -3561,7 +3627,8 @@ describe('composition 18: the token store and the peer path\'s checks (unit)', f
       const moduleSpec = require('../../lib/module-spec');
       const replies = [];
       const callee = Object.assign(worker(CALLEE, []), {ended: null, moduleSpec: {}, sendPeerMeteringReplyToChild: (m) => replies.push(m)});
-      const callerWM = Object.assign(worker(CALLER, []), {ended: null, bindings: {[CALLER]: {identity: 'caller-id', module: 'S', targets: new Set([`${CALLEE}|svc|act`])}}});
+      const results = [];
+      const callerWM = Object.assign(worker(CALLER, []), {ended: null, sendPeerResultToChild: (m) => results.push(m), bindings: {[CALLER]: {identity: 'caller-id', module: 'S', targets: new Set([`${CALLEE}|svc|act`])}}});
       const b = new PeerChannelBroker({deviceMap: {[CALLEE]: callee}});
       const pairKey = `${callerWM.workerId}:${callee.workerId}`;
       b.channelRegistry[pairKey] = {callerWM: callerWM, calleeWM: callee, grants: {}};
@@ -3575,7 +3642,8 @@ describe('composition 18: the token store and the peer path\'s checks (unit)', f
         const {serialize, toArrayBuffer} = require('../../lib/serialized-result');
         b.handleAnnouncement({channel: pairKey, invokeId: 1, token: token, epoch: 'e', deviceID: CALLEE, serviceID: 'svc', actionName: 'act', inputBytes: toArrayBuffer(serialize({input: {}}))}, callerWM);
         b.handleMeteringRequest({channel: pairKey, invokeId: 1}, 'mp', callee);
-        assert.deepStrictEqual([replies.length, replies[0] && replies[0].errCode, checked], [1, 'CTX_CALL_NOT_READY', 0], JSON.stringify(replies));
+        // (answered to the caller by the main thread; the callee told only that)
+        assert.deepStrictEqual([replies.length, replies[0] && replies[0].answered, results[0] && results[0].errCode, checked], [1, true, 'CTX_CALL_NOT_READY', 0], JSON.stringify(replies));
       } finally {
         moduleSpec.checkInput = savedCheck;
         tokens().drop(token);
@@ -3586,7 +3654,8 @@ describe('composition 18: the token store and the peer path\'s checks (unit)', f
       const PeerChannelBroker = require('../../lib/peer-channel-broker');
       const replies = [];
       const callee = Object.assign(worker(CALLEE, []), {ended: null, moduleSpec: {}, sendPeerMeteringReplyToChild: (m) => replies.push(m)});
-      const callerWM = Object.assign(worker(CALLER, []), {ended: null, bindings: {[CALLER]: {identity: 'caller-id', module: 'S', targets: new Set([`${CALLEE}|svc|act`])}}});
+      const results = [];
+      const callerWM = Object.assign(worker(CALLER, []), {ended: null, sendPeerResultToChild: (m) => results.push(m), bindings: {[CALLER]: {identity: 'caller-id', module: 'S', targets: new Set([`${CALLEE}|svc|act`])}}});
       const b = new PeerChannelBroker({deviceMap: {[CALLEE]: callee}});
       const pairKey = `${callerWM.workerId}:${callee.workerId}`;
       b.channelRegistry[pairKey] = {callerWM: callerWM, calleeWM: callee, grants: {}};
@@ -3596,7 +3665,7 @@ describe('composition 18: the token store and the peer path\'s checks (unit)', f
         const {serialize, toArrayBuffer} = require('../../lib/serialized-result');
         b.handleAnnouncement({channel: pairKey, invokeId: 1, token: token, epoch: 'e', deviceID: CALLEE, serviceID: 'svc', actionName: 'act', inputBytes: toArrayBuffer(serialize({input: {}}))}, callerWM);
         b.handleMeteringRequest({channel: pairKey, invokeId: 1}, 'mq', callee);
-        assert.deepStrictEqual([replies.length, replies[0] && replies[0].errCode], [1, 'PEER_NOT_GRANTED'], JSON.stringify(replies));
+        assert.deepStrictEqual([replies.length, replies[0] && replies[0].answered, results[0] && results[0].errCode], [1, true, 'PEER_NOT_GRANTED'], JSON.stringify(replies));
       } finally {
         tokens().drop(token);
       }
@@ -3716,7 +3785,8 @@ describe('composition 18: the token store and the peer path\'s checks (unit)', f
       const PeerChannelBroker = require('../../lib/peer-channel-broker');
       const replies = [];
       const callee = Object.assign(worker(CALLEE, []), {ended: null, moduleSpec: {}, sendPeerMeteringReplyToChild: (m) => replies.push(m)});
-      const callerWM = Object.assign(worker(CALLER, []), {ended: null, bindings: {[CALLER]: {identity: 'caller-id', module: 'S', targets: new Set([`${CALLEE}|svc|act`])}}});
+      const results = [];
+      const callerWM = Object.assign(worker(CALLER, []), {ended: null, sendPeerResultToChild: (m) => results.push(m), bindings: {[CALLER]: {identity: 'caller-id', module: 'S', targets: new Set([`${CALLEE}|svc|act`])}}});
       const b = new PeerChannelBroker({deviceMap: {[CALLEE]: callee}});
       const pairKey = `${callerWM.workerId}:${callee.workerId}`;
       b.channelRegistry[pairKey] = {callerWM: callerWM, calleeWM: callee, grants: {}};
@@ -3726,7 +3796,7 @@ describe('composition 18: the token store and the peer path\'s checks (unit)', f
         const {serialize, toArrayBuffer} = require('../../lib/serialized-result');
         b.handleAnnouncement({channel: pairKey, invokeId: 1, token: token, epoch: 'e', deviceID: CALLEE, serviceID: 'svc', actionName: 'act', inputBytes: toArrayBuffer(serialize({input: {}}))}, callerWM);
         b.handleMeteringRequest({channel: pairKey, invokeId: 1}, 'mr', callee);
-        assert.deepStrictEqual([replies.length, replies[0] && replies[0].errCode], [1, 'CTX_CALL_NOT_READY'], JSON.stringify(replies));
+        assert.deepStrictEqual([replies.length, replies[0] && replies[0].answered, results[0] && results[0].errCode], [1, true, 'CTX_CALL_NOT_READY'], JSON.stringify(replies));
       } finally {
         tokens().drop(token);
       }
