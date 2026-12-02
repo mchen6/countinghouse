@@ -25,12 +25,7 @@
           "isRequired": false,
           "format": "number",
           "default": "9527",
-          "variables": {
-            "port": {
-              "description": "Port the /mcp endpoint is served on",
-              "default": "9527"
-            }
-          }
+          "valueHint": "port"
         },
         {
           "type": "named",
@@ -38,12 +33,8 @@
           "description": "Address to bind to",
           "isRequired": false,
           "format": "string",
-          "variables": {
-            "host": {
-              "description": "Host the /mcp endpoint is served on",
-              "default": "127.0.0.1"
-            }
-          }
+          "default": "127.0.0.1",
+          "valueHint": "host"
         },
         {
           "type": "named",
