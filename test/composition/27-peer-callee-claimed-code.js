@@ -229,9 +229,13 @@ describe('composition 27: what the main thread hands a composer on the peer path
       const callee = {workerId: calleeId, moduleName: 'part', sendPeerMeteringReplyToChild: (m) => replies.push(m)};
       const b = new PeerChannelBroker({deviceMap: {'d-part': callee}}, {announceWaitMs: WAIT_MS});
       const channel = `${callerId}:${calleeId}`;
-      b.channelRegistry[channel] = {callerWM: caller, calleeWM: callee, grants: {}};
-      const announce = (invokeId, t = token(callerId), from = caller) => {
-        b.handleAnnouncement({channel, invokeId, token: t, deviceID: 'd-part', serviceID: 'svc', actionName: 'act', epoch: 'e', inputBytes: bytesOf('')}, from);
+      // (a channel that grants its caller this device, as its open's access check made it)
+      b.channelRegistry[channel] = {callerWM: caller, calleeWM: callee, grants: {g: {deviceID: 'd-part', meters: new Set([require('../../lib/key-fingerprint').meterId('id-k')])}}};
+      // (each invoke sent, by the caller's clock, before the callee's request of it: so before any refusal recorded here)
+      const began = Date.now() - 1;
+      const announce = (invokeId, t = token(callerId), from = caller, sentAt = began) => {
+        b.handleAnnouncement({channel, invokeId, token: t, deviceID: 'd-part', serviceID: 'svc', actionName: 'act', epoch: 'e', inputBytes: bytesOf(''),
+          timeLeftMs: 30000, sentAt}, from);
         return t;
       };
       // (the held requests' own timers, run out: cleared with the test)
@@ -283,8 +287,9 @@ describe('composition 27: what the main thread hands a composer on the peer path
       before(() => {
         was = options.requestTimeout;
         options.requestTimeout = 5000;
-        // (a clock this describe moves: no real seconds waited)
-        Date.now = () => realNow() + shift;
+        // (a clock this describe holds still and moves: no real seconds waited, no slack)
+        const frozen = realNow();
+        Date.now = () => frozen + shift;
       });
       after(() => {
         Date.now = realNow;
@@ -296,7 +301,7 @@ describe('composition 27: what the main thread hands a composer on the peer path
         const {b, channel, results, announce} = setup(181, 182);
         b.recordRefused(channel, 1, new CountinghouseError('PEER_CALLEE_BUSY'));
         const recorded = b.refusedUnannounced.get(`${channel}/1`).until;
-        assert.ok(recorded >= Date.now() + 5000 - 50 && recorded <= Date.now() + 5000, 'the request timeout, never the one wait');
+        assert.strictEqual(recorded, Date.now() + 5000, 'the request timeout, never the one wait');
         options.requestTimeout = 600000;
         assert.strictEqual(b.refusedUnannounced.get(`${channel}/1`).until, recorded, 'never re-read');
         options.requestTimeout = 5000;
@@ -327,33 +332,98 @@ describe('composition 27: what the main thread hands a composer on the peer path
       assert.deepStrictEqual(replies.map(answeredCallee), [['CALL_TOKEN_INVALID', true], ['CALL_TOKEN_INVALID', true]]);
       announce(401);
       assert.deepStrictEqual(results.map((r) => [r.invokeId, r.errCode]), [[400, 'PEER_CALLEE_BUSY'], [401, 'PEER_CALLEE_BUSY']]);
-      // (a request not this callee's own: refused to it alone, as before, and nothing recorded)
-      b.handleMeteringRateLimited({channel: '175:99', invokeId: 402}, 'm402', callee);
-      assert.strictEqual(replies[2].errCode, 'RATE_LIMITED');
-      assert.strictEqual(b.refusedUnannounced.has('175:99/402'), false);
+      // (a request not this callee's own -- the live channel's caller worker sending it: refused to it alone, as before,
+      // and nothing recorded)
+      const callerReplies = [];
+      const {caller} = {caller: b.channelRegistry[channel].callerWM};
+      caller.sendPeerMeteringReplyToChild = (m) => callerReplies.push(m);
+      b.handleMeteringRateLimited({channel, invokeId: 402}, 'm402', caller);
+      assert.deepStrictEqual(callerReplies.map((r) => [r.errCode, r.answered]), [['RATE_LIMITED', undefined]]);
+      assert.strictEqual(b.refusedUnannounced.has(`${channel}/402`), false);
     });
 
-    it('(g) the records are bounded per channel and in all, a pair\'s go with it, and only the channel\'s own caller is answered', () => {
-      const {b, caller, channel, results, announce} = setup(177, 178);
-      // (another pair's record, made first: one callee's flood never drops it)
-      b.recordRefused('90:91', 1, new CountinghouseError('PEER_CALLEE_BUSY'));
-      for (let i = 0; i < 1100; i++) b.recordRefused(channel, 1000 + i, new CountinghouseError('PEER_CALLEE_BUSY'));
-      assert.strictEqual(b.refusedByChannel.get(channel).length, 64, 'at most 64 a channel');
-      assert.strictEqual(b.refusedUnannounced.has(`${channel}/1000`), false, 'the oldest dropped');
-      assert.strictEqual(b.refusedUnannounced.has('90:91/1'), true, 'another pair\'s kept');
-      for (let c = 0; c < 70; c++) for (let i = 0; i < 64; i++) b.recordRefused(`c${c}:x`, i, new CountinghouseError('PEER_CALLEE_BUSY'));
-      assert.strictEqual(b.refusedUnannounced.size, 4096, 'at most 4096 in all');
-      // (a pair forgotten takes its records: a channel granted again starts its invoke ids over)
-      b.recordRefused('92:93', 5, new CountinghouseError('PEER_CALLEE_BUSY'));
-      b.forgetPair('92:93');
-      assert.strictEqual(b.refusedUnannounced.has('92:93/5'), false);
-      for (let i = 0; i < 1100; i++) b.recordRefused(channel, 1000 + i, new CountinghouseError('PEER_CALLEE_BUSY'));
-      // (another worker announcing on this channel is refused before any record is read)
-      const other = callerOf(179, {sendPeerResultToChild: (m) => results.push(m)});
-      announce(2099, token(179), other);
+    it('(g) at a cap, lapsed records go first; a live one is never dropped: the newcomer refused through its callee, as before', () => {
+      const {b, callee, channel, replies} = setup(177, 178);
+      const busyErr = () => new CountinghouseError('PEER_CALLEE_BUSY');
+      // (another pair's record, made first: no flood here ever drops it)
+      assert.strictEqual(b.recordRefused('90:91', 1, busyErr()), true);
+      for (let i = 0; i < 64; i++) assert.strictEqual(b.recordRefused(channel, 1000 + i, busyErr()), true);
+      assert.strictEqual(b.recordRefused(channel, 2000, busyErr()), false, 'the channel full of live records: not recorded');
+      assert.strictEqual(b.refusedUnannounced.has(`${channel}/1000`), true, 'the oldest live one kept');
+      // (one lapsed: it goes, and the newcomer is recorded)
+      b.refusedUnannounced.get(`${channel}/1000`).until = Date.now() - 1;
+      assert.strictEqual(b.recordRefused(channel, 2001, busyErr()), true);
+      assert.strictEqual(b.refusedUnannounced.has(`${channel}/1000`), false);
+      // (the held queue full with the channel's records full: the callee refused the old way, not told answered)
+      b.refusedUnannounced.get(`${channel}/1001`).until = Date.now() + 60000;
+      for (let i = 0; i < 64; i++) b.held.set(channel, (b.held.get(channel) || []).concat([{data: {invokeId: 3000 + i}, timer: null}]));
+      b.handleMeteringRequest({channel, invokeId: 4000}, 'm4000', callee);
+      assert.deepStrictEqual(replies.map((r) => [r.errCode, r.answered]), [['CALL_TOKEN_INVALID', undefined]]);
+      // (the total: full of other pairs' live records, a newcomer is not recorded and none is dropped)
+      b.held.clear();
+      for (let c = 0; b.refusedUnannounced.size < 4096; c++) for (let i = 0; i < 64 && b.refusedUnannounced.size < 4096; i++) b.recordRefused(`c${c}:x`, i, busyErr());
+      assert.strictEqual(b.recordRefused('95:96', 1, busyErr()), false, 'the total full of live records: not recorded');
+      assert.deepStrictEqual([b.refusedUnannounced.size, b.refusedUnannounced.has('90:91/1')], [4096, true], 'another pair\'s kept');
+    });
+
+    it('(h) a record made before its invoke began is never that invoke\'s answer: an id the callee used first, or an earlier grant\'s', () => {
+      const {b, channel, results, announce} = setup(185, 186);
+      b.recordRefused(channel, 7, new CountinghouseError('PEER_CALLEE_BUSY'));
+      // (the invoke sent after the record was made: the record is another invoke's, the announcement held for its match)
+      b.refusedUnannounced.get(`${channel}/7`).madeAt = Date.now() - 10;
+      announce(7, undefined, undefined, Date.now() - 5);
       assert.strictEqual(results.length, 0);
-      announce(2099, token(177), caller);
-      assert.deepStrictEqual(results.map((r) => [r.invokeId, r.errCode]), [[2099, 'PEER_CALLEE_BUSY']]);
+      assert.strictEqual(b.announced.has(`${channel}/7`), true, 'held for its own match');
+      // (with no sending time, its start from its timeout less what it had left)
+      b.recordRefused(channel, 8, new CountinghouseError('PEER_CALLEE_BUSY'));
+      b.refusedUnannounced.get(`${channel}/8`).madeAt = Date.now() - 60000;
+      b.handleAnnouncement({channel, invokeId: 8, token: token(185), deviceID: 'd-part', serviceID: 'svc', actionName: 'act', epoch: 'e', inputBytes: bytesOf(''),
+        timeLeftMs: 30000}, b.channelRegistry[channel].callerWM);
+      assert.strictEqual(results.length, 0, 'made before it began');
+    });
+
+    it('(h2) a sentAt that is no time (a string, NaN, ahead of main\'s clock, older than the call allows): its formula instead, never a throw, no other pair touched', () => {
+      const {b, channel, results} = setup(193, 194);
+      b.recordRefused('97:98', 1, new CountinghouseError('PEER_CALLEE_BUSY'));
+      const caller = b.channelRegistry[channel].callerWM;
+      const garbage = ['now', NaN, Date.now() + 60000, Date.now() - 10 * 60 * 1000, Infinity, null, {}];
+      garbage.forEach((sentAt, i) => {
+        b.recordRefused(channel, 50 + i, new CountinghouseError('PEER_CALLEE_BUSY'));
+        // (the formula: its timeout less what it had left -- begun a second ago, before the record: answered)
+        assert.doesNotThrow(() => b.handleAnnouncement({channel, invokeId: 50 + i, token: token(193), deviceID: 'd-part', serviceID: 'svc', actionName: 'act', epoch: 'e',
+          inputBytes: bytesOf(''), timeLeftMs: require('../../lib/cli-options').requestTimeout - 1000, sentAt}, caller), String(sentAt));
+      });
+      assert.deepStrictEqual(results.map((r) => [r.invokeId, r.errCode]), garbage.map((g, i) => [50 + i, 'PEER_CALLEE_BUSY']));
+      assert.strictEqual(b.refusedUnannounced.has('97:98/1'), true, 'another pair\'s record untouched');
+    });
+
+    it('(i) an answer from a record notes the call as gone through first: an earlier refusal of the call is never cited for it', () => {
+      const {b, channel, results, announce} = setup(187, 188);
+      const t = token(187);
+      tokens().noteRefused(t, 'CTX_CALL_UNDECLARED', 'module', 187, {message: 'an earlier call'});
+      b.recordRefused(channel, 9, new CountinghouseError('PEER_CHANNEL_TIMEOUT'));
+      announce(9, t);
+      assert.deepStrictEqual(results.map((r) => r.errCode), ['PEER_CHANNEL_TIMEOUT']);
+      assert.strictEqual(tokens().refusedOf(t), null, 'the earlier refusal cleared; a timeout only handed');
+    });
+
+    it('(j) a caller the channel does not grant the device hears it is not granted, never the callee\'s state', () => {
+      const {b, channel, results, announce} = setup(189, 190);
+      b.channelRegistry[channel].grants = {};
+      b.recordRefused(channel, 10, new CountinghouseError('PEER_CALLEE_BUSY'));
+      announce(10);
+      assert.deepStrictEqual(results.map((r) => r.errCode), ['PEER_NOT_GRANTED']);
+    });
+
+    it('(k) a worker\'s refused metering request reaches the broker\'s handler (attachToWorker)', () => {
+      const {b} = setup(191, 192);
+      const events = require('events');
+      const wm = new events.EventEmitter();
+      const seen = [];
+      b.handleMeteringRateLimited = (data, id, from) => seen.push([data, id, from === wm]);
+      b.attachToWorker(wm);
+      wm.emit('peer-metering-rate-limited', {data: {channel: '1:2', invokeId: 3}, id: 'm3'}, wm);
+      assert.deepStrictEqual(seen, [[{channel: '1:2', invokeId: 3}, 'm3', true]]);
     });
   });
 
