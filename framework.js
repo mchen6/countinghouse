@@ -258,6 +258,22 @@ if (options.settingsFile != null && options.singleIdentity !== true) {
     JSON.stringify(String(options.settingsFile)) + ')');
   process.exit(2);
 }
+// The relaunched --hardened server: the parent's real paths, before anything
+// here resolves a path (lib/hardened-realpaths.js), and before the start's
+// ceiling (below), which needs to know whether a parent read it. Nothing
+// above uses the real paths, and no process is spawned before here.
+if (process.permission != null) require('./lib/hardened-realpaths').receive();
+// Under the permission model without that hand-over (node --permission by
+// hand, not --hardened): the links the install is reached through cannot be
+// looked for, and the start is refused rather than served without them
+// (before the ceiling's line: never "starting anyway", then refused).
+if (process.permission != null) {
+  var startProblem = require('./lib/hardened-launch').startProblem();
+  if (startProblem != null) {
+    console.error(startProblem);
+    process.exit(2);
+  }
+}
 // A start that serves countinghouse_settings, by hand, under the operator's
 // ceiling (lib/settings-tool.js startLimits): each cap not given starts at its
 // default under a trusted ceiling's bound (and at the runtime's own, 30 s and
@@ -279,7 +295,15 @@ if (options.settingsFile != null && options.singleIdentity !== true) {
 // child's read would always blame the permission model.
 if (options.settingsTool === true) {
   var hardenedParent = (options.hardened === true && process.permission == null);
-  var hardenedChild = (options.hardened === true && process.permission != null);
+  // The relaunched child is the process that took the parent's hand-over,
+  // validated (receive read and parsed it), not any start under --permission:
+  // one by hand has no parent, reads the ceiling itself and says its own
+  // line. The hand-over's marker is an environment variable, and it decides
+  // only whether this duplicate line prints: the values applied are the same
+  // either way, so it is no loosening by environment. A forged hand-over
+  // hides only that start's own line, and whoever can set it can already run
+  // anything (the threat baseline).
+  var hardenedChild = (options.hardened === true && process.permission != null && require('./lib/hardened-realpaths').received());
   var startSettings = require('./lib/settings-tool');
   var startCeiling;
   try {
@@ -296,7 +320,10 @@ if (options.settingsTool === true) {
     console.error(startLimits.refusal);
     process.exit(2);
   }
-  if (startLimits.notice != null && !hardenedChild) console.error(startLimits.notice);
+  // (the parent's own line waits until it relaunches: never "starting
+  // anyway" before a refusal of its own, below)
+  if (startLimits.notice != null && !hardenedChild && !hardenedParent) console.error(startLimits.notice);
+  var hardenedParentNotice = hardenedParent ? startLimits.notice : null;
   if (!hardenedParent) {
     options.requestTimeout = startLimits.requestTimeout;
     options.maxOutputBytes = startLimits.maxOutputBytes;
@@ -467,21 +494,9 @@ if (options.hardened === true && process.permission == null) {
       process.exit(2);
     }
   }
+  if (hardenedParentNotice != null) console.error(hardenedParentNotice);
   hardenedLaunch.relaunch(hardenedFlags, realpathRecorder.known());
   return;
-}
-// The relaunched --hardened server: the parent's real paths, before anything
-// here resolves a path (lib/hardened-realpaths.js).
-if (process.permission != null) require('./lib/hardened-realpaths').receive();
-// Under the permission model without that hand-over (node --permission by
-// hand, not --hardened): the links the install is reached through cannot be
-// looked for, and the start is refused rather than served without them.
-if (process.permission != null) {
-  var startProblem = require('./lib/hardened-launch').startProblem();
-  if (startProblem != null) {
-    console.error(startProblem);
-    process.exit(2);
-  }
 }
 
 var logger = require('./lib/logger');

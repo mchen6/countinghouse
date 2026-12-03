@@ -214,27 +214,53 @@ describe('stdio 15: countinghouse_settings, spawned', function() {
     }
   });
 
+  // The parent's line about a ceiling not applied comes only when it
+  // relaunches: never "starting anyway" before a refusal of its own
+  it('with --settingsFile and --hardened under a ceiling that can\'t be trusted: a start the parent refuses says nothing of the ceiling', async function() {
+    if (process.platform !== 'linux') this.skip();
+    const bad = startStdio(['--no-workerThread', '--store', 'local', '--storePath', path.join(home, 'store'), '--modulePath', path.join(home, 'modules'),
+      '--moduleDataPath', path.join(home, 'module_data'), '--hardened', '--settingsFile', path.join(home, 'settings.json')], {env: ceilingEnv('untrusted')});
+    const ended = await exitOf(bad);
+    assert.strictEqual(ended.code, 2, withoutRedisNoise(bad.err));
+    assert.ok(bad.err.includes('--hardened needs --workerThread'), withoutRedisNoise(bad.err));
+    assert.ok(!bad.err.includes('the operator\'s ceiling'), withoutRedisNoise(bad.err));
+  });
+
   // --hardened's child can't examine the ceiling: a given value is the
   // operator's own and runs. The line, if any, is the parent's, which read the
   // ceiling: its true state and cause, never the child's (the Fable review of
-  // #681, M2). The parent's read is the test's ceiling; the child's is real.
-  it('with --settingsFile under --hardened, --requestTimeout 90: the child runs it; only the parent says the ceiling was not applied, with its cause', async function() {
+  // #681, M2). The parent's read is the test's ceiling; the relaunched
+  // child's is real (the preload stands aside there). A start under
+  // --permission by hand has no parent: it reads the ceiling itself (to serve
+  // at all it needs reads above its install, lib/hardened-launch.js
+  // startProblem) and says its own line. The values applied are the same.
+  it('with --settingsFile, --hardened and --requestTimeout 90: the relaunched child says nothing, its parent says the ceiling\'s state; a start under --permission by hand says its own; both run 90', async function() {
     if (process.platform !== 'linux') this.skip();
-    this.timeout(120000);
-    for (const [ceiling, said] of [['untrusted', [`the operator's ceiling (${FILE}) can't be trusted (the file is not owned by root), so it was not applied to --requestTimeout 90; starting anyway`]],
-      ['none', []]]) {
+    this.timeout(180000);
+    const UNTRUSTED = `the operator's ceiling (${FILE}) can't be trusted (the file is not owned by root), so it was not applied to --requestTimeout 90; starting anyway`;
+    const served = async (ceiling, nodeArgs) => {
       io = startStdio(['--workerThread', '--store', 'local', '--storePath', path.join(home, 'store'), '--modulePath', path.join(home, 'modules'),
         '--moduleDataPath', path.join(home, 'module_data'), '--hardened', '--settingsFile', path.join(home, 'settings.json'), '--requestTimeout', '90',
-        '--moduleSandbox', 'enforce'], {env: ceilingEnv(ceiling)});
+        '--moduleSandbox', 'enforce'], {env: ceilingEnv(ceiling), nodeArgs});
       await io.request({...INITIALIZE, id: 1}, 30000);
       io.notify({jsonrpc: '2.0', method: 'notifications/initialized'});
       const got = await call(2, {action: 'get'});
       assert.ok(got.result != null && !got.result.isError, `${JSON.stringify(got)}; ${withoutRedisNoise(io.err)}`);
-      assert.strictEqual(got.result.structuredContent.settings.find((x) => x.name === 'requestTimeout').value, 90000);
+      const value = (name) => got.result.structuredContent.settings.find((x) => x.name === name).value;
       const lines = io.err.split(/\r?\n/).filter((l) => l.includes('the operator\'s ceiling'));
-      assert.deepStrictEqual(lines, said, `${ceiling}: ${withoutRedisNoise(io.err)}`);
+      const r = {values: [value('requestTimeout'), value('maxOutputBytes')], lines, err: io.err};
       await io.stop(); io = null;
-    }
+      return r;
+    };
+    const relaunched = await served('untrusted', []);
+    assert.deepStrictEqual(relaunched.lines, [UNTRUSTED], withoutRedisNoise(relaunched.err));
+    const none = await served('none', []);
+    assert.deepStrictEqual(none.lines, [], withoutRedisNoise(none.err));
+    // by hand: --permission given, no parent; it may read everything (as any
+    // start under it that serves must), and write only its home
+    const byHand = await served('untrusted', ['--permission', '--allow-fs-read=*', `--allow-fs-write=${home}`, '--allow-worker', '--allow-child-process']);
+    assert.deepStrictEqual(byHand.lines, [UNTRUSTED], withoutRedisNoise(byHand.err));
+    assert.deepStrictEqual([relaunched.values, none.values, byHand.values], [[90000, 16777216], [90000, 16777216], [90000, 16777216]]);
   });
 
   // Under --hardened the child, which serves, decides the timeout, and under
