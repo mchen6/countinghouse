@@ -1,9 +1,12 @@
 'use strict';
 // A size cap's error tells the agent how to raise the cap (the business
 // decision-coverage audit, 2026-11-15): with the settings tool served
-// (ch-local's --settingsFile), the countinghouse_settings call and the
-// terminal command, with the size needed in whole MiB; on a server without
-// it, the operator's --maxOutputBytes.
+// (ch-local's --settingsFile), the countinghouse_settings call, with the
+// size needed in whole MiB; on a server without it, the operator's
+// --maxOutputBytes. Never a launcher's own terminal command: the hint is
+// built in workers, which can't name the launcher's real path, and a bare
+// `ch-local` is on no PATH (lib/error-catalogue.js: the runtime can't name
+// a launcher's own command).
 // The worker learns which from its options (settingsTool), never the
 // settings file's path.
 const assert = require('assert');
@@ -23,11 +26,10 @@ describe('stdio 24: a size cap\'s error says how to raise it', function() {
   beforeEach(() => { saved = {settingsTool: options.settingsTool}; });
   afterEach(() => Object.assign(options, saved));
 
-  it('with the settings tool: the tool\'s call and the terminal command, at the size needed in MiB', () => {
+  it('with the settings tool: the tool\'s call, at the size needed in MiB, and no terminal command', () => {
     options.settingsTool = true;
     const h = callLimits.raiseHint(9 * MiB + 1);
-    assert.match(h, /countinghouse_settings \{"action":"set","name":"maxOutputBytes","value":"10MiB"\}/);
-    assert.match(h, /`ch-local settings set maxOutputBytes 10MiB` in a terminal/);
+    assert.strictEqual(h, 'countinghouse_settings {"action":"set","name":"maxOutputBytes","value":"10MiB"}');
     assert.match(callLimits.raiseHint(10), /"value":"1MiB"/, 'never under the setting\'s 1MiB');
     const over = callLimits.raiseHint(300 * MiB, 256 * MiB);
     assert.strictEqual(over, 'the most allowed here is 256MiB', 'past the setting\'s bound: the most, and no command');
@@ -37,7 +39,7 @@ describe('stdio 24: a size cap\'s error says how to raise it', function() {
     options.settingsTool = true;
     const most = callLimits.ceilingBound({state: 'trusted', ceiling: {maxOutputBytes: 64 * MiB}});
     assert.strictEqual(most, 64 * MiB);
-    assert.match(callLimits.raiseHint(9 * MiB, most), /`ch-local settings set maxOutputBytes 9MiB`/);
+    assert.strictEqual(callLimits.raiseHint(9 * MiB, most), 'countinghouse_settings {"action":"set","name":"maxOutputBytes","value":"9MiB"}');
     const past = callLimits.raiseHint(100 * MiB, most);
     assert.strictEqual(past, 'the most allowed here is 64MiB');
     assert.ok(!/settings set|countinghouse_settings/.test(past));
@@ -57,12 +59,12 @@ describe('stdio 24: a size cap\'s error says how to raise it', function() {
     options.settingsTool = true;
     for (const code of ['OUTPUT_TOO_LARGE', 'INPUT_TOO_LARGE']) {
       const e = CountinghouseError.withFields(code, {module: 'm', action: 'a', bytes: 5000, max: 3000, raise: callLimits.raiseHint(5000)});
-      assert.match(e.message, /ch-local settings set maxOutputBytes 1MiB/, `${code}: ${e.message}`);
-      assert.match(e.message, /To allow more: /);
+      assert.ok(e.message.endsWith('To allow more: countinghouse_settings {"action":"set","name":"maxOutputBytes","value":"1MiB"}'), `${code}: ${e.message}`);
+      assert.ok(!e.message.includes('ch-local'), `${code}: ${e.message}`);
     }
   });
 
-  ['audit', 'enforce'].forEach((mode) => it(`spawned under --stdio with --settingsFile, ${mode}: a module's output over the cap names the ch-local command (the worker's own check)`, async () => {
+  ['audit', 'enforce'].forEach((mode) => it(`spawned under --stdio with --settingsFile, ${mode}: a module's output over the cap names the countinghouse_settings call, and no terminal command (the worker's own check)`, async () => {
     const home = tmp.mkdtemp('ch-s24-');
     // in the single-identity profile, as ch-local runs it (--settingsFile is
     // refused anywhere else): the callee a scenario, which the profile lists
@@ -84,7 +86,8 @@ describe('stdio 24: a size cap\'s error says how to raise it', function() {
       const r = await io.request({jsonrpc: '2.0', id: 3, method: 'tools/call', params: {name: big.name, arguments: {n: 5000}}});
       const text = JSON.stringify(r);
       assert.match(text, /OUTPUT_TOO_LARGE|over the 3000-byte limit/, text.slice(0, 600));
-      assert.match(text, /ch-local settings set maxOutputBytes 1MiB/, text.slice(0, 600));
+      assert.match(text, /To allow more: countinghouse_settings \{\\"action\\":\\"set\\",\\"name\\":\\"maxOutputBytes\\",\\"value\\":\\"1MiB\\"\}/, text.slice(0, 600));
+      assert.ok(!text.includes('ch-local'), text.slice(0, 600));
     } finally {
       // the home holds what the runtime writes: removed once it has exited
       if (io.child.exitCode == null && io.child.signalCode == null) { io.child.kill('SIGKILL'); await new Promise((r) => io.child.once('exit', r)); }
