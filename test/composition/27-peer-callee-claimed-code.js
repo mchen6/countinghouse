@@ -315,6 +315,17 @@ describe('composition 27: what the main thread hands a composer on the peer path
         assert.deepStrictEqual(results.map((r) => [r.invokeId, r.errCode]), [[1, 'PEER_CALLEE_BUSY']], 'answered 1.5 s on');
       });
 
+      it('(f2) the callee over its message rate with the invoke announced, past the call\'s deadline: told the timeout, as at a match, and noted as nothing of the call\'s own', () => {
+        const {b, callee, channel, replies, results, announce} = setup(249, 250);
+        const t = announce(420);
+        shift = 5000;
+        b.handleMeteringRateLimited({channel, invokeId: 420}, 'm420', callee);
+        assert.deepStrictEqual(results.map((r) => [r.invokeId, r.errCode]), [[420, 'PEER_CHANNEL_TIMEOUT']]);
+        assert.deepStrictEqual(replies.map(answeredCallee), [['CALL_TOKEN_INVALID', true]], 'the callee told only that the caller was answered');
+        assert.strictEqual(b.announced.has(`${channel}/420`), false, 'the announcement taken');
+        assert.strictEqual(tokens().refusedOf(t), null, 'past its deadline: never the call\'s own refusal');
+      });
+
       it('a caller at its share is answered its recorded refusal, never RATE_LIMITED: nothing is held for it', () => {
         const refusedAnnounce = [];
         const {b, caller, channel, results, announce} = setup(183, 184);
@@ -364,7 +375,28 @@ describe('composition 27: what the main thread hands a composer on the peer path
       b.dm.deviceMap['d-part'] = {workerId: 999};
       b.handleMeteringRateLimited({channel, invokeId: 412}, 'm412', callee);
       b.dm.deviceMap['d-part'] = callee;
-      assert.deepStrictEqual(results.map((r) => [r.invokeId, r.errCode]), [[410, 'PEER_NOT_GRANTED'], [411, 'CALL_TOKEN_INVALID'], [412, 'PEER_NOT_GRANTED']]);
+      // (its action no longer declared by the caller -- a binding cleared since -- and its device no longer listed: as at
+      // a match, never the callee's state)
+      const caller = b.channelRegistry[channel].callerWM;
+      const bindings = caller.bindings;
+      announce(413);
+      caller.bindings = {'d-caller': {identity: null, module: 'caller', targets: new Set()}};
+      try {
+        b.handleMeteringRateLimited({channel, invokeId: 413}, 'm413', callee);
+      } finally {
+        caller.bindings = bindings;
+      }
+      const visibility = require('../../lib/module-visibility');
+      const lists = visibility.listsDevice;
+      announce(414);
+      visibility.listsDevice = () => false;
+      try {
+        b.handleMeteringRateLimited({channel, invokeId: 414}, 'm414', callee);
+      } finally {
+        visibility.listsDevice = lists;
+      }
+      assert.deepStrictEqual(results.map((r) => [r.invokeId, r.errCode]),
+        [[410, 'PEER_NOT_GRANTED'], [411, 'CALL_TOKEN_INVALID'], [412, 'PEER_NOT_GRANTED'], [413, 'CTX_CALL_UNDECLARED'], [414, 'DEVICE_NOT_FOUND']]);
     });
 
     it('(g) at a cap, lapsed records go first; a live one is never dropped: the newcomer refused through its callee, as before', () => {
@@ -625,18 +657,27 @@ describe('composition 27: what the main thread hands a composer on the peer path
         assert.ok(b.refusedUnannounced.get(`${channel}/600`) === first && first.until === firstUntil, 'the first record, in place, its lapse not moved by a repeat well before it');
         // (a repeat near the end of its record's life: kept an announcement's wait from now, since the callee is told the
         // caller is answered -- and no more)
-        first.until = Date.now() + 5;
-        b.handleMeteringRateLimited({channel, invokeId: 600}, 'm600-late', callee);
-        assert.ok(first.until >= Date.now() + WAIT_MS - 5 && first.until <= Date.now() + WAIT_MS, `kept until its announcement is due: ${first.until - Date.now()}`);
+        const realNow = Date.now;
+        const now = realNow();
+        Date.now = () => now;
+        try {
+          first.until = now + 5;
+          b.handleMeteringRateLimited({channel, invokeId: 600}, 'm600-late', callee);
+          assert.strictEqual(first.until, now + WAIT_MS, 'kept until its announcement is due');
+        } finally {
+          Date.now = realNow;
+        }
         assert.deepStrictEqual([600, 601].map((id) => lines.filter((l) => l.includes(`invoke ${id}:`)).length), [1, 1], `one line each: ${shown}`);
         assert.ok(replies.every((r) => r.answered === true) && replies.length === 402, 'each told the caller is answered');
         // (answered once, at its announcement)
         announce(600);
         assert.deepStrictEqual(results.map((r) => [r.invokeId, r.errCode]), [[600, 'PEER_CALLEE_BUSY']]);
         // (lapsed: a new refusal is a new record)
-        b.refusedUnannounced.get(`${channel}/601`).until = Date.now() - 1;
+        const lapsed = b.refusedUnannounced.get(`${channel}/601`);
+        lapsed.until = Date.now() - 1;
         b.handleMeteringRateLimited({channel, invokeId: 601}, 'm601-new', callee);
-        assert.ok(b.refusedUnannounced.get(`${channel}/601`).until > Date.now(), 'a lapsed record\'s key recorded anew');
+        const anew = b.refusedUnannounced.get(`${channel}/601`);
+        assert.ok(anew !== lapsed && anew.until > Date.now(), 'a lapsed record\'s key recorded anew: a new record, never the lapsed one extended');
       } finally {
         LOG.I = infoNow;
       }

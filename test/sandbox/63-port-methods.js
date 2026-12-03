@@ -172,9 +172,9 @@ describe('sandbox 63: a peer port module code takes from Node\'s own array (enfo
     const shownLater = JSON.stringify(later);
     assert.ok(Array.isArray(later.read), `the forge's port still read in this worker: ${shownLater}`);
     assert.deepStrictEqual(later.after, {length: 'ch-sandbox-63-after'.length, sha256: sha('ch-sandbox-63-after')}, shownLater);
-    for (const id of [0, 424242]) {
-      assert.ok(!later.read.some((m) => m.id === id && m.category === 'peer-reply'), `invoke ${id} never answered on the port: ${shownLater}`);
-    }
+    // (nothing legitimate goes from the callee to the caller on the port: the main thread answered both refusals, so
+    // nothing at all was said there, in any shape)
+    assert.deepStrictEqual(later.read, [], `nothing said on the port: ${shownLater}`);
     // and neither forged invoke was served, counted after both were refused: the module's own three sinks only
     assert.strictEqual(later.runs, 3, shownLater);
     // nothing on the port held a token
