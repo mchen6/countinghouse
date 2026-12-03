@@ -30,6 +30,8 @@ const SERVICE = 'urn:countinghouse-test:serviceID:s';
 describe('module-loading 24: the validator pool', function() {
   this.timeout(120000);
   let ValidatorPool = null;
+  let CALL_DEADLINE_MARGIN_MS = null;
+  let START_WAIT_LIMIT = null;
   let defaultValidatorWorkers = null;
   let respawnDelay = null;
   let pool = null;
@@ -44,7 +46,7 @@ describe('module-loading 24: the validator pool', function() {
     const options = require('../../lib/cli-options');
     options.setOptions({workerThread: true});
     workerOptions = options.getOptionsForWorker();
-    ({ValidatorPool, respawnDelay, defaultValidatorWorkers} = require('../../lib/validator-pool'));
+    ({ValidatorPool, respawnDelay, defaultValidatorWorkers, CALL_DEADLINE_MARGIN_MS, START_WAIT_LIMIT} = require('../../lib/validator-pool'));
     logW = LOG.W;
     logE = LOG.E;
     LOG.W = (line) => { warned.push(String(line)); return line; };
@@ -1183,6 +1185,9 @@ describe('module-loading 24: the validator pool', function() {
           // (refused as cut by its call's own deadline: the time its call had left when it was queued, never a check's,
           // a compile's or a start's bound)
           assert.ok(r.words.includes(`within ${notAfter - q.queuedAt} ms`), `${name} answered at its call's deadline: ${shown}`);
+          // (and by the pool's own state, never the clock: its last bound armed no later than a moment after that deadline;
+          // 1 ms for the clock read twice, the cap's and the bound's)
+          assert.ok(q.deadlineAt <= notAfter + CALL_DEADLINE_MARGIN_MS + 1, `${name}'s last bound past its call's deadline and the margin: ${q.deadlineAt - notAfter} ms: ${shown}`);
         }
         assert.deepStrictEqual([p.stats.warmups - before.warmups, p.respawns.length - before.respawns], [2, 2], `two warm-ups, each overrun, each validator replaced: ${shown}`);
         noMarks(p, m, 'u_a');
@@ -1359,6 +1364,7 @@ describe('module-loading 24: the validator pool', function() {
       return () => { slot.worker.postMessage = real; for (const [msg, rest] of held.splice(0)) real(msg, ...rest); };
     };
 
+    // (on a call's deadline, never a check's: the replacement's load and compile are not on a 300 ms clock)
     it('a log that throws as a warm-up overruns never leaves the cold validator unreplaced: the request is served by another', async () => {
       const p = newPool({size: 2, compileMs: 300});
       const logE = LOG.E;
@@ -1376,7 +1382,7 @@ describe('module-loading 24: the validator pool', function() {
           if (/did not warm up within/.test(String(e && e.message))) { thrown++; throw new Error('the log is down'); }
           return logE(e);
         };
-        assert.strictEqual(await checkFrom(p, m, {n: 1}, 'u_a'), null, 'served by another validator');
+        assert.strictEqual(await callCheck(p, m, {n: 1}, 'u_a'), null, 'served by another validator');
         assert.strictEqual(thrown, 1, 'the overrun\'s log threw');
         await until(() => p.respawns.length > respawns && !p.slots.includes(home), 'the cold validator replaced');
         noMarks(p, m, 'u_a');
@@ -1386,7 +1392,10 @@ describe('module-loading 24: the validator pool', function() {
       }
     });
 
-    it('a request whose bound runs out with a warm-up of its caller\'s ahead of it, that warm-up\'s own bound already past though its timer has not run: the overrun first, and the request served', async () => {
+    // A request held by the counts alone (no heldBy) whose bound runs out is refused as a plain wait, whatever holds it:
+    // an overdue warm-up ahead of it is judged by its own timer, never from inside this one's. Stated limit: with the
+    // event loop late, that is a tick earlier than the warm-up's overrun would have let it be served.
+    it('a request whose bound runs out with a warm-up of its caller\'s ahead of it, that warm-up\'s own bound already past though its timer has not run: refused as a plain wait; the warm-up judged by its own timer', async () => {
       const p = newPool({size: 1, compileMs: 1500});
       try {
         await warmed(p);
@@ -1409,16 +1418,60 @@ describe('module-loading 24: the validator pool', function() {
         clearTimeout(yq.timer);
         yq.deadlineAt = Date.now();
         p.onDeadline(yq);
-        assert.strictEqual(requeues, 1, 'the overrun ran first, from y\'s bound');
-        assert.deepStrictEqual(await Promise.all([x, y]), [null, null], 'both served once the cold validator was replaced');
-        assert.strictEqual(requeues, 1, 'one overrun');
+        assert.deepStrictEqual([requeues, yq.done, yq.slot == null, xq.phase], [0, true, true, 'warmup'], 'y refused, the warm-up left to its own timer');
+        assert.strictEqual(codeOf(await y), 'VALIDATION_TIMEOUT');
+        assert.strictEqual(await x, null, 'x served once its own timer ran the overrun');
+        assert.strictEqual(requeues, 1, 'one overrun, from its own timer');
         noMarks(p, m, 'u_a');
       } finally {
         p.close();
       }
     });
 
-    it('with no deadline of its own, a request warmed up again and again on every validator that comes up: at most a start\'s own bound in all from its first warm-up, then refused, retryable', async function() {
+    // (held by its caller's count alone behind an overdue warm-up of another module's, a request whose bound ran out was
+    // once started by what that warm-up's overrun freed, from inside its own fired timer, with no timer armed; its input
+    // stalling, nothing refused it, and its validator, its caller's one validation and its module's one share stayed held)
+    it('a request held by its caller\'s count alone, an overdue warm-up of another module\'s ahead: refused as a plain wait, never started untimed; its module and caller not stuck after', async () => {
+      const p = newPool({size: 2, compileMs: 1500});
+      try {
+        await warmed(p);
+        const {homeIndex} = require('../../lib/validator-pool');
+        const tag = `held-${process.pid}-${Date.now()}`;
+        const homedAt = (home) => { for (let i = 0; i < 10000; i++) { const n = `${tag}-${home}-${i}`; if (homeIndex(n, 2) === home) return n; } throw new Error('no name'); };
+        const M = moduleWith(PLAIN, {}, {type: 'object'}, p, homedAt(0));
+        const N = moduleWith(STALL, {}, {type: 'object'}, p, homedAt(1));
+        assert.strictEqual(await p.warm(M.key), null);
+        assert.strictEqual(await p.warm(N.key), null);
+        await warmed(p);
+        const home = p.homeOf(M.key);
+        assert.notStrictEqual(p.slots.indexOf(home), p.slots.indexOf(p.homeOf(N.key)), 'two homes');
+        holdWarmups(home, null);
+        idleFor(home, 61000);
+        // (x with no deadline of its own, its warm-ups' bound spent: its overrun refuses it at once, freeing u_a's count)
+        const x = checkFrom(p, M, {n: 1}, 'u_a');
+        await until(() => home.current != null && home.current.phase === 'warmup', 'x warms up');
+        const xq = home.current;
+        xq.warmSince = Date.now() - START_WAIT_LIMIT * 1500 - 1;
+        const y = callCheck(p, N, STALLING, 'u_a');
+        const yq = (p.queues.get(N.key) || []).find((q) => !q.done);
+        assert.ok(yq != null && yq.heldBy == null && yq.phase === 'queued', 'y queued behind its caller\'s count, held by nothing');
+        // (x's bound past, its timer still armed; y's bound runs out now, its timer first)
+        xq.deadlineAt = Date.now() - 1;
+        clearTimeout(yq.timer);
+        yq.deadlineAt = Date.now();
+        p.onDeadline(yq);
+        const shown = JSON.stringify({phase: yq.phase, done: yq.done === true, onSlot: yq.slot != null, late: Date.now() - yq.deadlineAt, xPhase: xq.phase, xDone: xq.done === true});
+        assert.ok(yq.done === true && yq.slot == null && yq.phase !== 'run', `y refused where it waited, never started: ${shown}`);
+        assert.strictEqual(codeOf(await y), 'VALIDATION_TIMEOUT');
+        assert.strictEqual(codeOf(await x), 'VALIDATION_TIMEOUT', 'x refused at its bound by its own timer');
+        // (N's one share and u_a's one validation free again: served)
+        assert.strictEqual(await callCheck(p, N, [1, 2], 'u_a'), null, 'N and u_a not stuck');
+      } finally {
+        p.close();
+      }
+    });
+
+    it('with no deadline of its own, a request warmed up again and again on every validator that comes up: at most a start\'s own bound in all from its first warm-up, then refused', async function() {
       this.timeout(30000);
       const COMPILE = 400;
       // (a check's bound past every wait for a start here: only the warm-ups' own bound ends it)
