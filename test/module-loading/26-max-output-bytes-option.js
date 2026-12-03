@@ -12,6 +12,9 @@ describe('module-loading 26: --maxOutputBytes allows at most 256 MiB', () => {
     cli.setOptions({workerThread: false});
     assert.strictEqual(cli.maxOutputBytes, 16777216);
     assert.strictEqual(cli.validatorLimitInvalid, null);
+    // (whether one was given: a start that serves the settings tool holds a
+    // default, never a given value, to the operator's ceiling: framework.js)
+    assert.strictEqual(cli.maxOutputBytesGiven, false, 'none given');
     // one default, stated in four places: the flag's, the settings tool's
     // (what its `get` reports with no file; ch-local's lib/settings.js is
     // kept in step with it), and the fallbacks of the two bounds that read
@@ -20,6 +23,7 @@ describe('module-loading 26: --maxOutputBytes allows at most 256 MiB', () => {
     for (const v of [1, 8388608, 16777216, 268435456]) {
       cli.setOptions({workerThread: false, maxOutputBytes: v});
       assert.strictEqual(cli.validatorLimitInvalid, null, String(v));
+      assert.strictEqual(cli.maxOutputBytesGiven, true, String(v));
     }
     for (const v of [268435457, 0, -1, 1.5, 'lots']) {
       cli.setOptions({workerThread: false, maxOutputBytes: v});

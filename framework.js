@@ -165,6 +165,14 @@ if (options.validatorLimitInvalid != null) {
     JSON.stringify(String(options.validatorLimitInvalid.value)) + ')');
   process.exit(2);
 }
+// --requestTimeout: a number of seconds, in every profile; one that isn't
+// (`soon`, '', a bare flag, one repeated) is never read as none given
+if (options.requestTimeoutInvalid != null) {
+  const v = options.requestTimeoutInvalid.value;
+  console.error('--requestTimeout must be ' + options.requestTimeoutInvalid.what + ' (got ' +
+    (typeof(v) === 'boolean' ? 'no value' : JSON.stringify(String(v))) + ')');
+  process.exit(2);
+}
 // --moduleQuestions (ctx.ask): on or off, and nothing else
 if (options.moduleQuestionsInvalid != null) {
   console.error('--' + options.moduleQuestionsInvalid.name + ' must be ' + options.moduleQuestionsInvalid.what + ' (got ' +
@@ -250,22 +258,39 @@ if (options.settingsFile != null && options.singleIdentity !== true) {
     JSON.stringify(String(options.settingsFile)) + ')');
   process.exit(2);
 }
-// A start that serves countinghouse_settings, given no --requestTimeout,
-// runs at the tool's default (60 s), never above the operator's ceiling, and
-// at the runtime's own 30 s when the ceiling can't be trusted or read
-// (lib/settings-tool.js startTimeoutDefault). Here, on the main thread,
-// before any worker spawns (each is given this value) and before the start
-// value is recorded (captureAtStart). A given --requestTimeout is the
-// operator's own, untouched. Not in --hardened's parent, which only
-// relaunches: the child, which serves, decides it (under --permission it
-// can't examine the ceiling, so it starts at 30 s, as the settings tool there
-// takes the ceiling as one that can't be trusted).
-if (options.settingsTool === true && options.requestTimeoutGiven !== true &&
-    !(options.hardened === true && process.permission == null)) {
+// A start that serves countinghouse_settings, by hand, under the operator's
+// ceiling (lib/settings-tool.js startLimits): each cap not given starts at its
+// default under a trusted ceiling's bound (and at the runtime's own, 30 s and
+// 16 MiB, when the ceiling can't be trusted or read); a given value above a
+// trusted bound, or a loosening of the sandbox a trusted ceiling forbids,
+// stops the start with one line; under a ceiling that can't be trusted or
+// read, a given value runs, and one line says the ceiling was not applied.
+// Here, on the main thread, before any worker spawns (each is given these
+// values), before the validator pool is made (its heap follows
+// maxOutputBytes) and before the start value is recorded (captureAtStart).
+// Not in --hardened's parent, which only relaunches: the child, which serves,
+// decides (under --permission it can't examine the ceiling, so it takes it as
+// one that can't be trusted, as the settings tool there does).
+if (options.settingsTool === true && !(options.hardened === true && process.permission == null)) {
   var startSettings = require('./lib/settings-tool');
   var startCeiling;
-  try { startCeiling = startSettings.cachedCeiling(() => require('./lib/settings-ceiling').readCeiling()); } catch (e) { startCeiling = null; }
-  options.requestTimeout = startSettings.startTimeoutDefault(startCeiling);
+  try {
+    startCeiling = startSettings.cachedCeiling(() => require('./lib/settings-ceiling').readCeiling());
+  } catch (e) {
+    // the file and the fault only: an error's code, never its text
+    var unreadableFile = null;
+    try { unreadableFile = require('./lib/settings-ceiling').ceilingFile(); } catch (e2) { unreadableFile = null; }
+    startCeiling = {state: 'unreadable', file: unreadableFile,
+      problem: (e != null && typeof(e.code) === 'string' && /^[A-Z0-9_]{1,40}$/.test(e.code)) ? e.code : 'an unexpected error'};
+  }
+  var startLimits = startSettings.startLimits(startCeiling, options);
+  if (startLimits.refusal != null) {
+    console.error(startLimits.refusal);
+    process.exit(2);
+  }
+  if (startLimits.notice != null) console.error(startLimits.notice);
+  options.requestTimeout = startLimits.requestTimeout;
+  options.maxOutputBytes = startLimits.maxOutputBytes;
 }
 // --heldBackFile (B-firstrun): ch-local's held-back modules, read by
 // countinghouse_overview, only beside --settingsFile (refused elsewhere, not

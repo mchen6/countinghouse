@@ -1,7 +1,8 @@
 // Preloaded (NODE_OPTIONS=--require) into a test's own spawned runtime only
 // (test/stdio/15): the operator's ceiling this test names in
 // CH_TEST_CEILING, as the answer a root-owned file would give, which a test
-// can't write (/etc/countinghouse is root's); "none" is no file. So a spawned
+// can't write (/etc/countinghouse is root's); "none" is no file, "untrusted"
+// one that fails its checks. So a spawned
 // start's ceiling is the test's, never the host's. A ceiling's contents go
 // through the real parse (lib/settings-ceiling.js parse); this changes no
 // trust decision of the runtime's: the file's checks are stdio 17's, and only
@@ -13,6 +14,9 @@ const ceiling = require(path.join(__dirname, '..', '..', 'lib', 'settings-ceilin
 const given = process.env.CH_TEST_CEILING;
 let answer;
 if (given === 'none') answer = {state: 'none'};
+// a ceiling that exists but fails a check (the real answer, word for word,
+// for a file an ordinary user owns: lib/settings-ceiling.js posixProblem)
+else if (given === 'untrusted') answer = {state: 'untrusted', file: ceiling.ceilingFile(), problem: 'the file is not owned by root'};
 else {
   const parsed = ceiling.parse(given == null ? '' : given);
   if (parsed.problem != null) throw new Error(`CH_TEST_CEILING: ${parsed.problem}`);
