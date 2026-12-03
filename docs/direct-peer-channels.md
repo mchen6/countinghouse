@@ -48,10 +48,19 @@ which internal path a cross-worker call takes.
 Making this path the default (7.1.0) is a trade, not a free speed-up, and
 the two paths do not check the same things at the same moments:
 
-- **Authorization is checked when a channel opens, not on every hop.** On
+- **Authorization is checked when a channel opens, not on every hop,
+  except for an identity the channel holds no grant for.** On
   the main-thread-routed path each hop passes `userAuth` before it is
   routed. Here the same check runs once, at brokering time, and the channel
-  it grants is good for every device the callee worker hosts (D3).
+  it grants is good for every device the callee worker hosts (D3). A call
+  by an identity the channel holds no grant for (a module moved to another
+  identity while the channel stays open: a change to `auth.json` that is
+  reloaded, or `bind-module` with sqlite, taking effect at the next module
+  load) runs that identity's check at that call, within
+  `--peerChannelAuthLookupTimeoutMs`. It is refused if not granted
+  (`PEER_NOT_GRANTED`, or `SYSTEM_ERROR_USERDB_NA` when the check can't be
+  confirmed), and asked again at its next call; a granted one is recorded on
+  the channel from then on.
 - **A grant revoked while the server runs closes the channel within
   seconds, not on the next hop.** Nothing tells the server about a
   revocation (the sqlite CLI writes the db file from another process), so
@@ -64,8 +73,9 @@ the two paths do not check the same things at the same moments:
   reaching a device for up to one interval; on the main-thread-routed path
   the revocation applies to the very next hop. Restoring the grant needs no
   restart. `0` turns the re-check off, and an open channel then outlives a
-  revocation until its worker restarts. With the file AuthProvider none of
-  this can arise, because the auth file is read once at startup. Test:
+  revocation until its worker restarts. With the file AuthProvider a
+  revocation arises at a reload of `auth.json` (`POST /reload-auth` or the
+  `countinghouse_reload_auth` tool). Test:
   `test/auth/19-peer-channel-revocation.js`, against sqlite and its real
   CLI.
 - **Module code can see five more error codes:** `PEER_GONE`,
