@@ -102,6 +102,12 @@ function writeScenario(dir) {
       assert.ok(receipt != null, shown);
       const said = raw.content[raw.content.length - 1].text;
       const ended = `${FAILURE_WORDS.coded('DEVICE_NOT_RESPONDING')}; ${FAILURE_WORDS.tail}`;
+      // Two outcomes, both true and each asserted whole (no branch passes on
+      // a shape it does not name): in worker mode the hanging call's abort is
+      // recorded on the token's own timer, before or after the answer is
+      // built. Before: the call ended (0 B read) and every server call had,
+      // so the receipt is exact. After: it was still out, so the receipt is
+      // the floor. Single-thread mode has no token to drop: always the floor.
       if (!aborts || receipt.complete === false) {
         // the hanging call still ran when the answer was built: the floor
         assert.deepStrictEqual([receipt.calls, receipt.complete, receipt.servers], [1, false, ['probe']], shown);

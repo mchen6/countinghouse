@@ -227,6 +227,13 @@ github (some calls were still running)`. A server call that ends after the
 answer is never recorded. Counting starts when a server call goes out, so a
 hop to a part that hasn't made its server call yet doesn't count. A cancelled
 call gets no receipt, because a cancelled request is sent no answer.
+
+When hosting, with direct peer channels on (the default outside the
+single-identity profile), a receipt doesn't count the server calls a part
+makes over a direct peer channel: such a hop carries no usage call id. A
+scenario whose server calls all go that way is told "no server was called".
+In the single-identity profile (ch-local's starts) peer channels are off and
+every server call is counted.
 A task-augmented call (`tools/call` with `task`) is counted the same way: the
 run's server calls under its own call id, and its result when the task
 finishes. `tasks/result` carries the same receipt for a task that succeeded;
