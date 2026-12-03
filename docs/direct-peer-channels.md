@@ -68,8 +68,10 @@ the two paths do not check the same things at the same moments:
   this can arise, because the auth file is read once at startup. Test:
   `test/auth/19-peer-channel-revocation.js`, against sqlite and its real
   CLI.
-- **Module code can see four more error codes:** `PEER_GONE`,
-  `PEER_CHANNEL_TIMEOUT`, `PEER_SELF_TARGET`, `PEER_NO_HANDLER`.
+- **Module code can see five more error codes:** `PEER_GONE`,
+  `PEER_CHANNEL_TIMEOUT`, `PEER_SELF_TARGET`, `PEER_NO_HANDLER`, and
+  `PEER_CALLEE_BUSY` (the runtime refused the call because the called module
+  was busy; retryable).
 - **Billing is identical on both paths**, and per-hop rate limiting is
   enforced on neither; see `docs/cross-cutting-matrix.md`.
 
