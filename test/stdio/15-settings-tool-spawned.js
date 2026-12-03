@@ -13,11 +13,13 @@ const tmp = require('../helpers/test-tmp');
 // A start with --settingsFile and no --requestTimeout runs at the operator's
 // ceiling where it is lower (framework.js), so each start here is handed the
 // test's own ceiling, none unless named (test/fixtures/ceiling-preload.js),
-// never the host's. Appended to the runner's NODE_OPTIONS, the path quoted.
+// never the host's. Appended to the runner's NODE_OPTIONS, the path quoted;
+// inside quotes Node reads a backslash as an escape, so a Windows path's
+// backslashes (and any quote) are escaped.
 const PRELOAD = path.join(__dirname, '..', 'fixtures', 'ceiling-preload.js');
 function ceilingEnv(c = 'none') {
   const own = process.env.NODE_OPTIONS;
-  const require_ = `--require "${PRELOAD}"`;
+  const require_ = `--require "${PRELOAD.replace(/[\\"]/g, (ch) => `\\${ch}`)}"`;
   return {NODE_OPTIONS: own != null && own !== '' ? `${own} ${require_}` : require_, CH_TEST_CEILING: typeof(c) === 'string' ? c : JSON.stringify(c)};
 }
 function start(home, extra = [], ceiling = 'none') {
@@ -118,7 +120,8 @@ describe('stdio 15: countinghouse_settings, spawned', function() {
     if (process.platform !== 'linux') this.skip();
     const file = path.join(home, 'settings.json');
     io = startStdio(['--workerThread', '--store', 'local', '--storePath', path.join(home, 'store'),
-      '--modulePath', path.join(home, 'modules'), '--moduleDataPath', path.join(home, 'module_data'), '--hardened', '--settingsFile', file]);
+      '--modulePath', path.join(home, 'modules'), '--moduleDataPath', path.join(home, 'module_data'), '--hardened', '--settingsFile', file,
+      '--moduleSandbox', 'enforce']);
     await io.request({...INITIALIZE, id: 1}, 30000);
     io.notify({jsonrpc: '2.0', method: 'notifications/initialized'});
     const got = await call(2, {action: 'get'});
