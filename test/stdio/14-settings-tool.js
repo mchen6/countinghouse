@@ -621,6 +621,50 @@ describe('stdio 14: countinghouse_settings', () => {
       runs(run(trustedAt({forbid: ['moduleSandbox']}), {}), 60000, 16 * MiB);
     });
 
+    // Under --hardened the parent reads the ceiling and only relaunches; the
+    // child, under --permission, can't read it and starts each cap not given
+    // at the runtime's own default (30 s, 16 MiB). So the parent refuses a
+    // start where a cap is not given and a trusted bound is below that
+    // default, naming the flags to add; it sets nothing (the Fable review of
+    // #681, M1). Its notice is the parent's own, the true state (M2).
+    it('startLimits, a --hardened parent: a cap not given under a trusted bound below the child\'s default refuses, naming the flags to add', () => {
+      const F = '/etc/countinghouse/ceiling.json';
+      const trustedAt = (c) => ({state: 'trusted', file: F, ceiling: Object.assign({forbid: []}, c)});
+      const o = (x) => Object.assign({requestTimeout: 60000, requestTimeoutGiven: false, maxOutputBytes: 16 * MiB, maxOutputBytesGiven: false,
+        moduleSandbox: 'enforce', moduleSandboxExplicit: false, workerThread: true}, x);
+      const parent = (c, x) => settingsTool.startLimits(c, o(x), {hardenedParent: true});
+      const line = (flags) => `under --hardened the server can't read the operator's ceiling (${F}), and its defaults are above the ceiling's bounds: start with ${flags}`;
+      const refusal = (r) => r.refusal;
+      assert.strictEqual(refusal(parent(trustedAt({requestTimeout: 20000}), {})), line('--requestTimeout 20'));
+      assert.strictEqual(refusal(parent(trustedAt({maxOutputBytes: 4 * MiB}), {})), line('--maxOutputBytes 4194304'));
+      assert.strictEqual(refusal(parent(trustedAt({requestTimeout: 20500, maxOutputBytes: 4 * MiB}), {})), line('--requestTimeout 20.5 --maxOutputBytes 4194304'));
+      // only the flags not given: one given at or under its bound runs
+      assert.strictEqual(refusal(parent(trustedAt({requestTimeout: 20000, maxOutputBytes: 4 * MiB}), {requestTimeout: 20000, requestTimeoutGiven: true})),
+        line('--maxOutputBytes 4194304'));
+      for (const [c, x] of [
+        [trustedAt({requestTimeout: 20000, maxOutputBytes: 4 * MiB}), {requestTimeout: 10000, requestTimeoutGiven: true, maxOutputBytes: MiB, maxOutputBytesGiven: true}],
+        // a bound at or above the child's default: nothing to add
+        [trustedAt({requestTimeout: 30000, maxOutputBytes: 16 * MiB}), {}],
+        [trustedAt({requestTimeout: 45000}), {}],
+        [trustedAt({}), {}],
+        // no ceiling, or one the child would fail closed on anyway (its own default): nothing to refuse
+        [{state: 'none'}, {}],
+        [{state: 'untrusted', file: F, problem: 'the file is not owned by root'}, {}],
+        [{state: 'unreadable', file: F, problem: 'EACCES'}, {}]]) {
+        assert.strictEqual(refusal(parent(c, x)), null, JSON.stringify([c, x]));
+      }
+      // a given value above the bound keeps its own line, first
+      assert.strictEqual(refusal(parent(trustedAt({requestTimeout: 20000, maxOutputBytes: 4 * MiB}), {requestTimeout: 90000, requestTimeoutGiven: true})),
+        `--requestTimeout 90 is above the operator's ceiling (${F}): at most 20 seconds here`);
+      // not a hardened parent: the default is lowered instead, never refused
+      assert.strictEqual(settingsTool.startLimits(trustedAt({requestTimeout: 20000}), o({})).refusal, null);
+      // the flag as typed: --workerThread false
+      assert.strictEqual(settingsTool.startLimits(trustedAt({forbid: ['moduleSandbox']}), o({workerThread: false, workerThreadAsGiven: '--workerThread false'})).refusal,
+        `--workerThread false runs modules outside the sandbox, which the operator's ceiling (${F}) forbids: start with --workerThread`);
+      assert.strictEqual(settingsTool.startLimits({state: 'untrusted', file: F, problem: 'x'}, o({workerThread: false, workerThreadAsGiven: '--workerThread false'})).notice,
+        `the operator's ceiling (${F}) can't be trusted (x), so it was not applied to --workerThread false; starting anyway`);
+    });
+
     // ch-local starts the runtime at its own timeout default, 60 s, with
     // nothing stored (ch-local lib/settings.js; always passed, start's
     // settingArgs). That is the default this tool says and goes by: a

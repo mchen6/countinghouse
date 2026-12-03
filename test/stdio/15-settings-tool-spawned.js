@@ -151,8 +151,7 @@ describe('stdio 15: countinghouse_settings, spawned', function() {
   };
   const FILE = '/etc/countinghouse/ceiling.json';
 
-  it('with --settingsFile under a trusted 4 MiB ceiling, no --maxOutputBytes: it starts at 4 MiB, not 16 MiB', async function() {
-    if (process.platform === 'win32') this.skip();   // (the ceiling's file name is POSIX's in the lines below)
+  it('with --settingsFile under a trusted 4 MiB ceiling, no --maxOutputBytes: it starts at 4 MiB, not 16 MiB', async () => {
     const {row} = await settingRow([], {version: 1, maxOutputBytes: 4194304}, 'maxOutputBytes');
     assert.deepStrictEqual([row.value, row.default], [4194304, 16777216], JSON.stringify(row));
   });
@@ -183,6 +182,18 @@ describe('stdio 15: countinghouse_settings, spawned', function() {
     for (const [args, ceiling, line] of REFUSED) await refusedStart(['--hardened', ...args], ceiling, line);
   });
 
+  // Under --hardened the child can't read the ceiling and starts a cap not
+  // given at the runtime's own default (30 s, 16 MiB): above a trusted bound
+  // below that, the parent refuses, naming the flag to add (the Fable review
+  // of #681, M1), where a start without --hardened runs at the bound
+  it('with --settingsFile and --hardened, no cap given, under a trusted bound below the default: refused, naming the flag to add', async function() {
+    if (process.platform !== 'linux') this.skip();
+    this.timeout(120000);
+    const line = (flag) => `under --hardened the server can't read the operator's ceiling (${FILE}), and its defaults are above the ceiling's bounds: start with ${flag}`;
+    await refusedStart(['--hardened', '--workerThread'], {version: 1, requestTimeout: 20000}, line('--requestTimeout 20'));
+    await refusedStart(['--hardened', '--workerThread'], {version: 1, maxOutputBytes: 4194304}, line('--maxOutputBytes 4194304'));
+  });
+
   it('with --settingsFile under a ceiling that can\'t be trusted: a given --requestTimeout runs as given, and one line says the ceiling was not applied', async function() {
     if (process.platform === 'win32') this.skip();
     const {row, err} = await settingRow(['--requestTimeout', '90'], 'untrusted', 'requestTimeout');
@@ -204,24 +215,33 @@ describe('stdio 15: countinghouse_settings, spawned', function() {
   });
 
   // --hardened's child can't examine the ceiling: a given value is the
-  // operator's own and runs, with the line
-  it('with --settingsFile under --hardened, --requestTimeout 90: the child runs it, saying the ceiling was not applied', async function() {
+  // operator's own and runs. The line, if any, is the parent's, which read the
+  // ceiling: its true state and cause, never the child's (the Fable review of
+  // #681, M2). The parent's read is the test's ceiling; the child's is real.
+  it('with --settingsFile under --hardened, --requestTimeout 90: the child runs it; only the parent says the ceiling was not applied, with its cause', async function() {
     if (process.platform !== 'linux') this.skip();
-    io = startStdio(['--workerThread', '--store', 'local', '--storePath', path.join(home, 'store'), '--modulePath', path.join(home, 'modules'),
-      '--moduleDataPath', path.join(home, 'module_data'), '--hardened', '--settingsFile', path.join(home, 'settings.json'), '--requestTimeout', '90',
-      '--moduleSandbox', 'enforce']);
-    await io.request({...INITIALIZE, id: 1}, 30000);
-    io.notify({jsonrpc: '2.0', method: 'notifications/initialized'});
-    const got = await call(2, {action: 'get'});
-    assert.ok(got.result != null && !got.result.isError, `${JSON.stringify(got)}; ${withoutRedisNoise(io.err)}`);
-    assert.strictEqual(got.result.structuredContent.settings.find((x) => x.name === 'requestTimeout').value, 90000);
-    assert.match(io.err, /the operator's ceiling .*, so it was not applied to --requestTimeout 90/);
+    this.timeout(120000);
+    for (const [ceiling, said] of [['untrusted', [`the operator's ceiling (${FILE}) can't be trusted (the file is not owned by root), so it was not applied to --requestTimeout 90; starting anyway`]],
+      ['none', []]]) {
+      io = startStdio(['--workerThread', '--store', 'local', '--storePath', path.join(home, 'store'), '--modulePath', path.join(home, 'modules'),
+        '--moduleDataPath', path.join(home, 'module_data'), '--hardened', '--settingsFile', path.join(home, 'settings.json'), '--requestTimeout', '90',
+        '--moduleSandbox', 'enforce'], {env: ceilingEnv(ceiling)});
+      await io.request({...INITIALIZE, id: 1}, 30000);
+      io.notify({jsonrpc: '2.0', method: 'notifications/initialized'});
+      const got = await call(2, {action: 'get'});
+      assert.ok(got.result != null && !got.result.isError, `${JSON.stringify(got)}; ${withoutRedisNoise(io.err)}`);
+      assert.strictEqual(got.result.structuredContent.settings.find((x) => x.name === 'requestTimeout').value, 90000);
+      const lines = io.err.split(/\r?\n/).filter((l) => l.includes('the operator\'s ceiling'));
+      assert.deepStrictEqual(lines, said, `${ceiling}: ${withoutRedisNoise(io.err)}`);
+      await io.stop(); io = null;
+    }
   });
 
   // Under --hardened the child, which serves, decides the timeout, and under
   // --permission it can't examine the ceiling (no read is granted on it), so
-  // it starts at the runtime's own 30 s, whatever the host holds: started
-  // without the test's preload, so this is what the real read gives
+  // it starts at the runtime's own 30 s, whatever the host holds. The parent
+  // is given the test's ceiling, none; the child's read is the real one (the
+  // preload stands aside under --permission), so this is what it gives
   // (framework.js; lib/settings-tool.js startTimeoutDefault).
   it('with --settingsFile under --hardened, no --requestTimeout: the child can\'t examine the ceiling and runs at 30 s', async function() {
     // --hardened is tested on Linux (the sandbox jobs), as stdio 02 does
@@ -229,7 +249,7 @@ describe('stdio 15: countinghouse_settings, spawned', function() {
     const file = path.join(home, 'settings.json');
     io = startStdio(['--workerThread', '--store', 'local', '--storePath', path.join(home, 'store'),
       '--modulePath', path.join(home, 'modules'), '--moduleDataPath', path.join(home, 'module_data'), '--hardened', '--settingsFile', file,
-      '--moduleSandbox', 'enforce']);
+      '--moduleSandbox', 'enforce'], {env: ceilingEnv('none')});
     await io.request({...INITIALIZE, id: 1}, 30000);
     io.notify({jsonrpc: '2.0', method: 'notifications/initialized'});
     const got = await call(2, {action: 'get'});

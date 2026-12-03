@@ -270,13 +270,16 @@ if (options.settingsFile != null && options.singleIdentity !== true) {
 // maxOutputBytes) and before the start value is recorded (captureAtStart).
 // Under --hardened the parent, which only relaunches, refuses as any start
 // does (it can read the ceiling, and adding --hardened, a tightening, is never
-// a way past a trusted ceiling's refusal), but sets nothing and says nothing
-// else: the child, which serves, decides the values (under --permission it
-// can't examine the ceiling, so it takes it as one that can't be trusted, as
-// the settings tool there does, and says so of a given value above the
-// default; nothing the parent saw is passed to it).
+// a way past a trusted ceiling's refusal), and also where the child would run
+// above a trusted bound: the child, which serves, decides the values, and
+// under --permission it can't examine the ceiling, so it starts each cap not
+// given at the runtime's own default (startLimits' hardenedParent). The parent
+// sets nothing (nothing it saw is passed to the child), and its line about a
+// ceiling not applied is the only one, with the ceiling's true state: the
+// child's read would always blame the permission model.
 if (options.settingsTool === true) {
   var hardenedParent = (options.hardened === true && process.permission == null);
+  var hardenedChild = (options.hardened === true && process.permission != null);
   var startSettings = require('./lib/settings-tool');
   var startCeiling;
   try {
@@ -288,13 +291,13 @@ if (options.settingsTool === true) {
     startCeiling = {state: 'unreadable', file: unreadableFile,
       problem: (e != null && typeof(e.code) === 'string' && /^[A-Z0-9_]{1,40}$/.test(e.code)) ? e.code : 'an unexpected error'};
   }
-  var startLimits = startSettings.startLimits(startCeiling, options);
+  var startLimits = startSettings.startLimits(startCeiling, options, {hardenedParent: hardenedParent});
   if (startLimits.refusal != null) {
     console.error(startLimits.refusal);
     process.exit(2);
   }
+  if (startLimits.notice != null && !hardenedChild) console.error(startLimits.notice);
   if (!hardenedParent) {
-    if (startLimits.notice != null) console.error(startLimits.notice);
     options.requestTimeout = startLimits.requestTimeout;
     options.maxOutputBytes = startLimits.maxOutputBytes;
   }

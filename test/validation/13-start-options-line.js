@@ -94,6 +94,16 @@ describe('validation 13: the start line\'s options', () => {
     assert.strictEqual(cli.requestTimeoutAsGiven, null, 'a worker\'s: none');
   });
 
+  // --workerThread off, named as typed for the line that names it (settings-tool startLimits)
+  it('names a --workerThread turned off as it was typed', () => {
+    for (const [v, named] of [[false, '--no-workerThread'], ['false', '--workerThread false'], [true, null], [undefined, null]]) {
+      cli.setOptions({workerThread: v});
+      assert.strictEqual(cli.workerThreadAsGiven, named, JSON.stringify(v));
+    }
+    cli.setResolvedOptions({workerThread: false});
+    assert.strictEqual(cli.workerThreadAsGiven, null, 'a worker\'s: none');
+  });
+
   it('keeps --dbUrl under couchdb, without credentials', () => {
     const secret = `pw${'X'.repeat(8)}`;
     cli.setOptions({workerThread: false, debug: true, authProvider: 'couchdb', dbUrl: `http://admin:${secret}@127.0.0.1:5984`,
