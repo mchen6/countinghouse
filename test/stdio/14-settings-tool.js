@@ -52,8 +52,8 @@ describe('stdio 14: countinghouse_settings', () => {
     tool = settingsTool.create({mm: NO_MODULES, file, lockWaitMs: 200});
     // the runtime on its defaults at each case's start, whatever the case
     // before (or a file run before this one, #285) left: a cap's value is
-    // what the runtime runs with
-    Object.assign(options, {maxOutputBytes: 16 * MiB, requestTimeout: 30000, moduleSandbox: 'enforce', autoUpgrade: null});
+    // what the runtime runs with (the timeout as ch-local starts it, 60 s)
+    Object.assign(options, {maxOutputBytes: 16 * MiB, requestTimeout: 60000, moduleSandbox: 'enforce', autoUpgrade: null});
   });
 
   // (the row says the mode this runtime runs, as a cap's says its value; the file's beside it, as
@@ -221,7 +221,7 @@ describe('stdio 14: countinghouse_settings', () => {
     const byName = Object.fromEntries(got.settings.map((s) => [s.name, s]));
     // 16 MiB: the approved default (maintainer's decision, 2026-11-15)
     assert.deepStrictEqual(byName.maxOutputBytes, {name: 'maxOutputBytes', value: 16 * MiB, default: 16 * MiB, bounds: {min: MiB, max: 256 * MiB}, guarding: true, applies: 'now', changes: 'at a terminal only'});
-    assert.deepStrictEqual(byName.requestTimeout, {name: 'requestTimeout', value: 30000, default: 30000, bounds: {min: 5000, max: 120000}, guarding: true, applies: 'now', changes: 'at a terminal only'});
+    assert.deepStrictEqual(byName.requestTimeout, {name: 'requestTimeout', value: 60000, default: 60000, bounds: {min: 5000, max: 120000}, guarding: true, applies: 'now', changes: 'at a terminal only'});
     assert.deepStrictEqual(byName.moduleSandbox.bounds, {enum: ['enforce', 'audit']});
     assert.strictEqual(byName.moduleSandbox.default, 'enforce');
     assert.strictEqual(byName.moduleSandbox.applies, 'next start');
@@ -232,7 +232,7 @@ describe('stdio 14: countinghouse_settings', () => {
 
   it('every allowlisted setting is set within its bounds, stored as ch-local stores it, the history line first', async () => {
     assert.deepStrictEqual(await tool.set('maxOutputBytes', '4MiB'), {name: 'maxOutputBytes', old: 16 * MiB, new: 4 * MiB, applies: 'now'});
-    assert.deepStrictEqual(await tool.set('requestTimeout', '20s'), {name: 'requestTimeout', old: 30000, new: 20000, applies: 'now'});
+    assert.deepStrictEqual(await tool.set('requestTimeout', '20s'), {name: 'requestTimeout', old: 60000, new: 20000, applies: 'now'});
     await tool.set('upgradeCheck', 'never');
     await tool.set('upgradeCheck', 'daily');
     // the current value again: a no-op, neither written nor recorded
@@ -342,7 +342,7 @@ describe('stdio 14: countinghouse_settings', () => {
         options.singleIdentity = keptSingle;
       }
       fs.rmSync(file);
-      for (const [name, value, command] of [['maxOutputBytes', '64MiB', 'maxOutputBytes 64MiB'], ['requestTimeout', '45s', 'requestTimeout 45s'], [EN, 'on', `${EN} on`]]) {
+      for (const [name, value, command] of [['maxOutputBytes', '64MiB', 'maxOutputBytes 64MiB'], ['requestTimeout', '90s', 'requestTimeout 90s'], [EN, 'on', `${EN} on`]]) {
         if (name === EN) await tool.set(EN, 'off');
         const err = await refused(tool.set(name, value), 'SETTING_NEEDS_CONFIRMATION');
         assert.ok(err.message.includes(`run \`node "${launcher}" settings set ${command}\` in a terminal yourself`), err.message);
@@ -546,6 +546,39 @@ describe('stdio 14: countinghouse_settings', () => {
       assert.strictEqual(options.maxOutputBytes, 10 * MiB);
     });
 
+    // ch-local starts the runtime at its own timeout default, 60 s, with
+    // nothing stored (ch-local lib/settings.js; always passed, start's
+    // settingArgs). That is the default this tool says and goes by: a
+    // tightening between 30 s and 60 s is a tightening of what the file
+    // yields, kept for the next start, and get never says a default the
+    // runtime doesn't run by.
+    describe('started as ch-local starts it: the timeout at its 60 s default, nothing stored', () => {
+      const applying = () => settingsTool.create({mm: NO_MODULES, file, lockWaitMs: 200, ceiling: () => ({state: 'none'}),
+        applyChange: async (staged) => { options[staged.name] = staged.next; }});
+      const row = async (t) => (await t.get()).settings.find((x) => x.name === 'requestTimeout');
+      beforeEach(() => startedAt({requestTimeout: 60000}));
+
+      it('get says the default it runs by: 60s, not 30s', async () => {
+        const r = await row(applying());
+        assert.strictEqual(r.default, 60000);
+        assert.strictEqual(r.value, 60000);
+        assert.strictEqual(Object.prototype.hasOwnProperty.call(r, 'stored'), false, 'nothing stored');
+      });
+
+      it('a 45 s tightening in conversation is stored and applies now; the next start runs it, and a raise from there needs the user', async () => {
+        assert.deepStrictEqual(await applying().set('requestTimeout', '45s'), {name: 'requestTimeout', old: 60000, new: 45000, applies: 'now'});
+        assert.strictEqual(stored().requestTimeout, 45000, 'written: it lowers what the file yields');
+        assert.strictEqual(options.requestTimeout, 45000, 'applied now');
+        // the next start: ch-local passes the stored value (--requestTimeout 45)
+        startedAt({requestTimeout: stored().requestTimeout});
+        const t = applying();
+        const r = await row(t);
+        assert.deepStrictEqual([r.value, r.default, Object.prototype.hasOwnProperty.call(r, 'stored')], [45000, 60000, false]);
+        await refused(t.set('requestTimeout', '50s'), 'SETTING_NEEDS_CONFIRMATION');
+        assert.strictEqual(stored().requestTimeout, 45000);
+      });
+    });
+
     // The reviewer's ruling on #287. A runtime started ABOVE the default by
     // a flag, with nothing stored: the start value is the baseline, so a
     // value under it needs no form; written, it would RAISE what the file
@@ -573,13 +606,13 @@ describe('stdio 14: countinghouse_settings', () => {
       });
 
       it('the timeout, the same: between its default and what runs, this start only', async () => {
-        startedAt({requestTimeout: 60000});
-        assert.deepStrictEqual(await applying().set('requestTimeout', '45s'), {name: 'requestTimeout', old: 60000, new: 45000, applies: 'this start'});
-        assert.ok(!fs.existsSync(file), 'settings.json not written: 45 s is above what it yields (30 s)');
-        // then under its default: written, and said from what runs (45 s), not from the start value
-        assert.deepStrictEqual(await applying().set('requestTimeout', '20s'), {name: 'requestTimeout', old: 45000, new: 20000, applies: 'now'});
+        startedAt({requestTimeout: 90000});
+        assert.deepStrictEqual(await applying().set('requestTimeout', '75s'), {name: 'requestTimeout', old: 90000, new: 75000, applies: 'this start'});
+        assert.ok(!fs.existsSync(file), 'settings.json not written: 75 s is above what it yields (60 s)');
+        // then under its default: written, and said from what runs (75 s), not from the start value
+        assert.deepStrictEqual(await applying().set('requestTimeout', '20s'), {name: 'requestTimeout', old: 75000, new: 20000, applies: 'now'});
         assert.strictEqual(stored().requestTimeout, 20000);
-        assert.deepStrictEqual((({old, new: n, change}) => ({old, new: n, change}))(lines().pop()), {old: 45000, new: 20000, change: undefined});
+        assert.deepStrictEqual((({old, new: n, change}) => ({old, new: n, change}))(lines().pop()), {old: 75000, new: 20000, change: undefined});
       });
 
       it('a value at or under the default is a tightening of the file too: written, applied now', async () => {
@@ -595,11 +628,11 @@ describe('stdio 14: countinghouse_settings', () => {
       });
 
       it('the timeout under a ceiling of 20 s: its default lowers nothing and is not stored; a value under the default is stored, though above the ceiling', async () => {
-        startedAt({requestTimeout: 60000});
+        startedAt({requestTimeout: 90000});
         const ceiling20 = () => ({state: 'trusted', file: '/etc/countinghouse/ceiling.json', ceiling: {requestTimeout: 20000, forbid: [], conversation: true}});
-        assert.deepStrictEqual(await applying({ceiling: ceiling20}).set('requestTimeout', '30s'), {name: 'requestTimeout', old: 60000, new: 30000, applies: 'this start'});
+        assert.deepStrictEqual(await applying({ceiling: ceiling20}).set('requestTimeout', '60s'), {name: 'requestTimeout', old: 90000, new: 60000, applies: 'this start'});
         assert.ok(!fs.existsSync(file), 'settings.json not written');
-        assert.deepStrictEqual(await applying({ceiling: ceiling20}).set('requestTimeout', '25s'), {name: 'requestTimeout', old: 30000, new: 25000, applies: 'now'});
+        assert.deepStrictEqual(await applying({ceiling: ceiling20}).set('requestTimeout', '25s'), {name: 'requestTimeout', old: 60000, new: 25000, applies: 'now'});
         assert.strictEqual(stored().requestTimeout, 25000);
       });
 
@@ -765,7 +798,7 @@ describe('stdio 14: countinghouse_settings', () => {
         const err = await refused(t.set(name, value), 'SETTING_CEILING_UNTRUSTED');
         assert.match(err.message, /ceiling file \/etc\/countinghouse\/ceiling\.json cannot be trusted \(the file is not owned by root\)/);
       }
-      assert.deepStrictEqual(await t.set('requestTimeout', '10s'), {name: 'requestTimeout', old: 30000, new: 10000, applies: 'now'});
+      assert.deepStrictEqual(await t.set('requestTimeout', '10s'), {name: 'requestTimeout', old: 60000, new: 10000, applies: 'now'});
     });
 
     // The reviewer's finding after #283: with a ceiling under the default

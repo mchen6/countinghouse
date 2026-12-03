@@ -48,9 +48,12 @@ describe('stdio 15: countinghouse_settings, spawned', function() {
     assert.ok((await listed()).includes('countinghouse_settings'), withoutRedisNoise(io.err));
     const got = await call(2, {action: 'get'});
     assert.ok(!got.result.isError, JSON.stringify(got.result));
-    assert.ok(got.result.structuredContent.settings.some((s) => s.name === 'requestTimeout' && s.value === 30000));
+    // no --requestTimeout: a --settingsFile start runs at 60 s, the default
+    // get says (never a default the runtime doesn't run by)
+    const row = got.result.structuredContent.settings.find((s) => s.name === 'requestTimeout');
+    assert.deepStrictEqual([row.value, row.default], [60000, 60000], JSON.stringify(row));
     const set = await call(3, {action: 'set', name: 'requestTimeout', value: '20s'});
-    assert.deepStrictEqual(set.result.structuredContent, {name: 'requestTimeout', old: 30000, new: 20000, applies: 'now'});
+    assert.deepStrictEqual(set.result.structuredContent, {name: 'requestTimeout', old: 60000, new: 20000, applies: 'now'});
     assert.deepStrictEqual(JSON.parse(fs.readFileSync(file, 'utf8')).values, {requestTimeout: 20000});
     // a loosening conversation may never make (part 3): automatic upgrades on,
     // on every OS (a loosening is refused here whatever the sandbox's mode)

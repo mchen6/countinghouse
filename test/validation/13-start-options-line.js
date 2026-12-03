@@ -48,6 +48,22 @@ describe('validation 13: the start line\'s options', () => {
     assert.strictEqual(cli.settingsFileInvalid, true, 'a bare --settingsFile');
   });
 
+  // --requestTimeout's default is 60 s in the profile that serves the
+  // settings tool (a --settingsFile start, as ch-local starts it), the
+  // default the tool says; 30 s for every other start. A value given wins.
+  it('--requestTimeout\'s default: 60 s with --settingsFile, the settings tool\'s own default; 30 s otherwise', () => {
+    const file = '/nowhere/settings.json';
+    cli.setOptions({workerThread: false, store: 'local', stdio: true, settingsFile: file});
+    assert.strictEqual(cli.requestTimeout, 60000, 'the settings tool\'s profile');
+    assert.strictEqual(require('../../lib/settings-tool').ALLOWLIST.requestTimeout.default, cli.requestTimeout, 'the default get says is the one it runs by');
+    cli.setOptions({workerThread: false, store: 'local', stdio: true, settingsFile: file, requestTimeout: 45});
+    assert.strictEqual(cli.requestTimeout, 45000, 'a value given wins');
+    cli.setOptions({workerThread: false, store: 'local', stdio: true});
+    assert.strictEqual(cli.requestTimeout, 30000, 'no settings file: the runtime\'s own 30 s');
+    cli.setOptions({workerThread: false});
+    assert.strictEqual(cli.requestTimeout, 30000, 'a hosted start');
+  });
+
   it('keeps --dbUrl under couchdb, without credentials', () => {
     const secret = `pw${'X'.repeat(8)}`;
     cli.setOptions({workerThread: false, debug: true, authProvider: 'couchdb', dbUrl: `http://admin:${secret}@127.0.0.1:5984`,

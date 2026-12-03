@@ -53,13 +53,13 @@ describe('stdio 21: the confirmation round trip, spawned (part 3 P2)', function(
 
   it('a raise: input_required, then the retry applies it for this start; a replay is used; nothing is written', async () => {
     const file = await begin();
-    const ask = await call(2, {action: 'set', name: 'requestTimeout', value: '60s'});
+    const ask = await call(2, {action: 'set', name: 'requestTimeout', value: '90s'});
     assert.strictEqual(ask.result.resultType, 'input_required', JSON.stringify(ask));
     assert.strictEqual(ask.result.inputRequests.approve.method, 'elicitation/create');
     const retry = {requestState: ask.result.requestState, inputResponses: {approve: {action: 'accept', content: {approve: true}}}};
-    const done = await call(3, {action: 'set', name: 'requestTimeout', value: '60s'}, retry);
-    assert.deepStrictEqual(text(done), {name: 'requestTimeout', old: 30000, new: 60000, applies: 'this start'}, JSON.stringify(done));
-    const again = await call(4, {action: 'set', name: 'requestTimeout', value: '60s'}, retry);
+    const done = await call(3, {action: 'set', name: 'requestTimeout', value: '90s'}, retry);
+    assert.deepStrictEqual(text(done), {name: 'requestTimeout', old: 60000, new: 90000, applies: 'this start'}, JSON.stringify(done));
+    const again = await call(4, {action: 'set', name: 'requestTimeout', value: '90s'}, retry);
     assert.strictEqual(again.result.isError, true);
     assert.match(again.result.content[0].text, /already used/);
     assert.ok(!fs.existsSync(file), 'settings.json never written');
@@ -68,25 +68,25 @@ describe('stdio 21: the confirmation round trip, spawned (part 3 P2)', function(
 
   it('a confirmation in the arguments is refused; no capabilities, or another client, gets no form', async () => {
     await begin();
-    const smuggled = await call(2, {action: 'set', name: 'requestTimeout', value: '60s', requestState: 'x', inputResponses: {}});
+    const smuggled = await call(2, {action: 'set', name: 'requestTimeout', value: '90s', requestState: 'x', inputResponses: {}});
     assert.strictEqual(smuggled.result.isError, true);
     assert.match(smuggled.result.content[0].text, /not given in the arguments/);
-    const bare = await call(3, {action: 'set', name: 'requestTimeout', value: '60s'}, {_meta: Object.assign({}, META, {'io.modelcontextprotocol/clientCapabilities': {}})});
+    const bare = await call(3, {action: 'set', name: 'requestTimeout', value: '90s'}, {_meta: Object.assign({}, META, {'io.modelcontextprotocol/clientCapabilities': {}})});
     assert.strictEqual(bare.result.resultType, 'complete');
     assert.match(bare.result.content[0].text, /needs your own confirmation/);
     // a client not on the tested list: no form
-    const other = await call(4, {action: 'set', name: 'requestTimeout', value: '60s'}, {_meta: Object.assign({}, META, {'io.modelcontextprotocol/clientInfo': {name: 'other', version: '1.0.0'}})});
+    const other = await call(4, {action: 'set', name: 'requestTimeout', value: '90s'}, {_meta: Object.assign({}, META, {'io.modelcontextprotocol/clientInfo': {name: 'other', version: '1.0.0'}})});
     assert.strictEqual(other.result.resultType, 'complete');
     assert.match(other.result.content[0].text, /needs your own confirmation/);
   });
 
   it('a legacy session (initialize, 2025-11-25) gets no form, even declaring elicitation there', async () => {
     await begin({legacy: true});
-    const r = await io.request({jsonrpc: '2.0', id: 2, method: 'tools/call', params: {name: 'countinghouse_settings', arguments: {action: 'set', name: 'requestTimeout', value: '60s'}}});
+    const r = await io.request({jsonrpc: '2.0', id: 2, method: 'tools/call', params: {name: 'countinghouse_settings', arguments: {action: 'set', name: 'requestTimeout', value: '90s'}}});
     assert.strictEqual(r.result.resultType, undefined, JSON.stringify(r));
     assert.match(r.result.content[0].text, /needs your own confirmation/);
     // a retry's fields on a legacy request: MRTR is the modern era's, so no form, no confirmation
-    const retry = await io.request({jsonrpc: '2.0', id: 3, method: 'tools/call', params: {name: 'countinghouse_settings', arguments: {action: 'set', name: 'requestTimeout', value: '60s'}, requestState: 'x'}});
+    const retry = await io.request({jsonrpc: '2.0', id: 3, method: 'tools/call', params: {name: 'countinghouse_settings', arguments: {action: 'set', name: 'requestTimeout', value: '90s'}, requestState: 'x'}});
     assert.strictEqual(retry.result.resultType, undefined, JSON.stringify(retry));
     assert.match(retry.result.content[0].text, /needs your own confirmation/);
   });
@@ -97,7 +97,7 @@ describe('stdio 21: the confirmation round trip, spawned (part 3 P2)', function(
     // caller can't use, answered as one never registered since #458 -- no
     // form, no confirmation, no settings change)
     const via = await io.request({jsonrpc: '2.0', id: 2, method: 'tools/call', params: {name: 'countinghouse_call_tool', _meta: META,
-      arguments: {name: 'countinghouse_settings', arguments: {action: 'set', name: 'requestTimeout', value: '60s'}}}});
+      arguments: {name: 'countinghouse_settings', arguments: {action: 'set', name: 'requestTimeout', value: '90s'}}}});
     assert.strictEqual(via.result, undefined, JSON.stringify(via));
     assert.deepStrictEqual(via.error, {code: -32602, message: 'unknown tool: countinghouse_call_tool; countinghouse_overview shows what is installed here and which tools you can use'});
     const mimic = await io.request({jsonrpc: '2.0', id: 3, method: 'tools/call', params: {name: 'input_required_probe_probeservice_mimic', arguments: {}, _meta: META}});
