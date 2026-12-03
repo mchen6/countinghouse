@@ -59,6 +59,21 @@ describe('module-loading 24: the validator pool', function() {
     require('../../lib/cli-options').setOptions({workerThread: false});
   });
   const newPool = (opts = {}) => new ValidatorPool(Object.assign({size: 2, timeoutMs: TIMEOUT_MS, compileMs: COMPILE_MS, workerOptions}, opts));
+  // Holds the ready message of each of p's validators that `which(slot)`
+  // picks: for `ms`, or, with none, until release(). A boot made as long as a
+  // test needs, never raced against the host's own.
+  function holdReady(p, which, ms) {
+    const onMessage = ValidatorPool.prototype.onMessage;
+    const waiting = [];
+    const held = {count: 0, release() { p.onMessage = onMessage; for (const [slot, msg] of waiting.splice(0)) if (!p.closed) onMessage.call(p, slot, msg); }};
+    p.onMessage = function(slot, msg) {
+      if (msg == null || msg.type !== 'ready' || !which(slot)) return onMessage.call(this, slot, msg);
+      held.count++;
+      if (ms == null) return waiting.push([slot, msg]);
+      setTimeout(() => { if (!p.closed) onMessage.call(p, slot, msg); }, ms).unref();
+    };
+    return held;
+  }
   async function whenReady(p) {
     for (let waited = 0; !p.slots.every((s) => s.ready) && waited < 30000; waited += 20) await new Promise((r) => setTimeout(r, 20));
   }
@@ -234,12 +249,16 @@ describe('module-loading 24: the validator pool', function() {
   // warms off the call path; a call never waits past its own deadline.
   it('a load\'s safety check and warm compile wait for the validators to boot: their budget runs from when one starts them', async () => {
     // a fresh pool, asked at once (its workers still booting), with a
-    // budget shorter than a boot
-    const p = newPool({compileMs: 50});
+    // budget shorter than a boot: each boot held past its own (its ready
+    // message) for longer than the file's compile budget, so the budget
+    // never races the host's load
+    const p = newPool({compileMs: COMPILE_MS});
+    const held = holdReady(p, () => true, COMPILE_MS + 500);
     try {
       const m = moduleWith({type: 'object'}, {}, {type: 'object'}, p);
       assert.strictEqual(await p.safety(m.key), null);
       assert.strictEqual(await p.warm(m.key), null);
+      assert.ok(held.count >= 1, 'a boot was held past the budget');
     } finally {
       p.close();
     }
@@ -758,6 +777,78 @@ describe('module-loading 24: the validator pool', function() {
       }
     });
 
+    // `f` run under a clock that moves a millisecond at every reading (restored whatever `f` meets): a bound taken from two
+    // readings is off by one every time
+    const stepped = (f) => {
+      const realNow = Date.now;
+      let tick = realNow();
+      Date.now = () => ++tick;
+      try { return f(); } finally { Date.now = realNow; }
+    };
+    // a request's timer armed again from the real clock, after a stepped run set it from a clock ahead of it
+    const realTimer = (p, q) => {
+      clearTimeout(q.timer);
+      q.timer = setTimeout(() => p.onDeadline(q), Math.max(0, q.deadlineAt - Date.now()));
+    };
+
+    it('a sibling held behind a caller\'s compile, its call\'s own deadline before that compile\'s end: its bound is that deadline exactly, never a moment past it', async () => {
+      const {CALL_DEADLINE_MARGIN_MS} = require('../../lib/validator-pool');
+      const p = newPool({size: 1, compileMs: 2 * TIMEOUT_MS});
+      try {
+        await warmed(p);
+        const m = moduleWith(PLAIN, {}, {type: 'object'}, p);
+        holdPosts(p.slots[0], 'compile', 3000);
+        const x = callCheck(p, m, {n: 1}, 'u_a');
+        await underWay(p, 'compile');
+        const xq = p.slots[0].current;
+        // (its call's deadline before the compile's end, taken from that end as the pool set it: never a clock reading
+        // here, which a loaded host could put past it)
+        const notAfter = xq.deadlineAt - CALL_DEADLINE_MARGIN_MS - 100;
+        assert.ok(notAfter > Date.now(), 'the call\'s deadline still ahead');
+        const y = callCheck(p, m, {n: 2}, 'u_a', notAfter);
+        const yq = [...p.queues.values()].flat().find((q) => q !== xq && !q.done);
+        clearTimeout(yq.timer);
+        stepped(() => p.onDeadline(yq));
+        assert.ok(yq.moved === true && yq.heldBy === xq, 'held behind the compile, its bound moved');
+        assert.strictEqual(yq.deadlineAt, notAfter + CALL_DEADLINE_MARGIN_MS, 'its call\'s deadline exactly');
+        realTimer(p, yq);
+        assert.deepStrictEqual((await Promise.all([x, y])).map(codeOf), ['VALIDATION_TIMEOUT', 'VALIDATION_TIMEOUT']);
+        noMarks(p, m, 'u_a');
+      } finally {
+        p.close();
+      }
+    });
+
+    it('a compile for a call whose own deadline comes before the compile budget\'s end, and the requests released behind a compile: each bound is that deadline exactly, never a moment past it', async () => {
+      const {CALL_DEADLINE_MARGIN_MS} = require('../../lib/validator-pool');
+      const p = newPool({size: 1, compileMs: 2 * TIMEOUT_MS});
+      try {
+        await warmed(p);
+        const m = moduleWith(PLAIN, {}, {type: 'object'}, p);
+        holdPosts(p.slots[0], 'compile', 3000);
+        // (the compile's bound, set as the validator takes the call, is the call's deadline)
+        const notAfter = Date.now() + TIMEOUT_MS;
+        const x = stepped(() => callCheck(p, m, {n: 1}, 'u_a', notAfter));
+        const xq = p.slots[0].current;
+        assert.ok(xq != null && xq.phase === 'compile', 'compiling for x');
+        assert.strictEqual(xq.deadlineAt, notAfter + CALL_DEADLINE_MARGIN_MS, 'the compile\'s bound: x\'s call\'s deadline exactly');
+        realTimer(p, xq);
+        // (a request held behind it, released from it with its own call's deadline the nearer: that deadline exactly)
+        const yAfter = Date.now() + TIMEOUT_MS;
+        const y = callCheck(p, m, {n: 2}, 'u_a', yAfter);
+        const yq = [...p.queues.values()].flat().find((q) => q !== xq && !q.done);
+        clearTimeout(yq.timer);
+        yq.heldBy = xq;
+        stepped(() => p.releaseHeld(xq));
+        assert.strictEqual(yq.deadlineAt, yAfter + CALL_DEADLINE_MARGIN_MS, 'released: its call\'s deadline exactly');
+        realTimer(p, yq);
+        assert.deepStrictEqual((await Promise.all([x, y])).map(codeOf), ['VALIDATION_TIMEOUT', 'VALIDATION_TIMEOUT']);
+        noMarks(p, m, 'u_a');
+      } finally {
+        p.close();
+      }
+    });
+
     it('a caller\'s compile that overruns its budget: its sibling still waiting is refused at that compile\'s end, never later', async () => {
       // (the compile budget over the check's deadline: the sibling's bound is moved to the compile's end)
       const p = newPool({size: 1, compileMs: 2 * TIMEOUT_MS});
@@ -768,11 +859,27 @@ describe('module-loading 24: the validator pool', function() {
         errors.length = 0;
         const x = callCheck(p, m, {n: 1}, 'u_a');
         await underWay(p, 'compile');
+        // (the compile's own end, as the pool set it: the bound is judged against it, never a clock reading here)
+        const xq = p.slots[0].current;
+        const compileEnd = xq.deadlineAt;
         const y = callCheck(p, m, {n: 2}, 'u_a');
+        const yq = [...p.queues.values()].flat().find((q) => q !== xq && !q.done);
+        assert.ok(yq != null, 'y queued');
+        // (its own queue bound, as the pool armed it, before it is run here)
+        assert.ok(yq.timer != null && yq.queueBoundMs === TIMEOUT_MS && yq.deadlineAt === yq.queuedAt + TIMEOUT_MS, 'its own bound armed');
+        // (its own bound run here, under a clock that moves a millisecond at every reading: a moved bound read from two
+        // readings would land past the compile's end every time)
+        clearTimeout(yq.timer);
+        stepped(() => p.onDeadline(yq));
+        assert.ok(yq.moved === true && yq.heldBy === xq, 'held behind the compile, its bound moved');
+        assert.strictEqual(yq.deadlineAt, compileEnd, 'moved to the compile\'s end exactly, never a moment past it');
+        realTimer(p, yq);
         assert.deepStrictEqual((await Promise.all([x, y])).map(codeOf), ['VALIDATION_TIMEOUT', 'VALIDATION_TIMEOUT']);
         const waited = errors.map((e) => e.match(new RegExp(`^validator: ${m.name}/a: input not validated: its wait in the queue \\((\\d+) ms\\)`))).find((x) => x != null);
         assert.ok(waited != null, JSON.stringify(errors));
-        assert.ok(Number(waited[1]) > TIMEOUT_MS && Number(waited[1]) <= 2 * TIMEOUT_MS, `its bound ${waited[1]} ms: moved to the compile's end, never past it`);
+        const shown = JSON.stringify({logged: Number(waited[1]), queuedAt: yq.queuedAt, deadlineAt: yq.deadlineAt, compileEnd});
+        assert.ok(yq.moved === true && yq.deadlineAt > yq.queuedAt + TIMEOUT_MS, `its bound moved past its own check's deadline: ${shown}`);
+        assert.strictEqual(Number(waited[1]), yq.deadlineAt - yq.queuedAt, `the bound it was refused at is the one logged: ${shown}`);
         noMarks(p, m, 'u_a');
       } finally {
         p.close();
@@ -1251,21 +1358,41 @@ describe('module-loading 24: the validator pool', function() {
     assert.strictEqual(await checkIn(moduleWith({type: 'object'}), {}), null);
   });
 
-  it('a replaced validator\'s place is taken at once by a ready spare: during a flood just after a replacement, another module still checks in under 50 ms', async () => {
+  it('a replaced validator\'s place is taken at once by a ready spare: during a flood just after a replacement, another module still checks in, no start awaited', async () => {
     const p = newPool();
     try {
       await warmed(p);
       for (let w = 0; !(p.spare && p.spare.ready) && w < 30000; w += 20) await new Promise((r) => setTimeout(r, 20));
+      // every validator started from here on stays booting until the end:
+      // a check that waited for a start would never be served
+      const before = new Set([...p.slots, p.spare]);
+      const spare = p.spare;
+      const held = holdReady(p, (slot) => !before.has(slot));
       const flood = moduleWith(STALL, {}, {type: 'object'}, p);
       const quiet = moduleWith({type: 'object', properties: {n: {type: 'integer'}}}, {}, {type: 'object'}, p);
       // one validator replaced (a slow input), then a flood at once (its
       // module cooled down: the flood itself is refused in the queue)
+      const replaced = p.respawns.length;
       assert.strictEqual(codeOf(await checkIn(flood, STALLING, p)), 'VALIDATION_TIMEOUT');
       const flooded = Array.from({length: 5}, () => checkIn(flood, STALLING, p));
-      await new Promise((r) => setTimeout(r, 30));
-      const started = Date.now();
-      assert.strictEqual(await checkIn(quiet, {n: 1}, p), null);
-      assert.ok(Date.now() - started < 50, `${Date.now() - started} ms`);
+      // (a stall's refusal may come before its validator is replaced: the
+      // replacement waited for, then the spare in its place in that same
+      // step, never later)
+      for (let w = 0; p.respawns.length === replaced && w < 5000; w += 20) await new Promise((r) => setTimeout(r, 20));
+      assert.ok(p.respawns.length > replaced, 'the stalled validator replaced');
+      assert.ok(p.slots.includes(spare) && spare.ready, 'the ready spare took the replaced place at once');
+      // (bounded: a check that waited for a start would wait out the file's timeout, naming no cause)
+      let bound = null;
+      const waitedForStart = new Promise((resolve) => { bound = setTimeout(() => resolve('waited for a start'), 10000); });
+      try {
+        assert.strictEqual(await Promise.race([checkIn(quiet, {n: 1}, p), waitedForStart]), null);
+      } finally {
+        clearTimeout(bound);
+      }
+      // (the hold engaged: the new spare booted, its ready held)
+      for (let w = 0; held.count === 0 && w < 30000; w += 20) await new Promise((r) => setTimeout(r, 20));
+      assert.ok(held.count >= 1 && !p.spare.ready, 'a validator started since was held booting');
+      held.release();
       await Promise.all(flooded);
     } finally {
       p.close();
