@@ -112,7 +112,7 @@ describe('module-loading 24: the validator pool', function() {
   // the pool's dispatch synchronously), so it pins no wait in the queue, by no clock. -> the index of the validator that
   // holds it (of `caller`'s, when given), or -1: queued.
   // Whether every validator is up: ready, not ending or draining, compiling nothing in the background (a replacement
-  // still booting or warming its home modules takes no call, though a module's share may count it); and a wait for it,
+  // still booting or warming its home modules takes no call, nor is it any module's share); and a wait for it,
   // bounded only by the test's own timeout.
   const allUp = (p) => p.slots.every((sl) => sl.ready && !sl.ending && !sl.draining && sl.background.size === 0);
   const untilUp = async (p, cond = () => true) => {
@@ -276,8 +276,8 @@ describe('module-loading 24: the validator pool', function() {
   });
 
   // The review of #165 (HIGH 1 and 2, MED 4): an input's stall is held
-  // against its caller only; a module's share counts ready validators; one
-  // caller has one validation in flight; a replacement starts at once and
+  // against its caller only; a module's share counts the validators that are
+  // up; one caller has one validation in flight; a replacement starts at once and
   // warms off the call path; a call never waits past its own deadline.
   it('a load\'s safety check and warm compile wait for the validators to boot: their budget runs from when one starts them', async () => {
     // a fresh pool, asked at once (its workers still booting), with a
@@ -561,7 +561,7 @@ describe('module-loading 24: the validator pool', function() {
     });
 
     // A flood in parallel: as many slow inputs to module A in flight as the pool lets one module hold (its share: every
-    // ready validator but one, the reserve), more queued behind them, each from a caller of its own (so no caller's
+    // validator up but one, the reserve), more queued behind them, each from a caller of its own (so no caller's
     // stall or limit holds any back). Each round waits until A holds its whole share, read from the pool, then checks
     // B in that same turn: whatever the host's speed, B finds the reserve.
     for (const size of [2, 3]) {
@@ -589,7 +589,7 @@ describe('module-loading 24: the validator pool', function() {
             const answer = checkFrom(p, b, {n: round}, `u_b${round}`);
             const at = takenAtOnce(p, b.key);
             assert.ok(at >= 0, `round ${round}: B queued, A holding ${heldByA()} validators, its share ${share}, of ${size}`);
-            assert.strictEqual(share, size - 1, 'a share of every ready validator but one');
+            assert.strictEqual(share, size - 1, 'a share of every validator up but one');
             assert.strictEqual(codeOf(await answer), null, `round ${round}: B refused`);
           }
         } finally {
@@ -599,6 +599,47 @@ describe('module-loading 24: the validator pool', function() {
         }
       });
     }
+
+    // A module's share counts only the validators a check can be sent to: one still compiling in the background (a
+    // replacement warming its home modules) takes no call, so it is no share of any module's. With it counted, module A
+    // could hold every validator a check can go to while that compile runs, and module B's check would wait for it.
+    it('a validator compiling in the background is no part of a module\'s share: A holds all but one of the others, and B is taken at once', async () => {
+      const p = newPool({size: 3});
+      const answers = [];
+      let warming = null;
+      try {
+        const a = moduleWith({type: 'object', properties: {n: {type: 'integer'}}}, {}, {type: 'object'}, p);
+        const b = moduleWith({type: 'object', properties: {n: {type: 'integer'}}}, {}, {type: 'object'}, p);
+        await warmed(p);
+        // (every check post held: A's stay under way, and what is asserted is only where each check goes, in the turn
+        // of its check(), by no clock)
+        for (const sl of p.slots) {
+          const real = sl.worker.postMessage.bind(sl.worker);
+          sl.worker.postMessage = (msg, ...rest) => (msg != null && msg.type === 'check' ? undefined : real(msg, ...rest));
+        }
+        // (one validator compiling in the background, as a replacement warming its home modules is)
+        warming = p.slots[2];
+        warming.background.set('held-compile', {key: a.key, actionId: 'held', warmup: false});
+        assert.strictEqual(p.slots.filter((sl) => p.servable(sl)).length, 2, 'two validators a check can go to');
+        for (const who of ['u_a1', 'u_a2']) answers.push(checkFrom(p, a, {n: 1}, who));
+        const heldByA = p.slots.filter((sl) => sl.current != null && sl.current.key === a.key).length;
+        answers.push(checkFrom(p, b, {n: 1}, 'u_b'));
+        const at = takenAtOnce(p, b.key);
+        assert.ok(at >= 0 && p.slots[at] !== warming, `B queued: A holding ${heldByA} of the 2 validators a check can go to, its share ${p.perModuleNow()}`);
+        assert.deepStrictEqual([heldByA, p.perModuleNow()], [1, 1], 'A\'s share: all but one of the validators a check can go to');
+        // (the compile ends as one in the background does, its answer serving the queue: A's share is two again, and its
+        // second check is taken by the validator that compiled)
+        warming.background.delete('held-compile');
+        p.dispatch();
+        const a2 = p.slots.findIndex((sl) => sl.current != null && sl.current.key === a.key && sl.current.meta != null && sl.current.meta.caller === 'u_a2');
+        assert.ok(a2 >= 0 && p.slots[a2] === warming, `A's second check taken once the compile ended: ${a2}`);
+        assert.strictEqual(p.perModuleNow(), 2);
+      } finally {
+        if (warming != null) warming.background.delete('held-compile');
+        p.close();
+        await Promise.allSettled(answers);
+      }
+    });
 
     // Two floods keep two validators busy flat out; B's needs a CPU of its
     // own beside them (on 2 CPUs it is starved of CPU, not of a validator).
