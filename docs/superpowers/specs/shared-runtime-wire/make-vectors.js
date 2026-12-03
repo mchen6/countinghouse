@@ -144,6 +144,7 @@ const out = {
     // (and when it holds none: the runtime only adds until a replay is judged, so this is how it learns it may replace)
     replayNone: Object.assign(C({op: 'replay', entries: []}), {rule: 'sent after every settle when the shim holds no record: answered tighteningsKept, then a replace'}),
     // (and when it lost a record of its own since its last replace that fit: its entries are not all it was sent)
+    replayLostNone: Object.assign(C({op: 'replay', entries: [], lost: true}), {rule: 'a shim whose only record was lost replays none, saying so (an empty list never drops lost): judged as replayLost'}),
     replayLost: Object.assign(C({op: 'replay', entries: [{kind: 'value', name: 'maxOutputBytes', value: 1048576}], lost: true}), {rule: 'lost is true, or absent (any other value closes the connection): the shim lost a record of its own since its last replace that fit. Before the runtime has kept a replay of the session, answered tighteningsLostReplay (its entries still applied, tighter only); after, judged as any replay'}),
     // a session's record as the runtime sends it, with its decline state beside the caps
     recordDeclines: Object.assign(C({op: 'record', entry: {requestTimeout: 20000, declines: {locks: ['enabled'], formsLeft: 2, unanswered: []}}}), {rule: 'opaque to the shim: kept and replayed as sent, byte for byte, within its record bounds; the runtime alone reads declines'}),

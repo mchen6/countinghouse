@@ -323,6 +323,11 @@
       "hex": "430000001c7b226f70223a227265706c6179222c22656e7472696573223a5b5d7d",
       "rule": "sent after every settle when the shim holds no record: answered tighteningsKept, then a replace"
     },
+    "replayLostNone": {
+      "json": "{\"op\":\"replay\",\"entries\":[],\"lost\":true}",
+      "hex": "43000000287b226f70223a227265706c6179222c22656e7472696573223a5b5d2c226c6f7374223a747275657d",
+      "rule": "a shim whose only record was lost replays none, saying so (an empty list never drops lost): judged as replayLost"
+    },
     "replayLost": {
       "json": "{\"op\":\"replay\",\"entries\":[{\"kind\":\"value\",\"name\":\"maxOutputBytes\",\"value\":1048576}],\"lost\":true}",
       "hex": "43000000607b226f70223a227265706c6179222c22656e7472696573223a5b7b226b696e64223a2276616c7565222c226e616d65223a226d61784f75747075744279746573222c2276616c7565223a313034383537367d5d2c226c6f7374223a747275657d",

@@ -237,10 +237,9 @@ describe('session-transport 03: the listener against hostile peers (#245 review)
     // closes the connection, as a malformed replay does)
     it('a replay whose lost is not true closes the connection; lost true, or none, is passed on', async() => {
       await start();
-      // (the shared vectors' replayLost, as the shim sends it; and a replay with no lost)
-      const V = require('../../docs/superpowers/specs/shared-runtime-wire/vectors.json');
+      // (the shared vectors' replayLost and replayLostNone, as the shim sends them; and a replay with no lost)
       const seen = [];
-      for (const frame of [JSON.parse(V.control.replayLost.json), {op: 'replay', entries: [{n: 1}]}]) {
+      for (const frame of [JSON.parse(V.control.replayLost.json), JSON.parse(V.control.replayLostNone.json), {op: 'replay', entries: [{n: 1}]}]) {
         const a = await shim.session(sock, secret);
         const s = opened[opened.length - 1];
         const got = new Promise((r) => s.once('replay', (e, l) => r([e, l])));
@@ -248,7 +247,7 @@ describe('session-transport 03: the listener against hostile peers (#245 review)
         seen.push(await got);
         a.c.end();
       }
-      assert.deepStrictEqual(seen, [[[{kind: 'value', name: 'maxOutputBytes', value: 1048576}], true], [[{n: 1}], false]]);
+      assert.deepStrictEqual(seen, [[[{kind: 'value', name: 'maxOutputBytes', value: 1048576}], true], [[], true], [[{n: 1}], false]]);
       for (const lost of [false, 'true', 1, null, {}]) {
         const b = await shim.session(sock, secret);
         const s = opened[opened.length - 1];
