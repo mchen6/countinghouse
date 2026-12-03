@@ -144,7 +144,7 @@ describe('the receipt on a failed or refused call', () => {
     const r = finish(u, call, failed(text, 'RUN_NOT_FOUND', {origin: 'module', kind: 'caller'}));
     assert.strictEqual(r.content.length, 2);
     assert.strictEqual(r.content[0].text, text);
-    assert.strictEqual(r.content[1].text, `${FAILURE_WORDS.lead}read 11.7 KB in 1 call to github; ${FAILURE_WORDS.refused}; ${FAILURE_WORDS.tail}`);
+    assert.strictEqual(r.content[1].text, `read 11.7 KB in 1 call to github; ${FAILURE_WORDS.refused}; ${FAILURE_WORDS.tail}.`);
     assert.ok(!r.content[1].text.includes('RUN_NOT_FOUND'), r.content[1].text);
     assert.deepStrictEqual(r._meta['countinghouse/receipt'], {calls: 1, bytesIn: 12000, bytesOut: Buffer.byteLength(text), servers: ['github']});
     assert.strictEqual(r._meta['countinghouse/code'], 'RUN_NOT_FOUND');
@@ -155,7 +155,7 @@ describe('the receipt on a failed or refused call', () => {
     const call = u.beginCall({scenario: 'p', tool: 't', caller: 'u_a'});
     readOne(u, call);
     const r = finish(u, call, failed('the output could not be checked in time', 'VALIDATION_TIMEOUT'));
-    assert.strictEqual(r.content[1].text, `${FAILURE_WORDS.lead}read 11.7 KB in 1 call to github; ${FAILURE_WORDS.coded('VALIDATION_TIMEOUT')}; ${FAILURE_WORDS.tail}`);
+    assert.strictEqual(r.content[1].text, `read 11.7 KB in 1 call to github; ${FAILURE_WORDS.coded('VALIDATION_TIMEOUT')}; ${FAILURE_WORDS.tail}.`);
   });
 
   it('an error with a module\'s own code, or none, reads as failed, the code never named', () => {
@@ -164,7 +164,7 @@ describe('the receipt on a failed or refused call', () => {
       const call = u.beginCall({scenario: 'p', tool: 't', caller: 'u_a'});
       readOne(u, call);
       const r = finish(u, call, failed('it broke', code, opts));
-      assert.strictEqual(r.content[1].text, `${FAILURE_WORDS.lead}read 11.7 KB in 1 call to github; ${FAILURE_WORDS.failed}; ${FAILURE_WORDS.tail}`, String(code));
+      assert.strictEqual(r.content[1].text, `read 11.7 KB in 1 call to github; ${FAILURE_WORDS.failed}; ${FAILURE_WORDS.tail}.`, String(code));
       if (code != null) assert.ok(!r.content[1].text.includes(code), r.content[1].text);
     }
   });
@@ -206,7 +206,7 @@ describe('the receipt on a failed or refused call', () => {
       assert.strictEqual(u.serverCallsRunning(call), 1);
       const r = finish(u, call, r0);
       const said = r.content[r.content.length - 1].text;
-      assert.ok(said.includes(`${FAILURE_WORDS.floor}read 11.7 KB in 1 call to github ${FAILURE_WORDS.running}`), said);
+      assert.ok(said.includes(`read ${FAILURE_WORDS.floor}11.7 KB in 1 call to github ${FAILURE_WORDS.running}`), said);
       assert.strictEqual(r._meta['countinghouse/receipt'].complete, false);
       // the call that ends after the answer: released once, never counted below zero, and never recorded
       release();

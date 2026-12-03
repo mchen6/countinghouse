@@ -3,7 +3,7 @@
 // the first answers, the second never does (the stand-in's 'hang'), and the
 // runtime's own request timer ends the call. The error result carries the
 // module-independent receipt after the runtime's answer: what was read so
-// far, said as the least ("at least ... (some calls were still running)"),
+// far, said as the least ("read at least ... (some calls were still running)"),
 // and _meta's receipt says complete: false.
 //
 // Single-thread mode: nothing aborts the hanging call (only a worker's call
@@ -103,7 +103,7 @@ function writeScenario(dir) {
       const receipt = raw._meta['countinghouse/receipt'];
       assert.ok(receipt != null, shown);
       const said = raw.content[raw.content.length - 1].text;
-      const ended = `${FAILURE_WORDS.coded('DEVICE_NOT_RESPONDING')}; ${FAILURE_WORDS.tail}`;
+      const ended = `${FAILURE_WORDS.coded('DEVICE_NOT_RESPONDING')}; ${FAILURE_WORDS.tail}.`;
       // Two outcomes, both true and each asserted whole (no branch passes on
       // a shape it does not name): in worker mode the hanging call's abort is
       // recorded on the token's own timer, before or after the answer is
@@ -113,11 +113,11 @@ function writeScenario(dir) {
       if (!aborts || receipt.complete === false) {
         // the hanging call still ran when the answer was built: the floor
         assert.deepStrictEqual([receipt.calls, receipt.complete, receipt.servers], [1, false, ['probe']], shown);
-        assert.strictEqual(said, `${FAILURE_WORDS.lead}${FAILURE_WORDS.floor}read 7 B in 1 call to probe ${FAILURE_WORDS.running}; ${ended}`, shown);
+        assert.strictEqual(said, `read ${FAILURE_WORDS.floor}7 B in 1 call to probe ${FAILURE_WORDS.running}; ${ended}`, shown);
       } else {
         // its abort was recorded first: every call ended, the aborted one read nothing
         assert.deepStrictEqual([receipt.calls, receipt.complete, receipt.servers], [2, undefined, ['probe']], shown);
-        assert.strictEqual(said, `${FAILURE_WORDS.lead}read 7 B in 2 calls to probe; ${ended}`, shown);
+        assert.strictEqual(said, `read 7 B in 2 calls to probe; ${ended}`, shown);
       }
       // the runtime's answer is first, the receipt its own block after it
       assert.ok(raw.content.length >= 2 && raw.content[0].text !== said, shown);

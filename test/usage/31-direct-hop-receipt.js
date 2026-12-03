@@ -125,7 +125,7 @@ describe('usage 31: the receipt of a call that took a direct hop (unit)', () => 
     rec.directHopMatched(call);
     assert.strictEqual(rec.readSentenceOf(call), `read 7 B in 1 call to github${WORDS.directBeside}`);
     const end = rec.serverCallBegun(call);
-    assert.strictEqual(rec.readSentenceOf(call), `${WORDS.floor}read 7 B in 1 call to github ${WORDS.running}${WORDS.directBeside}`);
+    assert.strictEqual(rec.readSentenceOf(call), `read ${WORDS.floor}7 B in 1 call to github ${WORDS.running}${WORDS.directBeside}`);
     end();
     // (ctx.usage() so far says it too)
     assert.strictEqual(rec.soFar(call).sentence, `read 7 B in 1 call to github${WORDS.directBeside}`);
@@ -137,7 +137,7 @@ describe('usage 31: the receipt of a call that took a direct hop (unit)', () => 
     rec.directHopMatched(call);
     const r = finishToolCall({usage: rec, call, result: failed('no'), role: 'scenario', tool: 't', startedMs: t, now: () => t});
     assert.strictEqual(r.content.length, 2);
-    assert.strictEqual(r.content[1].text, `${WORDS.lead}${WORDS.direct}; ${WORDS.failed}; ${WORDS.tail}`);
+    assert.strictEqual(r.content[1].text, `${WORDS.direct}; ${WORDS.failed}; ${WORDS.tail}.`);
     assert.strictEqual(r._meta['countinghouse/receipt'].directHops, true);
   });
 
@@ -342,7 +342,7 @@ describe('usage 31: hosting\'s shape, end to end', function() {
     assert.strictEqual(raw._meta['countinghouse/receipt'].directHops, true, shown);
     // (a handler that throws is answered with the runtime's own code, which the receipt names)
     assert.strictEqual(raw._meta['countinghouse/code'], 'DEVICE_INVOKE_EXCEPTION', shown);
-    assert.strictEqual(said(raw), `${WORDS.lead}${WORDS.direct}; ${WORDS.coded('DEVICE_INVOKE_EXCEPTION')}; ${WORDS.tail}`, shown);
+    assert.strictEqual(said(raw), `${WORDS.direct}; ${WORDS.coded('DEVICE_INVOKE_EXCEPTION')}; ${WORDS.tail}.`, shown);
   });
 
   it('through the main thread: the part\'s server call is counted, and nothing is said of direct channels', async () => {
