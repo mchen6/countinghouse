@@ -213,7 +213,7 @@ runtime adds no receipt to it.
 
 A scenario's error or refusal that reached a server carries the same receipt,
 and a sentence of its own after your error text: what was read, how the call
-ended, and that only the answer's text reached the model. It names a code
+ended, and that only this answer reached the model. It names a code
 only when it is one of the runtime's own codes (a timeout's
 `DEVICE_NOT_RESPONDING`, say). Your own codes are never named, and a refusal
 you raised with `ctx.error(code, message, null, {kind: 'caller'})` reads as
@@ -222,18 +222,19 @@ no receipt.
 
 If a server call was still running when the call answered (it timed out
 while one was out, say), the receipt holds `complete: false` and its sentence
-says the figures are the least that was read: `at least read 7 B in 1 call to
+says the figures are the least that was read: `read at least 7 B in 1 call to
 github (some calls were still running)`. A server call that ends after the
 answer is never recorded. Counting starts when a server call goes out, so a
 hop to a part that hasn't made its server call yet doesn't count. A cancelled
 call gets no receipt, because a cancelled request is sent no answer.
 
-When hosting, with direct peer channels on (the default outside the
+When hosting with direct peer channels on (the default outside the
 single-identity profile), a receipt doesn't count the server calls a part
-makes over a direct peer channel: such a hop carries no usage call id. A
-scenario whose server calls all go that way is told "no server was called".
-In the single-identity profile (ch-local's starts) peer channels are off and
-every server call is counted.
+makes over a direct peer channel, because such a hop carries no usage call
+id; if all of a scenario's server calls go that way, its receipt says "no
+server was called". In the single-identity profile, which ch-local starts,
+peer channels are off and every server call is counted.
+
 A task-augmented call (`tools/call` with `task`) is counted the same way: the
 run's server calls under its own call id, and its result when the task
 finishes. `tasks/result` carries the same receipt for a task that succeeded;
