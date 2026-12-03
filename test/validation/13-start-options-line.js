@@ -84,9 +84,14 @@ describe('validation 13: the start line\'s options', () => {
       }
       cli.setOptions({workerThread: false, ...profile});
       assert.strictEqual(cli.requestTimeoutInvalid, null, 'none given');
+      cli.setOptions({workerThread: false, ...profile, requestTimeout: null});
+      assert.strictEqual(cli.requestTimeoutInvalid, null, 'null: none given');
     }
+    cli.setOptions({workerThread: false, requestTimeout: 99999999});
+    assert.strictEqual(cli.requestTimeoutAsGiven, '99999999', 'as typed, for the line that names it');
     cli.setResolvedOptions({workerThread: false, requestTimeout: 30000});
     assert.strictEqual(cli.requestTimeoutInvalid, null, 'a worker\'s resolved options');
+    assert.strictEqual(cli.requestTimeoutAsGiven, null, 'a worker\'s: none');
   });
 
   it('keeps --dbUrl under couchdb, without credentials', () => {

@@ -268,10 +268,15 @@ if (options.settingsFile != null && options.singleIdentity !== true) {
 // Here, on the main thread, before any worker spawns (each is given these
 // values), before the validator pool is made (its heap follows
 // maxOutputBytes) and before the start value is recorded (captureAtStart).
-// Not in --hardened's parent, which only relaunches: the child, which serves,
-// decides (under --permission it can't examine the ceiling, so it takes it as
-// one that can't be trusted, as the settings tool there does).
-if (options.settingsTool === true && !(options.hardened === true && process.permission == null)) {
+// Under --hardened the parent, which only relaunches, refuses as any start
+// does (it can read the ceiling, and adding --hardened, a tightening, is never
+// a way past a trusted ceiling's refusal), but sets nothing and says nothing
+// else: the child, which serves, decides the values (under --permission it
+// can't examine the ceiling, so it takes it as one that can't be trusted, as
+// the settings tool there does, and says so of a given value above the
+// default; nothing the parent saw is passed to it).
+if (options.settingsTool === true) {
+  var hardenedParent = (options.hardened === true && process.permission == null);
   var startSettings = require('./lib/settings-tool');
   var startCeiling;
   try {
@@ -288,9 +293,11 @@ if (options.settingsTool === true && !(options.hardened === true && process.perm
     console.error(startLimits.refusal);
     process.exit(2);
   }
-  if (startLimits.notice != null) console.error(startLimits.notice);
-  options.requestTimeout = startLimits.requestTimeout;
-  options.maxOutputBytes = startLimits.maxOutputBytes;
+  if (!hardenedParent) {
+    if (startLimits.notice != null) console.error(startLimits.notice);
+    options.requestTimeout = startLimits.requestTimeout;
+    options.maxOutputBytes = startLimits.maxOutputBytes;
+  }
 }
 // --heldBackFile (B-firstrun): ch-local's held-back modules, read by
 // countinghouse_overview, only beside --settingsFile (refused elsewhere, not

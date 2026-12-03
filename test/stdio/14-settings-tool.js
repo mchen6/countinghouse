@@ -610,8 +610,15 @@ describe('stdio 14: countinghouse_settings', () => {
       // a bound that is not a whole number of MiB: in bytes alone
       refused(run(trustedAt({maxOutputBytes: 5000000}), {maxOutputBytes: 8 * MiB, maxOutputBytesGiven: true}),
         `--maxOutputBytes 8388608 is above the operator's ceiling (${F}): at most 5000000 bytes here`);
-      // a given value at or under the runtime's own default needs no ceiling: nothing to say
+      // a given value at or under this profile's documented default (60 s, 16 MiB) is
+      // nothing to say: ch-local passes 60 on every start when nothing is stored
       runs(run(untrusted, {requestTimeout: 20000, requestTimeoutGiven: true}), 20000, 16 * MiB);
+      runs(run(untrusted, {requestTimeout: 60000, requestTimeoutGiven: true, maxOutputBytes: 16 * MiB, maxOutputBytesGiven: true}), 60000, 16 * MiB);
+      // a value is named as typed, not as held (rounded, capped at setTimeout's largest delay)
+      refused(run(trustedAt({requestTimeout: 45000}), {requestTimeout: 2147483647, requestTimeoutGiven: true, requestTimeoutAsGiven: '99999999'}),
+        `--requestTimeout 99999999 is above the operator's ceiling (${F}): at most 45 seconds here`);
+      // the default mode (none named) under a forbid: enforce, never refused
+      runs(run(trustedAt({forbid: ['moduleSandbox']}), {}), 60000, 16 * MiB);
     });
 
     // ch-local starts the runtime at its own timeout default, 60 s, with

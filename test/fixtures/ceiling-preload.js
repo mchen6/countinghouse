@@ -22,4 +22,7 @@ else {
   if (parsed.problem != null) throw new Error(`CH_TEST_CEILING: ${parsed.problem}`);
   answer = {state: 'trusted', file: ceiling.ceilingFile(), ceiling: parsed.ceiling};
 }
-ceiling.readCeiling = () => answer;
+// Never in --hardened's relaunched child (it runs under --permission, and
+// NODE_OPTIONS reaches it too): there the real read runs, as it would for
+// any operator, so a hardened start's refusal is shown to be its parent's.
+if (process.permission == null) ceiling.readCeiling = () => answer;

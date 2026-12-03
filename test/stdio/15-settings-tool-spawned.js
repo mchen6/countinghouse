@@ -138,7 +138,12 @@ describe('stdio 15: countinghouse_settings, spawned', function() {
     return {code: 'still running after 20 s'};
   };
   const refusedStart = async (args, ceiling, line) => {
-    const bad = startStdio(['--store', 'local', '--storePath', path.join(home, 'store'), '--modulePath', path.join(home, 'modules'),
+    // (the mode named, enforce, unless the case gives its own or runs without
+    // workers: sandbox 74 asks every new start to name its mode. Enforce is
+    // the default with workers, so these start as one naming none would; that
+    // the default is never refused under a forbid is stdio 14's startLimits.)
+    const named = args.includes('--moduleSandbox') || args.includes('--no-workerThread');
+    const bad = startStdio([...(named ? [] : ['--moduleSandbox', 'enforce']), '--store', 'local', '--storePath', path.join(home, 'store'), '--modulePath', path.join(home, 'modules'),
       '--moduleDataPath', path.join(home, 'module_data'), '--settingsFile', path.join(home, 'settings.json'), ...args], {env: ceilingEnv(ceiling)});
     const ended = await exitOf(bad);
     assert.strictEqual(ended.code, 2, `${args.join(' ')}: ${withoutRedisNoise(bad.err)}`);
@@ -152,17 +157,30 @@ describe('stdio 15: countinghouse_settings, spawned', function() {
     assert.deepStrictEqual([row.value, row.default], [4194304, 16777216], JSON.stringify(row));
   });
 
+  // the four refusals under a trusted ceiling: [the start's own flags, the ceiling, the line]
+  const REFUSED = [
+    [['--workerThread', '--requestTimeout', '90'], {version: 1, requestTimeout: 45000},
+      `--requestTimeout 90 is above the operator's ceiling (${FILE}): at most 45 seconds here`],
+    [['--workerThread', '--maxOutputBytes', '33554432'], {version: 1, maxOutputBytes: 4194304},
+      `--maxOutputBytes 33554432 is above the operator's ceiling (${FILE}): at most 4194304 bytes (4 MiB) here`],
+    [['--workerThread', '--moduleSandbox', 'audit'], {version: 1, forbid: ['moduleSandbox']},
+      `--moduleSandbox audit is forbidden by the operator's ceiling (${FILE}): start with --moduleSandbox enforce`],
+    [['--no-workerThread'], {version: 1, forbid: ['moduleSandbox']},
+      `--no-workerThread runs modules outside the sandbox, which the operator's ceiling (${FILE}) forbids: start with --workerThread`]];
+
   it('with --settingsFile under a trusted ceiling: a given value above its bound, or a loosening it forbids, refuses the start', async function() {
     if (process.platform === 'win32') this.skip();
     this.timeout(120000);
-    await refusedStart(['--workerThread', '--requestTimeout', '90'], {version: 1, requestTimeout: 45000},
-      `--requestTimeout 90 is above the operator's ceiling (${FILE}): at most 45 seconds here`);
-    await refusedStart(['--workerThread', '--maxOutputBytes', '33554432'], {version: 1, maxOutputBytes: 4194304},
-      `--maxOutputBytes 33554432 is above the operator's ceiling (${FILE}): at most 4194304 bytes (4 MiB) here`);
-    await refusedStart(['--workerThread', '--moduleSandbox', 'audit'], {version: 1, forbid: ['moduleSandbox']},
-      `--moduleSandbox audit is forbidden by the operator's ceiling (${FILE}): start with --moduleSandbox enforce`);
-    await refusedStart(['--no-workerThread'], {version: 1, forbid: ['moduleSandbox']},
-      `--no-workerThread runs modules outside the sandbox, which the operator's ceiling (${FILE}) forbids: start with --workerThread`);
+    for (const [args, ceiling, line] of REFUSED) await refusedStart(args, ceiling, line);
+  });
+
+  // Adding --hardened, a tightening, is never a way past a trusted ceiling:
+  // its parent, which can read the ceiling, refuses before it relaunches,
+  // with the same line (framework.js)
+  it('with --settingsFile and --hardened under a trusted ceiling: the same four starts are refused, with the same lines', async function() {
+    if (process.platform !== 'linux') this.skip();
+    this.timeout(120000);
+    for (const [args, ceiling, line] of REFUSED) await refusedStart(['--hardened', ...args], ceiling, line);
   });
 
   it('with --settingsFile under a ceiling that can\'t be trusted: a given --requestTimeout runs as given, and one line says the ceiling was not applied', async function() {
@@ -190,7 +208,8 @@ describe('stdio 15: countinghouse_settings, spawned', function() {
   it('with --settingsFile under --hardened, --requestTimeout 90: the child runs it, saying the ceiling was not applied', async function() {
     if (process.platform !== 'linux') this.skip();
     io = startStdio(['--workerThread', '--store', 'local', '--storePath', path.join(home, 'store'), '--modulePath', path.join(home, 'modules'),
-      '--moduleDataPath', path.join(home, 'module_data'), '--hardened', '--settingsFile', path.join(home, 'settings.json'), '--requestTimeout', '90']);
+      '--moduleDataPath', path.join(home, 'module_data'), '--hardened', '--settingsFile', path.join(home, 'settings.json'), '--requestTimeout', '90',
+      '--moduleSandbox', 'enforce']);
     await io.request({...INITIALIZE, id: 1}, 30000);
     io.notify({jsonrpc: '2.0', method: 'notifications/initialized'});
     const got = await call(2, {action: 'get'});
