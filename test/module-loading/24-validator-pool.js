@@ -108,6 +108,21 @@ describe('module-loading 24: the validator pool', function() {
   const checkIn = (m, input, p = pool) => p.check(m.key, SERVICE, 'a', 'input', {input: input});
   const checkOut = (m, output, p = pool) => p.check(m.key, SERVICE, 'a', 'output', {output: output});
   const codeOf = (answer) => (answer == null ? null : answer[0].code);
+  // Whether a check was taken by a validator at once: read in the same turn as the check() that made it (check reaches
+  // the pool's dispatch synchronously), so it pins no wait in the queue, by no clock. -> the index of the validator that
+  // holds it (of `caller`'s, when given), or -1: queued.
+  // Whether every validator is up: ready, not ending or draining, compiling nothing in the background (a replacement
+  // still booting or warming its home modules takes no call, though a module's share may count it); and a wait for it,
+  // bounded only by the test's own timeout.
+  const allUp = (p) => p.slots.every((sl) => sl.ready && !sl.ending && !sl.draining && sl.background.size === 0);
+  const untilUp = async (p, cond = () => true) => {
+    while (!(allUp(p) && cond())) await new Promise((r) => setTimeout(r, 5));
+  };
+  const takenAtOnce = (p, key, caller = null) => {
+    if ((p.queues.get(key) || []).some((r) => r.done !== true)) return -1;
+    return p.slots.findIndex((s) => s.current != null && s.current.done !== true && s.current.key === key &&
+      (caller == null || (s.current.meta != null && s.current.meta.caller === caller)));
+  };
   // A module whose request stalled a validator waits a one-second cool-down
   // before it gets another (lib/validator-pool.js COOLDOWN_MS).
   const cooled = () => new Promise((r) => setTimeout(r, 1100));
@@ -179,9 +194,14 @@ describe('module-loading 24: the validator pool', function() {
     for (let w = 0; !pool.isQuarantined(m.name) && w < 10000; w += 20) await new Promise((res) => setTimeout(res, 20));
     assert.ok(pool.isQuarantined(m.name));
     assert.ok(errors.some((l) => l.includes(`${m.name}: quarantined after 3`)), errors.join('\n'));
-    const started = Date.now();
-    assert.strictEqual(codeOf(await checkIn(m, {})), 'VALIDATION_QUARANTINED');
-    assert.ok(Date.now() - started < 50, 'at once, never sent');
+    // at once, never sent: answered before the next turn of the event loop, nothing posted to a validator
+    const sent = pool.stats.sent;
+    let answered = null;
+    const refusedNow = checkIn(m, {}).then((a) => { answered = a; });
+    await new Promise((r) => setImmediate(r));
+    assert.strictEqual(codeOf(answered), 'VALIDATION_QUARANTINED', 'not answered at once');
+    assert.strictEqual(pool.stats.sent, sent, 'sent to a validator');
+    await refusedNow;
     // a supervisor's restart: the same name, a new key
     pool.forget(m.key);
     const restarted = moduleWith({type: 'object'}, {}, STALL, pool, m.name);
@@ -190,7 +210,7 @@ describe('module-loading 24: the validator pool', function() {
     assert.strictEqual(await checkIn(restarted, {}), null, 'an operator\'s load ends it');
   });
 
-  it('fairness: during a flood of one module\'s slow inputs, another module\'s trivial check takes under 50 ms; a request timed out in the queue is never sent', async () => {
+  it('fairness: during a flood of one module\'s slow inputs, another module\'s trivial check is taken by a validator at once and served; a request timed out in the queue is never sent', async () => {
     await warmed(pool);
     const flood = moduleWith(STALL);
     const quiet = moduleWith({type: 'object', properties: {n: {type: 'integer'}}});
@@ -203,18 +223,28 @@ describe('module-loading 24: the validator pool', function() {
     const flooded = Array.from({length: 20}, () => checkIn(flood, STALLING));
     await new Promise((r) => setTimeout(r, 30));
     const timings = [];
-    for (let i = 0; i < 5; i++) {
-      const started = Date.now();
-      assert.strictEqual(await checkIn(quiet, {n: i}), null);
-      timings.push(Date.now() - started);
-      await new Promise((r) => setTimeout(r, 20));
+    let answers;
+    try {
+      for (let i = 0; i < 5; i++) {
+        // (every validator up: one the flood's stall replaced, booting, takes no call; the flood's share counts it)
+        await untilUp(pool);
+        const started = Date.now();
+        const answer = checkIn(quiet, {n: i});
+        assert.ok(takenAtOnce(pool, quiet.key) >= 0, `the quiet module's check ${i} queued behind the flood`);
+        assert.strictEqual(await answer, null);
+        timings.push(Date.now() - started);
+        await new Promise((r) => setTimeout(r, 20));
+      }
+    } finally {
+      // (on a failure too: the shared pool left as the next case expects it)
+      answers = await Promise.all(flooded);
+      await cooled();
     }
-    assert.ok(Math.max(...timings) < 50, `the quiet module's checks took ${timings.join(', ')} ms`);
-    const answers = await Promise.all(flooded);
+    // (how long they took is the host's, not the pool's: printed, never asserted)
+    if (process.env.CH_POOL_NUMBERS === '1') console.log(`fairness: the quiet module's checks took ${timings.join(', ')} ms`);
     assert.ok(answers.every((a) => codeOf(a) === 'VALIDATION_TIMEOUT'));
     const floodSent = pool.stats.sent - sentBefore - 5;
     assert.ok(floodSent <= 2, `only the flood's running requests were sent to a validator (${floodSent} of 20)`);
-    await cooled();
   });
 
   // A start delayed until `ms` of the request's budget are left (as a long
@@ -495,7 +525,10 @@ describe('module-loading 24: the validator pool', function() {
       }
     });
 
-    it('one module flooded by one caller for 3 s: another caller\'s module B has p90 under 50 ms and nothing refused', async () => {
+    // (one caller has one check in flight: this flood never takes more than one validator; what keeps another free for B
+    // is that a caller whose input stalled lately takes neither the pool's last free validator nor its module's last
+    // share, its validator being replaced meanwhile: the case below takes every validator but the reserve)
+    it('one caller\'s slow inputs to module A, one after another for 3 s: every check of another caller\'s module B is taken by a validator at once, and none refused', async () => {
       const p = newPool();
       try {
         const flooded = moduleWith(STALL, {}, {type: 'object'}, p);
@@ -506,22 +539,66 @@ describe('module-loading 24: the validator pool', function() {
         const flood = (async () => { while (flooding) { await checkFrom(p, flooded, STALLING, 'u_flood'); await yieldNow(); } })();
         const times = [];
         const codes = [];
+        const queued = [];
         const started = Date.now();
         while (Date.now() - started < 3000) {
           const t = Date.now();
-          codes.push(codeOf(await checkFrom(p, b, {n: 1}, 'u_b')));
+          const answer = checkFrom(p, b, {n: 1}, 'u_b');
+          if (takenAtOnce(p, b.key) < 0) queued.push(codes.length);
+          codes.push(codeOf(await answer));
           times.push(Date.now() - t);
           await new Promise((r) => setTimeout(r, 20));
         }
         flooding = false;
         await flood;
-        if (process.env.CH_POOL_NUMBERS === '1') console.log(`one flooded: B ${codes.filter((c) => c != null).length}/${codes.length} refused, p90 ${p90(times)} ms`);
+        // (how long they took is the host's, not the pool's: printed, never asserted)
+        if (process.env.CH_POOL_NUMBERS === '1') console.log(`one flooded: B ${codes.filter((c) => c != null).length}/${codes.length} refused, ${queued.length} queued, p90 ${p90(times)} ms`);
         assert.deepStrictEqual(codes.filter((c) => c != null), []);
-        assert.ok(p90(times) < 50, `p90 ${p90(times)} ms`);
+        assert.deepStrictEqual(queued, [], `of ${codes.length} checks of B, these queued`);
       } finally {
         p.close();
       }
     });
+
+    // A flood in parallel: as many slow inputs to module A in flight as the pool lets one module hold (its share: every
+    // ready validator but one, the reserve), more queued behind them, each from a caller of its own (so no caller's
+    // stall or limit holds any back). Each round waits until A holds its whole share, read from the pool, then checks
+    // B in that same turn: whatever the host's speed, B finds the reserve.
+    for (const size of [2, 3]) {
+      it(`module A flooded in parallel to its whole share (${size} validators): every check of module B is taken by the reserve at once, and none refused`, async () => {
+        const p = newPool({size: size});
+        let flooding = true;
+        let floods = [];
+        try {
+          const a = moduleWith(STALL, {}, {type: 'object'}, p);
+          const b = moduleWith({type: 'object', properties: {n: {type: 'integer'}}}, {}, {type: 'object'}, p);
+          await warmed(p);
+          let n = 0;
+          floods = Array.from({length: p.slots.length + 2}, async () => {
+            while (flooding) await checkFrom(p, a, STALLING, `u_flood${n++}`);
+          });
+          const up = (sl) => sl.ready && !sl.ending && !sl.draining;
+          const heldByA = () => p.slots.filter((sl) => up(sl) && sl.current != null && sl.current.done !== true && sl.current.key === a.key).length;
+          const queuedA = () => (p.queues.get(a.key) || []).filter((r) => r.done !== true).length;
+          for (let round = 0; round < 3; round++) {
+            // (a wait for the pool's state, never a bound on it: every validator up, A's cool-downs after its stalls
+            // passed, A holding its share with more queued)
+            await untilUp(p, () => heldByA() >= p.perModuleNow() && queuedA() > 0);
+            const share = p.perModuleNow();
+            assert.strictEqual(p.slots.filter(up).length, size, 'every validator up');
+            const answer = checkFrom(p, b, {n: round}, `u_b${round}`);
+            const at = takenAtOnce(p, b.key);
+            assert.ok(at >= 0, `round ${round}: B queued, A holding ${heldByA()} validators, its share ${share}, of ${size}`);
+            assert.strictEqual(share, size - 1, 'a share of every ready validator but one');
+            assert.strictEqual(codeOf(await answer), null, `round ${round}: B refused`);
+          }
+        } finally {
+          flooding = false;
+          await Promise.allSettled(floods);
+          p.close();
+        }
+      });
+    }
 
     // Two floods keep two validators busy flat out; B's needs a CPU of its
     // own beside them (on 2 CPUs it is starved of CPU, not of a validator).
@@ -2793,12 +2870,13 @@ describe('module-loading 24: the validator pool', function() {
           const attack = p.check(b.key, SERVICE, 'a', 'input', {input: {s: `${'a'.repeat(30)}!`}}, 'u_attacker');
           for (let w = 0; !(p.slots[0].current != null && p.slots[0].current.meta.caller === 'u_attacker') && w < 2000; w += 5) await new Promise((r) => setTimeout(r, 5));
           assert.ok(p.slots[0].current != null && p.slots[0].current.meta.caller === 'u_attacker', 'the attacker holds the home');
-          const t = Date.now();
-          const answer = await p.check(b.key, SERVICE, 'a', 'input', {input: {s: 'abc'}}, 'u_legit');
-          const ms = Date.now() - t;
-          assert.strictEqual(answer, null, `refused after ${ms} ms: ${JSON.stringify(answer && answer[0] && answer[0].code)}`);
-          assert.ok(p.slots.slice(1).some((s) => s.compiled.get(b.key) != null), 'it ran where the action was cold');
-          assert.ok(ms < 50, `${ms} ms`);
+          const answering = p.check(b.key, SERVICE, 'a', 'input', {input: {s: 'abc'}}, 'u_legit');
+          const at = takenAtOnce(p, b.key, 'u_legit');
+          assert.ok(at > 0, `taken at once by a validator other than its home (slot ${at}; -1: queued)`);
+          const taker = p.slots[at];   // (the validator itself: its place may be another's by the answer)
+          const answer = await answering;
+          assert.strictEqual(answer, null, `refused: ${JSON.stringify(answer && answer[0] && answer[0].code)}`);
+          assert.ok(taker.compiled.get(b.key) != null, 'it ran where the action was cold, compiled there');
           await attack;
         } finally {
           p.close();
