@@ -536,7 +536,7 @@ const out = {
     // not be kept: its mark across a restart, and the capability each side
     // states for it
     lostMark: {
-      rule: 'A session the runtime refused because a tightening of its own could not be kept carries tighteningsLost: true in its state. The runtime\'s ready names the optional row keys it reads (restoreReads); a daemon keeps the mark in a told state, and sends it, only to a runtime whose ready named it, saying so in its restore\'s tells (the names it keeps, each once). The runtime refuses the whole restore (CONTROL_BAD_RESTORE) for a mark tells did not name, a mark that is not exactly true, or tells naming what its ready did not; it refuses each marked session at its resume. A daemon that can\'t keep the mark is never sent it: such a runtime tells it session-gone for a refused session, once, and nothing of it after. A daemon ignores a restoreReads name it does not know.',
+      rule: 'Each refused case names its tells, or has no tells key for a restore without one. A session the runtime refused because a tightening of its own could not be kept carries tighteningsLost: true in its state. The runtime\'s ready names the optional row keys it reads (restoreReads); a daemon keeps the mark in a told state, and sends it, only to a runtime whose ready named it, saying so in its restore\'s tells (the names it keeps, each once). The runtime refuses the whole restore (CONTROL_BAD_RESTORE) for a mark tells did not name, a mark that is not exactly true, or tells naming what its ready did not; it refuses each marked session at its resume. A daemon that can\'t keep the mark is never sent it: such a runtime tells it session-gone for a refused session, once, and nothing of it after. A daemon ignores a restoreReads name it does not know.',
       restoreReads: ['tighteningsLost'],
       tells: ['tighteningsLost'],
       accepted: [
@@ -544,10 +544,14 @@ const out = {
           taken: {overrides: [], locks: [], formsLeft: 3}},
         {why: 'a marked state with a tightening, locks and unanswered, with tells',
           row: {session: 'a'.repeat(32), resume: 'f'.repeat(64), state: {overrides: [{name: 'requestTimeout', value: 20000, loosening: false, over: null, version: null}], locks: ['enabled'], formsLeft: 2, unanswered: ['module'], tighteningsLost: true}},
-          taken: {overrides: [{name: 'requestTimeout', value: 20000, loosening: false, over: null, version: null}], locks: ['enabled'], formsLeft: 2, unanswered: ['module']}}
+          taken: {overrides: [{name: 'requestTimeout', value: 20000, loosening: false, over: null, version: null}], locks: ['enabled'], formsLeft: 2, unanswered: ['module']}},
+        // (the common case once a daemon keeps the mark: tells on every
+        // restore, few rows marked)
+        {why: 'an unmarked state, with tells', row: {session: 'a'.repeat(32), resume: 'f'.repeat(64), state: {overrides: [], locks: ['requestTimeout'], formsLeft: 3}},
+          taken: {overrides: [], locks: ['requestTimeout'], formsLeft: 3}}
       ],
       refused: [
-        {why: 'a marked state, without tells', tells: null, reason: 'which tells did not name', row: {session: 'a'.repeat(32), resume: 'f'.repeat(64), state: {overrides: [], locks: [], formsLeft: 3, tighteningsLost: true}}},
+        {why: 'a marked state, without tells', reason: 'which tells did not name', row: {session: 'a'.repeat(32), resume: 'f'.repeat(64), state: {overrides: [], locks: [], formsLeft: 3, tighteningsLost: true}}},
         {why: 'a mark that is not true', tells: ['tighteningsLost'], reason: 'is not true', row: {session: 'a'.repeat(32), resume: 'f'.repeat(64), state: {overrides: [], locks: [], formsLeft: 3, tighteningsLost: false}}},
         {why: 'tells naming what the runtime never offered', tells: ['somethingElse'], reason: 'never offered', row: {session: 'a'.repeat(32), resume: 'f'.repeat(64), state: {overrides: [], locks: [], formsLeft: 3}}},
         {why: 'tells naming a key twice', tells: ['tighteningsLost', 'tighteningsLost'], reason: 'a name twice', row: {session: 'a'.repeat(32), resume: 'f'.repeat(64), state: {overrides: [], locks: [], formsLeft: 3}}},

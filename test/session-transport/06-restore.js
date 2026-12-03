@@ -280,7 +280,7 @@ describe('session-transport 06: ch-local daemon\'s restore (#255 review)', () =>
     assert.deepStrictEqual(createRestore({}).handle(plan({tells: []})), {sessions: 1});
   });
 
-  it('the shared vectors\' lostMark rows: each accepted one taken, unmarked and lost; each refused one refuses the restore, for its own reason', () => {
+  it('the shared vectors\' lostMark rows: each accepted one taken, unmarked, and lost when it was marked; each refused one refuses the restore, for its own reason', () => {
     const V = require('../../docs/superpowers/specs/shared-runtime-wire/vectors.json').restoreRows.lostMark;
     const {READS, forSessions} = require('../../lib/session-transport/restore');
     assert.deepStrictEqual([...READS], V.restoreReads);
@@ -288,11 +288,11 @@ describe('session-transport 06: ch-local daemon\'s restore (#255 review)', () =>
       const got = [];
       createRestore({importTable: (t) => got.push(forSessions(t))}).handle(plan({sessions: [c.row], tells: V.tells}));
       assert.deepStrictEqual(got[0].sessions[0].state, c.taken, c.why);
-      assert.deepStrictEqual(got[0].lost, [c.row.session], c.why);
+      assert.deepStrictEqual(got[0].lost, c.row.state.tighteningsLost === true ? [c.row.session] : [], c.why);
     }
     for (const c of V.refused) {
       const m = plan({sessions: [c.row]});
-      if (c.tells !== null) m.tells = c.tells;
+      if (Object.prototype.hasOwnProperty.call(c, 'tells')) m.tells = c.tells;
       let message = null;
       try { createRestore({}).handle(m); } catch (e) { assert.strictEqual(e.code, 'CONTROL_BAD_RESTORE', c.why); message = e.message; }
       assert.ok(message != null, `${c.why}: refused`);

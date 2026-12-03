@@ -3686,7 +3686,7 @@
       }
     ],
     "lostMark": {
-      "rule": "A session the runtime refused because a tightening of its own could not be kept carries tighteningsLost: true in its state. The runtime's ready names the optional row keys it reads (restoreReads); a daemon keeps the mark in a told state, and sends it, only to a runtime whose ready named it, saying so in its restore's tells (the names it keeps, each once). The runtime refuses the whole restore (CONTROL_BAD_RESTORE) for a mark tells did not name, a mark that is not exactly true, or tells naming what its ready did not; it refuses each marked session at its resume. A daemon that can't keep the mark is never sent it: such a runtime tells it session-gone for a refused session, once, and nothing of it after. A daemon ignores a restoreReads name it does not know.",
+      "rule": "Each refused case names its tells, or has no tells key for a restore without one. A session the runtime refused because a tightening of its own could not be kept carries tighteningsLost: true in its state. The runtime's ready names the optional row keys it reads (restoreReads); a daemon keeps the mark in a told state, and sends it, only to a runtime whose ready named it, saying so in its restore's tells (the names it keeps, each once). The runtime refuses the whole restore (CONTROL_BAD_RESTORE) for a mark tells did not name, a mark that is not exactly true, or tells naming what its ready did not; it refuses each marked session at its resume. A daemon that can't keep the mark is never sent it: such a runtime tells it session-gone for a refused session, once, and nothing of it after. A daemon ignores a restoreReads name it does not know.",
       "restoreReads": [
         "tighteningsLost"
       ],
@@ -3755,12 +3755,32 @@
               "module"
             ]
           }
+        },
+        {
+          "why": "an unmarked state, with tells",
+          "row": {
+            "session": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "resume": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+            "state": {
+              "overrides": [],
+              "locks": [
+                "requestTimeout"
+              ],
+              "formsLeft": 3
+            }
+          },
+          "taken": {
+            "overrides": [],
+            "locks": [
+              "requestTimeout"
+            ],
+            "formsLeft": 3
+          }
         }
       ],
       "refused": [
         {
           "why": "a marked state, without tells",
-          "tells": null,
           "reason": "which tells did not name",
           "row": {
             "session": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
