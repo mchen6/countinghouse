@@ -1,6 +1,7 @@
 {
   "name": "countinghouse",
   "version": "8.0.0",
+  "mcpName": "io.github.mchen6/countinghouse",
   "description": "Multi-tenant runtime for MCP tools, with metering and per-key access control",
   "bin": {
     "countinghouse": "./bin/countinghouse",
