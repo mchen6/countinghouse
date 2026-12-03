@@ -79,6 +79,30 @@ describe('usage 31: the call\'s usage id on its root token, the main thread\'s o
     const child = issue(Object.assign(ENTRY(2), {parent: root}));
     assert.strictEqual(tokens().resolve(child, {workerId: 2}).usageCall, null, 'a child entry carries its own copy');
   });
+
+  // a task run's root token: the runner's issue (lib/device-manager.js invokeJobs) takes the start hook's own id from its
+  // extra arguments, the main thread's. (The run's worker is sent its own run's id as args.usageCall, as before this,
+  // lib/job-args.js, for ctx.usage() and routed hops; the token's is never read from it.)
+  it('a task run\'s token holds the run\'s usage id, the runner\'s; a run started with none has none', () => {
+    const cli = require('../../lib/cli-options');
+    const DeviceManager = require('../../lib/device-manager');
+    cli.setOptions({workerThread: true, moduleSandbox: 'enforce'});
+    const sent = [];
+    try {
+      const device = {workerId: 31031, bindings: {'d-t': {identity: 'k', module: 'm', targets: new Set()}}, deviceList: {}, sendInvokeActionMessage: (m) => sent.push(m)};
+      DeviceManager.prototype.invokeJobs.call({}, device, 'd-t', 'svc', 'act', {}, `job-${hex()}`, () => {}, {ownerKey: `owner-${hex()}`, timeoutMs: 60000, usageCall: 57});
+      assert.strictEqual(sent.length, 1, 'the run was not sent');
+      const token = sent[0].args.token;
+      issued.push(token);
+      assert.strictEqual(tokens().usageCallOf(token), 57);
+      DeviceManager.prototype.invokeJobs.call({}, device, 'd-t', 'svc', 'act', {}, `job-${hex()}`, () => {}, {ownerKey: `owner-${hex()}`, timeoutMs: 60000});
+      assert.strictEqual(sent.length, 2, 'the second run was not sent');
+      issued.push(sent[1].args.token);
+      assert.strictEqual(tokens().usageCallOf(sent[1].args.token), null);
+    } finally {
+      cli.setOptions({});
+    }
+  });
 });
 
 describe('usage 31: the receipt of a call that took a direct hop (unit)', () => {
@@ -243,7 +267,9 @@ describe('usage 31: the broker marks the call once a direct hop is matched (unit
     assert.strictEqual(usage().totals(call).directHops, undefined);
   });
 
-  it('a callee that ended as its token was posted (an ended worker\'s post sends nothing) marks nothing', async () => {
+  // (defensive, pinned by a stub, not a reachable interleaving: the match's own isLive(callee) held in the same synchronous
+  // turn, and a worker's `ended` is set only by its exit handler)
+  it('a callee marked ended at its token\'s post (an ended worker\'s post sends nothing) marks nothing: defensive', async () => {
     const call = begin();
     const root = rootFor(call);
     const post = callee.sendPeerMeteringReplyToChild;
@@ -264,6 +290,44 @@ describe('usage 31: the broker marks the call once a direct hop is matched (unit
     await until(() => replied('m5') != null, 'the match\'s reply');
     assert.strictEqual(typeof(replied('m5').token), 'string');
     assert.strictEqual(usage().totals(call).directHops, undefined);
+  });
+
+  // a match whose token's identity the channel holds no grant for is asked the open's access check (grantOnMatch): refused
+  // there, it is answered PEER_NOT_GRANTED and marks nothing; a token with no identity is refused without a lookup
+  describe('an identity the channel does not grant', () => {
+    const authPath = require.resolve('../../lib/user-auth');
+    let savedAuth = null;
+    const lookups = [];
+    before(() => {
+      savedAuth = require.cache[authPath];
+      require.cache[authPath] = {id: authPath, filename: authPath, loaded: true, exports: (a, b, deviceID, appKey, c, d, e, cb) => {
+        lookups.push(deviceID);
+        const {CountinghouseError} = require('../../lib/countinghouse-error');
+        setImmediate(() => cb(new CountinghouseError('SYSTEM_ERROR_UNKNOWN_USER')));
+      }};
+    });
+    after(() => { if (savedAuth != null) require.cache[authPath] = savedAuth; else delete require.cache[authPath]; });
+
+    it('refused PEER_NOT_GRANTED, never served, nothing marked; and a token with no identity the same, unasked', async () => {
+      const call = begin();
+      const kept = identityKey;
+      try {
+        identityKey = `identity-31-other-${hex()}`;
+        announce(7, rootFor(call));
+        meter(7, 'm7');
+        await until(() => replied('m7') != null, 'the refusal');
+        identityKey = null;
+        announce(8, rootFor(call));
+        meter(8, 'm8');
+        await until(() => replied('m8') != null, 'the refusal');
+      } finally {
+        identityKey = kept;
+      }
+      assert.deepStrictEqual([replied('m7').token, replied('m8').token], [undefined, undefined]);
+      assert.deepStrictEqual(caller.results.map((r) => r.errCode), ['PEER_NOT_GRANTED', 'PEER_NOT_GRANTED']);
+      assert.deepStrictEqual(lookups, ['d-callee'], 'the ungranted identity asked once, the one with none never');
+      assert.strictEqual(usage().totals(call).directHops, undefined);
+    });
   });
 });
 
