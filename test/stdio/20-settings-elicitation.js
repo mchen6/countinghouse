@@ -105,11 +105,11 @@ describe('stdio 20: the settings tool asks the user in a dialog, and applies a c
       {action: 'accept', content: {approve: 'true'}}, {action: 'accept', content: {approve: 1}}, {action: 'accept'}].entries()) {
       confirmModule.resetForTests();
       const t = tool();
-      const a = await t.set('requestTimeout', '60s', 'settings tool', CLIENT);
-      const r = await t.confirm('requestTimeout', '60s', {requestState: a.inputRequired.requestState, inputResponses: {approve: answer}}, CLIENT);
+      const a = await t.set('requestTimeout', '90s', 'settings tool', CLIENT);
+      const r = await t.confirm('requestTimeout', '90s', {requestState: a.inputRequired.requestState, inputResponses: {approve: answer}}, CLIENT);
       assert.strictEqual(r.applies, 'declined', `${i}: ${JSON.stringify(answer)}`);
       assert.strictEqual(options.requestTimeout, 30000);
-      await refused(t.set('requestTimeout', '45s', 'settings tool', CLIENT), 'SETTING_DECLINED_THIS_START');
+      await refused(t.set('requestTimeout', '75s', 'settings tool', CLIENT), 'SETTING_DECLINED_THIS_START');
     }
     assert.deepStrictEqual(applied, []);
     assert.ok(history().some((h) => h.setting === 'requestTimeout' && h.change === 'declined'));
@@ -741,8 +741,8 @@ describe('stdio 20h: never silent, for confirmed changes (part 3 P2, Task 6)', f
     confirmModule.resetForTests();
     settingsTool.resetForTests();
     const t2 = tool();
-    const b = await t2.set('requestTimeout', '60s', 'settings tool', CLIENT);
-    await t2.confirm('requestTimeout', '60s', {requestState: b.inputRequired.requestState, inputResponses: {approve: {action: 'decline'}}}, CLIENT);
+    const b = await t2.set('requestTimeout', '90s', 'settings tool', CLIENT);
+    await t2.confirm('requestTimeout', '90s', {requestState: b.inputRequired.requestState, inputResponses: {approve: {action: 'decline'}}}, CLIENT);
     assert.deepStrictEqual(notices.take(null), []);
   });
 

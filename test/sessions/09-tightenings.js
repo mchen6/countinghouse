@@ -512,7 +512,7 @@ describe('sessions 09: tightenings in conversation (shared runtime B2, Task 4)',
         s.emit('replay', [{maxOutputBytes: 2 * MiB}, {requestTimeout: 60000}]);
         assert.deepStrictEqual(answers(C), [['tightenings', true, 'replay']]);
         const i = frames[C].findIndex((f) => f[0] === 'tightenings');
-        // (60 s, over today's 30 s default: held dormant, #596's high review)
+        // (60 s, over the 30 s this runtime runs at: held dormant, #596's high review)
         assert.deepStrictEqual(frames[C].slice(i + 1, i + 3), [['replace', [{maxOutputBytes: 2 * MiB, requestTimeout: 60000}]]], 'the snapshot after the answer');
       });
       it('kept: an empty replay (the shim waits for every answer)', () => {
