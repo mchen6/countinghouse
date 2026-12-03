@@ -601,6 +601,92 @@ describe('composition 18: the token store and the peer path\'s checks (unit)', f
     });
     afterEach(() => { CHUtil.ci = savedCi; Object.assign(moduleSpec, savedSpec); });
 
+    // A hop's input and output checks run under its call's own deadline, as a routed hop's: a validator that must
+    // compile the callee's action first does so under the compile budget, bounded by that deadline (#672), never inside
+    // the check's own budget. (What the pool does with it is the pool's own tests' -- module-loading 24, validation 30 --
+    // the same notAfter a routed hop gives it.)
+    const untilSeen = async (f, what) => { for (let i = 0; i < 400 && !f(); i++) await sleep(5); assert.ok(f(), what); };
+    it('a hop\'s input and output checks are given its call\'s own deadline, read when the validator needs it', async () => {
+      const given = [];
+      moduleSpec.validateSerialized = (checked, which, buffer, caller, notAfter) => { given.push([which, notAfter]); return Promise.resolve({refused: null, buffer: buffer}); };
+      const limit = require('../../lib/call-limits').of(ENTRY(caller.workerId)).requestTimeout;
+      const before = Date.now();
+      announce(3, tokens().issue(ENTRY(caller.workerId)));
+      const after = Date.now();
+      meter(3, 'm3');
+      await untilSeen(() => replyTo('m3') != null, 'm3 answered');
+      assert.ok(served('m3'), JSON.stringify(callee.replies));
+      bill(replyTo('m3').token, 'b3');
+      await untilSeen(() => replyTo('b3') != null, 'b3 answered');
+      assert.ok(!refused(replyTo('b3')) && replyTo('b3').errCode == null, JSON.stringify(replyTo('b3')));
+      assert.deepStrictEqual(given.map(([which, notAfter]) => [which, typeof notAfter]), [['input', 'function'], ['output', 'function']], 'each check given a getter');
+      const [input, output] = given.map(([, notAfter]) => notAfter());
+      // (the announcement's time plus its caller's timeout: read between the two clock reads around the announcement)
+      assert.ok(input >= before + limit && input <= after + limit, `the call's deadline: ${input - before} ms after the announcement (limit ${limit})`);
+      assert.strictEqual(output, input, 'the output check: the same call\'s deadline');
+    });
+
+    // A check answered after its call's deadline -- one the pool cut at that deadline, one that failed, one the pool
+    // could not run, or (the output) one that passed -- is the call's own timeout, as a routed hop's (sendCounted's
+    // pastDeadline): never the check's "not validated within", noted on the token. A refusal of the data's own by its
+    // schema keeps its code (the input's: composition 27).
+    describe('a hop\'s check answered past its call\'s deadline', () => {
+      afterEach(() => { cli.setOptions({workerThread: true, mcpToolCallCost: 1, requestTimeout: 30}); });
+      const {CountinghouseError} = require('../../lib/countinghouse-error');
+      const cut = () => ({refused: [new CountinghouseError('VALIDATION_TIMEOUT')]});
+      // (a check held until its getter's deadline has passed, then answered as given. The call runs under the file's 30 s
+      // until its check is held, whatever the host's speed; then its timeout is tightened to 100 ms, as an operator's
+      // or a session's tightening is, read through the same getter)
+      const heldPast = (which, answer, held) => (checked, w, buffer, c, notAfter) => {
+        if (w !== which) return Promise.resolve({refused: null, buffer: buffer});
+        held.push(notAfter);
+        cli.setOptions({workerThread: true, mcpToolCallCost: 1, requestTimeout: 0.1});   // seconds: 100 ms
+        return new Promise((resolve, reject) => {
+          const go = () => (Date.now() >= notAfter() ? (answer === 'throws' ? reject(new Error('the check failed')) : resolve(answer(buffer))) : setTimeout(go, 5));
+          go();
+        });
+      };
+      const notRun = () => ({refused: [new CountinghouseError('DEVICE_INVOKE_EXCEPTION', 'the module\'s validation failed to run')]});
+      for (const [label, answer] of [['cut at the deadline', cut], ['failed', 'throws'], ['not run by its validator', notRun], ['passed', (buffer) => ({refused: null, buffer: buffer})]]) {
+        it(`the input's check, ${label} past the deadline: PEER_CHANNEL_TIMEOUT, noted on the token as that`, async () => {
+          const held = [];
+          moduleSpec.validateSerialized = heldPast('input', answer, held);
+          const t = tokens().issue(ENTRY(caller.workerId));
+          announce(5, t);
+          meter(5, 'm5');
+          await untilSeen(() => replyTo('m5') != null, 'm5 answered');
+          assert.strictEqual(held.length, 1);
+          assert.strictEqual(replyTo('m5').errCode, 'PEER_CHANNEL_TIMEOUT', JSON.stringify(replyTo('m5')));
+          const noted = tokens().refusedOf(t);
+          assert.ok(noted == null || noted.code === 'PEER_CHANNEL_TIMEOUT', JSON.stringify(noted));
+          assert.deepStrictEqual(billed, []);
+        });
+        it(`the output's check, ${label} past the deadline: PEER_CHANNEL_TIMEOUT, nothing billed or delivered`, async () => {
+          const held = [];
+          moduleSpec.validateSerialized = heldPast('output', answer, held);
+          announce(6, tokens().issue(ENTRY(caller.workerId)));
+          meter(6, 'm6');
+          await untilSeen(() => replyTo('m6') != null, 'm6 answered');
+          assert.ok(served('m6'), JSON.stringify(replyTo('m6')));
+          bill(replyTo('m6').token, 'b6');
+          await untilSeen(() => replyTo('b6') != null, 'b6 answered');
+          assert.strictEqual(held.length, 1);
+          assert.strictEqual(replyTo('b6').errCode, 'PEER_CHANNEL_TIMEOUT', JSON.stringify(replyTo('b6')));
+          assert.deepStrictEqual([billed, caller.results.filter((r) => r.invokeId === 6 && r.errCode == null).length], [[], 0]);
+        });
+      }
+      it('the output\'s check, refused by its schema past the deadline: that refusal, nothing billed or delivered', async () => {
+        const held = [];
+        moduleSpec.validateSerialized = heldPast('output', () => ({refused: [new CountinghouseError('OUTPUT_DATA_VALIDATION_FAIL', 'late')]}), held);
+        announce(7, tokens().issue(ENTRY(caller.workerId)));
+        meter(7, 'm7');
+        await untilSeen(() => replyTo('m7') != null, 'm7 answered');
+        bill(replyTo('m7').token, 'b7');
+        await untilSeen(() => caller.results.some((r) => r.invokeId === 7), 'the caller answered');
+        assert.deepStrictEqual([caller.results.filter((r) => r.invokeId === 7).map((r) => r.errCode), billed], [['OUTPUT_DATA_VALIDATION_FAIL'], []]);
+      });
+    });
+
     it('a metering request matched by its announcement is served with the callee\'s own token; the bill request then bills the token\'s caller, once', async () => {
       const e = ENTRY(caller.workerId);
       announce(1, tokens().issue(e));
