@@ -410,6 +410,8 @@ describe('composition 18: jobs, by their owner\'s identity', function() {
 //   - the balance deduction's deadline is about 500 ms.
 describe('composition 18: the token store and the peer path\'s checks (unit)', function() {
   this.timeout(20000);
+  // (the describe's own temp trees, removed even on failure: test-tmp forFile, its hooks the describe's last line)
+  const trees = require('../helpers/test-tmp').forFile(['ch-c18-rebind-']);
   const cli = require('../../lib/cli-options');
   const CHUtil = require('../../lib/countinghouse-util');
   const LOG = require('../../lib/logger');
@@ -501,6 +503,7 @@ describe('composition 18: the token store and the peer path\'s checks (unit)', f
 
   describe('the broker: announce and match', () => {
     let broker = null, caller = null, callee = null, billed = null, savedCi = null, savedSpec = null;
+    const PeerChannelBroker = require('../../lib/peer-channel-broker');
     const moduleSpec = require('../../lib/module-spec');
     const {serialize, toArrayBuffer, decode} = require('../../lib/serialized-result');
     const bytes = (v) => toArrayBuffer(serialize(v));
@@ -513,8 +516,19 @@ describe('composition 18: the token store and the peer path\'s checks (unit)', f
     const TARGET = {deviceID: 'd-callee', serviceID: 'svc', actionName: 'bump'};
     const invokeOf = new Map();
     const meter = (invokeId, msgID) => { invokeOf.set(msgID, invokeId); return broker.handleMeteringRequest({channel: pair(), invokeId: invokeId}, msgID, callee); };
-    const announce = (invokeId, token, from, target) => broker.handleAnnouncement(Object.assign({channel: pair(), invokeId: invokeId, token: token, epoch: EPOCH,
+    const announceBare = (invokeId, token, from, target) => broker.handleAnnouncement(Object.assign({channel: pair(), invokeId: invokeId, token: token, epoch: EPOCH,
       inputBytes: bytes({input: {}})}, target || TARGET), from || caller);
+    // (announced on a channel that grants the token's identity its target, as the channel's open records it: the open's
+    // access check is not what these cases are about; announceBare grants nothing)
+    // (an identity granted a device on a channel already open between two workers, as a later request's open records it:
+    // the broker's own grant(), its messages to the workers taken by stand-ins)
+    const grantOn = (pairKey, appKey, deviceID) => broker.grant(deviceID, appKey, {workerId: Number(pairKey.split(':')[0]), sendPeerChannelGrantToChild: () => {}, sendPeerChannelDenyToChild: () => {}}, {workerId: Number(pairKey.split(':')[1]), sendPeerChannelAllowToChild: (m, cb) => cb(null)}, []);
+    const announce = (invokeId, token, from, target) => {
+      const e = tokens().resolve(token, {workerId: (from || caller).workerId});
+      const ch = broker.channelRegistry[pair()];
+      if (e != null && ch != null) grantOn(pair(), tokens().identityOf(e), (target || TARGET).deviceID);
+      return announceBare(invokeId, token, from, target);
+    };
     const bill = (token, msgID) => broker.handleBillRequest({token: token, outputBytes: bytes({output: {ok: true}})}, msgID, callee);
     // (a refusal the main thread answered the caller with itself: the callee is told only that, so what was refused is what
     // the caller was sent for that invoke)
@@ -532,7 +546,6 @@ describe('composition 18: the token store and the peer path\'s checks (unit)', f
       savedCi = CHUtil.ci;
       billed = [];
       CHUtil.ci = {recordCall: (key, tool, cost, cb) => { billed.push(key); cb(null, {charged: cost, balance: 99}); }};
-      const PeerChannelBroker = require('../../lib/peer-channel-broker');
       caller = wm(11);
       callee = wm(12);
       // the calling module (its token's device, d-callee in ENTRY) declared
@@ -600,6 +613,428 @@ describe('composition 18: the token store and the peer path\'s checks (unit)', f
       assert.strictEqual(tokens().refusedOf(t), null);
     });
     afterEach(() => { CHUtil.ci = savedCi; Object.assign(moduleSpec, savedSpec); });
+
+    // A channel's grants are its open's access checks, per identity (grant(), addGrant). A match whose token's identity
+    // the channel holds no grant for (its module rebound since the open: a token's identity is the binding's at its issue)
+    // is asked the same access check an open asks, before anything of the callee's own is said: granted, the grant is
+    // recorded and the invoke served; refused, PEER_NOT_GRANTED; a lookup that fails or does not answer in time, the
+    // open's own refusal for a caller it could not confirm. One lookup for the misses of one identity on one device.
+    describe('a matched invoke whose identity its channel holds no grant for', () => {
+      const {meterId} = require('../../lib/key-fingerprint');
+      const {CountinghouseError, setRetryAfter} = require('../../lib/countinghouse-error');
+      const authPath = require.resolve('../../lib/user-auth');
+      let savedAuth = null, kept = null;
+      // what the stubbed lookup answers, per identity: 'yes', 'no', 'error', 'limited' (a refusal with a retry hint, the
+      // limiter's) or 'never' (held in `late`, and answered when released as the identity's access is then: 'never' still,
+      // yes); each lookup asked
+      const access = new Map();
+      let lookups = [], late = [];
+      before(() => {
+        const {snapshot} = require('../helpers/options-scope');
+        kept = snapshot();
+        savedAuth = require.cache[authPath];
+        require.cache[authPath] = {id: authPath, filename: authPath, loaded: true, exports: (a, b, deviceID, appKey, c, d, e, cb) => {
+          lookups.push([String(appKey), deviceID]);
+          const answer = (how) => {
+            const err = (how === 'yes') ? null : (how === 'limited') ? setRetryAfter(new CountinghouseError('UNAUTH_RATE_LIMITED'), 1000, 60000)
+              : new CountinghouseError(how === 'error' ? 'SYSTEM_ERROR_USERDB_NA' : 'SYSTEM_ERROR_UNKNOWN_USER');
+            return (err == null) ? cb(null, {}) : cb(err);
+          };
+          const how = access.get(String(appKey)) || 'no';
+          if (how === 'never') return late.push(() => { const now = access.get(String(appKey)) || 'no'; answer(now === 'never' ? 'yes' : now); });
+          return setImmediate(() => answer(how));
+        }};
+      });
+      after(() => {
+        require('../helpers/options-scope').restore(kept);
+        if (savedAuth != null) require.cache[authPath] = savedAuth; else delete require.cache[authPath];
+      });
+      // the lookup's deadline on a clock of the case's own: run only when a case says so (due)
+      let timers = [];
+      beforeEach(() => {
+        access.clear();
+        lookups = [];
+        late = [];
+        timers = [];
+        broker.setClockForTests({setTimeout: (fn, ms) => { const t = {fn, ms}; timers.push(t); return t; }, clearTimeout: (t) => { timers = timers.filter((x) => x !== t); }});
+      });
+      const due = () => { for (const t of timers.splice(0)) t.fn(); };
+      const key = (who) => `identity-${who}-${hex()}`;
+      const as = (identityKey) => tokens().issue(Object.assign(ENTRY(caller.workerId), {identityKey}));
+      const grantOnly = (k) => { broker.channelRegistry[pair()].grants = {g: {deviceID: 'd-callee', id: 'id-x', meters: new Set([meterId(k)])}}; };
+      const grantsFor = (k) => Object.values(broker.channelRegistry[pair()].grants).filter((g) => g.deviceID === 'd-callee' && g.meters.has(meterId(k))).length;
+      const codesFor = (invokeId) => caller.results.filter((r) => r.invokeId === invokeId).map((r) => r.errCode);
+      const notServed = (msgID) => !served(msgID) && callee.replies.filter((r) => r.msgID === msgID).length === 1;
+      const answeredTo = (msgID) => callee.replies.some((r) => r.msgID === msgID);
+      // (one access check asks user-auth once, or twice when the identity index had to wait for the key: unit runs keep no
+      // index, so a check here is counted by its asks for one identity checked alone)
+      const asksFor = (k) => lookups.filter(([a]) => a === k).length;
+      const turns = () => new Promise((r) => setImmediate(() => setImmediate(r)));
+      // (the held answers given, and any ask they lead to, until none is left)
+      const release = async () => { while (late.length > 0) { for (const f of late.splice(0)) f(); await turns(); } };
+      // waits on something observable, bounded
+      const until = async (pred, what) => {
+        const end = Date.now() + 5000;
+        while (!pred()) {
+          if (Date.now() > end) throw new Error(`not within 5000 ms: ${what}`);
+          await sleep(5);
+        }
+      };
+      // the callee over its message rate for this invoke's metering request (lib/worker-message.js)
+      const busyMeter = (invokeId, msgID) => { invokeOf.set(msgID, invokeId); return broker.handleMeteringRateLimited({channel: pair(), invokeId: invokeId}, msgID, callee); };
+      // what the caller's share holds: [bytes, count]
+      const share = () => [broker.announcedByWorker.get(caller.workerId) || 0, broker.announcedCountByWorker.get(caller.workerId) || 0];
+      const announce = announceBare;
+
+      it('an identity the lookup refuses is answered PEER_NOT_GRANTED, never served; the one granted at the open is served, never looked up', async () => {
+        const x = key('x');
+        const y = key('y');
+        grantOnly(x);
+        announce(5, as(x));
+        meter(5, 'm5');
+        announce(6, as(y));
+        meter(6, 'm6');
+        await until(() => answeredTo('m5') && answeredTo('m6'), 'both answered');
+        assert.ok(served('m5'), `the granted identity served: ${JSON.stringify(replyTo('m5'))}`);
+        assert.ok(notServed('m6') && replyTo('m6').answered === true, `the other identity not served: ${JSON.stringify(replyTo('m6'))}`);
+        assert.deepStrictEqual(codesFor(6), ['PEER_NOT_GRANTED']);
+        assert.deepStrictEqual([asksFor(x), asksFor(y), lookups.every(([, d]) => d === 'd-callee')], [0, 1, true]);
+        assert.strictEqual(grantsFor(y), 0, 'a refused identity was granted');
+      });
+
+      it('an identity the lookup grants is served and its grant recorded: its next invoke asks no lookup', async () => {
+        const y = key('y');
+        grantOnly(key('x'));
+        access.set(y, 'yes');
+        announce(6, as(y));
+        meter(6, 'm6');
+        await until(() => answeredTo('m6'), 'm6 answered');
+        assert.ok(served('m6'), JSON.stringify(replyTo('m6')));
+        assert.strictEqual(grantsFor(y), 1, 'the grant was not recorded');
+        const asked = asksFor(y);
+        assert.ok(asked >= 1, 'no access check was asked');
+        announce(7, as(y));
+        meter(7, 'm7');
+        await until(() => answeredTo('m7'), 'm7 answered');
+        assert.ok(served('m7'), JSON.stringify(replyTo('m7')));
+        assert.strictEqual(asksFor(y), asked, 'asked again for an identity the channel now grants');
+      });
+
+      it('the misses of one identity on one device wait on one lookup', async () => {
+        const alone = key('alone');
+        const y = key('y');
+        grantOnly(key('x'));
+        access.set(alone, 'yes');
+        access.set(y, 'yes');
+        announce(13, as(alone));
+        meter(13, 'm13');
+        await until(() => answeredTo('m13'), 'm13 answered');
+        assert.ok(served('m13'), JSON.stringify(replyTo('m13')));
+        for (const n of [8, 9]) announce(n, as(y));
+        meter(8, 'm8');
+        meter(9, 'm9');
+        await until(() => answeredTo('m8') && answeredTo('m9'), 'both answered');
+        assert.ok(served('m8') && served('m9'), JSON.stringify(callee.replies));
+        assert.strictEqual(asksFor(y), asksFor(alone), 'two misses asked more than one check');
+      });
+
+      it('a lookup that fails, or does not answer by its deadline, is the refusal of a caller not confirmed: nothing served or granted, and a late answer changes nothing', async () => {
+        const y = key('y');
+        const z = key('z');
+        grantOnly(key('x'));
+        access.set(y, 'error');
+        access.set(z, 'never');
+        announce(10, as(y));
+        meter(10, 'm10');
+        announce(11, as(z));
+        meter(11, 'm11');
+        await until(() => answeredTo('m10'), 'm10 answered');
+        assert.ok(notServed('m10'), JSON.stringify(replyTo('m10')));
+        assert.deepStrictEqual(codesFor(10), ['SYSTEM_ERROR_USERDB_NA']);
+        await turns();
+        assert.strictEqual(answeredTo('m11'), false, 'answered before its lookup did');
+        // (its deadline: --peerChannelAuthLookupTimeoutMs on the broker's clock)
+        assert.deepStrictEqual(timers.map((t) => t.ms), [cli.peerChannelAuthLookupTimeoutMs]);
+        due();
+        await until(() => answeredTo('m11'), 'm11 answered at its deadline');
+        assert.ok(notServed('m11'), JSON.stringify(replyTo('m11')));
+        assert.deepStrictEqual(codesFor(11), ['SYSTEM_ERROR_USERDB_NA']);
+        await release();
+        assert.ok(notServed('m11'), `the late answer was acted on: ${JSON.stringify(callee.replies)}`);
+        assert.deepStrictEqual(codesFor(11), ['SYSTEM_ERROR_USERDB_NA']);
+        assert.deepStrictEqual([grantsFor(y), grantsFor(z)], [0, 0]);
+      });
+
+      it('a lookup refused with a retry hint (the limiter\'s) passes that refusal on, as the open does: never PEER_NOT_GRANTED', async () => {
+        const y = key('y');
+        grantOnly(key('x'));
+        access.set(y, 'limited');
+        announce(14, as(y));
+        meter(14, 'm14');
+        await until(() => answeredTo('m14'), 'm14 answered');
+        assert.ok(notServed('m14'), JSON.stringify(replyTo('m14')));
+        assert.deepStrictEqual(codesFor(14), ['UNAUTH_RATE_LIMITED']);
+        assert.strictEqual(grantsFor(y), 0);
+      });
+
+      it('a match waiting on its lookup holds its input against its caller\'s share until it is answered, then releases it once', async () => {
+        const y = key('y');
+        grantOnly(key('x'));
+        access.set(y, 'never');
+        const before = share();
+        announce(15, as(y));
+        const announcedShare = share();
+        assert.ok(announcedShare[0] > before[0] && announcedShare[1] === before[1] + 1, JSON.stringify([before, announcedShare]));
+        meter(15, 'm15');
+        await turns();
+        assert.deepStrictEqual([answeredTo('m15'), share()], [false, announcedShare], 'released while its lookup waits');
+        await release();
+        await until(() => answeredTo('m15'), 'm15 answered');
+        assert.deepStrictEqual(share(), before, 'not released, or released twice');
+      });
+
+      for (const what of ['its call answered', 'its channel gone']) {
+        it(`a match whose state changed while its lookup ran is asked its checks again: ${what}, nothing served`, async () => {
+          const y = key('y');
+          grantOnly(key('x'));
+          access.set(y, 'never');
+          const t = as(y);
+          announce(12, t);
+          meter(12, 'm12');
+          await turns();
+          assert.strictEqual(answeredTo('m12'), false, 'answered before its lookup did');
+          if (what === 'its call answered') tokens().drop(t); else delete broker.channelRegistry[pair()];
+          await release();
+          await until(() => answeredTo('m12'), 'm12 answered');
+          assert.ok(notServed('m12'), JSON.stringify(callee.replies));
+        });
+      }
+
+      // A callee over its message rate with the invoke announced is answered by the main thread (meteringRateLimited): a
+      // recorded identity hears the callee is busy, with no lookup; another is looked up first, as at a match, so one the
+      // store grants hears busy, never not granted, and one it refuses hears not granted, never the callee's state.
+      it('a callee over its rate: a recorded identity is told busy with no lookup at all', async () => {
+        const x = key('x');
+        grantOnly(x);
+        announce(20, as(x));
+        busyMeter(20, 'm20');
+        await until(() => answeredTo('m20'), 'm20 answered');
+        assert.deepStrictEqual([codesFor(20), lookups.length], [['PEER_CALLEE_BUSY'], 0]);
+      });
+
+      for (const [how, code, granted] of [['yes', 'PEER_CALLEE_BUSY', 1], ['no', 'PEER_NOT_GRANTED', 0], ['error', 'SYSTEM_ERROR_USERDB_NA', 0]]) {
+        it(`a callee over its rate, an identity the channel holds no grant for, its lookup answering ${how}: ${code}`, async () => {
+          const y = key('y');
+          grantOnly(key('x'));
+          access.set(y, how);
+          announce(21, as(y));
+          busyMeter(21, 'm21');
+          await until(() => answeredTo('m21'), 'm21 answered');
+          assert.deepStrictEqual([codesFor(21), asksFor(y) >= 1, grantsFor(y)], [[code], true, granted]);
+          assert.ok(!served('m21') && replyTo('m21').answered === true, JSON.stringify(replyTo('m21')));
+        });
+      }
+
+      it('a callee over its rate, its identity\'s lookup waiting: its input held against its caller\'s share, released once at the answer', async () => {
+        const y = key('y');
+        grantOnly(key('x'));
+        access.set(y, 'never');
+        const before = share();
+        announce(22, as(y));
+        const announcedShare = share();
+        busyMeter(22, 'm22');
+        await turns();
+        assert.deepStrictEqual([answeredTo('m22'), share()], [false, announcedShare], 'released while its lookup waits');
+        await release();
+        await until(() => answeredTo('m22'), 'm22 answered');
+        assert.deepStrictEqual([codesFor(22), share()], [['PEER_CALLEE_BUSY'], before]);
+      });
+
+      // An invoke whose metering request the main thread refused before its announcement (recordRefused) is answered at
+      // its announcement from that record: an identity the channel holds no grant for is looked up first, the record
+      // already taken (no sweep finds it) and a second announcement of it not answered again.
+      for (const [how, code] of [['yes', 'PEER_CALLEE_BUSY'], ['no', 'PEER_NOT_GRANTED']]) {
+        it(`a refusal record answered at its announcement, an identity the channel holds no grant for, its lookup answering ${how}: ${code}, once`, async () => {
+          const y = key('y');
+          grantOnly(key('x'));
+          access.set(y, 'never');
+          const t = as(y);
+          busyMeter(23, 'm23');
+          assert.ok(replyTo('m23') != null && replyTo('m23').answered === true, `not recorded: ${JSON.stringify(replyTo('m23'))}`);
+          announce(23, t);
+          await turns();
+          assert.deepStrictEqual([codesFor(23), asksFor(y)], [[], 1], 'answered before its lookup did');
+          // (meanwhile: a second announcement of it, and the sweep)
+          announce(23, t);
+          broker.sweep();
+          await turns();
+          assert.deepStrictEqual([codesFor(23), caller.refusals.filter((r) => r.invokeId === 23).length], [[], 0], 'answered meanwhile');
+          access.set(y, how);
+          await release();
+          await until(() => codesFor(23).length > 0, 'answered at its lookup');
+          await turns();
+          assert.deepStrictEqual(codesFor(23), [code]);
+          assert.deepStrictEqual([broker.announced.has(`${pair()}/23`), broker.refusedPending.size], [false, 0], 'held after its answer');
+        });
+      }
+
+      // A pair opened again while a lookup of the old one waits is another channel: its own lookup, never the old one's,
+      // and an invoke of the old one is answered as one of a channel gone, whatever the old lookup says.
+      const reopen = () => { const old = broker.channelRegistry[pair()]; broker.channelRegistry[pair()] = {callerWM: old.callerWM, calleeWM: old.calleeWM, grants: {}}; };
+      it('a pair opened again during a match\'s lookup: the new channel\'s match asks its own lookup and is served; the old one\'s is not served', async () => {
+        const y = key('y');
+        grantOnly(key('x'));
+        access.set(y, 'never');
+        announce(30, as(y));
+        meter(30, 'm30');
+        await turns();
+        assert.deepStrictEqual([answeredTo('m30'), asksFor(y)], [false, 1]);
+        reopen();
+        access.set(y, 'yes');
+        announce(31, as(y));
+        meter(31, 'm31');
+        await until(() => answeredTo('m31'), 'm31 answered while the old lookup still waits');
+        assert.ok(served('m31'), JSON.stringify(replyTo('m31')));
+        assert.deepStrictEqual([grantsFor(y), asksFor(y) >= 2, answeredTo('m30')], [1, true, false]);
+        await release();
+        await until(() => answeredTo('m30'), 'm30 answered');
+        assert.ok(notServed('m30'), JSON.stringify(replyTo('m30')));
+      });
+
+      it('a pair opened again during a record\'s lookup: the same invoke id on the new channel is held as its own, never dropped; the old one answered once', async () => {
+        const y = key('y');
+        grantOnly(key('x'));
+        access.set(y, 'never');
+        busyMeter(24, 'm24');
+        announce(24, as(y));
+        await turns();
+        assert.deepStrictEqual([codesFor(24), broker.refusedPending.size], [[], 1]);
+        reopen();
+        announce(24, as(y));
+        assert.ok(broker.announced.has(`${pair()}/24`), 'the new channel\'s invoke was dropped');
+        await release();
+        await until(() => codesFor(24).length > 0, 'the old invoke answered');
+        await turns();
+        assert.deepStrictEqual([codesFor(24).length, broker.refusedPending.size, broker.announced.has(`${pair()}/24`)], [1, 0, true]);
+      });
+    });
+
+    // End to end, in-process, on the store that can move a module's identity while the module runs (--authProvider
+    // sqlite: bind-module upserts it, and the next composition pass reads it): the real pass on a device manager binds
+    // the caller module, the operator's CLI changes the store, and the hop after is decided by the real access check
+    // (user-auth, the provider) against what the store says then.
+    describe('a calling module rebound in the sqlite store while its channel is open (end to end, in-process)', () => {
+      const {execFileSync} = require('child_process');
+      const DeviceManager = require('../../lib/device-manager');
+      const WorkerMessage = require('../../lib/worker-message');
+      const {meterId} = require('../../lib/key-fingerprint');
+      let dir = null;
+      before(() => { dir = trees.mkdtemp('ch-c18-rebind-'); });
+      // waits on something observable, bounded
+      const until = async (pred, ms, what) => {
+        const end = Date.now() + ms;
+        while (!pred()) {
+          if (Date.now() > end) throw new Error(`not within ${ms} ms: ${what}`);
+          await sleep(10);
+        }
+      };
+
+      it('the hop after a rebind is checked against the store: the new identity refused while ungranted, served once granted; a token from before the move decided by its own identity, X', async () => {
+        const dbPath = path.join(dir, 'auth.sqlite3');
+        // (the operator's own CLI on the store, as a running server's operator uses it)
+        const store = (args) => {
+          const k = require('../helpers/auth-cli').keyed(args);
+          execFileSync(process.execPath, [path.join(ROOT, 'bin', 'countinghouse-auth-sqlite.js'), '--dbPath', dbPath].concat(k.args),
+            {cwd: ROOT, input: k.input, stdio: ['pipe', 'pipe', 'pipe']});
+        };
+        const X = `rg-identity-x-${hex()}`;
+        const Y = `rg-identity-y-${hex()}`;
+        const CALLER_ID = deviceIDForName('rg-caller');
+        const TARGET_ID = deviceIDForName('rg-callee');
+        const SERVICE = 'urn:example-com:serviceId:svc';
+        const target = {deviceID: TARGET_ID, serviceID: SERVICE, actionName: 'bump'};
+        store(['add-user', X, 'rg-x']);
+        store(['grant', X, TARGET_ID]);
+        store(['bind-module', X, 'rg-caller']);
+        store(['add-user', Y, 'rg-y']);
+        store(['grant', Y, TARGET_ID]);
+        // the server's provider is this store for the case (its lookups the store's own, through the guard), as the
+        // provider-backed test above stands one in
+        const auth = require('../../lib/auth');
+        const SqliteAuthProvider = require('../../lib/auth/sqlite-provider');
+        const sq = new SqliteAuthProvider({dbPath: dbPath});
+        const real = auth.guarded(sq);
+        const provider = auth.getAuthProvider();
+        const kept = {authenticate: provider.authenticate, identityForModule: provider.identityForModule};
+        try {
+          provider.authenticate = (...a) => real.authenticate(...a);
+          provider.identityForModule = (...a) => real.identityForModule(...a);
+          // the two workers as the pass sees them: each a loaded module's proxy, the caller declaring the callee's action
+          for (const [w, name, id, spec, calls] of [
+            [caller, 'rg-caller', CALLER_ID, {device: {friendlyName: 'rg-caller', serviceList: {}}}, ['rg-callee/svc.bump']],
+            [callee, 'rg-callee', TARGET_ID, {device: {friendlyName: 'rg-callee', serviceList: {[SERVICE]: {actionList: [{name: 'bump'}]}}}}, null]]) {
+            Object.setPrototypeOf(w, WorkerMessage.prototype);
+            Object.assign(w, {hostModuleName: name, modulePath: `/mods/${name}`, deviceList: {[id]: spec}, bindings: {},
+              packageInfo: (calls != null) ? {name: name, countinghouse: {calls: calls}} : {name: name}});
+          }
+          const dm = Object.assign(Object.create(DeviceManager.prototype), {deviceMap: {[CALLER_ID]: caller, [TARGET_ID]: callee},
+            moduleManager: null, notifyDeviceLoad: {}, peerChannelBroker: broker,
+            // (a loaded device's query answered from the map, as onQueryDevice answers it)
+            emit: (ev, id, cb) => (ev === 'querydevice' ? cb(dm.deviceMap[id] == null ? new Error('not loaded') : null, dm.deviceMap[id]) : false),
+            relayComposition: (dev, msg, cb) => cb(null),
+            announceReady: () => {}, announceDiscovered: () => {}, toolsetChanged: () => {}, forgetDecision: () => {}});
+          broker.dm = dm;
+          const bound = () => (caller.bindings[CALLER_ID] != null ? caller.bindings[CALLER_ID].identity : undefined);
+          // (a module's token, as the device manager issues it: its binding's identity at the issue)
+          const hopToken = () => tokens().issue({billingKey: `rg-payer-${hex()}`, identityKey: bound(), module: 'rg-caller', workerId: caller.workerId, deviceID: CALLER_ID});
+          const hop = async (invokeId, token) => {
+            announceBare(invokeId, token, caller, target);
+            meter(invokeId, `m${invokeId}`);
+            await until(() => callee.replies.some((r) => r.msgID === `m${invokeId}`), 5000, `m${invokeId} answered`);
+            return replyTo(`m${invokeId}`);
+          };
+          const grantsFor = (k) => Object.values(broker.channelRegistry[pair()].grants).filter((g) => g.deviceID === TARGET_ID && g.meters.has(meterId(k))).length;
+
+          // the startup pass: the caller runs as X; its channel opened under X's grant on the callee
+          dm.verificationPass(null);
+          await until(() => bound() === X, 5000, 'bound to X');
+          grantOn(pair(), X, TARGET_ID);
+          const before = hopToken();
+          assert.ok(served((await hop(31, hopToken())).msgID), JSON.stringify(callee.replies));
+
+          // the store moves the module to Y (still granted the callee, so the pass binds it); a load's pass reads it
+          store(['bind-module', Y, 'rg-caller']);
+          dm.verificationPass(null);
+          await until(() => bound() === Y, 5000, 'bound to Y');
+          // Y's grant on the callee removed after the pass: the channel, opened under X, holds none for Y
+          store(['revoke', Y, TARGET_ID]);
+          const r32 = await hop(32, hopToken());
+          assert.ok(!served(r32.msgID) && r32.answered === true, JSON.stringify(r32));
+          assert.deepStrictEqual(caller.results.filter((r) => r.invokeId === 32).map((r) => r.errCode), ['PEER_NOT_GRANTED']);
+          assert.strictEqual(grantsFor(Y), 0, 'a refused identity was granted');
+          // the token issued before the move carries X, its binding's identity at its issue: served by the channel's grant
+          // for X, recorded at the open (that record re-checked against the store by the channel's periodic re-check,
+          // recheckGrants, which closes the channel on a refusal: auth 19)
+          assert.ok(served((await hop(33, before)).msgID), JSON.stringify(replyTo('m33')));
+          // Y granted again: its next hop served, the grant recorded
+          store(['grant', Y, TARGET_ID]);
+          assert.ok(served((await hop(34, hopToken())).msgID), JSON.stringify(replyTo('m34')));
+          assert.strictEqual(grantsFor(Y), 1, 'the grant was not recorded');
+          // its twin: with X's grant gone from the store and from the channel, the same pre-move token is asked for X and
+          // refused -- what served it above was X's own grant, never the binding's identity now (Y, granted)
+          store(['revoke', X, TARGET_ID]);
+          const grants = broker.channelRegistry[pair()].grants;
+          for (const k of Object.keys(grants)) if (grants[k].meters.has(meterId(X))) delete grants[k];
+          const r35 = await hop(35, before);
+          assert.ok(!served(r35.msgID) && r35.answered === true, JSON.stringify(r35));
+          assert.deepStrictEqual(caller.results.filter((r) => r.invokeId === 35).map((r) => r.errCode), ['PEER_NOT_GRANTED']);
+          assert.deepStrictEqual([grantsFor(X), grantsFor(Y)], [0, 1]);
+        } finally {
+          Object.assign(provider, kept);
+          if (sq.db != null) sq.db.close();
+        }
+      });
+    });
 
     it('a metering request matched by its announcement is served with the callee\'s own token; the bill request then bills the token\'s caller, once', async () => {
       const e = ENTRY(caller.workerId);
@@ -930,6 +1365,7 @@ describe('composition 18: the token store and the peer path\'s checks (unit)', f
       const seen = [];
       moduleSpec.checkInput = (own, deviceID, serviceID, actionName) => { seen.push(`${deviceID}|${serviceID}|${actionName}`); return {key: 'k', serviceID, actionName}; };
       const e = ENTRY(caller.workerId);
+      grantOn(pair(), e.identityKey, TARGET.deviceID);
       broker.handleAnnouncement(Object.assign({channel: pair(), invokeId: 44, token: tokens().issue(e), epoch: EPOCH, inputBytes: bytes({input: {v: 'caller'}})}, TARGET), caller);
       broker.handleMeteringRequest({channel: pair(), invokeId: 44, deviceID: 'd-callee', serviceID: 'svc', actionName: 'loose', inputBytes: bytes({input: {v: 'callee'}})}, 'm44', callee);
       await sleep(50);
@@ -1598,6 +2034,7 @@ describe('composition 18: the token store and the peer path\'s checks (unit)', f
       const other = wm(14);
       other.bindings = {'d-other': {identity: null, module: 'other', targets: new Set()}};   // (its verdict decided)
       broker.channelRegistry[`${caller.workerId}:${other.workerId}`] = {callerWM: caller, calleeWM: other, grants: {}};
+      grantOn(`${caller.workerId}:${other.workerId}`, e.identityKey, 'd-other');
       broker.dm.deviceMap['d-other'] = other;
       broker.handleAnnouncement({channel: `${caller.workerId}:${other.workerId}`, invokeId: 1, token: tokens().issue(e), epoch: EPOCH,
         deviceID: 'd-other', serviceID: 'svc', actionName: 'bump', inputBytes: bytes({input: {}})}, caller);
@@ -3650,8 +4087,10 @@ describe('composition 18: the token store and the peer path\'s checks (unit)', f
       }
     });
 
-    it('over a direct peer channel, through the match: a callee with no verdict on a device the channel doesn\'t grant its caller is not granted, never not ready', () => {
+    it('over a direct peer channel, through the match: a callee with no verdict on a device the channel doesn\'t grant its caller is not granted, never not ready', async () => {
       const PeerChannelBroker = require('../../lib/peer-channel-broker');
+      // (and its access check, asked as the channel holds no grant for it on this device, refuses it)
+      denied.add('caller-id');
       const replies = [];
       const callee = Object.assign(worker(CALLEE, []), {ended: null, moduleSpec: {}, sendPeerMeteringReplyToChild: (m) => replies.push(m)});
       const results = [];
@@ -3665,6 +4104,8 @@ describe('composition 18: the token store and the peer path\'s checks (unit)', f
         const {serialize, toArrayBuffer} = require('../../lib/serialized-result');
         b.handleAnnouncement({channel: pairKey, invokeId: 1, token: token, epoch: 'e', deviceID: CALLEE, serviceID: 'svc', actionName: 'act', inputBytes: toArrayBuffer(serialize({input: {}}))}, callerWM);
         b.handleMeteringRequest({channel: pairKey, invokeId: 1}, 'mq', callee);
+        await until(() => replies.length > 0, 2000, 'the match answered');
+        await turns();
         assert.deepStrictEqual([replies.length, replies[0] && replies[0].answered, results[0] && results[0].errCode], [1, true, 'PEER_NOT_GRANTED'], JSON.stringify(replies));
       } finally {
         tokens().drop(token);
@@ -3969,4 +4410,5 @@ describe('composition 18: the token store and the peer path\'s checks (unit)', f
       }
     });
   });
+  trees.hooks();
 });
