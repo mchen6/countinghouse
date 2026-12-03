@@ -315,11 +315,20 @@ describe('composition 27: what the main thread hands a composer on the peer path
         assert.deepStrictEqual(results.map((r) => [r.invokeId, r.errCode]), [[1, 'PEER_CALLEE_BUSY']], 'answered 1.5 s on');
       });
 
-      it('(f2) the callee over its message rate with the invoke announced, past the call\'s deadline: told the timeout, as at a match, and noted as nothing of the call\'s own', () => {
+      it('(f2b) the callee over its message rate with the invoke announced, past the call\'s deadline: told the timeout, as at a match, and noted as nothing of the call\'s own', () => {
         const {b, callee, channel, replies, results, announce} = setup(249, 250);
         const t = announce(420);
         shift = 5000;
-        b.handleMeteringRateLimited({channel, invokeId: 420}, 'm420', callee);
+        // (the match's own deadline check, its line: the one said)
+        const lines = [];
+        const info = LOG.I;
+        LOG.I = (m) => lines.push(String(m));
+        try {
+          b.handleMeteringRateLimited({channel, invokeId: 420}, 'm420', callee);
+        } finally {
+          LOG.I = info;
+        }
+        assert.deepStrictEqual(lines.filter((l) => / invoke 420: announced more than 5000 ms ago, refused \(PEER_CHANNEL_TIMEOUT\)$/.test(l)).length, 1, JSON.stringify(lines));
         assert.deepStrictEqual(results.map((r) => [r.invokeId, r.errCode]), [[420, 'PEER_CHANNEL_TIMEOUT']]);
         assert.deepStrictEqual(replies.map(answeredCallee), [['CALL_TOKEN_INVALID', true]], 'the callee told only that the caller was answered');
         assert.strictEqual(b.announced.has(`${channel}/420`), false, 'the announcement taken');
@@ -359,7 +368,7 @@ describe('composition 27: what the main thread hands a composer on the peer path
     });
 
     it('(f2) the callee over its message rate with the invoke announced, as at a match: a caller not granted the device hears that; a call answered since, that it ended', () => {
-      const {b, callee, channel, results, announce} = setup(243, 244);
+      const {b, callee, channel, replies, results, announce} = setup(243, 244);
       // (not granted: never the callee's state, as (j) at an announcement)
       const grants = b.channelRegistry[channel].grants;
       b.channelRegistry[channel].grants = {};
@@ -395,8 +404,29 @@ describe('composition 27: what the main thread hands a composer on the peer path
       } finally {
         visibility.listsDevice = lists;
       }
+      // (not granted as well: a match's checks come first, so the caller hears those, in a match's order)
+      b.channelRegistry[channel].grants = {};
+      announce(415);
+      caller.bindings = {'d-caller': {identity: null, module: 'caller', targets: new Set()}};
+      try {
+        b.handleMeteringRateLimited({channel, invokeId: 415}, 'm415', callee);
+      } finally {
+        caller.bindings = bindings;
+      }
+      announce(416);
+      visibility.listsDevice = () => false;
+      try {
+        b.handleMeteringRateLimited({channel, invokeId: 416}, 'm416', callee);
+      } finally {
+        visibility.listsDevice = lists;
+        b.channelRegistry[channel].grants = grants;
+      }
       assert.deepStrictEqual(results.map((r) => [r.invokeId, r.errCode]),
-        [[410, 'PEER_NOT_GRANTED'], [411, 'CALL_TOKEN_INVALID'], [412, 'PEER_NOT_GRANTED'], [413, 'CTX_CALL_UNDECLARED'], [414, 'DEVICE_NOT_FOUND']]);
+        [[410, 'PEER_NOT_GRANTED'], [411, 'CALL_TOKEN_INVALID'], [412, 'PEER_NOT_GRANTED'], [413, 'CTX_CALL_UNDECLARED'], [414, 'DEVICE_NOT_FOUND'],
+          [415, 'CTX_CALL_UNDECLARED'], [416, 'DEVICE_NOT_FOUND']]);
+      // (the callee told only that the caller was answered, each time; nothing left announced or recorded)
+      assert.deepStrictEqual(replies.map(answeredCallee), Array(7).fill(['CALL_TOKEN_INVALID', true]));
+      assert.deepStrictEqual([b.announced.size, b.refusedUnannounced.size], [0, 0]);
     });
 
     it('(g) at a cap, lapsed records go first; a live one is never dropped: the newcomer refused through its callee, as before', () => {
