@@ -35,17 +35,17 @@ describe('session-runtime 16: a latched session\'s own lowering, undone', functi
     const set = async (value) => request(s.c, 'tools/call', {name: 'countinghouse_settings', arguments: {action: 'set', name: 'requestTimeout', value}});
     const value = async () => (await request(s.c, 'tools/call', {name: 'countinghouse_settings', arguments: {action: 'get'}}))
       .result.structuredContent.settings.find((x) => x.name === 'requestTimeout').value;
-    assert.deepStrictEqual((await set('10s')).result.structuredContent, {name: 'requestTimeout', old: 30000, new: 10000, applies: 'this session'});
+    assert.deepStrictEqual((await set('10s')).result.structuredContent, {name: 'requestTimeout', old: 60000, new: 10000, applies: 'this session'});
     // a loosening is refused as any session's is where no form can be shown
     // (no tested client): the latch's own reason is not said
-    const above = await set('45s');
+    const above = await set('75s');
     assert.strictEqual(above.result._meta['countinghouse/code'], 'SETTING_NEEDS_CONFIRMATION', JSON.stringify(above));
-    assert.match(above.result.content[0].text, /^Changing requestTimeout to 45s loosens/);
+    assert.match(above.result.content[0].text, /^Changing requestTimeout to 75s loosens/);
     assert.doesNotMatch(above.result.content[0].text, /unreadable|configuration/);
     assert.strictEqual(await value(), 10000);
-    const undone = await set('30s');
-    assert.deepStrictEqual(undone.result.structuredContent, {name: 'requestTimeout', old: 10000, new: 30000, applies: 'this session'}, JSON.stringify(undone));
-    assert.strictEqual(await value(), 30000);
+    const undone = await set('60s');
+    assert.deepStrictEqual(undone.result.structuredContent, {name: 'requestTimeout', old: 10000, new: 60000, applies: 'this session'}, JSON.stringify(undone));
+    assert.strictEqual(await value(), 60000);
     // every frame the runtime sent before that last answer is here (one
     // connection, in order): its shim's records, and no conditions?. The
     // latch's locks ride the record (a session's decline state, kept across a
@@ -60,7 +60,7 @@ describe('session-runtime 16: a latched session\'s own lowering, undone', functi
         {op: 'record', entry: {declines: latched}}]);
     assert.ok(!fs.existsSync(settingsFile), 'settings.json never written');
     const lines = fs.readFileSync(path.join(home, 'history.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
-    assert.deepStrictEqual(lines.filter((l) => l.change === 'this session: its own lowering undone').map((l) => [l.setting, l.old, l.new]), [['requestTimeout', 10000, 30000]]);
+    assert.deepStrictEqual(lines.filter((l) => l.change === 'this session: its own lowering undone').map((l) => [l.setting, l.old, l.new]), [['requestTimeout', 10000, 60000]]);
     s.c.end();
   });
 
@@ -88,15 +88,15 @@ describe('session-runtime 16: a latched session\'s own lowering, undone', functi
     // its client first says "yes": the locks are the restored ones, with their own refusal
     const back = await shim.session(r.socket, await listening(r), undefined, {resume: first.welcome.resumeToken});
     assert.strictEqual(back.welcome != null && back.welcome.session, id, JSON.stringify(back.refused));
-    const code = async () => (await set(back, '45s')).result._meta['countinghouse/code'];
+    const code = async () => (await set(back, '75s')).result._meta['countinghouse/code'];
     assert.strictEqual(await code(), 'SETTING_LOCKED_THIS_SESSION');
     // then "no" again: the latch's
     back.c.send('C', Object.assign({op: 'client'}, no));
     let last;
     for (let i = 0; i < 100 && (last = await code()) === 'SETTING_LOCKED_THIS_SESSION'; i++) await new Promise((done) => setTimeout(done, 50));
     assert.strictEqual(last, 'SETTING_NEEDS_CONFIRMATION');
-    const undone = await set(back, '30s');
-    assert.deepStrictEqual(undone.result.structuredContent, {name: 'requestTimeout', old: 10000, new: 30000, applies: 'this session'}, JSON.stringify(undone));
+    const undone = await set(back, '60s');
+    assert.deepStrictEqual(undone.result.structuredContent, {name: 'requestTimeout', old: 10000, new: 60000, applies: 'this session'}, JSON.stringify(undone));
     back.c.end();
   });
 
