@@ -250,6 +250,23 @@ if (options.settingsFile != null && options.singleIdentity !== true) {
     JSON.stringify(String(options.settingsFile)) + ')');
   process.exit(2);
 }
+// A start that serves countinghouse_settings, given no --requestTimeout,
+// runs at the tool's default (60 s), never above the operator's ceiling, and
+// at the runtime's own 30 s when the ceiling can't be trusted or read
+// (lib/settings-tool.js startTimeoutDefault). Here, on the main thread,
+// before any worker spawns (each is given this value) and before the start
+// value is recorded (captureAtStart). A given --requestTimeout is the
+// operator's own, untouched. Not in --hardened's parent, which only
+// relaunches: the child, which serves, decides it (under --permission it
+// can't examine the ceiling, so it starts at 30 s, as the settings tool there
+// takes the ceiling as one that can't be trusted).
+if (options.settingsTool === true && options.requestTimeoutGiven !== true &&
+    !(options.hardened === true && process.permission == null)) {
+  var startSettings = require('./lib/settings-tool');
+  var startCeiling;
+  try { startCeiling = startSettings.cachedCeiling(() => require('./lib/settings-ceiling').readCeiling()); } catch (e) { startCeiling = null; }
+  options.requestTimeout = startSettings.startTimeoutDefault(startCeiling);
+}
 // --heldBackFile (B-firstrun): ch-local's held-back modules, read by
 // countinghouse_overview, only beside --settingsFile (refused elsewhere, not
 // ignored: an ignored flag would read as working)

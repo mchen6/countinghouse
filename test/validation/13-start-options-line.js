@@ -55,11 +55,15 @@ describe('validation 13: the start line\'s options', () => {
     const file = '/nowhere/settings.json';
     cli.setOptions({workerThread: false, store: 'local', stdio: true, settingsFile: file});
     assert.strictEqual(cli.requestTimeout, 60000, 'the settings tool\'s profile');
-    assert.strictEqual(require('../../lib/settings-tool').ALLOWLIST.requestTimeout.default, cli.requestTimeout, 'the default get says is the one it runs by');
+    assert.strictEqual(require('../../lib/settings-tool').ALLOWLIST.requestTimeout.default, cli.requestTimeout, 'the default get says is the one it runs by under no ceiling (framework.js holds it to a lower one)');
+    assert.strictEqual(cli.requestTimeoutGiven, false, 'none given: the start may hold it to the ceiling (framework.js)');
     cli.setOptions({workerThread: false, store: 'local', stdio: true, settingsFile: file, requestTimeout: 45});
     assert.strictEqual(cli.requestTimeout, 45000, 'a value given wins');
+    assert.strictEqual(cli.requestTimeoutGiven, true, 'given: the operator\'s own, never moved');
     cli.setOptions({workerThread: false, store: 'local', stdio: true});
     assert.strictEqual(cli.requestTimeout, 30000, 'no settings file: the runtime\'s own 30 s');
+    cli.setOptions({workerThread: false, settingsFile: file});
+    assert.strictEqual(cli.requestTimeout, 30000, 'a settings file on a hosted start serves no tool (and stops the start): 30 s');
     cli.setOptions({workerThread: false});
     assert.strictEqual(cli.requestTimeout, 30000, 'a hosted start');
   });

@@ -10,9 +10,19 @@ const tmp = require('../helpers/test-tmp');
 
 // No module: the single-identity profile lists only a pack's scenario tools,
 // and the built-ins are what is tested here.
-function start(home, extra = []) {
+// A start with --settingsFile and no --requestTimeout runs at the operator's
+// ceiling where it is lower (framework.js), so each start here is handed the
+// test's own ceiling, none unless named (test/fixtures/ceiling-preload.js),
+// never the host's. Appended to the runner's NODE_OPTIONS, the path quoted.
+const PRELOAD = path.join(__dirname, '..', 'fixtures', 'ceiling-preload.js');
+function ceilingEnv(c = 'none') {
+  const own = process.env.NODE_OPTIONS;
+  const require_ = `--require "${PRELOAD}"`;
+  return {NODE_OPTIONS: own != null && own !== '' ? `${own} ${require_}` : require_, CH_TEST_CEILING: typeof(c) === 'string' ? c : JSON.stringify(c)};
+}
+function start(home, extra = [], ceiling = 'none') {
   return startStdio(['--workerThread', '--store', 'local', '--storePath', path.join(home, 'store'),
-    '--modulePath', path.join(home, 'modules'), '--moduleDataPath', path.join(home, 'module_data'), ...extra]);
+    '--modulePath', path.join(home, 'modules'), '--moduleDataPath', path.join(home, 'module_data'), ...extra], {env: ceilingEnv(ceiling)});
 }
 
 describe('stdio 15: countinghouse_settings, spawned', function() {
@@ -48,8 +58,8 @@ describe('stdio 15: countinghouse_settings, spawned', function() {
     assert.ok((await listed()).includes('countinghouse_settings'), withoutRedisNoise(io.err));
     const got = await call(2, {action: 'get'});
     assert.ok(!got.result.isError, JSON.stringify(got.result));
-    // no --requestTimeout: a --settingsFile start runs at 60 s, the default
-    // get says (never a default the runtime doesn't run by)
+    // no --requestTimeout and no ceiling: a --settingsFile start runs at
+    // 60 s, the default get says
     const row = got.result.structuredContent.settings.find((s) => s.name === 'requestTimeout');
     assert.deepStrictEqual([row.value, row.default], [60000, 60000], JSON.stringify(row));
     const set = await call(3, {action: 'set', name: 'requestTimeout', value: '20s'});
@@ -74,6 +84,47 @@ describe('stdio 15: countinghouse_settings, spawned', function() {
     assert.strictEqual(unusable.result.isError, true, JSON.stringify(unusable));
     assert.strictEqual(unusable.result._meta['countinghouse/code'], 'SETTINGS_FILE_INVALID');
     assert.match(unusable.result.content[0].text, /it is not JSON.*reset it with `ch-local settings reset` in a terminal/);
+  });
+
+  // A start by hand, no --requestTimeout, under a trusted ceiling of 45 s:
+  // the tool's 60 s default never starts above it; get says what runs, the
+  // ceiling as its bound, and the default beside them. A given value is the
+  // operator's own, untouched (lib/settings-tool.js startTimeoutDefault).
+  it('with --settingsFile under a trusted 45 s ceiling: it starts at 45 s, not the 60 s default; a given --requestTimeout is kept', async () => {
+    const file = path.join(home, 'settings.json');
+    const row = async (extra) => {
+      io = start(home, ['--settingsFile', file, ...extra], {version: 1, requestTimeout: 45000});
+      await io.request({...INITIALIZE, id: 1}, 30000);
+      io.notify({jsonrpc: '2.0', method: 'notifications/initialized'});
+      const got = await call(2, {action: 'get'});
+      assert.ok(got.result != null && !got.result.isError, `${JSON.stringify(got)}; ${withoutRedisNoise(io.err)}`);
+      const r = got.result.structuredContent.settings.find((s) => s.name === 'requestTimeout');
+      await io.stop(); io = null;
+      return r;
+    };
+    const bounded = await row([]);
+    assert.deepStrictEqual([bounded.value, bounded.bounds.max, bounded.default], [45000, 45000, 60000], JSON.stringify(bounded));
+    const given = await row(['--requestTimeout', '30']);
+    assert.strictEqual(given.value, 30000, JSON.stringify(given));
+  });
+
+  // Under --hardened the child, which serves, decides the timeout, and under
+  // --permission it can't examine the ceiling (no read is granted on it), so
+  // it starts at the runtime's own 30 s, whatever the host holds: started
+  // without the test's preload, so this is what the real read gives
+  // (framework.js; lib/settings-tool.js startTimeoutDefault).
+  it('with --settingsFile under --hardened, no --requestTimeout: the child can\'t examine the ceiling and runs at 30 s', async function() {
+    // --hardened is tested on Linux (the sandbox jobs), as stdio 02 does
+    if (process.platform !== 'linux') this.skip();
+    const file = path.join(home, 'settings.json');
+    io = startStdio(['--workerThread', '--store', 'local', '--storePath', path.join(home, 'store'),
+      '--modulePath', path.join(home, 'modules'), '--moduleDataPath', path.join(home, 'module_data'), '--hardened', '--settingsFile', file]);
+    await io.request({...INITIALIZE, id: 1}, 30000);
+    io.notify({jsonrpc: '2.0', method: 'notifications/initialized'});
+    const got = await call(2, {action: 'get'});
+    assert.ok(got.result != null && !got.result.isError, `${JSON.stringify(got)}; ${withoutRedisNoise(io.err)}`);
+    const r = got.result.structuredContent.settings.find((x) => x.name === 'requestTimeout');
+    assert.deepStrictEqual([r.value, r.default], [30000, 60000], JSON.stringify(r));
   });
 
   // autoUpgrade as ch-local gives it at the start (--autoUpgrade): the tool shows the value given, the file's stored

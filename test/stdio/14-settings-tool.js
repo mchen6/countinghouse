@@ -546,6 +546,18 @@ describe('stdio 14: countinghouse_settings', () => {
       assert.strictEqual(options.maxOutputBytes, 10 * MiB);
     });
 
+    // a start that serves the tool, given no --requestTimeout (framework.js):
+    // the tool's default, never above a trusted ceiling; one that can't be
+    // trusted or read starts at the runtime's own 30 s (fail closed)
+    it('startTimeoutDefault: 60 s, under a trusted ceiling the lower; untrusted or unreadable, 30 s', () => {
+      const trustedAt = (c) => ({state: 'trusted', file: 'c', ceiling: Object.assign({forbid: []}, c)});
+      const cases = [[{state: 'none'}, 60000], [trustedAt({requestTimeout: 45000}), 45000], [trustedAt({requestTimeout: 20000}), 20000],
+        [trustedAt({requestTimeout: 90000}), 60000], [trustedAt({maxOutputBytes: 8 * MiB}), 60000],
+        [{state: 'untrusted', file: 'c', problem: 'the file is not owned by root'}, 30000], [null, 30000], [undefined, 30000],
+        [{state: 'trusted', file: 'c', ceiling: null}, 30000], [trustedAt({requestTimeout: '45000'}), 30000], [trustedAt({requestTimeout: 0}), 30000]];
+      for (const [c, want] of cases) assert.strictEqual(settingsTool.startTimeoutDefault(c), want, JSON.stringify(c));
+    });
+
     // ch-local starts the runtime at its own timeout default, 60 s, with
     // nothing stored (ch-local lib/settings.js; always passed, start's
     // settingArgs). That is the default this tool says and goes by: a
