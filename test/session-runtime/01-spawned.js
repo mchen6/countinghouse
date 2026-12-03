@@ -554,6 +554,19 @@ describe('session-runtime 01: the runtime on --sessionSocket, spawned', function
       await until(async() => { refused = await request(a.c, 'tools/list'); return codeOf(refused) === 'SESSION_TIGHTENINGS_LOST'; });
       assert.strictEqual(codeOf(refused), 'SESSION_TIGHTENINGS_LOST', JSON.stringify(refused));
       a.c.end();
+      let latest = token;
+      if (!keeps) {
+        // its shim reconnects once before the restart: nothing of the session
+        // reaches a daemon that can't keep the mark, its new resume hash
+        // included (that would make a fresh row, resumed at what it holds)
+        await until(() => r.told.some((m) => m.type === 'session-gone' && m.session === id), 3000);
+        const again = await shim.session(r.socket, secret, undefined, {resume: token});
+        assert.ok(again.welcome != null && again.welcome.session === id, JSON.stringify(again.refused || again.welcome));
+        if (typeof again.welcome.resumeToken === 'string') latest = again.welcome.resumeToken;
+        again.c.end();
+        // (a control round trip: whatever the runtime told before it is in)
+        await r.control({type: 'not-a-request'});
+      }
       // the daemon's table, as it kept what it was told
       await until(() => r.told.some((m) => m.session === id && (m.type === 'session-gone' || (m.type === 'session-state' && m.state.tighteningsLost === true))), 3000);
       const rows = new Map();
@@ -573,7 +586,7 @@ describe('session-runtime 01: the runtime on --sessionSocket, spawned', function
       r = runtime(home, ['--settingsFile', settingsFile], {socketName: keeps ? 'k2' : 'n2',
         restore: Object.assign({id: 'restore-1', type: 'restore', sessions, declines: [], reset: []}, mine ? {tells: ['tighteningsLost']} : {})});
       secret = await listening(r);
-      const back = await shim.session(r.socket, secret, undefined, {resume: token});
+      const back = await shim.session(r.socket, secret, undefined, {resume: latest});
       if (keeps) {
         assert.ok(back.welcome != null && back.welcome.session === id, JSON.stringify(back.refused || back.welcome));
         const again = await request(back.c, 'tools/list');

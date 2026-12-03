@@ -364,6 +364,30 @@ describe('sessions 11: a session\'s state across a runtime restart (shared runti
       await sessionState.whenApplied(B);
       assert.strictEqual(sessions.refusalOf(B), null);
     });
+
+    // (its client says no at its settle: the latch runs before the row is
+    // resumed, and its tell would replace the daemon's marked row with an
+    // unmarked one; a kill before the next tell would resume it unrefused)
+    it('a marked row whose client says no at its settle: no state of it is ever told without the mark', async () => {
+      reset();
+      settings.configure({ceiling: () => ({state: 'none'})});
+      told = [];
+      sessionState.configure({tell: (m) => { told.push(JSON.parse(JSON.stringify(m))); return true; }});
+      confirm.configure({tell: () => {}});
+      reg = new EventEmitter();
+      sessions.attach(reg);
+      sources = {};
+      const tight = {name: 'requestTimeout', value: 20000, loosening: false, over: null, version: null};
+      take({sessions: [{session: A, state: {overrides: [tight], locks: [], formsLeft: 3}}], tells: ['tighteningsLost'], lost: [A]});
+      openSession(A, {status: 'ok', conditions: 'no', repo: null});
+      await sessionState.whenApplied(A);
+      assert.ok(statesOf(A).length >= 1, 'told once applied');
+      assert.ok(statesOf(A).every((st) => st.tighteningsLost === true), JSON.stringify(statesOf(A)));
+      // what stands at the row's end: its tightening, and the latch's locks
+      const last = statesOf(A).pop();
+      assert.deepStrictEqual(last.overrides, [tight]);
+      assert.deepStrictEqual(last.locks.slice().sort(), ['enabled', 'maxOutputBytes', 'module', 'requestTimeout']);
+    });
   });
 
   // The daemon's 'restore', as lib/route-manager.js hands it over once C's
@@ -413,6 +437,48 @@ describe('sessions 11: a session\'s state across a runtime restart (shared runti
         const r = sessions.refusalOf(A);
         assert.ok(r != null && r.code === 'SESSION_TIGHTENINGS_LOST');
       } finally { entry.min = was; }
+    });
+
+    // (refused while its client is asked: the re-check after the waits)
+    it('a session refused while its client is asked about its loosening never gets it', async () => {
+      sessions.importTable(table([row(A, {overrides: [tighten('requestTimeout', 20000), loosen('maxOutputBytes', 32 * MiB, 16 * MiB)]})]));
+      openSession(A, undefined, {askConditions: async () => { sessions.tighteningsLost(A, 'replay'); return {status: 'ok', conditions: 'yes', repo: null}; }});
+      await sessionState.whenApplied(A);
+      assert.notStrictEqual(sessions.refusalOf(A), null);
+      assert.notStrictEqual(settings.effective(A, 'maxOutputBytes'), 32 * MiB, 'the loosening not applied');
+    });
+
+    // (its handler throwing before the row is resumed: the row is still
+    // applied, so the session's changes are told -- never held back for life)
+    it('a restored session whose handler throws before its resume: the row is applied, and a later change is told', async () => {
+      sessions.importTable(table([row(A, {overrides: [tighten('requestTimeout', 20000)]})]));
+      const notices = require('../../lib/notices');
+      const was = notices.openSession;
+      notices.openSession = () => { throw new Error('a notices fault'); };
+      try { assert.throws(() => openSession(A), /a notices fault/); } finally { notices.openSession = was; }
+      await sessionState.whenApplied(A);
+      assert.strictEqual(settings.effective(A, 'requestTimeout'), 20000, 'the row applied');
+      settings.set(A, 'requestTimeout', 10000);
+      assert.ok(statesOf(A).some((st) => st.overrides.some((o) => o.name === 'requestTimeout' && o.value === 10000)), JSON.stringify(statesOf(A)));
+    });
+
+    // (refused in the restore's own pass, a tightening not applied: its
+    // loosening is never asked for, set, or said restored)
+    it('a row refused in its own restore pass never asks for its loosening, nor sets it', async () => {
+      sessions.importTable(table([row(A, {overrides: [tighten('requestTimeout', 15000), loosen('maxOutputBytes', 268435456, 1048576)]})]));
+      const entry = settingsTool.ALLOWLIST.requestTimeout;
+      const was = entry.min;
+      entry.min = 18000;
+      try {
+        let asked = 0;
+        const a = openSession(A, undefined, {askConditions: async () => { asked++; return {status: 'ok', conditions: 'yes', repo: null}; }});
+        await sessionState.whenApplied(A);
+        assert.deepStrictEqual(a.answers, [[false, 'restore']]);
+        assert.strictEqual(asked, 0, 'no loosening asked for');
+        assert.strictEqual(settings.effective(A, 'maxOutputBytes') === 268435456, false, 'the loosening not applied');
+      } finally {
+        entry.min = was;
+      }
     });
 
     it('a restored override that cannot be applied tells the shim: not kept, after a restore; one that can tells it nothing', async () => {
