@@ -2614,6 +2614,13 @@ these are the checks that predate them and still apply:
     time; the channel it grants then serves only the devices granted on it:
     the main thread refuses a call naming any other device, or one the
     channel's callee doesn't host (`PEER_NOT_GRANTED`).
+    A call is checked against the identity its calling module runs as at
+    that call. A module can move to another identity while its channel stays
+    open, through a reloaded change to `auth.json` or `bind-module` with
+    `--authProvider sqlite`, either taking effect at the next module load.
+    Its next call then runs that identity's `userAuth`, and is refused if
+    that identity is not granted the device: `PEER_NOT_GRANTED`, or
+    `SYSTEM_ERROR_USERDB_NA` when the check can't be confirmed.
     A grant revoked while the server runs closes the channel on the
     broker's next re-check (`--peerChannelAuthRecheckSeconds`, 5 by
     default), so a revoked module identity can keep reaching a device for up

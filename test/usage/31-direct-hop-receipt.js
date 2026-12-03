@@ -171,7 +171,10 @@ describe('usage 31: the broker marks the call once a direct hop is matched (unit
   const issued = [];
   const calls = [];
   const pair = () => `${caller.workerId}:${callee.workerId}`;
-  const rootFor = (usageCall) => { const t = tokens().issue({billingKey: `k-${hex()}`, module: 'token-forge', workerId: caller.workerId, deviceID: 'd-callee', usageCall}); issued.push(t); return t; };
+  // (the identity these tokens carry, granted the callee on the channel as its open's access check records it: a match is
+  // checked against the grant of its token's identity, and that check is not what these cases are about)
+  let identityKey = null;
+  const rootFor = (usageCall) => { const t = tokens().issue({billingKey: `k-${hex()}`, identityKey, module: 'token-forge', workerId: caller.workerId, deviceID: 'd-callee', usageCall}); issued.push(t); return t; };
   const begin = () => { const c = usage().beginCall({scenario: 's', tool: 't'}); calls.push(c); return c; };
   const announce = (invokeId, token, target) => broker.handleAnnouncement(Object.assign({channel: pair(), invokeId, token, epoch: 'e1', inputBytes: bytes({input: {}})}, target || TARGET), caller);
   const meter = (invokeId, msgID) => broker.handleMeteringRequest({channel: pair(), invokeId}, msgID, callee);
@@ -187,7 +190,9 @@ describe('usage 31: the broker marks the call once a direct hop is matched (unit
     caller.bindings = {'d-callee': {identity: null, module: 'token-forge', targets: new Set(['d-callee|svc|bump'])}};
     callee.bindings = {'d-callee': {identity: null, module: 'callee', targets: new Set()}};
     broker = new PeerChannelBroker({deviceMap: {'d-callee': callee}});
-    broker.channelRegistry[pair()] = {callerWM: caller, calleeWM: callee, grants: {}};
+    identityKey = `identity-31-${hex()}`;
+    broker.channelRegistry[pair()] = {callerWM: caller, calleeWM: callee,
+      grants: {g: {deviceID: 'd-callee', id: 'id-31', meters: new Set([require('../../lib/key-fingerprint').meterId(identityKey)])}}};
     savedSpec = {checkInput: moduleSpec.checkInput, validateSerialized: moduleSpec.validateSerialized};
     moduleSpec.checkInput = (own, deviceID, serviceID, actionName) => (own == null ? null : {key: 'k', serviceID, actionName});
     moduleSpec.validateSerialized = (checked, which, buffer) => Promise.resolve({refused: null, buffer});
@@ -214,7 +219,7 @@ describe('usage 31: the broker marks the call once a direct hop is matched (unit
   it('a hop deeper in the chain marks its outer call', async () => {
     const call = begin();
     const root = rootFor(call);
-    const inner = tokens().issue({billingKey: `k-${hex()}`, module: 'token-forge', workerId: caller.workerId, deviceID: 'd-callee', parent: root});
+    const inner = tokens().issue({billingKey: `k-${hex()}`, identityKey, module: 'token-forge', workerId: caller.workerId, deviceID: 'd-callee', parent: root});
     issued.push(inner);
     announce(2, inner);
     meter(2, 'm2');

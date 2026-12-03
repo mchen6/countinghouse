@@ -243,6 +243,24 @@ describe('composition 27: what the main thread hands a composer on the peer path
       return {b, caller, callee, channel, replies, results, announce, clear};
     };
     const answeredCallee = (r) => [r.errCode, r.answered];
+    // (an identity a case leaves its channel no grant for is asked the open's access check first, as at a match: the store
+    // here refuses it)
+    const authPath = require.resolve('../../lib/user-auth');
+    let savedAuth = null;
+    before(() => {
+      savedAuth = require.cache[authPath];
+      require.cache[authPath] = {id: authPath, filename: authPath, loaded: true,
+        exports: (a, b, c, d, e, f, g, cb) => setImmediate(() => cb(new CountinghouseError('SYSTEM_ERROR_UNKNOWN_USER')))};
+    });
+    after(() => { if (savedAuth != null) require.cache[authPath] = savedAuth; else delete require.cache[authPath]; });
+    // waits on something observable, bounded
+    const until = async (pred, what) => {
+      const end = Date.now() + 5000;
+      while (!pred()) {
+        if (Date.now() > end) throw new Error(`not within 5000 ms: ${what}`);
+        await new Promise((r) => setTimeout(r, 5));
+      }
+    };
     // (the floods below log a line per record made: kept out of the run's output)
     const LOG = require('../../lib/logger');
     let infoWas = null;
@@ -367,13 +385,15 @@ describe('composition 27: what the main thread hands a composer on the peer path
       assert.strictEqual(b.refusedUnannounced.has(`${channel}/402`), false);
     });
 
-    it('(f2) the callee over its message rate with the invoke announced, as at a match: a caller not granted the device hears that; a call answered since, that it ended', () => {
+    it('(f2) the callee over its message rate with the invoke announced, as at a match: a caller not granted the device hears that; a call answered since, that it ended', async () => {
       const {b, callee, channel, replies, results, announce} = setup(243, 244);
       // (not granted: never the callee's state, as (j) at an announcement)
       const grants = b.channelRegistry[channel].grants;
       b.channelRegistry[channel].grants = {};
       announce(410);
       b.handleMeteringRateLimited({channel, invokeId: 410}, 'm410', callee);
+      // (its identity looked up first, as at a match: refused by the store)
+      await until(() => results.some((r) => r.invokeId === 410), '410 answered');
       b.channelRegistry[channel].grants = grants;
       // (its call answered since the announcement: its token gone)
       const t = announce(411);
@@ -733,11 +753,13 @@ describe('composition 27: what the main thread hands a composer on the peer path
       assert.strictEqual(tokens().refusedOf(t), null, 'the earlier refusal cleared; a timeout only handed');
     });
 
-    it('(j) a caller the channel does not grant the device hears it is not granted, never the callee\'s state', () => {
+    it('(j) a caller the channel does not grant the device hears it is not granted, never the callee\'s state', async () => {
       const {b, channel, results, announce} = setup(189, 190);
       b.channelRegistry[channel].grants = {};
       b.recordRefused(channel, 10, new CountinghouseError('PEER_CALLEE_BUSY'));
       announce(10);
+      // (its identity looked up first, as at a match: refused by the store)
+      await until(() => results.length > 0, 'answered');
       assert.deepStrictEqual(results.map((r) => r.errCode), ['PEER_NOT_GRANTED']);
     });
 
@@ -788,6 +810,10 @@ describe('composition 27: the peer path\'s refusals, as the routed path\'s', () 
   const broker = (caller, callee, channel) => {
     const b = new PeerChannelBroker({deviceMap: {'d-part': callee}});
     b.channelRegistry[channel] = {callerWM: caller, calleeWM: callee, grants: {}};
+    // (the tokens' identity granted the device, as a later request's open records it on a channel already open: the
+    // broker's own grant(), its messages to the workers taken by stand-ins)
+    b.grant('d-part', 'id-k', {workerId: caller.workerId, sendPeerChannelGrantToChild: () => {}, sendPeerChannelDenyToChild: () => {}},
+      {workerId: callee.workerId, sendPeerChannelAllowToChild: (m, cb) => cb(null)}, []);
     return b;
   };
 
