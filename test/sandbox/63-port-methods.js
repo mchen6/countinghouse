@@ -158,7 +158,7 @@ describe('sandbox 63: a peer port module code takes from Node\'s own array (enfo
     for (const id of [0, 424242]) {
       for (const until = Date.now() + 10000; !refusedAt(id) && Date.now() < until;) await new Promise((r) => setTimeout(r, 50));
       assert.ok(refusedAt(id), `invoke ${id} refused by the main thread: ${server.output.slice(-2000)}`);
-      assert.ok(!out.read.some((m) => m.id === id && m.category === 'peer-reply' && m.data != null), `invoke ${id} never served: ${shown}`);
+      assert.ok(!out.read.some((m) => m.id === id && m.category === 'peer-reply'), `invoke ${id} never answered on the port: ${shown}`);
     }
     // nothing on the port held a token
     assert.strictEqual(out.tokensSeen, 0, shown);
