@@ -644,7 +644,7 @@ describe('composition 18: the token store and the peer path\'s checks (unit)', f
     // pastDeadline): never the check's "not validated within", noted on the token. A refusal of the data's own by its
     // schema keeps its code (the input's: composition 27).
     describe('a hop\'s check answered past its call\'s deadline', () => {
-      afterEach(() => { cli.setOptions({workerThread: true, mcpToolCallCost: 1, requestTimeout: 30}); });
+      afterEach(() => { cli.setOptions({workerThread: true, moduleSandbox: 'enforce', mcpToolCallCost: 1, requestTimeout: 30}); });
       const {CountinghouseError} = require('../../lib/countinghouse-error');
       const cut = () => ({refused: [new CountinghouseError('VALIDATION_TIMEOUT')]});
       // (a check held until its getter's deadline has passed, then answered as given. The call runs under the file's 30 s
@@ -653,7 +653,7 @@ describe('composition 18: the token store and the peer path\'s checks (unit)', f
       const heldPast = (which, answer, held) => (checked, w, buffer, c, notAfter) => {
         if (w !== which) return Promise.resolve({refused: null, buffer: buffer});
         held.push(notAfter);
-        cli.setOptions({workerThread: true, mcpToolCallCost: 1, requestTimeout: 0.1});   // seconds: 100 ms
+        cli.setOptions({workerThread: true, moduleSandbox: 'enforce', mcpToolCallCost: 1, requestTimeout: 0.1});   // seconds: 100 ms
         return new Promise((resolve, reject) => {
           const go = () => (Date.now() >= notAfter() ? (answer === 'throws' ? reject(new Error('the check failed')) : resolve(answer(buffer))) : setTimeout(go, 5));
           go();
