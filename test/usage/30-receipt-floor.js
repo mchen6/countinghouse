@@ -47,8 +47,8 @@ function writeScenario(dir) {
     "};\n");
 }
 
-[['single-thread mode', ['--no-workerThread'], false],
-  ['worker mode, through the main thread', ['--workerThread', '--no-directPeerChannels', '--moduleSandbox', 'enforce'], true]].forEach(([mode, thread, aborts]) => {
+[['single-thread mode', false],
+  ['worker mode, through the main thread', true]].forEach(([mode, aborts]) => {
   describe(`usage 30: a call that times out while its server call runs has a floor receipt, ${mode}`, function() {
     this.timeout(120000);
     let standIn = null;
@@ -78,7 +78,9 @@ function writeScenario(dir) {
         // the request timer: room for the part's start, the first call's
         // answer and the second going out (the stand-in records each as it
         // arrives, asserted below), and only then the timer's end
-        server = await startServer(PORT, ['--debug', '--debugKey', KEY, ...thread, '--requestTimeout', '10',
+        // (each start's mode on its own line: worker mode names its sandbox, sandbox 74)
+        server = await startServer(PORT, [...(aborts ? ['--workerThread', '--no-directPeerChannels', '--moduleSandbox', 'enforce'] : ['--no-workerThread']),
+          '--debug', '--debugKey', KEY, '--requestTimeout', '10',
           '--store', 'local', '--storePath', path.join(root, 'store'), '--moduleDataPath', path.join(root, 'module_data'), '--modulePath', path.join(root, 'modules'),
           '--authConfigPath', auth, '--remoteCredentials', allowance, '--loadModule', scenario], {env: {CH_TEST_REMOTE_TOKEN: TOKEN}});
       } finally {
