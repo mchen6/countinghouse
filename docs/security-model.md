@@ -2528,8 +2528,9 @@ these are the checks that predate them and still apply:
     past which the call is refused `VALIDATION_TIMEOUT`, a queued request
     dropped unsent and a running one's validator replaced;
   - one queue per module, round-robin, with a module holding at most all but
-    one ready validator, and one validation in flight per caller across the
-    pool, so no tenant's flood delays another's checks;
+    one of the validators ready to take a check (a validator still compiling
+    in the background doesn't count), and one validation in flight per caller
+    across the pool, so no tenant's flood delays another's checks;
   - a slow input held against its caller (by the R2-1 caller id, never a
     key): it replaces its validator and nothing else, and a caller whose
     inputs keep stalling is refused `VALIDATION_CALLER_THROTTLED` for a
