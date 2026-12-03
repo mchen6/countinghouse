@@ -36,12 +36,17 @@ describe('validation 28: a peer match to a module whose required setting is unse
       sendPeerMeteringReplyToChild: (m) => replies.push(m)});
     const caller = {workerId: 85, bindings: {'d-caller': {identity: null, module: 'caller', targets: new Set(['d-callee|svc|act'])}}};
     const b = new PeerChannelBroker({deviceMap: {'d-callee': callee}});
-    b.channelRegistry['ch'] = {callerWM: caller, calleeWM: callee, grants: {}};
+    const pairKey = '85:86';
+    b.channelRegistry[pairKey] = {callerWM: caller, calleeWM: callee, grants: {}};
+    // (the token's identity granted the device, as a later request's open records it on a channel already open: the
+    // broker's own grant(), its messages to the workers taken by stand-ins)
+    b.grant('d-callee', 'id-k', {workerId: caller.workerId, sendPeerChannelGrantToChild: () => {}, sendPeerChannelDenyToChild: () => {}},
+      {workerId: callee.workerId, sendPeerChannelAllowToChild: (m, cb) => cb(null)}, []);
     const token = callTokens.issue({billingKey: 'k', identityKey: 'id-k', workerId: 85, deviceID: 'd-caller'});
     const now = Date.now();
-    b.announced.set('ch/1', {token, workerId: 85, channel: 'ch', at: now, deadline: now + 60000, epoch: 'e', invokeId: 1, bytes: 2, limits: null,
+    b.announced.set(`${pairKey}/1`, {token, workerId: 85, channel: pairKey, at: now, deadline: now + 60000, epoch: 'e', invokeId: 1, bytes: 2, limits: null,
       session: null, target: {deviceID: 'd-callee', serviceID: 'svc', actionName: 'act'}, inputBytes: inputBytes()});
-    b.serveMatched({channel: 'ch', invokeId: 1}, 'm1', callee, 'ch/1');
+    b.serveMatched({channel: pairKey, invokeId: 1}, 'm1', callee, `${pairKey}/1`);
     callTokens.drop(token);
     assert.strictEqual(replies.length, 1, JSON.stringify(replies));
     // as the claim (the setting's name), for the calling module to pass on:
