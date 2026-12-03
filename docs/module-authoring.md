@@ -231,7 +231,11 @@ call gets no receipt, because a cancelled request is sent no answer.
 When hosting, with direct peer channels on (the default outside the
 single-identity profile), a receipt doesn't count the server calls a part
 makes over a direct peer channel: such a hop carries no usage call id. A
-scenario whose server calls all go that way is told "no server was called".
+call that took one says so: its receipt holds `directHops: true` (a fact,
+not a count), and its sentence says that server calls made through direct
+channels are not counted, beside whatever was counted, and never "no server
+was called". A failure or refusal that took one gets its receipt too.
+`ctx.usage()` says the same while the call runs.
 In the single-identity profile (ch-local's starts) peer channels are off and
 every server call is counted.
 A task-augmented call (`tools/call` with `task`) is counted the same way: the
