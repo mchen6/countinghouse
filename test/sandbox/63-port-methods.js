@@ -158,9 +158,26 @@ describe('sandbox 63: a peer port module code takes from Node\'s own array (enfo
     for (const id of [0, 424242]) {
       for (const until = Date.now() + 10000; !refusedAt(id) && Date.now() < until;) await new Promise((r) => setTimeout(r, 50));
       assert.ok(refusedAt(id), `invoke ${id} refused by the main thread: ${server.output.slice(-2000)}`);
-      assert.ok(!out.read.some((m) => m.id === id && m.category === 'peer-reply'), `invoke ${id} never answered on the port: ${shown}`);
     }
+    // Main told the callee each refusal as it logged it, so the callee took them before any later hop's request: a hop
+    // made now runs after the callee acted on both, and anything it said on the port for them was posted before. What
+    // the port carried by that hop's end, the module's listener still reading it. (Assumed: a post the callee made on
+    // the port before running that hop reaches the caller before the hop's result, which comes through the main
+    // thread, two thread hops later; ports don't order across channels. For this check of an absence, a failure of
+    // the assumption could only miss a late post, never fail the test falsely.)
+    const r2 = await post(port, KEY, `/devices/${deviceIDForName('port-probe-caller')}/invoke-action`,
+      {serviceID: 'urn:countinghouse-test:serviceID:probeService', actionName: 'probe', input: {readAfter: true}});
+    assert.strictEqual(r2.status, 200, JSON.stringify(r2.body));
+    const later = r2.body.output;
+    const shownLater = JSON.stringify(later);
+    assert.ok(Array.isArray(later.read), `the forge's port still read in this worker: ${shownLater}`);
+    assert.deepStrictEqual(later.after, {length: 'ch-sandbox-63-after'.length, sha256: sha('ch-sandbox-63-after')}, shownLater);
+    for (const id of [0, 424242]) {
+      assert.ok(!later.read.some((m) => m.id === id && m.category === 'peer-reply'), `invoke ${id} never answered on the port: ${shownLater}`);
+    }
+    // and neither forged invoke was served, counted after both were refused: the module's own three sinks only
+    assert.strictEqual(later.runs, 3, shownLater);
     // nothing on the port held a token
-    assert.strictEqual(out.tokensSeen, 0, shown);
+    assert.strictEqual(later.tokensSeen, 0, shownLater);
   });
 });
