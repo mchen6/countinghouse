@@ -155,7 +155,8 @@ describe('usage 31: the broker marks the call once a direct hop is matched (unit
   this.timeout(20000);
   const cli = require('../../lib/cli-options');
   const CHUtil = require('../../lib/countinghouse-util');
-  require('../../lib/logger').createLogger();
+  // (the broker logs; the logger made in before(), never as the file loads)
+  before(() => require('../../lib/logger').createLogger());
   const tokens = () => require('../../lib/call-tokens');
   const moduleSpec = require('../../lib/module-spec');
   const usage = () => require('../../lib/usage/runtime').usage();
@@ -177,7 +178,7 @@ describe('usage 31: the broker marks the call once a direct hop is matched (unit
   const replied = (msgID) => callee.replies.find((r) => r.msgID === msgID);
 
   beforeEach(() => {
-    cli.setOptions({workerThread: true, mcpToolCallCost: 1});
+    cli.setOptions({workerThread: true, moduleSandbox: 'enforce', mcpToolCallCost: 1});
     savedCi = CHUtil.ci;
     CHUtil.ci = {recordCall: (key, tool, cost, cb) => cb(null, {charged: cost, balance: 99})};
     const PeerChannelBroker = require('../../lib/peer-channel-broker');
@@ -234,6 +235,18 @@ describe('usage 31: the broker marks the call once a direct hop is matched (unit
     meter(4, 'm4');
     await until(() => replied('m4') != null, 'the refusal');
     assert.strictEqual(replied('m4').token, undefined);
+    assert.strictEqual(usage().totals(call).directHops, undefined);
+  });
+
+  it('a callee that ended as its token was posted (an ended worker\'s post sends nothing) marks nothing', async () => {
+    const call = begin();
+    const root = rootFor(call);
+    const post = callee.sendPeerMeteringReplyToChild;
+    callee.sendPeerMeteringReplyToChild = function(m) { if (typeof(m.token) === 'string') this.ended = {code: 'WORKER_ENDED'}; return post.call(this, m); };
+    announce(6, root);
+    meter(6, 'm6');
+    await until(() => replied('m6') != null, 'the post');
+    assert.strictEqual(typeof(replied('m6').token), 'string');
     assert.strictEqual(usage().totals(call).directHops, undefined);
   });
 
