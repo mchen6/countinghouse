@@ -61,7 +61,8 @@ describe('stdio 12: the control channel, server-free', () => {
     const {all} = channel({});
     const {CONTROL_CODES} = require('../../lib/control-channel');
     // (never the runtime's own ask results, which no answer to start carries)
-    assert.deepStrictEqual(all, [{type: 'ready', codes: Object.keys(CONTROL_CODES).filter((c) => !['CONTROL_NO_ANSWER', 'CONTROL_NONE'].includes(c)).sort()}]);
+    assert.deepStrictEqual(all, [{type: 'ready', codes: Object.keys(CONTROL_CODES).filter((c) => !['CONTROL_NO_ANSWER', 'CONTROL_NONE'].includes(c)).sort(),
+      restoreReads: ['tighteningsLost']}]);
     assert.ok(all[0].codes.includes('CONTROL_LOADED_ALREADY') && all[0].codes.every((c) => /^CONTROL_[A-Z0-9_]+$/.test(c)) && all[0].codes.length <= 64);
   });
 
@@ -365,6 +366,9 @@ describe('stdio 12: control answers, as the shared wire vectors give them', () =
     startChannel({}, {on: (fn) => { listener = fn; }, off: () => {}, send: (m) => sent.push(m)});
     assert.ok(listener != null);
     assert.deepStrictEqual(sent[0].codes, V.codes);
+    // and the optional row keys it reads in a restore, as the vectors give them
+    const L = require('../../docs/superpowers/specs/shared-runtime-wire/vectors.json').restoreRows.lostMark;
+    assert.deepStrictEqual(sent[0].restoreReads, L.restoreReads);
     assert.deepStrictEqual(V.codes, Object.keys(CONTROL_CODES).filter((c) => CONTROL_CODES[c].ask !== true).sort());
   });
   it('each accepted answer goes out as the vectors give it; each unvouched one is CONTROL_NOT_KNOWN', async () => {
