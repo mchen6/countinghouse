@@ -182,16 +182,45 @@ describe('stdio 15: countinghouse_settings, spawned', function() {
     for (const [args, ceiling, line] of REFUSED) await refusedStart(['--hardened', ...args], ceiling, line);
   });
 
-  // Under --hardened the child can't read the ceiling and starts a cap not
-  // given at the runtime's own default (30 s, 16 MiB): above a trusted bound
-  // below that, the parent refuses, naming the flag to add (the Fable review
-  // of #681, M1), where a start without --hardened runs at the bound
-  it('with --settingsFile and --hardened, no cap given, under a trusted bound below the default: refused, naming the flag to add', async function() {
+  // Under --hardened the child can't read the ceiling and would start a cap
+  // not given at the runtime's own default (30 s, 16 MiB): the parent, which
+  // read a trusted bound below that, passes the bound on as the flag, so the
+  // child runs at it exactly, as a start without --hardened does, and nothing
+  // is said (the focused review of #681's fold, N2). (A ceiling holds whole
+  // seconds; a bound whose seconds wouldn't read back is stdio 14's.)
+  it('with --settingsFile and --hardened, no cap given, under a trusted bound below the default: the server runs at the bound exactly', async function() {
     if (process.platform !== 'linux') this.skip();
-    this.timeout(120000);
-    const line = (flag) => `under --hardened the server can't read the operator's ceiling (${FILE}), and its defaults are above the ceiling's bounds: start with ${flag}`;
-    await refusedStart(['--hardened', '--workerThread'], {version: 1, requestTimeout: 20000}, line('--requestTimeout 20'));
-    await refusedStart(['--hardened', '--workerThread'], {version: 1, maxOutputBytes: 4194304}, line('--maxOutputBytes 4194304'));
+    this.timeout(180000);
+    const served = async (ceiling) => {
+      io = startStdio(['--workerThread', '--store', 'local', '--storePath', path.join(home, 'store'), '--modulePath', path.join(home, 'modules'),
+        '--moduleDataPath', path.join(home, 'module_data'), '--hardened', '--settingsFile', path.join(home, 'settings.json'),
+        '--moduleSandbox', 'enforce'], {env: ceilingEnv(ceiling)});
+      await io.request({...INITIALIZE, id: 1}, 30000);
+      io.notify({jsonrpc: '2.0', method: 'notifications/initialized'});
+      const got = await call(2, {action: 'get'});
+      assert.ok(got.result != null && !got.result.isError, `${JSON.stringify(got)}; ${withoutRedisNoise(io.err)}`);
+      const value = (name) => got.result.structuredContent.settings.find((x) => x.name === name).value;
+      const r = {values: [value('requestTimeout'), value('maxOutputBytes')], said: io.err.includes('the operator\'s ceiling'), err: io.err};
+      await io.stop(); io = null;
+      return r;
+    };
+    const both = await served({version: 1, requestTimeout: 7000, maxOutputBytes: 4194304});
+    assert.deepStrictEqual([both.values, both.said], [[7000, 4194304], false], withoutRedisNoise(both.err));
+    const whole = await served({version: 1, requestTimeout: 20000});
+    assert.deepStrictEqual([whole.values, whole.said], [[20000, 16777216], false], withoutRedisNoise(whole.err));
+  });
+
+  // The line about a ceiling not applied ("starting anyway") comes after the
+  // start's own refusals, never before one (the focused review of #681's
+  // fold, N1): here --heldBackFile given with no path, refused after the
+  // ceiling is read
+  it('with --settingsFile under a ceiling that can\'t be trusted: a start refused for another reason says nothing of the ceiling', async function() {
+    if (process.platform === 'win32') this.skip();
+    const bad = start(home, ['--settingsFile', path.join(home, 'settings.json'), '--requestTimeout', '90', '--moduleSandbox', 'enforce', '--heldBackFile'], 'untrusted');
+    const ended = await exitOf(bad);
+    assert.strictEqual(ended.code, 2, withoutRedisNoise(bad.err));
+    assert.ok(bad.err.includes('--heldBackFile needs a path'), withoutRedisNoise(bad.err));
+    assert.ok(!bad.err.includes('the operator\'s ceiling'), withoutRedisNoise(bad.err));
   });
 
   it('with --settingsFile under a ceiling that can\'t be trusted: a given --requestTimeout runs as given, and one line says the ceiling was not applied', async function() {

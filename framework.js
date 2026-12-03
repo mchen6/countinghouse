@@ -286,11 +286,11 @@ if (process.permission != null) {
 // maxOutputBytes) and before the start value is recorded (captureAtStart).
 // Under --hardened the parent, which only relaunches, refuses as any start
 // does (it can read the ceiling, and adding --hardened, a tightening, is never
-// a way past a trusted ceiling's refusal), and also where the child would run
-// above a trusted bound: the child, which serves, decides the values, and
-// under --permission it can't examine the ceiling, so it starts each cap not
-// given at the runtime's own default (startLimits' hardenedParent). The parent
-// sets nothing (nothing it saw is passed to the child), and its line about a
+// a way past a trusted ceiling's refusal). The child, which serves, can't
+// examine the ceiling under --permission, so it starts each cap not given at
+// the runtime's own default; where a trusted bound is below that, the parent
+// passes the bound on as the flag (startLimits' childArgs), and the child runs
+// at it, as a start without --hardened does. The parent's line about a
 // ceiling not applied is the only one, with the ceiling's true state: the
 // child's read would always blame the permission model.
 if (options.settingsTool === true) {
@@ -320,10 +320,12 @@ if (options.settingsTool === true) {
     console.error(startLimits.refusal);
     process.exit(2);
   }
-  // (the parent's own line waits until it relaunches: never "starting
-  // anyway" before a refusal of its own, below)
-  if (startLimits.notice != null && !hardenedChild && !hardenedParent) console.error(startLimits.notice);
-  var hardenedParentNotice = hardenedParent ? startLimits.notice : null;
+  // The line about a ceiling not applied waits until the start's own
+  // refusals have run, never "starting anyway" before one: the parent's once
+  // it has relaunched the server, any other start's before the validators
+  // boot (below). The relaunched child says none (its parent did).
+  var startNotice = hardenedChild ? null : startLimits.notice;
+  var hardenedChildArgs = hardenedParent ? startLimits.childArgs : [];
   if (!hardenedParent) {
     options.requestTimeout = startLimits.requestTimeout;
     options.maxOutputBytes = startLimits.maxOutputBytes;
@@ -494,8 +496,9 @@ if (options.hardened === true && process.permission == null) {
       process.exit(2);
     }
   }
-  if (hardenedParentNotice != null) console.error(hardenedParentNotice);
-  hardenedLaunch.relaunch(hardenedFlags, realpathRecorder.known());
+  hardenedLaunch.relaunch(hardenedFlags, realpathRecorder.known(), hardenedChildArgs);
+  // (a refusal only the child can make comes after it: the parent can't know it)
+  if (startNotice != null) console.error(startNotice);
   return;
 }
 
@@ -659,6 +662,8 @@ try {
 // thread's boot, not when the first module's spec is checked
 // (lib/validator-pool.js startEarly). Every synchronous refusal of the start
 // has run by here; the id index's (identityReady, below) is the one left.
+// So the line about a ceiling not applied is said here (startNotice, above).
+if (startNotice != null) console.error(startNotice);
 require('./lib/validator-pool').startEarly();
 
 // deviceDB (lib/device-db.js, sqlite3-backed) is only ever consulted by
