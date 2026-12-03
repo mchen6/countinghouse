@@ -238,5 +238,68 @@ describe('remote 07: usage records for remote calls, and the call id across ever
       assert.deepStrictEqual(ins(), []);
     });
   });
+
+  // A server call is counted as running under its tools/call from the moment
+  // it goes out (every refusal past, the id main's own) until it ends,
+  // however it ends, so the call's receipt knows whether every server call
+  // had ended when it answered (a floor, lib/usage/receipt.js).
+  describe('a server call counted as running until it ends', () => {
+    const W = 43;
+    const callTokens = require('../../lib/call-tokens');
+    // (each token issued is dropped after its test: the token table is the process's)
+    const issued = [];
+    const tokenFor = (workerId) => { const t = callTokens.issue({billingKey: KEY, module: 'count-probe', workerId: workerId, deviceID: 'd-count'}); issued.push(t); return t; };
+    afterEach(() => { for (const t of issued.splice(0)) callTokens.drop(t); });
+    // the recorder's begin, watched: how many began, and the count while each ran
+    const watch = () => {
+      const seen = {begun: 0, whileRunning: []};
+      const begin = u.serverCallBegun.bind(u);
+      u.serverCallBegun = (id) => {
+        seen.begun += 1;
+        const release = begin(id);
+        seen.whileRunning.push(u.serverCallsRunning(id));
+        return release;
+      };
+      return seen;
+    };
+    const message = (id, tool, token) => registry.answerRemoteMessage('count-probe', {remote: 'probe', tool, args: {}, usageCall: id, token}, W);
+
+    it('counted while it runs and not once it has answered, an isError answer too', async () => {
+      for (const tool of ['echo_text', 'fails']) {
+        const id = u.beginCall({tool: 'outer'});
+        const release = u.grantCall(id, W);
+        const seen = watch();
+        await message(id, tool, tokenFor(W));
+        release();
+        assert.deepStrictEqual([seen.begun, seen.whileRunning[0], u.serverCallsRunning(id)], [1, 1, 0], tool);
+      }
+    });
+
+    it('a call aborted while it runs ends uncounted', async () => {
+      const id = u.beginCall({tool: 'outer'});
+      const release = u.grantCall(id, W);
+      const seen = watch();
+      const token = tokenFor(W);
+      const pending = message(id, 'slow', token);
+      // (it goes out after the token's and the charge's checks: wait, bounded, until it has)
+      for (let i = 0; i < 200 && seen.begun === 0; i++) await new Promise((resolve) => setTimeout(resolve, 10));
+      assert.strictEqual(u.serverCallsRunning(id), 1);
+      callTokens.drop(token, {abort: true});
+      await assert.rejects(pending, {code: 'CALL_TOKEN_INVALID'});
+      release();
+      assert.strictEqual(u.serverCallsRunning(id), 0);
+    });
+
+    it('a refusal before the call goes out counts nothing', async () => {
+      const id = u.beginCall({tool: 'outer'});
+      const release = u.grantCall(id, W);
+      const seen = watch();
+      await assert.rejects(message(id, 'echo_text', tokenFor(W + 1)), {code: 'CALL_TOKEN_INVALID'});
+      await assert.rejects(registry.answerRemoteMessage('count-probe', {remote: 'probe', tool: 'echo_text', args: {}, usageCall: id + 1000, token: tokenFor(W)}, W), {code: 'USAGE_CALL_FOREIGN'});
+      await assert.rejects(message(id, 'not_declared', tokenFor(W)), {code: 'REMOTE_TOOL_UNDECLARED'});
+      release();
+      assert.deepStrictEqual([seen.begun, u.serverCallsRunning(id)], [0, 0]);
+    });
+  });
   tmpDirs.hooks();
 });

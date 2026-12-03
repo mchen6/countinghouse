@@ -27,7 +27,7 @@ new port adds its row here in the same PR, so the next allocation is a diff.
 | 9834–9839 | B (2026-11-27): validation 38, sandbox 73, auth 64 and 65 |
 | 9834–9839 | B (2026-11-27): validation 38, sandbox 73, auth 64 |
 | 9834–9839 | B (2026-11-27): validation 38, sandbox 73, auth 64 and 65 |
-| 9840–9849 | B (2026-11-27): questions 09; metering 07 (9843, 9844) |
+| 9840–9849 | B (2026-11-27): questions 09; metering 07 (9843, 9844); usage 30 (9845, 9846) |
 | 10840–10849 | C: run-local with CH_TEST_PORT_BASE=10840, its servers and its private Redis (10849) (2026-11-16) |
 
 ## By file
@@ -263,6 +263,7 @@ one) as well as the ports it binds.
 | `test/usage/24-caller-kind.js` | 9800, 9801, 9802 |
 | `test/usage/27-shutdown-records.js` | 9820, 9821 |
 | `test/usage/29-module-refusals.js` | 9774, 9778, 9779 |
+| `test/usage/30-receipt-floor.js` | 9845, 9846 (its stand-in) |
 | `test/validation/02-stray-output-rejected.js` | 9575 |
 | `test/validation/19-output-not-json.js` | 9576 |
 | `test/validation/20-output-not-json-hop.js` | 9577 |

@@ -11,6 +11,8 @@
 //   big_sse     the same, as an event stream
 //   sse_text    echo_text's answer, as an event stream
 //   slow        echo_text's answer after 3 s
+//   hang        no answer until close() (called, not listed): close() answers
+//               every one still waiting, then closes, so none outlives the server
 //
 // mode: 'ok' (default), '401' (every request), 'garbage' (200 with a body
 // that is not JSON-RPC), 'redirect' (302 to `redirectTo`), 'redirect-same'
@@ -54,7 +56,7 @@ function answer(name, args) {
 // setMode(mode), extraTools: []}>
 function startRemoteServer(port, opts) {
   const o = Object.assign({mode: 'ok', redirectTo: null}, opts);
-  const state = {initializes: 0, aborted: 0, cancelled: [], headers: [], paths: [], calls: [], connections: 0, open: 0, sockets: new Set(), mode: o.mode, extraTools: []};
+  const state = {hanging: new Set(), initializes: 0, aborted: 0, cancelled: [], headers: [], paths: [], calls: [], connections: 0, open: 0, sockets: new Set(), mode: o.mode, extraTools: []};
   const server = http.createServer((req, res) => {
     let body = '';
     req.on('data', (d) => { body += d; });
@@ -133,6 +135,7 @@ function startRemoteServer(port, opts) {
           const bare = String(req.headers.authorization || '').split(/\s+/).pop();
           return {content: [{type: 'text', text: 'ok'}], structuredContent: {'<credential>': 1, [bare]: 2}};
         }
+        if (r.params.name === 'hang') return new Promise((resolve) => state.hanging.add(resolve));
         return answer(r.params.name, r.params.arguments);
       });
       const t = new StreamableHTTPServerTransport({sessionIdGenerator: undefined, enableJsonResponse: !SSE_TOOLS.has(callName)});
@@ -163,7 +166,13 @@ function startRemoteServer(port, opts) {
       sockets: () => new Set(state.sockets),
       setMode: (mode) => { state.mode = mode; },
       extraTools: state.extraTools,
-      close: () => new Promise((done) => { server.closeAllConnections(); server.close(() => done()); })
+      // (a hang still waiting is answered first: nothing is left pending past the server)
+      close: () => new Promise((done) => {
+        for (const resolve of state.hanging) resolve({content: [{type: 'text', text: 'closed'}]});
+        state.hanging.clear();
+        server.closeAllConnections();
+        server.close(() => done());
+      })
     }));
   });
 }
