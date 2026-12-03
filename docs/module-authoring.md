@@ -210,9 +210,27 @@ so a closed output schema stays the guarantee. A scenario's top-level output
 field named `receipt` is refused `RECEIPT_RESERVED`, because there the name is the runtime's. Any other module's
 `receipt` field (a payments receipt, say) passes through untouched: the
 runtime adds no receipt to it.
+
+A scenario's error or refusal that reached a server carries the same receipt,
+and a sentence of its own after your error text: what was read, how the call
+ended, and that only the answer's text reached the model. It names a code
+only when it is one of the runtime's own codes (a timeout's
+`DEVICE_NOT_RESPONDING`, say). Your own codes are never named, and a refusal
+you raised with `ctx.error(code, message, null, {kind: 'caller'})` reads as
+the module refusing the request. An error or refusal that read nothing carries
+no receipt.
+
+If a server call was still running when the call answered (it timed out
+while one was out, say), the receipt holds `complete: false` and its sentence
+says the figures are the least that was read: `at least read 7 B in 1 call to
+github (some calls were still running)`. A server call that ends after the
+answer is never recorded. Counting starts when a server call goes out, so a
+hop to a part that hasn't made its server call yet doesn't count. A cancelled
+call gets no receipt, because a cancelled request is sent no answer.
 A task-augmented call (`tools/call` with `task`) is counted the same way: the
 run's server calls under its own call id, and its result when the task
-finishes. `tasks/result` carries the same receipt.
+finishes. `tasks/result` carries the same receipt for a task that succeeded;
+a failed task's result carries none.
 
 The call id that ties a call's server calls to it belongs to the runtime. A
 hop that states one its worker was not given is refused with

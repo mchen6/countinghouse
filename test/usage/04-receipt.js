@@ -179,6 +179,16 @@ describe('the receipt on a failed or refused call', () => {
     }
   });
 
+  it('a cancelled call\'s failure gets no receipt: no answer is sent to carry it', () => {
+    const u = usage();
+    const call = u.beginCall({scenario: 'p', tool: 't', caller: 'u_a'});
+    readOne(u, call);
+    const r = finishToolCall({usage: u, call, result: failed('no', 'DEVICE_NOT_RESPONDING'), role: 'scenario', tool: 't', startedMs: t, now: () => t, outcome: 'cancelled'});
+    assert.strictEqual(r.content.length, 1);
+    assert.ok(r._meta['countinghouse/receipt'] === undefined);
+    assert.strictEqual(u.records().find((x) => x.server == null).outcome, 'cancelled');
+  });
+
   it('a non-scenario tool\'s failure gets no receipt, as its success gets none', () => {
     const u = usage();
     const call = u.beginCall({scenario: 'p', tool: 't', caller: 'u_a'});

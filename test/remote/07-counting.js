@@ -246,7 +246,10 @@ describe('remote 07: usage records for remote calls, and the call id across ever
   describe('a server call counted as running until it ends', () => {
     const W = 43;
     const callTokens = require('../../lib/call-tokens');
-    const tokenFor = (workerId) => callTokens.issue({billingKey: KEY, module: 'count-probe', workerId: workerId, deviceID: 'd-count'});
+    // (each token issued is dropped after its test: the token table is the process's)
+    const issued = [];
+    const tokenFor = (workerId) => { const t = callTokens.issue({billingKey: KEY, module: 'count-probe', workerId: workerId, deviceID: 'd-count'}); issued.push(t); return t; };
+    afterEach(() => { for (const t of issued.splice(0)) callTokens.drop(t); });
     // the recorder's begin, watched: how many began, and the count while each ran
     const watch = () => {
       const seen = {begun: 0, whileRunning: []};

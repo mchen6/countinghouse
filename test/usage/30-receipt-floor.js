@@ -75,8 +75,10 @@ function writeScenario(dir) {
       const redisUrl = process.env.CH_TEST_REDIS_URL;
       delete process.env.CH_TEST_REDIS_URL;
       try {
-        // the smallest request timer the runtime takes (seconds; any positive value)
-        server = await startServer(PORT, ['--debug', '--debugKey', KEY, ...thread, '--requestTimeout', '1',
+        // the request timer: room for the part's start, the first call's
+        // answer and the second going out (the stand-in records each as it
+        // arrives, asserted below), and only then the timer's end
+        server = await startServer(PORT, ['--debug', '--debugKey', KEY, ...thread, '--requestTimeout', '10',
           '--store', 'local', '--storePath', path.join(root, 'store'), '--moduleDataPath', path.join(root, 'module_data'), '--modulePath', path.join(root, 'modules'),
           '--authConfigPath', auth, '--remoteCredentials', allowance, '--loadModule', scenario], {env: {CH_TEST_REMOTE_TOKEN: TOKEN}});
       } finally {
