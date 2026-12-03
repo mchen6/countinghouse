@@ -625,6 +625,10 @@ describe('composition 27: the peer path\'s refusals, as the routed path\'s', () 
   const {toArrayBuffer} = require('../../lib/serialized-result');
   const issued = [];
   afterEach(() => { for (const t of issued.splice(0)) tokens().drop(t); });
+  // (a call's deadline is its announcement plus the request timeout: set here, never left to a file run before this one)
+  let timeoutWas;
+  before(() => { const options = require('../../lib/cli-options'); timeoutWas = options.requestTimeout; options.requestTimeout = 30000; });
+  after(() => { require('../../lib/cli-options').requestTimeout = timeoutWas; });
   const token = (workerId, extra = {}) => { const t = tokens().issue(Object.assign({billingKey: 'k', identityKey: 'id-k', workerId: workerId, deviceID: 'd-caller'}, extra)); issued.push(t); return t; };
   const callerOf = (workerId, declared = new Set(['d-part|svc|act'])) => ({workerId: workerId, bindings: {'d-caller': {identity: null, module: 'caller', targets: declared}},
     sendPeerAnnounceRefusedToChild: () => {}});
