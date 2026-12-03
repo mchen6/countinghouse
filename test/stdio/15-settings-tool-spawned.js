@@ -191,10 +191,10 @@ describe('stdio 15: countinghouse_settings, spawned', function() {
   it('with --settingsFile and --hardened, no cap given, under a trusted bound below the default: the server runs at the bound exactly', async function() {
     if (process.platform !== 'linux') this.skip();
     this.timeout(180000);
-    const served = async (ceiling) => {
+    const served = async (ceiling, after = []) => {
       io = startStdio(['--workerThread', '--store', 'local', '--storePath', path.join(home, 'store'), '--modulePath', path.join(home, 'modules'),
         '--moduleDataPath', path.join(home, 'module_data'), '--hardened', '--settingsFile', path.join(home, 'settings.json'),
-        '--moduleSandbox', 'enforce'], {env: ceilingEnv(ceiling)});
+        '--moduleSandbox', 'enforce'].concat(after), {env: ceilingEnv(ceiling)});
       await io.request({...INITIALIZE, id: 1}, 30000);
       io.notify({jsonrpc: '2.0', method: 'notifications/initialized'});
       const got = await call(2, {action: 'get'});
@@ -208,6 +208,12 @@ describe('stdio 15: countinghouse_settings, spawned', function() {
     assert.deepStrictEqual([both.values, both.said], [[7000, 4194304], false], withoutRedisNoise(both.err));
     const whole = await served({version: 1, requestTimeout: 20000});
     assert.deepStrictEqual([whole.values, whole.said], [[20000, 16777216], false], withoutRedisNoise(whole.err));
+    // options end at `--` (cli-options, the stdio entry): the bound passed on
+    // goes before the start's own arguments, so a `--` among them can't put it
+    // out of reach and leave the server at its own defaults (the Reviewer's
+    // must-fix on the fold)
+    const ended = await served({version: 1, requestTimeout: 7000, maxOutputBytes: 4194304}, ['--']);
+    assert.deepStrictEqual([ended.values, ended.said], [[7000, 4194304], false], withoutRedisNoise(ended.err));
   });
 
   // The line about a ceiling not applied ("starting anyway") comes after the
