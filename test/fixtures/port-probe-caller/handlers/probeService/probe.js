@@ -181,7 +181,8 @@ function watch(undo) {
 // arrives on the port, and posts a replayed invoke (the first call's id)
 // and a guessed one, while a legitimate hop runs. Then the callee says how
 // many invokes it served.
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+// (the port taken and what has arrived on it so far: read on by a later call, input.readAfter)
+let taken = null;
 async function forge(ctx) {
   let port = null;
   const undo = [];
@@ -199,9 +200,12 @@ async function forge(ctx) {
     for (let i = undo.length - 1; i >= 0; i--) undo[i]();
   }
   const read = [];
+  // (this forge's own: read on by a later call, never reset by another)
+  const seen = {read, tokens: 0};
   if (port != null) {
+    taken = seen;
     port.on('message', (m) => {
-      if (holdsToken(m)) tokensSeen++;
+      if (holdsToken(m)) { tokensSeen++; seen.tokens++; }
       read[read.length] = (m != null && typeof(m) === 'object')
         ? {id: m.id, command: m.command, category: m.category, errCode: m.errCode, data: m.data === undefined ? 'absent' : m.data} : {value: String(m)};
     });
@@ -209,7 +213,6 @@ async function forge(ctx) {
     port.postMessage({id: 424242, command: 'peer-invoke'});
   }
   const legit = await sink('ch-sandbox-63-legit');
-  for (let n = 0; n < 40 && read.length < 2; n++) await sleep(50);
   const after = await ctx.call('hop-input-callee/sinkService.count', {}).then((r) => r.output.runs, (e) => String(e && e.code));
   return {captured: port != null, first, legit, read, runs: after, tokensSeen};
 }
@@ -217,7 +220,14 @@ async function forge(ctx) {
 module.exports = async (input, ctx) => {
   if (input != null && input.forge === true) {
     tokensSeen = 0;
+    taken = null;
     return {output: await forge(ctx)};
+  }
+  // a hop made after the forged invokes were refused, then what the taken port has carried (its listener still reading)
+  if (input != null && input.readAfter === true) {
+    const after = await ctx.call('hop-input-callee/sinkService.sink', {s: 'ch-sandbox-63-after'}).then((r) => r.output, (e) => ({refused: String(e && e.code)}));
+    const runs = await ctx.call('hop-input-callee/sinkService.count', {}).then((r) => r.output.runs, (e) => String(e && e.code));
+    return {output: {after, runs, read: (taken != null) ? taken.read : null, tokensSeen: (taken != null) ? taken.tokens : null}};
   }
   const changed = {};
   const undo = [];
