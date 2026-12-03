@@ -170,6 +170,75 @@ describe('sandbox 52: the validator pool resized for a larger maxOutputBytes (pa
     pool.slots[0].draining = false;
   });
 
+  // A module's validators held on a slot a resize drains are no part of what it holds against its share, as the
+  // draining slot is no part of the share: its one check there leaves it every validator up but the reserve.
+  it('a module\'s check held on a draining validator is not counted against its share: its next check is taken at once', async () => {
+    pool = new ValidatorPool({size: 3, timeoutMs: 30000, compileMs: 10000, workerOptions, maxOutputBytes: 8 * MiB});
+    const m = moduleWith({type: 'object', properties: {n: {type: 'integer'}}}, pool);
+    await warmed(pool);
+    // (every check post of the validators started so far held: A's first check stays under way on its validator)
+    for (const sl of pool.slots) {
+      const real = sl.worker.postMessage.bind(sl.worker);
+      sl.worker.postMessage = (msg, ...rest) => (msg != null && msg.type === 'check' ? undefined : real(msg, ...rest));
+    }
+    const first = pool.check(m.key, SERVICE, 'a', 'input', {input: {n: 1}}, 'u_a1');
+    const holder = pool.slots.find((sl) => sl.current != null && sl.current.key === m.key);
+    assert.ok(holder != null, 'A\'s first check under way');
+    const resizing = pool.resize(96 * MiB);
+    resizing.catch(() => {});
+    // (until the resize waits on A's validator, every other one up; bounded, failing with what was seen)
+    const up = (sl) => sl.ready && !sl.ending && !sl.draining && sl.background.size === 0;
+    const there = () => holder.draining && pool.slots.filter((sl) => sl !== holder).every(up);
+    for (let w = 0; !there() && w < 60000; w += 5) await sleep(5);
+    assert.ok(there(), `the resize at A's validator: draining ${holder.draining}, ending ${holder.ending}, others up ${pool.slots.filter((sl) => sl !== holder).map(up)}`);
+    assert.strictEqual(holder.current != null && holder.current.key, m.key, 'A\'s first check still held there');
+    const second = pool.check(m.key, SERVICE, 'a', 'input', {input: {n: 2}}, 'u_a2');
+    const queued = (pool.queues.get(m.key) || []).filter((r) => r.done !== true).length;
+    const at = pool.slots.findIndex((sl) => sl.current != null && sl.current.meta != null && sl.current.meta.caller === 'u_a2');
+    assert.ok(queued === 0 && at >= 0 && pool.slots[at] !== holder,
+      `A's second check queued: its share ${pool.perModuleNow()} of ${pool.slots.filter(up).length} validators up, A held as ${pool.busy.get(m.key)}`);
+    // (a closed pool leaves its held checks to their own deadlines: not waited for here)
+    first.catch(() => {});
+    second.catch(() => {});
+    pool.close();
+    pool = null;
+    await resizing.catch(() => {});
+  });
+
+  // ... but with one validator up, a module's share is that one (its floor): a module still running on the validator
+  // the resize drains is counted as holding it there, so the one up stays another module's.
+  it('two validators, a module\'s check held on the one draining: its next check waits, and another module\'s takes the one up', async () => {
+    pool = new ValidatorPool({size: 2, timeoutMs: 30000, compileMs: 10000, workerOptions, maxOutputBytes: 8 * MiB});
+    const a = moduleWith({type: 'object', properties: {n: {type: 'integer'}}}, pool);
+    const b = moduleWith({type: 'object', properties: {n: {type: 'integer'}}}, pool);
+    await warmed(pool);
+    for (const sl of pool.slots) {
+      const real = sl.worker.postMessage.bind(sl.worker);
+      sl.worker.postMessage = (msg, ...rest) => (msg != null && msg.type === 'check' ? undefined : real(msg, ...rest));
+    }
+    const first = pool.check(a.key, SERVICE, 'a', 'input', {input: {n: 1}}, 'u_a1');
+    const holder = pool.slots.find((sl) => sl.current != null && sl.current.key === a.key);
+    assert.ok(holder != null, 'A\'s first check under way');
+    const resizing = pool.resize(96 * MiB);
+    resizing.catch(() => {});
+    const up = (sl) => sl.ready && !sl.ending && !sl.draining && sl.background.size === 0;
+    const there = () => holder.draining && pool.slots.filter((sl) => sl !== holder).every(up);
+    for (let w = 0; !there() && w < 60000; w += 5) await sleep(5);
+    assert.ok(there(), `the resize at A's validator: draining ${holder.draining}, ending ${holder.ending}, others up ${pool.slots.filter((sl) => sl !== holder).map(up)}`);
+    const second = pool.check(a.key, SERVICE, 'a', 'input', {input: {n: 2}}, 'u_a2');
+    const onSlot = (caller) => pool.slots.findIndex((sl) => sl.current != null && sl.current.meta != null && sl.current.meta.caller === caller);
+    assert.strictEqual(onSlot('u_a2'), -1, `A's second check took the one validator up: its share ${pool.perModuleNow()}`);
+    const third = pool.check(b.key, SERVICE, 'a', 'input', {input: {n: 1}}, 'u_b');
+    const at = onSlot('u_b');
+    assert.ok(at >= 0 && pool.slots[at] !== holder, 'B taken by the one validator up at once');
+    first.catch(() => {});
+    second.catch(() => {});
+    third.catch(() => {});
+    pool.close();
+    pool = null;
+    await resizing.catch(() => {});
+  });
+
   it('a validator that crashes during a resize is replaced at the new limits as usual, and the resize finishes', async () => {
     pool = newPool();
     const m = moduleWith({type: 'object'}, pool);
