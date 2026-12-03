@@ -22,7 +22,7 @@ describe('session-transport 06: ch-local daemon\'s restore (#255 review)', () =>
     const got = [];
     const r = createRestore({importTable: (t) => got.push(t)});
     assert.deepStrictEqual(r.handle(plan()), {sessions: 1});
-    assert.deepStrictEqual(got, [{sessions: plan().sessions, declines: plan().declines, reset: [], packsDropped: [], kindsMapped: 0, kindsDropped: [], declinesDropped: 0}], 'resume included: the runtime splits it from B\'s state');
+    assert.deepStrictEqual(got, [{sessions: plan().sessions, declines: plan().declines, reset: [], packsDropped: [], kindsMapped: 0, kindsDropped: [], declinesDropped: 0, tells: [], lost: []}], 'resume included: the runtime splits it from B\'s state');
     assert.strictEqual(r.done(), true);
   });
 
@@ -253,6 +253,50 @@ describe('session-transport 06: ch-local daemon\'s restore (#255 review)', () =>
       createRestore({importTable: (t) => seen.push(t)}).handle(plan({sessions: [c.row], reset: []}));
       assert.deepStrictEqual(seen[0].sessions[0].state, c.taken, c.why);
       assert.deepStrictEqual(seen[0].kindsDropped, [{session: c.row.session, kinds: c.kinds}], c.why);
+    }
+  });
+
+  // A session refused for a lost tightening keeps its mark across a
+  // restart: tells, the optional row keys the daemon keeps (sent only to a
+  // runtime whose ready named them), and tighteningsLost: true in a state,
+  // taken off it and kept in lost. Anything inconsistent refuses whole.
+  it('the lost mark: taken only as tells names it, off the state, the session in lost; tells and lost reach importTable', () => {
+    const {READS, forSessions} = require('../../lib/session-transport/restore');
+    assert.deepStrictEqual([...READS], ['tighteningsLost']);
+    const got = [];
+    const r = createRestore({importTable: (t) => got.push(forSessions(t))});
+    const marked = {session: ID, resume: HASH, state: {overrides: [ov()], locks: [], formsLeft: 3, tighteningsLost: true}};
+    const other = {session: 'b'.repeat(32), resume: 'e'.repeat(64), state: {overrides: [], locks: [], formsLeft: 3}};
+    assert.deepStrictEqual(r.handle(plan({sessions: [marked, other], tells: ['tighteningsLost']})), {sessions: 2});
+    assert.deepStrictEqual(got[0].sessions[0].state, {overrides: [ov()], locks: [], formsLeft: 3}, 'the state, unmarked');
+    assert.deepStrictEqual(got[0].lost, [ID]);
+    assert.deepStrictEqual(got[0].tells, ['tighteningsLost']);
+    // a daemon that keeps nothing more: as before, tells empty, none lost
+    const old = [];
+    createRestore({importTable: (t) => old.push(forSessions(t))}).handle(plan());
+    assert.deepStrictEqual([old[0].tells, old[0].lost], [[], []]);
+    // tells with no marked row: taken
+    assert.deepStrictEqual(createRestore({}).handle(plan({tells: ['tighteningsLost']})), {sessions: 1});
+    assert.deepStrictEqual(createRestore({}).handle(plan({tells: []})), {sessions: 1});
+  });
+
+  it('the shared vectors\' lostMark rows: each accepted one taken, unmarked and lost; each refused one refuses the restore, for its own reason', () => {
+    const V = require('../../docs/superpowers/specs/shared-runtime-wire/vectors.json').restoreRows.lostMark;
+    const {READS, forSessions} = require('../../lib/session-transport/restore');
+    assert.deepStrictEqual([...READS], V.restoreReads);
+    for (const c of V.accepted) {
+      const got = [];
+      createRestore({importTable: (t) => got.push(forSessions(t))}).handle(plan({sessions: [c.row], tells: V.tells}));
+      assert.deepStrictEqual(got[0].sessions[0].state, c.taken, c.why);
+      assert.deepStrictEqual(got[0].lost, [c.row.session], c.why);
+    }
+    for (const c of V.refused) {
+      const m = plan({sessions: [c.row]});
+      if (c.tells !== null) m.tells = c.tells;
+      let message = null;
+      try { createRestore({}).handle(m); } catch (e) { assert.strictEqual(e.code, 'CONTROL_BAD_RESTORE', c.why); message = e.message; }
+      assert.ok(message != null, `${c.why}: refused`);
+      assert.ok(message.includes(c.reason), `${c.why}: for its own reason (${c.reason}), not "${message}"`);
     }
   });
 

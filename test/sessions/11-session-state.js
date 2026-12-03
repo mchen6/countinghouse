@@ -249,6 +249,107 @@ describe('sessions 11: a session\'s state across a runtime restart (shared runti
     });
   });
 
+  // A session refused because a tightening of its own could not be kept
+  // stays refused across a runtime restart: the mark rides its row to a
+  // daemon that keeps it (its restore's tells, answering this runtime's
+  // ready); one that can't is told the session is gone, once, and nothing of
+  // it again, so its resume is refused. Never a state without the mark.
+  describe('a session refused for a lost tightening, across a restart', () => {
+    const MARKED = {tells: ['tighteningsLost']};
+    const take = (over = {}) => sessions.importTable(Object.assign({sessions: [], declines: [], reset: []}, over));
+    // a fresh runtime handed a table, then A and B as the shims open them
+    const fresh = (over) => {
+      reset();
+      settings.configure({ceiling: () => ({state: 'none'})});
+      told = [];
+      sessionState.configure({tell: (m) => { told.push(JSON.parse(JSON.stringify(m))); return true; }});
+      confirm.configure({tell: () => {}});
+      reg = new EventEmitter();
+      sessions.attach(reg);
+      sources = {};
+      take(over);
+      openSession(A);
+      openSession(B);
+      told.length = 0;
+    };
+    const tellsOf = (id) => told.filter((m) => m.session === id);
+
+    it('to a daemon that keeps the mark: the refusal tells the state with tighteningsLost, and every later state keeps it', () => {
+      fresh(MARKED);
+      sessions.tighteningsLost(A, 'replay');
+      assert.deepStrictEqual(tellsOf(A), [{type: 'session-state', session: A, state: {overrides: [], locks: [], formsLeft: 3, tighteningsLost: true}}]);
+      settings.set(A, 'requestTimeout', 20000);
+      assert.ok(statesOf(A).length === 2 && statesOf(A).every((st) => st.tighteningsLost === true), JSON.stringify(statesOf(A)));
+      // another session, not refused: never marked
+      settings.set(B, 'requestTimeout', 20000);
+      assert.ok(statesOf(B).length === 1 && !('tighteningsLost' in statesOf(B)[0]));
+    });
+
+    it('to a daemon that can\'t keep it (no tells, or no table at all): session-gone once, then nothing of it, a state or a resume hash', () => {
+      for (const how of ['no tells', 'no table']) {
+        if (how === 'no tells') fresh({});
+        else { fresh({}); reset(); told = []; sessionState.configure({tell: (m) => { told.push(m); return true; }}); confirm.configure({tell: () => {}}); reg = new EventEmitter(); sessions.attach(reg); sources = {}; sessionState.noRestore(); openSession(A); openSession(B); told.length = 0; }
+        sessions.tighteningsLost(A, 'replay');
+        assert.deepStrictEqual(tellsOf(A), [{type: 'session-gone', session: A}], how);
+        // its state changes: nothing told
+        settings.set(A, 'requestTimeout', 20000);
+        confirm.confirmations(A).decline('maxOutputBytes');
+        // refused again: nothing told
+        sessions.tighteningsLost(A, 'restore');
+        assert.strictEqual(tellsOf(A).length, 1, `${how}: ${JSON.stringify(tellsOf(A))}`);
+        // the registry's own tells of it do not pass (a new resume hash would
+        // make the daemon a fresh row, resumed at what it holds: none)
+        assert.strictEqual(sessionState.passes({type: 'session-resume', session: A, hash: 'f'.repeat(64)}), false, how);
+        assert.strictEqual(sessionState.passes({type: 'session-gone', session: A}), false, how);
+        assert.strictEqual(sessionState.passes({type: 'session-resume', session: B, hash: 'f'.repeat(64)}), true, `${how}: another session's`);
+        assert.strictEqual(sessionState.passes({type: 'idle'}), true, how);
+        // B, not refused, tells as ever
+        settings.set(B, 'requestTimeout', 20000);
+        assert.strictEqual(statesOf(B).length, 1, how);
+      }
+    });
+
+    it('gone for good is for the runtime\'s life: a later table that says tells changes nothing, and a second restore is refused', () => {
+      fresh({});
+      sessions.tighteningsLost(A, 'replay');
+      // (B2 takes one table only: a later one, with tells, is ignored ...)
+      take(MARKED);
+      settings.set(A, 'requestTimeout', 20000);
+      sessions.tighteningsLost(A, 'replay');
+      assert.deepStrictEqual(tellsOf(A), [{type: 'session-gone', session: A}]);
+      // (... and C's restore refuses any second one first)
+      const {createRestore} = require('../../lib/session-transport/restore');
+      const r = createRestore({importTable: (t) => sessions.importTable(t)});
+      r.handle({id: 1, type: 'restore', sessions: [], declines: [], reset: []});
+      assert.throws(() => r.handle({id: 2, type: 'restore', sessions: [], declines: [], reset: [], tells: ['tighteningsLost']}), (e) => e.code === 'CONTROL_RESTORE_DONE');
+      assert.strictEqual(tellsOf(A).length, 1);
+    });
+
+    it('a marked row is refused at its resume, before anything of it runs, its shim told not kept; its state is told with the mark', async () => {
+      reset();
+      settings.configure({ceiling: () => ({state: 'none'})});
+      told = [];
+      sessionState.configure({tell: (m) => { told.push(JSON.parse(JSON.stringify(m))); return true; }});
+      confirm.configure({tell: () => {}});
+      reg = new EventEmitter();
+      sessions.attach(reg);
+      sources = {};
+      const tight = {name: 'requestTimeout', value: 20000, loosening: false, over: null, version: null};
+      take({sessions: [{session: A, state: {overrides: [tight], locks: [], formsLeft: 3}}, {session: B, state: {overrides: [], locks: [], formsLeft: 3}}],
+        tells: ['tighteningsLost'], lost: [A]});
+      const a = openSession(A);
+      const r = sessions.refusalOf(A);
+      assert.ok(r != null && r.code === 'SESSION_TIGHTENINGS_LOST', 'refused at once, in the resume\'s own pass');
+      await sessionState.whenApplied(A);
+      assert.deepStrictEqual(a.answers, [[false, 'restore']]);
+      assert.ok(statesOf(A).length >= 1 && statesOf(A).every((st) => st.tighteningsLost === true), JSON.stringify(statesOf(A)));
+      // B, not in lost: not refused
+      openSession(B);
+      await sessionState.whenApplied(B);
+      assert.strictEqual(sessions.refusalOf(B), null);
+    });
+  });
+
   // The daemon's 'restore', as lib/route-manager.js hands it over once C's
   // lib/session-transport/restore.js has validated it whole, before the
   // socket listens: {sessions: [{session, state}], declines, reset} (#270).

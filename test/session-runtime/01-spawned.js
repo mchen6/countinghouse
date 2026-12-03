@@ -520,6 +520,78 @@ describe('session-runtime 01: the runtime on --sessionSocket, spawned', function
     fresh.c.end();
   });
 
+  // A session refused because a tightening of its own could not be kept stays
+  // refused across a restart, with ch-local's daemon of either age, which
+  // this test plays by the vectors' restoreRows.lostMark rule: one that keeps
+  // the mark (it sends tells, only to a runtime whose ready named it) and one
+  // that keeps nothing more (a state with the mark drops its row, as its
+  // exact-keys check would). A shared runtime serves no REST (--sessionSocket
+  // and --port: choose one), and the resume is refused in its own pass,
+  // before any call of it runs, so no hop of it can start either.
+  it('a session refused for a lost tightening stays refused across a restart: its mark rides the row to a daemon that keeps it; one that can\'t is told it gone', async() => {
+    const settingsFile = path.join(home, 'settings.json');
+    const codeOf = (got) => (got != null && got.error != null && got.error.data != null ? got.error.data['countinghouse/code'] : null);
+    for (const keeps of [true, false]) {
+      r = runtime(home, ['--settingsFile', settingsFile], {socketName: keeps ? 'k1' : 'n1', restore: false});
+      const ready = [];
+      r.child.on('message', (m) => { if (m != null && m.type === 'ready') ready.push(m); });
+      await until(() => ready.length > 0 || r.code !== undefined, 10000);
+      // the daemon's first restore (an empty table), its tells as its age has them
+      const reads = ready.length > 0 && Array.isArray(ready[0].restoreReads) && ready[0].restoreReads.includes('tighteningsLost');
+      const mine = keeps && reads;
+      const first = await r.control(Object.assign({type: 'restore', sessions: [], declines: [], reset: []}, mine ? {tells: ['tighteningsLost']} : {}));
+      assert.strictEqual(first.ok, true, JSON.stringify(first));
+      let secret = await listening(r);
+      const a = await shim.session(r.socket, secret);
+      const id = a.welcome.session;
+      const token = a.welcome.resumeToken;
+      const set = await request(a.c, 'tools/call', {name: 'countinghouse_settings', arguments: {action: 'set', name: 'requestTimeout', value: '20s'}});
+      assert.strictEqual(set.result.structuredContent.new, 20000, JSON.stringify(set).slice(0, 400));
+      // its shim replays an entry the runtime can't apply: not kept, and the
+      // runtime refuses the session itself
+      a.c.send('C', {op: 'replay', entries: [{notASetting: 1}]});
+      let refused = null;
+      await until(async() => { refused = await request(a.c, 'tools/list'); return codeOf(refused) === 'SESSION_TIGHTENINGS_LOST'; });
+      assert.strictEqual(codeOf(refused), 'SESSION_TIGHTENINGS_LOST', JSON.stringify(refused));
+      a.c.end();
+      // the daemon's table, as it kept what it was told
+      await until(() => r.told.some((m) => m.session === id && (m.type === 'session-gone' || (m.type === 'session-state' && m.state.tighteningsLost === true))), 3000);
+      const rows = new Map();
+      for (const m of r.told) {
+        if (m.session == null) continue;
+        if (m.type === 'session-resume') rows.set(m.session, Object.assign(rows.get(m.session) || {state: null}, {resume: m.hash}));
+        if (m.type === 'session-gone') rows.delete(m.session);
+        if (m.type === 'session-state') {
+          if (m.state.tighteningsLost !== undefined && !mine) { rows.delete(m.session); continue; }
+          rows.set(m.session, Object.assign(rows.get(m.session) || {resume: null}, {state: m.state}));
+        }
+      }
+      const sessions = [...rows].filter(([, row]) => row.resume != null).map(([session, row]) => ({session, resume: row.resume, state: row.state || {overrides: [], locks: [], formsLeft: 3}}));
+      r.child.kill('SIGKILL');
+      await r.exited;
+      fs.rmSync(path.join(r.run, 'secret'), {force: true});
+      r = runtime(home, ['--settingsFile', settingsFile], {socketName: keeps ? 'k2' : 'n2',
+        restore: Object.assign({id: 'restore-1', type: 'restore', sessions, declines: [], reset: []}, mine ? {tells: ['tighteningsLost']} : {})});
+      secret = await listening(r);
+      const back = await shim.session(r.socket, secret, undefined, {resume: token});
+      if (keeps) {
+        assert.ok(back.welcome != null && back.welcome.session === id, JSON.stringify(back.refused || back.welcome));
+        const again = await request(back.c, 'tools/list');
+        assert.strictEqual(codeOf(again), 'SESSION_TIGHTENINGS_LOST', JSON.stringify(again).slice(0, 400));
+        const call = await request(back.c, 'tools/call', {name: 'countinghouse_settings', arguments: {action: 'get'}});
+        assert.strictEqual(codeOf(call), 'SESSION_TIGHTENINGS_LOST', JSON.stringify(call).slice(0, 400));
+        assert.ok(reads, 'the runtime\'s ready names the mark');
+        back.c.end();
+      } else {
+        // no row: its resume refused, so it comes back only as a new session
+        assert.strictEqual(back.refused != null && back.refused.code, 'RESUME_REFUSED', JSON.stringify(back.refused || back.welcome));
+      }
+      r.child.kill('SIGKILL');
+      await r.exited;
+      fs.rmSync(path.join(r.run, 'secret'), {force: true});
+    }
+  });
+
   // #300's follow-up: the restore's reset list reaches its session (the line in route-manager that passes it
   // on), and a session's unanswered-form count crosses the restart in its state
   it('a session in the daemon\'s reset list is told so at its resume, once; a kind it left one form unanswered of is still counted (B2 Task 6)', async() => {
