@@ -1475,6 +1475,223 @@ describe('module-loading 24: the validator pool', function() {
       }
     });
 
+    // A request a warm-up's overrun sent back has its own bound from then (requeueWarm). When a validator comes up before
+    // that bound runs out, the time the start took is still the runtime's own wait, never the check's: started, the
+    // request has its own deadline from its start. (The two moments are forced here, in this order, so no window of the
+    // clock decides it: the replacement up, the request started on it and its check under way, and only then the bound
+    // it was sent back with runs out. A start as quick as that bound, and a check that ends after it, is the host's
+    // timing that ordering stands for.)
+    it('a request a warm-up\'s overrun sent back, a validator up before its own bound runs out: started there, its check has its own deadline, never what the start left of that bound', async function() {
+      this.timeout(30000);
+      const notAfter = Date.now() + 20000;
+      const {p, m, x, xq, first, started, up} = await twoOverruns({compileMs: 600}, notAfter);
+      let requeueBound = null;
+      try {
+        await until(() => p.slots[0] !== first && xq.slot === p.slots[0] && xq.phase === 'warmup', 'x warms up on the spare');
+        // (the spare's warm-up overruns now: x sent back, with its own bound from now)
+        clearTimeout(xq.timer);
+        xq.deadlineAt = Date.now();
+        p.onDeadline(xq);
+        assert.ok(xq.phase === 'queued' && !xq.done && xq.freshWait === true, 'x sent back, its own bound to come');
+        // (that bound's timer, run by the test below: the moment it runs out is chosen, not the clock's)
+        clearTimeout(xq.timer);
+        requeueBound = setTimeout(() => undefined, 600000);
+        xq.timer = requeueBound;
+        await until(() => started.length >= 2, 'the replacement started');
+        const replacement = started[1];
+        const releaseCheck = holdPostsUntil(replacement, 'check');
+        await up(replacement);
+        await until(() => xq.slot === replacement && xq.phase === 'run', 'x started on the replacement, its check under way');
+        // (the bound it was sent back with runs out now, while its check runs: if it is still x's timer -- asserted
+        // below that it is not)
+        const xStillBound = xq.timer === requeueBound;
+        if (xStillBound) {
+          xq.deadlineAt = Date.now();
+          p.onDeadline(xq);
+          await new Promise((r) => setImmediate(r));
+        }
+        let early = null;
+        x.then((a) => { early = a; });
+        await new Promise((r) => setImmediate(r));
+        assert.strictEqual(early, null, `x refused for what the start left of its bound: ${JSON.stringify(early)}`);
+        assert.strictEqual(xStillBound, false, 'started, x has its own deadline, never the bound it was sent back with');
+        releaseCheck();
+        const ax = await x;
+        assert.strictEqual(ax.code, null, `x served: ${JSON.stringify(ax)}`);
+        assert.strictEqual(p.freshWaits.size, 0, 'no wait for a start left');
+        assert.strictEqual(xq.afterOverrun, false, 'its mark cleared');
+        noMarks(p, m, 'u_a');
+      } finally {
+        clearTimeout(requeueBound);
+        p.close();
+      }
+    });
+
+    // The same for a request queued behind that warm-up (of its caller's, or its module's): it waited on the overrun as
+    // much as the request sent back. (The same moments forced in order: the replacement up, the request sent back served
+    // first, this one started after it with its check under way, and only then its own bound from its queuing runs out)
+    it('a request queued behind a warm-up that overran, a validator up before its own bound runs out: started there, its check has its own deadline too', async function() {
+      this.timeout(30000);
+      const notAfter = Date.now() + 20000;
+      const {p, m, x, xq, first, started, up} = await twoOverruns({compileMs: 600}, notAfter);
+      const fake = [];
+      // (a request's bound, its timer replaced by one the test runs: the moment it runs out is chosen, not the clock's)
+      const takeBound = (q) => { clearTimeout(q.timer); const t = setTimeout(() => undefined, 600000); fake.push(t); q.timer = t; return t; };
+      try {
+        await until(() => p.slots[0] !== first && xq.slot === p.slots[0] && xq.phase === 'warmup', 'x warms up on the spare');
+        clearTimeout(xq.timer);
+        const y = timed(callCheck(p, m, {n: 2}, 'u_a', notAfter));
+        const yq = [...p.queues.values()].flat().find((q) => q !== xq && !q.done);
+        assert.ok(yq != null && yq.heldBy == null, 'y queued, not held');
+        const yBound = takeBound(yq);
+        // (the spare's warm-up overruns now: x sent back, y marked behind it, its own bound still to come)
+        xq.deadlineAt = Date.now();
+        p.onDeadline(xq);
+        assert.ok(xq.phase === 'queued' && yq.phase === 'queued' && yq.freshWait === true && !yq.done, 'y queued behind the overrun, its bound to come');
+        takeBound(xq);
+        await until(() => started.length >= 2, 'the replacement started');
+        const replacement = started[1];
+        // (y's check held on the replacement, x's not)
+        const real = replacement.worker.postMessage.bind(replacement.worker);
+        let heldY = null;
+        replacement.worker.postMessage = (msg, ...rest) => {
+          if (msg != null && msg.type === 'check' && msg.id === yq.msg.id) { heldY = [msg, rest]; return undefined; }
+          return real(msg, ...rest);
+        };
+        await up(replacement);
+        const ax = await x;
+        assert.strictEqual(ax.code, null, `x served: ${JSON.stringify(ax)}`);
+        await until(() => yq.slot === replacement && yq.phase === 'run' && heldY != null, 'y started on the replacement, its check under way');
+        // (the bound it was queued with runs out now, while its check runs: if it is still y's timer -- asserted below
+        // that it is not)
+        const yStillBound = yq.timer === yBound;
+        if (yStillBound) {
+          yq.deadlineAt = Date.now();
+          p.onDeadline(yq);
+          await new Promise((r) => setImmediate(r));
+        }
+        let early = null;
+        y.then((a) => { early = a; });
+        await new Promise((r) => setImmediate(r));
+        assert.strictEqual(early, null, `y refused for what the overrun and the start left of its bound: ${JSON.stringify(early)}`);
+        assert.strictEqual(yStillBound, false, 'started, y has its own deadline, never the bound it was queued with');
+        replacement.worker.postMessage = real;
+        real(heldY[0], ...heldY[1]);
+        const ay = await y;
+        assert.strictEqual(ay.code, null, `y served: ${JSON.stringify(ay)}`);
+        assert.deepStrictEqual([xq.afterOverrun, yq.afterOverrun], [false, false], 'each mark cleared');
+        noMarks(p, m, 'u_a');
+      } finally {
+        for (const t of fake) clearTimeout(t);
+        p.close();
+      }
+    });
+
+    // ... and a module that stalled lately, which a start refuses with too little of its budget left: the little left
+    // here is what the overrun and the start took, the runtime's, so it is started, never refused for it
+    it('a request a warm-up\'s overrun sent back, its module stalled lately and almost nothing left of its bound when a validator is up: started, never refused for the time the overrun took', async function() {
+      this.timeout(30000);
+      const notAfter = Date.now() + 20000;
+      const {p, m, x, xq, first, started, up} = await twoOverruns({compileMs: 600}, notAfter);
+      let requeueBound = null;
+      try {
+        await until(() => p.slots[0] !== first && xq.slot === p.slots[0] && xq.phase === 'warmup', 'x warms up on the spare');
+        clearTimeout(xq.timer);
+        xq.deadlineAt = Date.now();
+        p.onDeadline(xq);
+        clearTimeout(xq.timer);
+        requeueBound = setTimeout(() => undefined, 600000);
+        xq.timer = requeueBound;
+        // (its module stalled a validator a moment ago, and the overrun and the start have left 1 ms of its bound)
+        p.stalledAt.set(xq.key, Date.now());
+        xq.deadlineAt = Date.now() + 1;
+        await until(() => started.length >= 2, 'the replacement started');
+        await up(started[1]);
+        const ax = await x;
+        assert.strictEqual(ax.code, null, `x served: ${JSON.stringify(ax)}`);
+      } finally {
+        clearTimeout(requeueBound);
+        p.close();
+      }
+    });
+
+    // ... and a request that already had its one wait for a start, then waited on a second overrun: that overrun, and
+    // the start after it, are the runtime's too
+    it('a request that had its wait for a start, then queued behind a second warm-up that overran: started, its check has its own deadline', async function() {
+      this.timeout(30000);
+      const notAfter = Date.now() + 20000;
+      const {p, m, x, xq, first, started, up} = await twoOverruns({compileMs: 600}, notAfter);
+      const fake = [];
+      const takeBound = (q) => { clearTimeout(q.timer); const t = setTimeout(() => undefined, 600000); fake.push(t); q.timer = t; return t; };
+      try {
+        await until(() => p.slots[0] !== first && xq.slot === p.slots[0] && xq.phase === 'warmup', 'x warms up on the spare');
+        clearTimeout(xq.timer);
+        const y = timed(callCheck(p, m, {n: 2}, 'u_a', notAfter));
+        const yq = [...p.queues.values()].flat().find((q) => q !== xq && !q.done);
+        clearTimeout(yq.timer);
+        // (the spare's warm-up overruns: x sent back, y marked; then y's bound runs out with none up: its wait for a start)
+        xq.deadlineAt = Date.now();
+        p.onDeadline(xq);
+        takeBound(xq);
+        yq.deadlineAt = Date.now();
+        p.onDeadline(yq);
+        assert.ok(yq.freshWait === 'waiting' && yq.startWaited === true, 'y waits for the start');
+        // (the replacement up, then idle a minute once its background compile is done -- that compile is activity -- so
+        // x warms up there, its warm-ups never returning; y's wait for a start over)
+        await until(() => started.length >= 2, 'the replacement started');
+        const replacement = started[1];
+        const dispatch = p.dispatch;
+        let idled = false;
+        p.dispatch = function() {
+          if (!idled && replacement.ready && replacement.background.size === 0) { idled = true; idleFor(replacement, 61000); }
+          return dispatch.call(this);
+        };
+        await up(replacement);
+        await until(() => xq.slot === replacement && xq.phase === 'warmup', 'x warms up on the replacement');
+        p.dispatch = dispatch;
+        assert.ok(yq.phase === 'queued' && yq.freshWait === false, 'y queued behind it, its wait for a start over');
+        const yBound = takeBound(yq);
+        // (the second warm-up overruns now: y waited on it too)
+        clearTimeout(xq.timer);
+        xq.deadlineAt = Date.now();
+        p.onDeadline(xq);
+        takeBound(xq);
+        await until(() => started.length >= 3, 'the next replacement started');
+        const next = started[2];
+        const real = next.worker.postMessage.bind(next.worker);
+        let heldY = null;
+        next.worker.postMessage = (msg, ...rest) => {
+          if (msg != null && msg.type === 'check' && msg.id === yq.msg.id) { heldY = [msg, rest]; return undefined; }
+          return real(msg, ...rest);
+        };
+        await up(next);
+        const ax = await x;
+        assert.strictEqual(ax.code, null, `x served: ${JSON.stringify(ax)}`);
+        await until(() => yq.slot === next && yq.phase === 'run' && heldY != null, 'y started on the next replacement, its check under way');
+        // (the bound it had from the first start runs out now, while its check runs: if it is still y's timer -- asserted
+        // below that it is not)
+        const yStillBound = yq.timer === yBound;
+        if (yStillBound) {
+          yq.deadlineAt = Date.now();
+          p.onDeadline(yq);
+          await new Promise((r) => setImmediate(r));
+        }
+        let early = null;
+        y.then((a) => { early = a; });
+        await new Promise((r) => setImmediate(r));
+        assert.strictEqual(early, null, `y refused for what the second overrun and its start left of its bound: ${JSON.stringify(early)}`);
+        assert.strictEqual(yStillBound, false, 'started, y has its own deadline, never the bound it had from the first start');
+        next.worker.postMessage = real;
+        real(heldY[0], ...heldY[1]);
+        const ay = await y;
+        assert.strictEqual(ay.code, null, `y served: ${JSON.stringify(ay)}`);
+        noMarks(p, m, 'u_a');
+      } finally {
+        for (const t of fake) clearTimeout(t);
+        p.close();
+      }
+    });
+
     it('the wait for a validator to start, with none ever up, ends at a start\'s own bound, long before a far call deadline', async function() {
       this.timeout(30000);
       const COMPILE = 400;
