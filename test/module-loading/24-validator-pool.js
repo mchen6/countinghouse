@@ -1178,6 +1178,33 @@ describe('module-loading 24: the validator pool', function() {
     const idleFor = (slot, ms) => { slot.lastActiveAt = Date.now() - ms; };
     // its worker's warm-up posts held back `ms` (null: never sent)
     const holdWarmups = (slot, ms) => holdPosts(slot, 'warmup', ms);
+    // A request warming up its validator holds it: the warm-up is its own (its `current`, never background work), so
+    // that validator is in its module's share and in what the module holds against it, and the reserve stays.
+    it('a module whose check is warming up a validator holds it: its second check waits, and another module\'s takes the last one', async () => {
+      const p = newPool({size: 2});
+      const answers = [];
+      try {
+        await warmed(p);
+        const a = moduleWith(PLAIN, {}, {type: 'object'}, p);
+        const b = moduleWith(PLAIN, {}, {type: 'object'}, p);
+        assert.deepStrictEqual([await p.warm(a.key), await p.warm(b.key)], [null, null]);
+        await warmed(p);
+        // (both validators idle a minute, their warm-ups never answered: A's first check stays warming up)
+        for (const sl of p.slots) { idleFor(sl, 61000); holdWarmups(sl, null); }
+        answers.push(checkFrom(p, a, {n: 1}, 'u_a1'));
+        const warming = p.slots.find((sl) => sl.current != null && sl.current.key === a.key);
+        assert.ok(warming != null && warming.current.phase === 'warmup' && warming.background.size === 0, 'A\'s check warming up its validator, as its own');
+        answers.push(checkFrom(p, a, {n: 2}, 'u_a2'));
+        assert.strictEqual(takenAtOnce(p, a.key, 'u_a2'), -1, `A's second check took the last validator: its share ${p.perModuleNow()}, A on ${p.busy.get(a.key)} validators`);
+        answers.push(checkFrom(p, b, {n: 1}, 'u_b'));
+        const at = takenAtOnce(p, b.key);
+        assert.ok(at >= 0 && p.slots[at] !== warming, 'B taken by the reserve at once');
+      } finally {
+        p.close();
+        await Promise.allSettled(answers);
+      }
+    });
+
     it('a validator idle a minute or more is warmed up first, off the request\'s own deadline; one idle less is not, nor one that just compiled in the background', async () => {
       const p = newPool({size: 1});
       try {
