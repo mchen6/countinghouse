@@ -28,7 +28,7 @@ describe('sessions 11: a session\'s state across a runtime restart (shared runti
   let sources;
   let saved;
   let told;
-  const openSession = (id, conditions = {status: 'ok', conditions: 'yes', repo: null}) => {
+  const openSession = (id, conditions = {status: 'ok', conditions: 'yes', repo: null}, extra = {}) => {
     const s = new EventEmitter();
     s.id = id;
     s.client = Object.assign({}, conditions);
@@ -38,6 +38,7 @@ describe('sessions 11: a session\'s state across a runtime restart (shared runti
     s.replace = () => {};
     s.tightenings = (kept, after) => { (s.answers = s.answers || []).push([kept, after]); };
     s.askConditions = async () => Object.assign({}, s.client);
+    Object.assign(s, extra);
     sources[id] = s;
     reg.emit('session', s);
     return s;
@@ -306,6 +307,10 @@ describe('sessions 11: a session\'s state across a runtime restart (shared runti
         // B, not refused, tells as ever
         settings.set(B, 'requestTimeout', 20000);
         assert.strictEqual(statesOf(B).length, 1, how);
+        // once the registry has forgotten A (its own last tell already
+        // filtered), nothing of it is kept: no registry tell names it again
+        reg.emit('gone', A, 'ended');
+        assert.strictEqual(sessionState.passes({type: 'session-gone', session: A}), true, `${how}: forgotten`);
       }
     });
 
@@ -335,14 +340,25 @@ describe('sessions 11: a session\'s state across a runtime restart (shared runti
       sessions.attach(reg);
       sources = {};
       const tight = {name: 'requestTimeout', value: 20000, loosening: false, over: null, version: null};
-      take({sessions: [{session: A, state: {overrides: [tight], locks: [], formsLeft: 3}}, {session: B, state: {overrides: [], locks: [], formsLeft: 3}}],
+      // (and a loosening above today's default: never asked for, never set,
+      // on a session refused for good)
+      const loose = {name: 'maxOutputBytes', value: 268435456, loosening: true, over: 1048576, version: null};
+      take({sessions: [{session: A, state: {overrides: [tight, loose], locks: ['enabled'], formsLeft: 1}}, {session: B, state: {overrides: [], locks: [], formsLeft: 3}}],
         tells: ['tighteningsLost'], lost: [A]});
-      const a = openSession(A);
+      let asked = 0;
+      const a = openSession(A, undefined, {askConditions: async () => { asked++; return {status: 'ok', conditions: 'yes', repo: null}; }});
       const r = sessions.refusalOf(A);
       assert.ok(r != null && r.code === 'SESSION_TIGHTENINGS_LOST', 'refused at once, in the resume\'s own pass');
+      // nothing told of it before its row is applied (a state then would
+      // replace the daemon's row with one that has lost its locks and forms)
+      assert.strictEqual(statesOf(A).length, 0, JSON.stringify(statesOf(A)));
       await sessionState.whenApplied(A);
       assert.deepStrictEqual(a.answers, [[false, 'restore']]);
-      assert.ok(statesOf(A).length >= 1 && statesOf(A).every((st) => st.tighteningsLost === true), JSON.stringify(statesOf(A)));
+      assert.strictEqual(asked, 0, 'no loosening asked for');
+      assert.strictEqual(settings.effective(A, 'maxOutputBytes') === 268435456, false, 'the loosening not applied');
+      const last = statesOf(A).pop();
+      assert.ok(last != null, 'told once applied');
+      assert.deepStrictEqual([last.overrides, last.locks, last.formsLeft, last.tighteningsLost], [[tight], ['enabled'], 1, true]);
       // B, not in lost: not refused
       openSession(B);
       await sessionState.whenApplied(B);
