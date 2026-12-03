@@ -874,6 +874,76 @@ describe('stdio 14: countinghouse_settings', () => {
     });
   });
 
+  // Where the bound a --hardened parent passes on (startLimits' childArgs,
+  // above) lands in its child's arguments (lib/hardened-launch.js relaunch):
+  // right after the entry script, before the start's own, so the child's
+  // parser (framework.js: minimist over process.argv.slice(1)) reads it even
+  // when the start's own hold a `--`, after which nothing is an option (the
+  // Reviewer's must-fix on #681's fold). Server-free, the spawn stubbed, so it
+  // runs on all three OSes; stdio 15 starts the real child on Linux.
+  describe('the bound\'s place in a --hardened child\'s arguments', () => {
+    const LAUNCH = require.resolve('../../lib/hardened-launch');
+    const childProcess = require('child_process');
+    const fsBroker = require('../../lib/fs-broker');
+    const minimist = require('minimist');
+    const ENTRY = path.join(__dirname, '..', '..', 'bin', 'countinghouse-stdio.js');
+    // node's own flags for the child: what they are doesn't matter here
+    const FLAGS = ['--permission', '--allow-fs-read=*'];
+    const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGBREAK'];
+    const BOUND = ['--requestTimeout', '20', '--maxOutputBytes', '4194304'];
+    let saved, spawned, launch;
+    before(() => {
+      saved = {spawn: childProcess.spawn, places: fsBroker.serverLinkPlaces, cached: require.cache[LAUNCH],
+        listeners: SIGNALS.map((sig) => process.listeners(sig))};
+      childProcess.spawn = (cmd, args) => {
+        spawned.push({cmd, args});
+        return {stdio: [null, null, null, {end() {}}], on() {}, kill() {}};
+      };
+      fsBroker.serverLinkPlaces = () => ({});
+      // hardened-launch keeps its own reference to spawn: a fresh load takes the stub
+      delete require.cache[LAUNCH];
+      launch = require(LAUNCH);
+    });
+    after(() => {
+      childProcess.spawn = saved.spawn;
+      fsBroker.serverLinkPlaces = saved.places;
+      if (saved.cached) require.cache[LAUNCH] = saved.cached; else delete require.cache[LAUNCH];
+      // the stop forwarders relaunch adds (forwardStops), this file's alone
+      SIGNALS.forEach((sig, i) => process.listeners(sig).filter((l) => !saved.listeners[i].includes(l))
+        .forEach((l) => process.removeListener(sig, l)));
+    });
+    // relaunch as a start with these arguments of its own -> the child's arguments
+    const relaunched = (own, childArgs) => {
+      spawned = [];
+      const argv = process.argv;
+      process.argv = [process.execPath, ENTRY].concat(own);
+      try { launch.relaunch(FLAGS, {}, childArgs); } finally { process.argv = argv; }
+      assert.ok(spawned.length === 1 && spawned[0].cmd === process.execPath, `spawned ${spawned.length}`);
+      return spawned[0].args;
+    };
+    // what the child's framework.js parses: its arguments after node's own
+    const childReads = (args) => minimist(args.slice(FLAGS.length + process.execArgv.length), {string: ['authConfigPath']});
+
+    it('right after the entry script, before the start\'s own: read even after a `--` among them', () => {
+      for (const own of [['--stdio=true', '--', '--requestTimeout', '90'], ['--stdio=true', '--'], ['--hardened', '--stdio=true'], []]) {
+        const args = relaunched(own, BOUND);
+        assert.deepStrictEqual(args, FLAGS.concat(process.execArgv, [ENTRY], BOUND, own), JSON.stringify(own));
+        const read = childReads(args);
+        assert.deepStrictEqual([read.requestTimeout, read.maxOutputBytes], [20, 4194304], JSON.stringify(own));
+      }
+      // what follows `--` stays the start's own and is no option: its 90 is never read as the timeout
+      assert.deepStrictEqual(childReads(relaunched(['--stdio=true', '--', '--requestTimeout', '90'], BOUND))._,
+        [ENTRY, '--requestTimeout', '90']);
+    });
+
+    it('with nothing to pass on, the child\'s arguments are the start\'s own after the entry script', () => {
+      for (const childArgs of [undefined, []]) {
+        const own = ['--stdio=true', '--hardened', '--', 'x'];
+        assert.deepStrictEqual(relaunched(own, childArgs), FLAGS.concat(process.execArgv, [ENTRY], own), String(childArgs));
+      }
+    });
+  });
+
   // Part 3, section 4: the operator's ceiling binds conversation too
   describe('the operator\'s ceiling', () => {
     const withCeiling = (c) => require('../../lib/settings-tool').create({mm: NO_MODULES, file, ceiling: () => c});
