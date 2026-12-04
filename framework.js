@@ -37,7 +37,31 @@ const brokenPipe = (e) => e != null && e.code === 'EPIPE';
 process.stdout.on('error', (e) => { if (!brokenPipe(e)) throw e; });
 process.stderr.on('error', (e) => { if (!brokenPipe(e)) throw e; });
 
+// A throw while the top level below runs -- before anything is served --
+// ends the start, exit 1 and one line: only logged, the process would end 0,
+// and whoever started it (a shell, ch-local, the --hardened parent, which
+// exits with its child's code) would see a start that worked. Once the top level has run, a throw is logged and the server
+// serves on; so too, once a --hardened first process has relaunched the
+// server (its top level ends there, below). (A refusal at the start is exit 2
+// and its own line, above and below.)
+var topLevelRan = false;
 process.on('uncaughtException', function(e) {
+  if (topLevelRan !== true) {
+    // (its first line, cleaned of control and bidi characters as text a
+    // module supplies is, and cut at 500: no module has run yet -- modules
+    // load once serving starts -- but a message can quote an operator's file
+    // or a path; if module-text itself is what failed to load, the same
+    // characters are made spaces here, as there)
+    var said = String((e != null && typeof(e.message) === 'string') ? e.message : e).split(/\r?\n/)[0];
+    var shown;
+    try {
+      shown = require('./lib/module-text').moduleLine(said, 500);
+    } catch (x) {
+      shown = said.replace(/[\u0000-\u001f\u007f-\u009f\u2028-\u202e\u2066-\u2069\u200e\u200f\u061c]/g, ' ').replace(/ {2,}/g, ' ').trim().slice(0, 500);
+    }
+    console.error('countinghouse could not start: ' + shown);
+    process.exit(1);
+  }
   console.error('Error: ' + e.stack);
 });
 
@@ -509,6 +533,10 @@ if (options.hardened === true && process.permission == null) {
   hardenedLaunch.relaunch(hardenedFlags, realpathRecorder.known(), hardenedChildArgs);
   // (a refusal only the child can make comes after it: the parent can't know it)
   if (startNotice != null) console.error(startNotice);
+  // (this process's top level ends here: it waits for the server it started,
+  // whose exit is its own; a throw from now on is logged, never an exit that
+  // would leave that server running alone)
+  topLevelRan = true;
   return;
 }
 
@@ -797,6 +825,9 @@ identityReady.then(function() { return Promise.all([denied, claimDecided]).then(
   console.error('identity: the id index could not be built from --authProvider ' + options.authProvider + ': ' + why);
   process.exit(2);
 });
+
+// (the top level has run: a throw from here on is logged, not a failed start)
+topLevelRan = true;
 
 
 // forever to restart on crash?
