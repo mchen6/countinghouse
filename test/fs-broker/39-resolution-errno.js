@@ -5,8 +5,8 @@
 // provably inside a root: a walk from the root's real path that never looks
 // at a path whose parent is in no root finds it there, and answers with its
 // own errno. Any other failure answers as a path leading outside does
-// (place's escape: ENOENT under enforce; under audit a read goes on and is
-// reported escape, a write is EACCES, denied).
+// (place's escape: ENOENT under enforce; under audit a read gets the
+// check's answer and is reported escape, a write is EACCES, denied).
 // - Through a link out: to a file, a folder it can't search, a loop, or
 //   nothing: one answer under enforce, alike in shape.
 // - Inside: an own file on the way, an own folder it can't search, a loop
@@ -325,15 +325,131 @@ describe('fs-broker 39: a failed resolution tells nothing of what is outside', f
           walks++;
           return walk.apply(this, a);
         };
-        // (the clock held still: the cache's second, whatever the runner's pace)
-        const now = Date.now;
-        const at = now();
-        Date.now = () => at;
-        try {
-          for (const name of ['a', 'b', 'c']) assert.strictEqual(await answer(t.broker.handle('stat', [`/data/missing/${name}`])), 'ENOENT');
-        } finally { Date.now = now; }
+        // (the broker's clock held still: the cache's second, whatever the
+        // runner's pace)
+        let at = 1e6;
+        t.broker.now = () => at;
+        for (const name of ['a', 'b', 'c']) assert.strictEqual(await answer(t.broker.handle('stat', [`/data/missing/${name}`])), 'ENOENT');
         assert.strictEqual(walks, 1);
+        // (a second past: walked again)
+        at += 1001;
+        assert.strictEqual(await answer(t.broker.handle('stat', ['/data/missing/d'])), 'ENOENT');
+        assert.strictEqual(walks, 2);
         assert.ok(!t.reports.some((r) => r.startsWith('escape ')), t.reports.join(', '));
+        // (only an answer that leads outside, or a missing name, is kept: a
+        // file of its own on the way is walked each time)
+        if (!WIN) {
+          fs.writeFileSync(path.join(t.dirs.data, 'f'), 'own');
+          for (const name of ['a', 'b']) assert.strictEqual(await answer(t.broker.handle('stat', [`/data/f/x/${name}`])), 'ENOTDIR');
+          assert.strictEqual(walks, 4);
+        }
+      } finally { await t.done(); }
+    });
+  }
+
+  // (a link to a folder outside that exists: a name there, a name not
+  // there, a folder not there on the way -- one answer under enforce; a
+  // write alike under both; a mkdir -p makes nothing out there)
+  for (const mode of ['enforce', 'audit']) {
+    it(`a link to a folder outside that exists: present, absent and a missing folder on the way answer alike (${mode})`, async function() {
+      const t = await setup(mode);
+      try {
+        fs.mkdirSync(path.join(t.dirs.out, 'dir'));
+        fs.writeFileSync(path.join(t.dirs.out, 'dir', 'x'), 'outside the roots');
+        if (!linkOrSkip(this, path.join(t.dirs.out, 'dir'), path.join(t.dirs.data, 'via-dir'), 'dir')) return;
+        const leaves = ['/data/via-dir/x', '/data/via-dir/absent', '/data/via-dir/absent-folder/x'];
+        const MORE = {
+          'rm force': (p) => ['rm', [p, {force: true}]],
+          symlink: (p) => ['symlink', ['y', p]],
+          'mkdir -p': (p) => ['mkdir', [p, {recursive: true}]]
+        };
+        const calls = Object.assign({}, mode === 'enforce' ? READS : {}, WRITES, MORE);
+        for (const [op, args] of Object.entries(calls)) {
+          const got = await alike(leaves, (leaf) => t.broker.handle(...args(leaf)));
+          assert.strictEqual(got[0], mode === 'enforce' ? 'ENOENT' : 'EACCES', op);
+        }
+        await answer(t.broker.handle('mkdir', ['/data/via-dir/absent-folder/a/b', {recursive: true}]));
+        assert.deepStrictEqual(fs.readdirSync(path.join(t.dirs.out, 'dir')), ['x'], 'nothing made out there');
+        for (const leaf of leaves) assert.ok(t.reports.includes(`escape ${leaf}`), `${leaf}: ${t.reports.join(', ')}`);
+      } finally { await t.done(); }
+    });
+  }
+
+  // (a root the walk starts from, or jumps into, that is no longer at its
+  // real path -- a declared root inside another, its parent moved by the
+  // module and an operator's link put in its place: the walk never looks
+  // through it)
+  for (const mode of ['enforce', 'audit']) {
+    it(`a declared root whose real path now leads elsewhere is outside to the walk (${mode})`, async function() {
+      if (WIN) return this.skip(); // (declared folders by their drive-letter paths: the namespace's Windows cases)
+      const base = fs.realpathSync(tmp.mkdtemp('broker-resolve-'));
+      const dirs = {app: path.join(base, 'app'), data: path.join(base, 'data'), tmp: path.join(base, 'tmp'), out: path.join(base, 'outside'), proj: path.join(base, 'proj')};
+      Object.values(dirs).forEach((d) => fs.mkdirSync(d));
+      fs.mkdirSync(path.join(dirs.proj, 'sub', 'inner'), {recursive: true});
+      const inner = path.join(dirs.proj, 'sub', 'inner');
+      const namespace = createNamespace({moduleRoot: dirs.app, dataDir: dirs.data, tmpDir: dirs.tmp, mode,
+        declared: [{path: dirs.proj, access: 'rw'}, {path: inner, access: 'r'}], protectedPaths: []});
+      await namespace.prepare();
+      const reports = [];
+      const broker = new FsBroker({name: 'm', mode, namespace, cwd: '/', report: (rule, target) => reports.push(`${rule} ${target}`)});
+      try {
+        // (outside: the inner root's name under the operator's link, a file
+        // there and nothing there)
+        fs.mkdirSync(path.join(dirs.out, 'dir', 'inner'), {recursive: true});
+        fs.writeFileSync(path.join(dirs.out, 'dir', 'inner', 'file-there'), 'outside the roots');
+        if (!linkOrSkip(this, path.join(dirs.out, 'dir'), path.join(dirs.proj, 'hl'), 'dir')) return;
+        await broker.handle('rename', [`${dirs.proj}/sub`, `${dirs.proj}/sub-moved`]);
+        await broker.handle('rename', [`${dirs.proj}/hl`, `${dirs.proj}/sub`]);
+        const leaves = [`${inner}/file-there/x`, `${inner}/nothing-there/x`];
+        // (under enforce one answer; under audit a read gets the check's own
+        // answer, reported as one that leads outside)
+        if (mode === 'enforce') {
+          const got = await alike(leaves, (leaf) => broker.handle('stat', [leaf]));
+          assert.strictEqual(got[0], 'ENOENT');
+        } else {
+          for (const leaf of leaves) await answer(broker.handle('stat', [leaf]));
+        }
+        for (const leaf of leaves) assert.ok(reports.includes(`escape ${leaf}`), `${leaf}: ${reports.join(', ')}`);
+      } finally { await broker.closeAll(); }
+    });
+  }
+
+  // (a failure with no errno -- a code the system doesn't know, or none:
+  // never taken for a missing name, so never placed)
+  for (const mode of ['enforce', 'audit']) {
+    it(`a resolution that failed with no errno is outside: nothing made (${mode})`, async() => {
+      const t = await setup(mode);
+      const realpath = fsp.realpath;
+      try {
+        fsp.realpath = async(p, ...rest) => {
+          if (String(p) === path.join(t.dirs.data, 'missing')) throw Object.assign(new Error('something else'), {code: 'ERR_SOMETHING_ELSE'});
+          return realpath(p, ...rest);
+        };
+        assert.strictEqual(await answer(t.broker.handle('mkdir', ['/data/missing/a', {recursive: true}])), mode === 'enforce' ? 'ENOENT' : 'EACCES');
+        assert.ok(!fs.existsSync(path.join(t.dirs.data, 'missing')), 'nothing made');
+        assert.ok(t.reports.includes('escape /data/missing/a'), t.reports.join(', '));
+      } finally {
+        fsp.realpath = realpath;
+        await t.done();
+      }
+    });
+  }
+
+  // (a walk's answer is cleared by every mutation: a link out replaced by
+  // a folder of its own is walked again, inside, the clock held still)
+  for (const mode of ['enforce', 'audit']) {
+    it(`a walk's kept answer goes with any change: a link out replaced by an own folder (${mode})`, async function() {
+      const t = await setup(mode);
+      try {
+        fs.mkdirSync(path.join(t.dirs.out, 'dir'));
+        if (!linkOrSkip(this, path.join(t.dirs.out, 'dir'), path.join(t.dirs.data, 'l'), 'dir')) return;
+        t.broker.now = () => 1e6;
+        await answer(t.broker.handle('stat', ['/data/l/m/x']));
+        assert.ok(t.reports.includes('escape /data/l/m/x'), t.reports.join(', '));
+        await t.broker.handle('unlink', ['/data/l']);
+        await t.broker.handle('mkdir', ['/data/l']);
+        assert.strictEqual(await answer(t.broker.handle('stat', ['/data/l/m/y'])), 'ENOENT');
+        assert.ok(!t.reports.includes('escape /data/l/m/y'), t.reports.join(', '));
       } finally { await t.done(); }
     });
   }

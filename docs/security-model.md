@@ -2166,8 +2166,12 @@ and the short list of what the in-process sandbox cannot give.
   unseen for that long; under `enforce` every open is still verified. The
   other module cannot make a link that leads outside the root (the link
   rules: no `..`, so a link leads only into its own directory, however that
-  directory is later renamed), so a stale entry cannot either. A link a host
-  process made, or one made before 8.0.0, is not covered by that.
+  directory is later renamed), so a stale entry cannot either. Where a path
+  failed to resolve, the broker likewise remembers that answer for up to
+  1 s, but only when the path leads outside or finds a folder missing (never
+  for another errno), so a change there can also go unseen for up to 1 s.
+  A link a host process made, or one made before 8.0.0, is not covered by
+  that.
   An open whose parent directory did not exist when the broker checked it,
   and appeared before the open, is decided on where it really landed; under
   `enforce` a name there that is a link is refused outright, wherever it
