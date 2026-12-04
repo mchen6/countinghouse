@@ -6,11 +6,13 @@
 // file violation. Driven
 // through the report the runtime itself hands a worker's file broker
 // (createForWorker's cfg.report), in-process, as sandbox 22 drives a
-// validation; no volume without file ids is needed. The validation's site
-// is the one driven: a module's and a session's worker take their report
-// from the same function (lib/module-manager.js fileReported). Under
+// validation; no volume without file ids is needed. The report is
+// lib/module-manager.js fileReported. Under
 // enforce the broker never reports `unverified` (it refuses such a write,
-// as `escape`): the line for any other rule is pinned in both modes.
+// as `escape`): the line for any other rule is pinned in both modes. Each
+// site that hands out such a report is driven -- a validation's broker, a
+// module's own worker's, a session's worker's, and a session's share of its
+// module's quota -- and what the module chose is cleaned at each.
 const assert = require('assert');
 const fs     = require('fs');
 const os     = require('os');
@@ -27,6 +29,8 @@ const tmp = require('../helpers/test-tmp').forFile(['ch-unverified-75-'], {base:
 describe('sandbox 75: an unverified volume is logged as what it is', function() {
   this.timeout(60000);
   const fsBroker = require('../../lib/fs-broker');
+  const specs = require('../../lib/module-spec');
+  const build = specs.build;
   let was = null;
   let said = null;
   let createForWorker = null;
@@ -40,6 +44,7 @@ describe('sandbox 75: an unverified volume is logged as what it is', function() 
     createForWorker = fsBroker.createForWorker;
   });
   after(() => {
+    specs.build = build;
     fsBroker.createForWorker = createForWorker;
     LOG.E = was.E;
     LOG.I = was.I;
@@ -109,12 +114,12 @@ describe('sandbox 75: an unverified volume is logged as what it is', function() 
   };
   const linesOf = (report) => {
     said.length = 0;
-    report('escape', '/data/g');
-    report('unverified', '/data/n0');
+    report('escape', '/data/\u202eg');
+    report('unverified', '/data/n\u009b0');
     return said.slice();
   };
-  const sandboxLines = [['I', 'module sandbox: validate-probe file escape /data/g'],
-    ['E', "module sandbox: validate-probe can't verify writes on the volume holding /data/n0 (it gives no file ids) -- " +
+  const sandboxLines = [['I', 'module sandbox: validate-probe file escape /data/ g'],
+    ['E', "module sandbox: validate-probe can't verify writes on the volume holding /data/n 0 (it gives no file ids) -- " +
       "audit lets them through, and later ones there that can't be checked aren't reported again; enforce would refuse them"]];
   it('the report a module\'s own worker\'s broker is given (audit)', (done) => {
     options.setOptions({workerThread: true, moduleSandbox: 'audit', moduleDataPath: path.join(tmp.mkdtemp('ch-unverified-75-'), 'store')});
@@ -122,8 +127,6 @@ describe('sandbox 75: an unverified volume is logged as what it is', function() 
     fsBroker.createForWorker = refusedAfter(got);
     // (the spec the spawn builds, released here: a spawn whose broker
     // isn't made doesn't release it itself)
-    const specs = require('../../lib/module-spec');
-    const build = specs.build;
     let built = null;
     specs.build = async function() { built = await build.apply(this, arguments); return built; };
     const ModuleManager = require('../../lib/module-manager');
@@ -148,6 +151,26 @@ describe('sandbox 75: an unverified volume is logged as what it is', function() 
       (e) => e.code === 'TEST_NO_WORKER');
     assert.strictEqual(typeof(got.report), 'function', 'the start reached its broker');
     assert.deepStrictEqual(linesOf(got.report), sandboxLines);
+  });
+  it('the report a session\'s share of its module\'s quota is given (audit)', (done) => {
+    options.setOptions({workerThread: true, moduleSandbox: 'audit', moduleDataPath: path.join(tmp.mkdtemp('ch-unverified-75-'), 'store')});
+    const got = {};
+    fsBroker.createForWorker = refusedAfter({});
+    const ModuleManager = require('../../lib/module-manager');
+    const mm = new ModuleManager();
+    mm.sessionQuota = (name, limits, report) => {
+      got.report = report;
+      return {take: () => true, release: () => {}};
+    };
+    const sess = {sid: 's1', record: {sandbox: null, settings: null, hostPackageInfo: null, hostDeviceIDs: [], moduleSpec: null}};
+    mm.spawnModuleWorker(PROBE, 'validate-probe', '1.0.0', (err) => {
+      try {
+        assert.ok(err != null, 'the start was refused');
+        assert.strictEqual(typeof(got.report), 'function', 'the session\'s quota was made');
+        assert.deepStrictEqual(linesOf(got.report), sandboxLines);
+        return done();
+      } catch (e) { return done(e); }
+    }, null, false, sess);
   });
   tmp.hooks();
 });
