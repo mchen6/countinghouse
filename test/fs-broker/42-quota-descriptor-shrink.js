@@ -683,6 +683,7 @@ describe('fs-broker 42: a descriptor gives back only what is still counted', fun
         assert.strictEqual(Buffer.from(await t.h('read', [fd, 2, null])).toString(), '01');
         assert.strictEqual(Buffer.from(await t.h('read', [fd, 2, 2n ** 63n - 3n])).length, 0, 'the last offset Node reads at, for 2 bytes');
         for (const bad of [-2, 1.5, '4', 2 ** 53, NaN, {}, 2n ** 63n - 2n, 2n ** 64n]) await assert.rejects(t.h('read', [fd, 2, bad]), {code: 'EINVAL'});
+        for (const at of [null, 0, 0n]) await assert.rejects(t.h('read', [fd, 1.5, at]), {code: 'EINVAL'}, `a fraction of a length, at ${String(at)}`);
         await t.h('close', [fd]);
       } finally { await t.done(); }
     });
@@ -718,6 +719,8 @@ describe('fs-broker 42: a descriptor gives back only what is still counted', fun
     it(`a directory's walk counts a file swapped in at a name after its first read as the file there, not the one gone (${mode})`, async () => {
       const t = await setup(mode);
       const lstat = fs.promises.lstat;
+      let fh = null;
+      let stat = null;
       try {
         await t.h('writeFile', ['/data/keep', Buffer.alloc(700), 'w', 0o666]);
         await t.h('mkdir', ['/data/d', {recursive: false}]);
@@ -725,8 +728,8 @@ describe('fs-broker 42: a descriptor gives back only what is still counted', fun
         await t.h('write', [fd, Buffer.alloc(500), null]);
         await t.h('writeFile', ['/data/b', Buffer.alloc(300), 'w', 0o666]);
         // (this descriptor's stat answers with a link still there)
-        const fh = t.broker.fds.get(fd).fh;
-        const stat = fh.stat;
+        fh = t.broker.fds.get(fd).fh;
+        stat = fh.stat;
         fh.stat = async function(...args) { const st = await stat.apply(fh, args); st.nlink = typeof st.nlink === 'bigint' ? 1n : 1; return st; };
         // (a host process renames b over a once the walk has read a's
         // status, as it reads a's identity)
@@ -741,6 +744,39 @@ describe('fs-broker 42: a descriptor gives back only what is still counted', fun
         assert.ok(swapped, 'the walk read the identity of d/a');
         await t.h('ftruncate', [fd, 0]);
         assert.deepStrictEqual(t.used(), [700, 2]);
+        await t.h('close', [fd]);
+      } finally {
+        fs.promises.lstat = lstat;
+        if (fh != null) fh.stat = stat;
+        await t.done();
+      }
+    });
+
+    it(`a directory's walk walks a directory swapped in at a watched name after its first read (${mode})`, async () => {
+      const t = await setup(mode);
+      const lstat = fs.promises.lstat;
+      try {
+        await t.h('writeFile', ['/data/keep', Buffer.alloc(700), 'w', 0o666]);
+        await t.h('mkdir', ['/data/d', {recursive: false}]);
+        await t.h('mkdir', ['/data/e', {recursive: false}]);
+        await t.h('writeFile', ['/data/e/inner', Buffer.alloc(200), 'w', 0o666]);
+        const fd = await t.h('open', ['/data/d/a', 'w']);
+        await t.h('write', [fd, Buffer.alloc(500), null]);
+        // (a host process puts the directory e at d/a once the walk has
+        // read a's status, as it reads a's identity)
+        const at = path.join(t.dirs.data, 'd', 'a');
+        let swapped = false;
+        fs.promises.lstat = async function(p, o) {
+          if (!swapped && p === at && o != null && o.bigint === true) { swapped = true; fs.unlinkSync(at); fs.renameSync(path.join(t.dirs.data, 'e'), at); }
+          return lstat.call(this, p, o);
+        };
+        await t.h('rm', ['/data/d', {recursive: true}]);
+        fs.promises.lstat = lstat;
+        assert.ok(swapped, 'the walk read the identity of d/a');
+        // (keep, and a, unlinked by the host, which stays counted)
+        assert.deepStrictEqual(t.used(), [1200, 2]);
+        await t.h('ftruncate', [fd, 0]);
+        assert.deepStrictEqual(t.used(), [1200, 2]);
         await t.h('close', [fd]);
       } finally { fs.promises.lstat = lstat; await t.done(); }
     });
