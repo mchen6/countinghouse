@@ -168,7 +168,7 @@ describe('sandbox 19: --hardened precomputed real paths', function() {
 
   // A start under --permission with the marker and no valid hand-over stops:
   // it never serves as a relaunched child (its line silent) nor as a start by
-  // hand (the exit code is left as it is: a later fix)
+  // hand, and its exit is 2, through the stdio entry too
   it('a start given the marker without a valid hand-over does not serve', async function() {
     this.timeout(60000);
     base = mkdtemp('realpaths-');
@@ -191,6 +191,7 @@ describe('sandbox 19: --hardened precomputed real paths', function() {
     assert.notStrictEqual(got, 'still running', `it went on: ${out.slice(0, 500)}; ${err.slice(-1500)}`);
     assert.ok(!out.includes('"result"'), `it served: ${out.slice(0, 500)}`);
     assert.ok(err.includes('hand-over'), err.slice(-1500));
+    assert.strictEqual(got, 2, err.slice(-1500));
   });
 
   it('without the marker it reads nothing (an ordinary start)', () => {

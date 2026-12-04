@@ -89,13 +89,14 @@ describe('sandbox 09: --hardened', function() {
   // JSON without its links) stops it with exit 2 and one line, which the
   // parent passes on as its own exit. Before, the throw reached the
   // process's uncaughtException handler, which only logs: the server exited 0.
-  for (const [what, sent] of [['empty', ''], ['not JSON', 'not a hand-over'], ['JSON without its links', '{}']]) {
+  // (no descriptor 3 at all: its read's error code, in the same one line)
+  for (const [what, sent] of [['empty', ''], ['not JSON', 'not a hand-over'], ['JSON without its links', '{}'], ['no descriptor', null]]) {
     it(`a hand-over that is not one (${what}) stops the relaunched server with exit 2`, async () => {
       const {spawn} = require('child_process');
       const r = await new Promise((resolve, reject) => {
         const child = spawn(process.execPath, ['--permission', `--allow-fs-read=${ROOT}`, path.join(ROOT, 'framework.js'), '--stdio=true', '--workerThread'],
           {cwd: ROOT, env: Object.assign({}, process.env, require('../../lib/hardened-realpaths').childEnv()),
-            stdio: ['pipe', 'pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32'});
+            stdio: sent === null ? ['pipe', 'pipe', 'pipe'] : ['pipe', 'pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32'});
         let stderr = '';
         child.stderr.on('data', (c) => { stderr += c; });
         // (a server that started anyway is stopped, its whole group)
@@ -106,11 +107,19 @@ describe('sandbox 09: --hardened', function() {
         child.on('error', (e) => { clearTimeout(bound); reject(e); });
         child.on('exit', (status) => { clearTimeout(bound); resolve({status, stderr}); });
         // (a child that ended before reading is its exit's to say, not the write's)
-        child.stdio[3].on('error', () => {});
-        child.stdio[3].end(sent);
+        if (sent !== null) {
+          child.stdio[3].on('error', () => {});
+          child.stdio[3].end(sent);
+        }
       });
       assert.strictEqual(r.status, 2, r.stderr);
-      assert.strictEqual(r.stderr.trim(), '--hardened: the hand-over from the relaunching process is not one; the server does not start');
+      // (the one line, once, and no stack: a warning Node prints may stand beside it)
+      const said = r.stderr.split('\n').filter((l) => l.includes('hand-over'));
+      assert.strictEqual(said.length, 1, r.stderr);
+      assert.match(said[0], sent === null ?
+        /^--hardened: the hand-over from the relaunching process (?:could not be read \([\w ]+\)|is not one); the server does not start$/ :
+        /^--hardened: the hand-over from the relaunching process is not one; the server does not start$/);
+      assert.ok(!/^\s+at /m.test(r.stderr), r.stderr);
     });
   }
 
