@@ -277,27 +277,36 @@ wherever it points: `EPERM`, on every platform, under `audit` and
 `enforce`, reported as `link-source`.
 
 **Open flags.** An `open` given its flags as a number takes only the bits
-a string flag maps to, `O_NOFOLLOW`, and the POSIX bits that change only
-how it reads or waits (`O_NONBLOCK`, `O_DIRECTORY`, `O_NOATIME`,
-`O_NOCTTY`, `O_DIRECT`), by the platform's own values. Any other bit is
-refused `EINVAL` and reported as `flags`: on Windows such bits ask for the
-file to be deleted when it is closed, or locked.
+a string flag maps to, `O_NOFOLLOW`, the POSIX bits that change only how
+it reads or waits (`O_NONBLOCK`, `O_DIRECTORY`, `O_NOATIME`, `O_NOCTTY`,
+`O_DIRECT`), and Windows' `UV_FS_O_FILEMAP` (a read through a file
+mapping), by the platform's own values. Any other bit is refused `EINVAL`
+and reported as `flags` (on Windows such bits can ask for the file to be
+deleted when it is closed, or locked), and so is `O_DIRECTORY` together
+with `O_CREAT`.
 
 **An exclusive create at a link** (`open` with `wx`, `copyFile` with
-`COPYFILE_EXCL`) answers `EEXIST` before the link is resolved, wherever it
-leads, under `audit` and `enforce`, as the POSIX kernel does. So the
-answer never tells a module whether a file outside its folders exists.
+`COPYFILE_EXCL`) in a folder the module can write answers `EEXIST` before
+the link is resolved, whether or not its target exists, under `audit` and
+`enforce`, as the POSIX kernel does. An `open` with the module's own
+`O_NOFOLLOW` at a link in any of its folders, a read-only one included,
+answers `ELOOP` the same way (`EEXIST` if it asks `O_EXCL` too). So
+neither answer tells a module whether a file outside its folders exists.
+This is about a link at the name itself: a path that passes through a link
+to a folder outside is outside, and is refused as before.
 
 **A write at a link in a read-only folder** (`/app`, or a path declared
-`r`) answers `ENOENT` under `enforce`, whether the link's target exists or
-not, reported as `link-dangling` when it doesn't. Before, a link to nothing
-answered `EROFS`, so the answer told a module whether a file outside its
-folders exists.
+`r`) without `O_NOFOLLOW` (above) answers `ENOENT` under `enforce`,
+whether the link's target exists or not, reported as `link-dangling` when
+it doesn't. Before, a link to nothing answered `EROFS`, so the answer told
+a module whether a file outside its folders exists.
 
 **Volumes without file ids.** The broker tells files apart by their volume
 and file id. On a volume that reports no file id (0), as some network
-shares do, it can't, so under `enforce` an open of an existing file there
-is refused (`ENOENT`, reported as `escape`) rather than guessed at.
+shares do, it can't, so under `enforce` an open there is refused
+(`ENOENT`, reported as `escape`) rather than guessed at. That covers an
+existing file, and a create too, which is refused after the file is made:
+the new, empty file stays.
 
 **Under `audit` a module changes nothing outside its own area through
 `fs`** (maintainer's decision, 2026-11-15). Its own area for writes is its `/data`, its `/tmp` and what it
