@@ -702,6 +702,37 @@ describe('remote 03: the client', function() {
     for (const [e, text] of said) assert.strictEqual(failureText(e), text, String(e && e.message));
   });
 
+  // (a name with several addresses, each refused: Node raises an AggregateError, its message empty, its code the first
+  // attempt's, each attempt's own socket error in errors)
+  it('a refusal at each of several addresses is said by the first attempt\'s socket error', () => {
+    const {failureText} = require('../../lib/remote/client');
+    const hostile = ['hostile', 'san', 'text'].join('-');
+    const attempt = (address) => Object.assign(new Error(`connect ECONNREFUSED ${address}:443`), {code: 'ECONNREFUSED', syscall: 'connect'});
+    const aggregate = (errors) => Object.assign(new AggregateError(errors, ''), {code: 'ECONNREFUSED'});
+    assert.strictEqual(failureText(aggregate([attempt('10.0.0.1'), attempt('::1')])), 'connect ECONNREFUSED 10.0.0.1:443');
+    assert.strictEqual(failureText(aggregate([Object.assign(new Error(hostile), {code: 'ECONNREFUSED'}), attempt('10.0.0.2')])), 'connect ECONNREFUSED 10.0.0.2:443');
+    assert.strictEqual(failureText(aggregate([Object.assign(new Error(hostile), {code: 'ERR_TLS_CERT_ALTNAME_INVALID', syscall: 'connect'}), hostile, null])),
+      'the connection to the remote failed (ECONNREFUSED)');
+  });
+
+  // (a TLS failure that is not a certificate's is said as a connection's; every certificate failure is
+  // REMOTE_UNREACHABLE, said as a certificate's)
+  it('a certificate\'s failure is said as one, and only a certificate\'s', () => {
+    const {failureText, codeFor} = require('../../lib/remote/client');
+    for (const code of ['ERR_TLS_CERT_ALTNAME_INVALID', 'CERT_HAS_EXPIRED', 'CERT_UNTRUSTED', 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY',
+      'UNABLE_TO_GET_ISSUER_CERT', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'CRL_HAS_EXPIRED', 'ERROR_IN_CERT_NOT_AFTER_FIELD',
+      'DEPTH_ZERO_SELF_SIGNED_CERT', 'SELF_SIGNED_CERT_IN_CHAIN', 'INVALID_CA', 'PATH_LENGTH_EXCEEDED', 'INVALID_PURPOSE', 'HOSTNAME_MISMATCH']) {
+      const e = Object.assign(new Error('x'), {code});
+      assert.strictEqual(codeFor(e), 'REMOTE_UNREACHABLE', code);
+      assert.strictEqual(failureText(e), `the remote's TLS certificate was refused (${code})`, code);
+    }
+    for (const code of ['ERR_TLS_HANDSHAKE_TIMEOUT', 'ERR_TLS_INVALID_PROTOCOL_VERSION', 'ERR_TLS_RENEGOTIATION_DISABLED', 'ERR_TLS_SESSION_ATTACK']) {
+      const e = Object.assign(new Error('x'), {code});
+      assert.strictEqual(codeFor(e), 'REMOTE_UNREACHABLE', code);
+      assert.strictEqual(failureText(e), `the connection to the remote failed (${code})`, code);
+    }
+  });
+
   it('the address guard\'s own failure is said as it is', async () => {
     const {guardedLookup} = require('../../lib/remote/fetch');
     const {failureText} = require('../../lib/remote/client');
@@ -713,10 +744,10 @@ describe('remote 03: the client', function() {
   // (end to end: a certificate's failure met on the way, through the client's own failure())
   it('a certificate\'s altnames never reach the error a call fails with', async () => {
     const hostile = ['hostile', 'san', 'text'].join('-');
-    const tls = Object.assign(new Error(`Hostname/IP does not match certificate's altnames: Host: 127.0.0.1. is not in the cert's altnames: DNS:${hostile}`),
+    const tls = Object.assign(new Error(`Hostname/IP does not match certificate's altnames: Host: remote.invalid. is not in the cert's altnames: DNS:${hostile}`),
       {code: 'ERR_TLS_CERT_ALTNAME_INVALID'});
     // (a name, so the lookup runs: Node skips it for an address)
-    const named = parseRemotes({countinghouse: {remotes: [{name: 'probe', transport: 'streamable-http', url: 'https://remote.test/mcp', tools: ['echo_text']}]}},
+    const named = parseRemotes({countinghouse: {remotes: [{name: 'probe', transport: 'streamable-http', url: 'https://remote.invalid/mcp', tools: ['echo_text']}]}},
       {debug: true}).remotes[0];
     c = createRemoteClient(named, CREDENTIAL, {timeoutMs: 10000, maxBytes: 1024 * 1024, debug: true, resolve: (host, opts, cb) => cb(tls)});
     const e = await c.call('echo_text', {}).then(() => null, (err) => err);
