@@ -558,6 +558,128 @@ describe('stdio 14: countinghouse_settings', () => {
       for (const [c, want] of cases) assert.strictEqual(settingsTool.startTimeoutDefault(c), want, JSON.stringify(c));
     });
 
+    // A start that serves the tool, by hand (framework.js, before any worker
+    // or the validator pool): each cap not given starts at its default under
+    // a trusted ceiling's bound; a GIVEN cap above a trusted bound, or a
+    // given loosening a trusted ceiling forbids (--moduleSandbox audit or
+    // off, --no-workerThread), refuses the start with one line; under a
+    // ceiling that can't be trusted or read, a given value runs as given and
+    // one line says the ceiling was not applied to it, while each default
+    // starts at the runtime's own (30 s, 16 MiB). Enforce is never refused.
+    it('startLimits: defaults under a trusted bound; a given value above it, or a forbidden loosening, refuses; untrusted runs a given value and says so', () => {
+      const F = '/etc/countinghouse/ceiling.json';
+      const trustedAt = (c) => ({state: 'trusted', file: F, ceiling: Object.assign({forbid: []}, c)});
+      const untrusted = {state: 'untrusted', file: F, problem: 'the file is not owned by root'};
+      const o = (x) => Object.assign({requestTimeout: 60000, requestTimeoutGiven: false, maxOutputBytes: 16 * MiB, maxOutputBytesGiven: false,
+        moduleSandbox: 'enforce', moduleSandboxExplicit: false, workerThread: true}, x);
+      const run = (c, x) => settingsTool.startLimits(c, o(x));
+      const runs = (r, timeout, bytes) => assert.deepStrictEqual([r.requestTimeout, r.maxOutputBytes, r.refusal, r.notice], [timeout, bytes, null, null], JSON.stringify(r));
+      // nothing given
+      runs(run({state: 'none'}, {}), 60000, 16 * MiB);
+      runs(run(trustedAt({maxOutputBytes: 4 * MiB, requestTimeout: 45000}), {}), 45000, 4 * MiB);
+      runs(run(trustedAt({maxOutputBytes: 64 * MiB}), {}), 60000, 16 * MiB);
+      runs(run(untrusted, {}), 30000, 16 * MiB);
+      runs(run(null, {}), 30000, 16 * MiB);
+      // given, within the bound (a tightening is never refused)
+      runs(run(trustedAt({maxOutputBytes: 4 * MiB, requestTimeout: 45000}), {requestTimeout: 45000, requestTimeoutGiven: true, maxOutputBytes: MiB, maxOutputBytesGiven: true}), 45000, MiB);
+      runs(run(trustedAt({forbid: ['moduleSandbox']}), {moduleSandbox: 'enforce', moduleSandboxExplicit: true}), 60000, 16 * MiB);
+      // given, above a trusted bound: refused, the flag, its value and the bound in its own unit
+      const refused = (r, line) => assert.strictEqual(r.refusal, line, JSON.stringify(r));
+      refused(run(trustedAt({requestTimeout: 45000}), {requestTimeout: 90000, requestTimeoutGiven: true}),
+        `--requestTimeout 90 is above the operator's ceiling (${F}): at most 45 seconds here`);
+      refused(run(trustedAt({maxOutputBytes: 4 * MiB}), {maxOutputBytes: 32 * MiB, maxOutputBytesGiven: true}),
+        `--maxOutputBytes 33554432 is above the operator's ceiling (${F}): at most 4194304 bytes (4 MiB) here`);
+      refused(run(trustedAt({forbid: ['moduleSandbox']}), {moduleSandbox: 'audit', moduleSandboxExplicit: true}),
+        `--moduleSandbox audit is forbidden by the operator's ceiling (${F}): start with --moduleSandbox enforce`);
+      refused(run(trustedAt({forbid: ['moduleSandbox']}), {moduleSandbox: 'off', moduleSandboxExplicit: true}),
+        `--moduleSandbox off is forbidden by the operator's ceiling (${F}): start with --moduleSandbox enforce`);
+      refused(run(trustedAt({forbid: ['moduleSandbox']}), {workerThread: false, moduleSandbox: 'off'}),
+        `--no-workerThread runs modules outside the sandbox, which the operator's ceiling (${F}) forbids: start with --workerThread`);
+      // a value that is no mode is the start's own check's (framework.js), not a loosening
+      runs(run(trustedAt({forbid: ['moduleSandbox']}), {moduleSandbox: 'bogus', moduleSandboxExplicit: true}), 60000, 16 * MiB);
+      // no forbid: a given audit is the operator's, untouched
+      runs(run(trustedAt({}), {moduleSandbox: 'audit', moduleSandboxExplicit: true}), 60000, 16 * MiB);
+      // untrusted or unreadable: a given value runs as given, one line naming what it wasn't applied to
+      const noticed = (r, timeout, bytes, line) => assert.deepStrictEqual([r.requestTimeout, r.maxOutputBytes, r.refusal, r.notice], [timeout, bytes, null, line], JSON.stringify(r));
+      noticed(run(untrusted, {requestTimeout: 90000, requestTimeoutGiven: true, moduleSandbox: 'audit', moduleSandboxExplicit: true}), 90000, 16 * MiB,
+        `the operator's ceiling (${F}) can't be trusted (the file is not owned by root), so it was not applied to --requestTimeout 90, --moduleSandbox audit; starting anyway`);
+      noticed(run({state: 'unreadable', file: F, problem: 'EACCES'}, {maxOutputBytes: 32 * MiB, maxOutputBytesGiven: true}), 30000, 32 * MiB,
+        `the operator's ceiling (${F}) could not be read (EACCES), so it was not applied to --maxOutputBytes 33554432; starting anyway`);
+      noticed(run(null, {maxOutputBytes: 32 * MiB, maxOutputBytesGiven: true}), 30000, 32 * MiB,
+        'the operator\'s ceiling could not be read, so it was not applied to --maxOutputBytes 33554432; starting anyway');
+      // a bound that is not a whole number of MiB: in bytes alone
+      refused(run(trustedAt({maxOutputBytes: 5000000}), {maxOutputBytes: 8 * MiB, maxOutputBytesGiven: true}),
+        `--maxOutputBytes 8388608 is above the operator's ceiling (${F}): at most 5000000 bytes here`);
+      // a given value at or under this profile's documented default (60 s, 16 MiB) is
+      // nothing to say: ch-local passes 60 on every start when nothing is stored
+      runs(run(untrusted, {requestTimeout: 20000, requestTimeoutGiven: true}), 20000, 16 * MiB);
+      runs(run(untrusted, {requestTimeout: 60000, requestTimeoutGiven: true, maxOutputBytes: 16 * MiB, maxOutputBytesGiven: true}), 60000, 16 * MiB);
+      // a value is named as typed, not as held (rounded, capped at setTimeout's largest delay)
+      refused(run(trustedAt({requestTimeout: 45000}), {requestTimeout: 2147483647, requestTimeoutGiven: true, requestTimeoutAsGiven: '99999999'}),
+        `--requestTimeout 99999999 is above the operator's ceiling (${F}): at most 45 seconds here`);
+      // the default mode (none named) under a forbid: enforce, never refused
+      runs(run(trustedAt({forbid: ['moduleSandbox']}), {}), 60000, 16 * MiB);
+    });
+
+    // Under --hardened the parent reads the ceiling; the relaunched child,
+    // under --permission, can't, and starts each cap not given at the
+    // runtime's own default (30 s, 16 MiB). So the parent passes a trusted
+    // bound below that default on to the child as the flag, for a cap not
+    // given only: the child then runs at the bound, as a start without
+    // --hardened does (the focused review of #681's fold, N2). Its notice is
+    // the parent's own, the true state (M2).
+    it('startLimits, a --hardened parent: a cap not given under a trusted bound below the child\'s default is passed on to the child as that bound', () => {
+      const F = '/etc/countinghouse/ceiling.json';
+      const trustedAt = (c) => ({state: 'trusted', file: F, ceiling: Object.assign({forbid: []}, c)});
+      const o = (x) => Object.assign({requestTimeout: 60000, requestTimeoutGiven: false, maxOutputBytes: 16 * MiB, maxOutputBytesGiven: false,
+        moduleSandbox: 'enforce', moduleSandboxExplicit: false, workerThread: true}, x);
+      const parent = (c, x) => settingsTool.startLimits(c, o(x), {hardenedParent: true});
+      const passed = (r) => [r.refusal, r.childArgs];
+      assert.deepStrictEqual(passed(parent(trustedAt({requestTimeout: 20000}), {})), [null, ['--requestTimeout', '20']]);
+      assert.deepStrictEqual(passed(parent(trustedAt({maxOutputBytes: 4 * MiB}), {})), [null, ['--maxOutputBytes', '4194304']]);
+      assert.deepStrictEqual(passed(parent(trustedAt({requestTimeout: 20500, maxOutputBytes: 4 * MiB}), {})),
+        [null, ['--requestTimeout', '20.5', '--maxOutputBytes', '4194304']]);
+      // only the flags not given: one given at or under its bound runs as given
+      assert.deepStrictEqual(passed(parent(trustedAt({requestTimeout: 20000, maxOutputBytes: 4 * MiB}), {requestTimeout: 20000, requestTimeoutGiven: true})),
+        [null, ['--maxOutputBytes', '4194304']]);
+      // a bound whose seconds don't read back as it: 2007 ms is "2.007", which
+      // the parser takes as 2008 ms, above the bound. A trusted ceiling holds
+      // whole seconds (lib/settings-ceiling.js), so this is the guard's own
+      // case: what is passed reads back as the bound exactly (lib/cli-options.js
+      // msOfSeconds, the parser's own rule)
+      assert.strictEqual(options.msOfSeconds('2.007'), 2008, 'the case this guards');
+      const odd = parent(trustedAt({requestTimeout: 2007}), {});
+      assert.strictEqual(odd.refusal, null);
+      assert.strictEqual(odd.childArgs[0], '--requestTimeout');
+      assert.strictEqual(options.msOfSeconds(odd.childArgs[1]), 2007, JSON.stringify(odd.childArgs));
+      for (const ms of [1, 999, 1001, 2007, 4097, 12345, 29999]) {
+        const r = parent(trustedAt({requestTimeout: ms}), {});
+        assert.strictEqual(options.msOfSeconds(r.childArgs[1]), ms, `${ms}: ${JSON.stringify(r.childArgs)}`);
+      }
+      for (const [c, x] of [
+        [trustedAt({requestTimeout: 20000, maxOutputBytes: 4 * MiB}), {requestTimeout: 10000, requestTimeoutGiven: true, maxOutputBytes: MiB, maxOutputBytesGiven: true}],
+        // a bound at or above the child's default: nothing to pass (only ever lowering)
+        [trustedAt({requestTimeout: 30000, maxOutputBytes: 16 * MiB}), {}],
+        [trustedAt({requestTimeout: 45000}), {}],
+        [trustedAt({}), {}],
+        // no ceiling, or one the child would fail closed on anyway (its own default): nothing to pass
+        [{state: 'none'}, {}],
+        [{state: 'untrusted', file: F, problem: 'the file is not owned by root'}, {}],
+        [{state: 'unreadable', file: F, problem: 'EACCES'}, {}]]) {
+        assert.deepStrictEqual(passed(parent(c, x)), [null, []], JSON.stringify([c, x]));
+      }
+      // a given value above the bound keeps its own line
+      assert.strictEqual(parent(trustedAt({requestTimeout: 20000, maxOutputBytes: 4 * MiB}), {requestTimeout: 90000, requestTimeoutGiven: true}).refusal,
+        `--requestTimeout 90 is above the operator's ceiling (${F}): at most 20 seconds here`);
+      // not a hardened parent: the default is lowered in place, nothing passed
+      assert.deepStrictEqual(passed(settingsTool.startLimits(trustedAt({requestTimeout: 20000}), o({}))), [null, []]);
+      // the flag as typed: --workerThread false
+      assert.strictEqual(settingsTool.startLimits(trustedAt({forbid: ['moduleSandbox']}), o({workerThread: false, workerThreadAsGiven: '--workerThread false'})).refusal,
+        `--workerThread false runs modules outside the sandbox, which the operator's ceiling (${F}) forbids: start with --workerThread`);
+      assert.strictEqual(settingsTool.startLimits({state: 'untrusted', file: F, problem: 'x'}, o({workerThread: false, workerThreadAsGiven: '--workerThread false'})).notice,
+        `the operator's ceiling (${F}) can't be trusted (x), so it was not applied to --workerThread false; starting anyway`);
+    });
+
     // ch-local starts the runtime at its own timeout default, 60 s, with
     // nothing stored (ch-local lib/settings.js; always passed, start's
     // settingArgs). That is the default this tool says and goes by: a
@@ -749,6 +871,76 @@ describe('stdio 14: countinghouse_settings', () => {
       fs.writeFileSync(file, JSON.stringify({version: 1, values: {[EN]: false}}));
       const row = (await tool.get()).settings.find((s) => s.name === EN);
       assert.deepStrictEqual([row.value, row.stored], ['off', undefined]);
+    });
+  });
+
+  // Where the bound a --hardened parent passes on (startLimits' childArgs,
+  // above) lands in its child's arguments (lib/hardened-launch.js relaunch):
+  // right after the entry script, before the start's own, so the child's
+  // parser (framework.js: minimist over process.argv.slice(1)) reads it even
+  // when the start's own hold a `--`, after which nothing is an option (the
+  // Reviewer's must-fix on #681's fold). Server-free, the spawn stubbed, so it
+  // runs on all three OSes; stdio 15 starts the real child on Linux.
+  describe('the bound\'s place in a --hardened child\'s arguments', () => {
+    const LAUNCH = require.resolve('../../lib/hardened-launch');
+    const childProcess = require('child_process');
+    const fsBroker = require('../../lib/fs-broker');
+    const minimist = require('minimist');
+    const ENTRY = path.join(__dirname, '..', '..', 'bin', 'countinghouse-stdio.js');
+    // node's own flags for the child: what they are doesn't matter here
+    const FLAGS = ['--permission', '--allow-fs-read=*'];
+    const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGBREAK'];
+    const BOUND = ['--requestTimeout', '20', '--maxOutputBytes', '4194304'];
+    let saved, spawned, launch;
+    before(() => {
+      saved = {spawn: childProcess.spawn, places: fsBroker.serverLinkPlaces, cached: require.cache[LAUNCH],
+        listeners: SIGNALS.map((sig) => process.listeners(sig))};
+      childProcess.spawn = (cmd, args) => {
+        spawned.push({cmd, args});
+        return {stdio: [null, null, null, {end() {}}], on() {}, kill() {}};
+      };
+      fsBroker.serverLinkPlaces = () => ({});
+      // hardened-launch keeps its own reference to spawn: a fresh load takes the stub
+      delete require.cache[LAUNCH];
+      launch = require(LAUNCH);
+    });
+    after(() => {
+      childProcess.spawn = saved.spawn;
+      fsBroker.serverLinkPlaces = saved.places;
+      if (saved.cached) require.cache[LAUNCH] = saved.cached; else delete require.cache[LAUNCH];
+      // the stop forwarders relaunch adds (forwardStops), this file's alone
+      SIGNALS.forEach((sig, i) => process.listeners(sig).filter((l) => !saved.listeners[i].includes(l))
+        .forEach((l) => process.removeListener(sig, l)));
+    });
+    // relaunch as a start with these arguments of its own -> the child's arguments
+    const relaunched = (own, childArgs) => {
+      spawned = [];
+      const argv = process.argv;
+      process.argv = [process.execPath, ENTRY].concat(own);
+      try { launch.relaunch(FLAGS, {}, childArgs); } finally { process.argv = argv; }
+      assert.ok(spawned.length === 1 && spawned[0].cmd === process.execPath, `spawned ${spawned.length}`);
+      return spawned[0].args;
+    };
+    // what the child's framework.js parses: its arguments after node's own
+    const childReads = (args) => minimist(args.slice(FLAGS.length + process.execArgv.length), {string: ['authConfigPath']});
+
+    it('right after the entry script, before the start\'s own: read even after a `--` among them', () => {
+      for (const own of [['--stdio=true', '--', '--requestTimeout', '90'], ['--stdio=true', '--'], ['--hardened', '--stdio=true'], []]) {
+        const args = relaunched(own, BOUND);
+        assert.deepStrictEqual(args, FLAGS.concat(process.execArgv, [ENTRY], BOUND, own), JSON.stringify(own));
+        const read = childReads(args);
+        assert.deepStrictEqual([read.requestTimeout, read.maxOutputBytes], [20, 4194304], JSON.stringify(own));
+      }
+      // what follows `--` stays the start's own and is no option: its 90 is never read as the timeout
+      assert.deepStrictEqual(childReads(relaunched(['--stdio=true', '--', '--requestTimeout', '90'], BOUND))._,
+        [ENTRY, '--requestTimeout', '90']);
+    });
+
+    it('with nothing to pass on, the child\'s arguments are the start\'s own after the entry script', () => {
+      for (const childArgs of [undefined, []]) {
+        const own = ['--stdio=true', '--hardened', '--', 'x'];
+        assert.deepStrictEqual(relaunched(own, childArgs), FLAGS.concat(process.execArgv, [ENTRY], own), String(childArgs));
+      }
     });
   });
 

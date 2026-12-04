@@ -233,6 +233,32 @@ describe('session-transport 03: the listener against hostile peers (#245 review)
       a.c.end();
     });
 
+    // (a replay's lost is true or absent: any other value is no protocol, and
+    // closes the connection, as a malformed replay does)
+    it('a replay whose lost is not true closes the connection; lost true, or none, is passed on', async() => {
+      await start();
+      // (the shared vectors' replayLost and replayLostNone, as the shim sends them; and a replay with no lost)
+      const seen = [];
+      for (const frame of [JSON.parse(V.control.replayLost.json), JSON.parse(V.control.replayLostNone.json), {op: 'replay', entries: [{n: 1}]}]) {
+        const a = await shim.session(sock, secret);
+        const s = opened[opened.length - 1];
+        const got = new Promise((r) => s.once('replay', (e, l) => r([e, l])));
+        a.c.send('C', frame);
+        seen.push(await got);
+        a.c.end();
+      }
+      assert.deepStrictEqual(seen, [[[{kind: 'value', name: 'maxOutputBytes', value: 1048576}], true], [[], true], [[{n: 1}], false]]);
+      for (const lost of [false, 'true', 1, null, {}]) {
+        const b = await shim.session(sock, secret);
+        const s = opened[opened.length - 1];
+        let emitted = false;
+        s.on('replay', () => { emitted = true; });
+        b.c.send('C', {op: 'replay', entries: [], lost});
+        assert.ok(await until(() => b.c.closed()), JSON.stringify(lost));
+        assert.strictEqual(emitted, false, JSON.stringify(lost));
+      }
+    });
+
     // (a shim that, on a new session holding records, sends replay before
     // its first client frame: the welcomed connection is closed, never
     // settled; the session it opened ends with it, so the next attach's

@@ -13,6 +13,7 @@ const options = require('../../lib/cli-options');
 const confirm = require('../../lib/settings-confirm');
 const notices = require('../../lib/notices');
 const sessions = require('../../lib/sessions');
+const tmp = require('../helpers/test-tmp');
 const settings = require('../../lib/session-settings');
 const jobSessions = require('../../lib/job-sessions');
 const settingsTool = require('../../lib/settings-tool');
@@ -28,7 +29,7 @@ describe('sessions 11: a session\'s state across a runtime restart (shared runti
   let sources;
   let saved;
   let told;
-  const openSession = (id, conditions = {status: 'ok', conditions: 'yes', repo: null}) => {
+  const openSession = (id, conditions = {status: 'ok', conditions: 'yes', repo: null}, extra = {}) => {
     const s = new EventEmitter();
     s.id = id;
     s.client = Object.assign({}, conditions);
@@ -38,6 +39,7 @@ describe('sessions 11: a session\'s state across a runtime restart (shared runti
     s.replace = () => {};
     s.tightenings = (kept, after) => { (s.answers = s.answers || []).push([kept, after]); };
     s.askConditions = async () => Object.assign({}, s.client);
+    Object.assign(s, extra);
     sources[id] = s;
     reg.emit('session', s);
     return s;
@@ -249,6 +251,146 @@ describe('sessions 11: a session\'s state across a runtime restart (shared runti
     });
   });
 
+  // A session refused because a tightening of its own could not be kept
+  // stays refused across a runtime restart: the mark rides its row to a
+  // daemon that keeps it (its restore's tells, answering this runtime's
+  // ready); one that can't is told the session is gone, once, and nothing of
+  // it again, so its resume is refused. Never a state without the mark.
+  describe('a session refused for a lost tightening, across a restart', () => {
+    const MARKED = {tells: ['tighteningsLost']};
+    const take = (over = {}) => sessions.importTable(Object.assign({sessions: [], declines: [], reset: []}, over));
+    // a fresh runtime handed a table, then A and B as the shims open them
+    const fresh = (over) => {
+      reset();
+      settings.configure({ceiling: () => ({state: 'none'})});
+      told = [];
+      sessionState.configure({tell: (m) => { told.push(JSON.parse(JSON.stringify(m))); return true; }});
+      confirm.configure({tell: () => {}});
+      reg = new EventEmitter();
+      sessions.attach(reg);
+      sources = {};
+      take(over);
+      openSession(A);
+      openSession(B);
+      told.length = 0;
+    };
+    const tellsOf = (id) => told.filter((m) => m.session === id);
+
+    it('to a daemon that keeps the mark: the refusal tells the state with tighteningsLost, and every later state keeps it', () => {
+      fresh(MARKED);
+      sessions.tighteningsLost(A, 'replay');
+      assert.deepStrictEqual(tellsOf(A), [{type: 'session-state', session: A, state: {overrides: [], locks: [], formsLeft: 3, tighteningsLost: true}}]);
+      settings.set(A, 'requestTimeout', 20000);
+      assert.ok(statesOf(A).length === 2 && statesOf(A).every((st) => st.tighteningsLost === true), JSON.stringify(statesOf(A)));
+      // another session, not refused: never marked
+      settings.set(B, 'requestTimeout', 20000);
+      assert.ok(statesOf(B).length === 1 && !('tighteningsLost' in statesOf(B)[0]));
+    });
+
+    it('to a daemon that can\'t keep it (no tells, or no table at all): session-gone once, then nothing of it, a state or a resume hash', () => {
+      for (const how of ['no tells', 'no table']) {
+        if (how === 'no tells') fresh({});
+        else { fresh({}); reset(); told = []; sessionState.configure({tell: (m) => { told.push(m); return true; }}); confirm.configure({tell: () => {}}); reg = new EventEmitter(); sessions.attach(reg); sources = {}; sessionState.noRestore(); openSession(A); openSession(B); told.length = 0; }
+        sessions.tighteningsLost(A, 'replay');
+        assert.deepStrictEqual(tellsOf(A), [{type: 'session-gone', session: A}], how);
+        // its state changes: nothing told
+        settings.set(A, 'requestTimeout', 20000);
+        confirm.confirmations(A).decline('maxOutputBytes');
+        // refused again: nothing told
+        sessions.tighteningsLost(A, 'restore');
+        assert.strictEqual(tellsOf(A).length, 1, `${how}: ${JSON.stringify(tellsOf(A))}`);
+        // the registry's own tells of it do not pass (a new resume hash would
+        // make the daemon a fresh row, resumed at what it holds: none)
+        assert.strictEqual(sessionState.passes({type: 'session-resume', session: A, hash: 'f'.repeat(64)}), false, how);
+        assert.strictEqual(sessionState.passes({type: 'session-gone', session: A}), false, how);
+        assert.strictEqual(sessionState.passes({type: 'session-resume', session: B, hash: 'f'.repeat(64)}), true, `${how}: another session's`);
+        assert.strictEqual(sessionState.passes({type: 'idle'}), true, how);
+        // B, not refused, tells as ever
+        settings.set(B, 'requestTimeout', 20000);
+        assert.strictEqual(statesOf(B).length, 1, how);
+        // once the registry has forgotten A (its own last tell already
+        // filtered), nothing of it is kept: no registry tell names it again
+        reg.emit('gone', A, 'ended');
+        assert.strictEqual(sessionState.passes({type: 'session-gone', session: A}), true, `${how}: forgotten`);
+      }
+    });
+
+    it('gone for good is for the runtime\'s life: a later table that says tells changes nothing, and a second restore is refused', () => {
+      fresh({});
+      sessions.tighteningsLost(A, 'replay');
+      // (B2 takes one table only: a later one, with tells, is ignored ...)
+      take(MARKED);
+      settings.set(A, 'requestTimeout', 20000);
+      sessions.tighteningsLost(A, 'replay');
+      assert.deepStrictEqual(tellsOf(A), [{type: 'session-gone', session: A}]);
+      // (... and C's restore refuses any second one first)
+      const {createRestore} = require('../../lib/session-transport/restore');
+      const r = createRestore({importTable: (t) => sessions.importTable(t)});
+      r.handle({id: 1, type: 'restore', sessions: [], declines: [], reset: []});
+      assert.throws(() => r.handle({id: 2, type: 'restore', sessions: [], declines: [], reset: [], tells: ['tighteningsLost']}), (e) => e.code === 'CONTROL_RESTORE_DONE');
+      assert.strictEqual(tellsOf(A).length, 1);
+    });
+
+    it('a marked row is refused at its resume, before anything of it runs, its shim told not kept; its state is told with the mark', async () => {
+      reset();
+      settings.configure({ceiling: () => ({state: 'none'})});
+      told = [];
+      sessionState.configure({tell: (m) => { told.push(JSON.parse(JSON.stringify(m))); return true; }});
+      confirm.configure({tell: () => {}});
+      reg = new EventEmitter();
+      sessions.attach(reg);
+      sources = {};
+      const tight = {name: 'requestTimeout', value: 20000, loosening: false, over: null, version: null};
+      // (and a loosening above today's default: never asked for, never set,
+      // on a session refused for good)
+      const loose = {name: 'maxOutputBytes', value: 268435456, loosening: true, over: 1048576, version: null};
+      take({sessions: [{session: A, state: {overrides: [tight, loose], locks: ['enabled'], formsLeft: 1}}, {session: B, state: {overrides: [], locks: [], formsLeft: 3}}],
+        tells: ['tighteningsLost'], lost: [A]});
+      let asked = 0;
+      const a = openSession(A, undefined, {askConditions: async () => { asked++; return {status: 'ok', conditions: 'yes', repo: null}; }});
+      const r = sessions.refusalOf(A);
+      assert.ok(r != null && r.code === 'SESSION_TIGHTENINGS_LOST', 'refused at once, in the resume\'s own pass');
+      // nothing told of it before its row is applied (a state then would
+      // replace the daemon's row with one that has lost its locks and forms)
+      assert.strictEqual(statesOf(A).length, 0, JSON.stringify(statesOf(A)));
+      await sessionState.whenApplied(A);
+      assert.deepStrictEqual(a.answers, [[false, 'restore']]);
+      assert.strictEqual(asked, 0, 'no loosening asked for');
+      assert.strictEqual(settings.effective(A, 'maxOutputBytes') === 268435456, false, 'the loosening not applied');
+      const last = statesOf(A).pop();
+      assert.ok(last != null, 'told once applied');
+      assert.deepStrictEqual([last.overrides, last.locks, last.formsLeft, last.tighteningsLost], [[tight], ['enabled'], 1, true]);
+      // B, not in lost: not refused
+      openSession(B);
+      await sessionState.whenApplied(B);
+      assert.strictEqual(sessions.refusalOf(B), null);
+    });
+
+    // (its client says no at its settle: the latch runs before the row is
+    // resumed, and its tell would replace the daemon's marked row with an
+    // unmarked one; a kill before the next tell would resume it unrefused)
+    it('a marked row whose client says no at its settle: no state of it is ever told without the mark', async () => {
+      reset();
+      settings.configure({ceiling: () => ({state: 'none'})});
+      told = [];
+      sessionState.configure({tell: (m) => { told.push(JSON.parse(JSON.stringify(m))); return true; }});
+      confirm.configure({tell: () => {}});
+      reg = new EventEmitter();
+      sessions.attach(reg);
+      sources = {};
+      const tight = {name: 'requestTimeout', value: 20000, loosening: false, over: null, version: null};
+      take({sessions: [{session: A, state: {overrides: [tight], locks: [], formsLeft: 3}}], tells: ['tighteningsLost'], lost: [A]});
+      openSession(A, {status: 'ok', conditions: 'no', repo: null});
+      await sessionState.whenApplied(A);
+      assert.ok(statesOf(A).length >= 1, 'told once applied');
+      assert.ok(statesOf(A).every((st) => st.tighteningsLost === true), JSON.stringify(statesOf(A)));
+      // what stands at the row's end: its tightening, and the latch's locks
+      const last = statesOf(A).pop();
+      assert.deepStrictEqual(last.overrides, [tight]);
+      assert.deepStrictEqual(last.locks.slice().sort(), ['enabled', 'maxOutputBytes', 'module', 'requestTimeout']);
+    });
+  });
+
   // The daemon's 'restore', as lib/route-manager.js hands it over once C's
   // lib/session-transport/restore.js has validated it whole, before the
   // socket listens: {sessions: [{session, state}], declines, reset} (#270).
@@ -296,6 +438,48 @@ describe('sessions 11: a session\'s state across a runtime restart (shared runti
         const r = sessions.refusalOf(A);
         assert.ok(r != null && r.code === 'SESSION_TIGHTENINGS_LOST');
       } finally { entry.min = was; }
+    });
+
+    // (refused while its client is asked: the re-check after the waits)
+    it('a session refused while its client is asked about its loosening never gets it', async () => {
+      sessions.importTable(table([row(A, {overrides: [tighten('requestTimeout', 20000), loosen('maxOutputBytes', 32 * MiB, 16 * MiB)]})]));
+      openSession(A, undefined, {askConditions: async () => { sessions.tighteningsLost(A, 'replay'); return {status: 'ok', conditions: 'yes', repo: null}; }});
+      await sessionState.whenApplied(A);
+      assert.notStrictEqual(sessions.refusalOf(A), null);
+      assert.notStrictEqual(settings.effective(A, 'maxOutputBytes'), 32 * MiB, 'the loosening not applied');
+    });
+
+    // (its handler throwing before the row is resumed: the row is still
+    // applied, so the session's changes are told -- never held back for life)
+    it('a restored session whose handler throws before its resume: the row is applied, and a later change is told', async () => {
+      sessions.importTable(table([row(A, {overrides: [tighten('requestTimeout', 20000)]})]));
+      const notices = require('../../lib/notices');
+      const was = notices.openSession;
+      notices.openSession = () => { throw new Error('a notices fault'); };
+      try { assert.throws(() => openSession(A), /a notices fault/); } finally { notices.openSession = was; }
+      await sessionState.whenApplied(A);
+      assert.strictEqual(settings.effective(A, 'requestTimeout'), 20000, 'the row applied');
+      settings.set(A, 'requestTimeout', 10000);
+      assert.ok(statesOf(A).some((st) => st.overrides.some((o) => o.name === 'requestTimeout' && o.value === 10000)), JSON.stringify(statesOf(A)));
+    });
+
+    // (refused in the restore's own pass, a tightening not applied: its
+    // loosening is never asked for, set, or said restored)
+    it('a row refused in its own restore pass never asks for its loosening, nor sets it', async () => {
+      sessions.importTable(table([row(A, {overrides: [tighten('requestTimeout', 15000), loosen('maxOutputBytes', 268435456, 1048576)]})]));
+      const entry = settingsTool.ALLOWLIST.requestTimeout;
+      const was = entry.min;
+      entry.min = 18000;
+      try {
+        let asked = 0;
+        const a = openSession(A, undefined, {askConditions: async () => { asked++; return {status: 'ok', conditions: 'yes', repo: null}; }});
+        await sessionState.whenApplied(A);
+        assert.deepStrictEqual(a.answers, [[false, 'restore']]);
+        assert.strictEqual(asked, 0, 'no loosening asked for');
+        assert.strictEqual(settings.effective(A, 'maxOutputBytes') === 268435456, false, 'the loosening not applied');
+      } finally {
+        entry.min = was;
+      }
     });
 
     it('a restored override that cannot be applied tells the shim: not kept, after a restore; one that can tells it nothing', async () => {
@@ -910,6 +1094,115 @@ describe('sessions 11: a session\'s state across a runtime restart (shared runti
       for (const kind of ['maxOutputBytes', 'requestTimeout', 'enabled']) assert.strictEqual(confirm.userWindow().locked(kind), true, kind);
       assert.deepStrictEqual(sessions.importTable(table([row(A)])), {sessions: 0});
       assert.strictEqual(sessionState.pending(), 0);
+    });
+
+    // A shim that lost a record of its own (one it couldn't keep) says so in
+    // its replay (lost). Before this runtime has kept a replay of the session,
+    // what it held came from elsewhere (a daemon's row, which may predate a
+    // tightening the shim no longer has, or nothing), so a replay with lost
+    // is not kept: refused. Once a replay is kept, the runtime holds every
+    // record the shim had and makes each later change itself, so from then on
+    // lost is judged as any replay
+    describe('a replay saying a record was lost', () => {
+      const answersOf = (id) => sources[id].answers || [];
+      const settle = () => new Promise((r) => setImmediate(r));
+
+      it('on a session resumed from the daemon\'s row: not kept, and refused (with entries, or none)', async () => {
+        const D = 'd'.repeat(32);
+        sessions.importTable(table([row(C, {overrides: [tighten('requestTimeout', 20000)]}), row(D, {overrides: [tighten('requestTimeout', 20000)]})]));
+        for (const [id, entries] of [[C, []], [D, [{requestTimeout: 15000}]]]) {
+          await resumed(id);
+          sources[id].emit('replay', entries, true);
+          await settle();
+          assert.deepStrictEqual(answersOf(id), [[false, 'replay']], JSON.stringify(entries));
+          const refusal = sessions.refusalOf(id);
+          assert.ok(refusal != null && refusal.code === 'SESSION_TIGHTENINGS_LOST', 'refused on every route');
+        }
+        // (refused, its entries are still applied, as any replay's: tighter
+        // than the row's 20000, so the value proves the apply)
+        assert.strictEqual(settings.effective(D, 'requestTimeout'), 15000);
+      });
+
+      it('refused, a replay\'s tighter entries are still applied and recorded', async () => {
+        const fs = require('fs');
+        const path = require('path');
+        const home = tmp.mkdtemp('ch-s11-lost-');
+        const was = options.settingsFile;
+        options.settingsFile = path.join(home, 'settings.json');
+        try {
+          sessions.importTable(table([row(C, {overrides: [tighten('requestTimeout', 20000)]})]));
+          await resumed(C);
+          const historyFile = path.join(home, 'history.jsonl');
+          const lines = () => (fs.existsSync(historyFile) ? fs.readFileSync(historyFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : []);
+          const restored = lines().length;
+          let replaced = 0;
+          sources[C].replace = () => { replaced += 1; };
+          sources[C].emit('replay', [{requestTimeout: 10000}], true);
+          await settle();
+          assert.deepStrictEqual(answersOf(C), [[false, 'replay']]);
+          assert.strictEqual(settings.effective(C, 'requestTimeout'), 10000);
+          const replayed = lines().slice(restored).map(({at, ...rest}) => rest);
+          assert.deepStrictEqual(replayed, [{by: 'replay', setting: 'requestTimeout', old: 20000, new: 10000, change: 'this session (replayed after a restart)', session: C}]);
+          assert.strictEqual(replaced, 0, 'refused: no snapshot replaces what the shim holds');
+        } finally {
+          options.settingsFile = was;
+          tmp.remove(home);
+        }
+      });
+
+      it('on a session with no row (a row skipped, a daemon that restarted): its first replay with lost is not kept', async () => {
+        await resumed(A);
+        sources[A].emit('replay', [], true);
+        await settle();
+        assert.deepStrictEqual(answersOf(A), [[false, 'replay']]);
+        const refusal = sessions.refusalOf(A);
+        assert.ok(refusal != null && refusal.code === 'SESSION_TIGHTENINGS_LOST');
+      });
+
+      it('on a session held since this runtime\'s start (its first replay, empty, kept): judged as today, kept', async () => {
+        await resumed(A);
+        sources[A].emit('replay', []);
+        await settle();
+        sources[A].emit('detach');
+        sources[A].emit('attach');
+        sources[A].emit('replay', [], true);
+        await settle();
+        assert.deepStrictEqual(answersOf(A), [[true, 'replay'], [true, 'replay']]);
+        assert.strictEqual(sessions.refusalOf(A), null);
+      });
+
+      it('after a kept replay on a resumed session: judged as today, kept (the row no longer matters)', async () => {
+        // (the first replay kept with entries, or with none: each clears it)
+        const D = 'd'.repeat(32);
+        sessions.importTable(table([row(C, {overrides: [tighten('requestTimeout', 20000)]}), row(D, {overrides: [tighten('requestTimeout', 20000)]})]));
+        for (const [id, first] of [[C, [{requestTimeout: 20000}]], [D, []]]) {
+          await resumed(id);
+          sources[id].emit('replay', first, false);
+          await settle();
+          assert.deepStrictEqual(answersOf(id), [[true, 'replay']], JSON.stringify(first));
+          // (a later connection of the same session, on this runtime)
+          sources[id].emit('detach');
+          sources[id].emit('attach');
+          // (kept, its snapshot replaces what the shim holds: that replace is
+          // what clears the shim's lost mark)
+          const replaced = [];
+          sources[id].replace = (entries) => replaced.push(entries);
+          sources[id].emit('replay', [], true);
+          await settle();
+          assert.deepStrictEqual(answersOf(id), [[true, 'replay'], [true, 'replay']], JSON.stringify(first));
+          assert.strictEqual(sessions.refusalOf(id), null);
+          assert.ok(replaced.length >= 1 && Array.isArray(replaced[replaced.length - 1]), 'the replace that clears the shim\'s mark');
+          assert.ok(replaced[replaced.length - 1].some((e) => JSON.stringify(e).includes('20000')), JSON.stringify(replaced));
+        }
+      });
+
+      it('a replay with no lost on a resumed session is judged as today', async () => {
+        sessions.importTable(table([row(C, {overrides: [tighten('requestTimeout', 20000)]})]));
+        await resumed(C);
+        sources[C].emit('replay', [{requestTimeout: 20000}]);
+        await settle();
+        assert.deepStrictEqual(answersOf(C), [[true, 'replay']]);
+      });
     });
   });
 });
