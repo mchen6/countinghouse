@@ -4,8 +4,8 @@
 // way no built-in one does today can be made at will:
 // - never: it never answers; identity's clock makes the build's deadline
 //   (lib/identity.js BUILD_DEADLINE_MS) fire at once, so nothing waits 90 s;
-// - reloadnever: it answers every read until its reload() is called, and
-//   none after it (a reload's), the deadline firing at once as for never.
+// - reloadnever: it answers every read until a reload() applies, and none
+//   after it (a reload's), the deadline firing at once as for never.
 //   The start's read passes under that clock only because the file
 //   provider answers it synchronously, before the 0 ms deadline's timer;
 // - notalist: it answers later with something that is not a list;
@@ -39,7 +39,8 @@ if (typeof(kind) === 'string' && kind !== '' && inFramework && require('worker_t
           const entries = p.entries;
           const reload = p.reload;
           let reloaded = false;
-          p.reload = function(cb) { reloaded = true; return reload.call(this, cb); };
+          // (a reload that applied: one refused leaves the reads answered)
+          p.reload = function(cb) { return reload.call(this, (err, result) => { if (err == null) reloaded = true; cb(err, result); }); };
           p.entries = function(cb) { if (!reloaded) return entries.call(this, cb); return undefined; /* never answers */ };
         }
         if (kind === 'notalist') p.entries = function(cb) { setImmediate(() => cb(null, {not: 'a list'})); };

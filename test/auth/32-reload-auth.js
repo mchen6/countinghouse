@@ -307,6 +307,9 @@ describe('auth 32: a reload whose provider never lists its entries is refused at
   after(() => {
     provider.reload = keptReload;
     provider.entries = keptEntries;
+    // (the provider's own error opened an outage in lib/auth: closed, so a
+    // later file's first failure is said as its own)
+    auth.resetOutagesForTests();
     keptIdentity.restore();
     require('../helpers/options-scope').restore(kept);
   });
@@ -354,7 +357,7 @@ describe('auth 32: a reload whose provider never lists its entries is refused at
       ['not a list', later({not: 'a list'}), /not with a list of entries/],
       ['no list', (cb) => setImmediate(() => cb(null)), /not with a list of entries/],
       // (an id with no text: String() of it throws, a TypeError)
-      ['an entry that can\'t be read', later([{apiKey: DUP, userName: 'a', id: Object.create(null)}]), /./],
+      ['an entry that can\'t be read', later([{apiKey: DUP, userName: 'a', id: Object.create(null)}]), /Cannot convert object to primitive value/],
       // (lib/auth's guard answers a provider's failure by the catalogue's text,
       // its own words never said: SYSTEM_ERROR_USERDB_NA)
       ['the provider\'s own error', (cb) => setImmediate(() => cb(new Error('the store is down'))), /^User database unavailable$/],
@@ -367,6 +370,7 @@ describe('auth 32: a reload whose provider never lists its entries is refused at
       provider.entries = entries;
       const [err, , stage] = await new Promise((resolve) => auth.reloadAuth((...a) => resolve(a)));
       assert.ok(err != null && why.test(err.message), `${label}: ${String(err)}`);
+      if (label === 'an entry that can\'t be read') assert.ok(err instanceof TypeError, String(err));
       const refused = auth.reloadRefusal(err, stage);
       assert.deepStrictEqual([refused.code, refused.message.includes(INDEX_FAILED_TEXT), refused.message.includes(err.message)], ['AUTH_RELOAD_INDEX_FAILED', true, true], label);
       assert.ok(!refused.message.includes('the store is down'), label);
@@ -379,6 +383,7 @@ describe('auth 32: a reload whose provider never lists its entries is refused at
   });
 
   describe('a server', () => {
+    const tmp2 = require('../helpers/test-tmp').forFile(['ch-reload-auth-never-']);
     const PORT2 = testPort(9852);
     const URL2 = `http://127.0.0.1:${PORT2}`;
     let base2 = null;
@@ -397,17 +402,14 @@ describe('auth 32: a reload whose provider never lists its entries is refused at
       return r.body.result.tools.map((t) => t.name);
     };
     before(async () => {
-      base2 = require('../helpers/test-tmp').mkdtemp('ch-reload-auth-never-');
+      base2 = tmp2.mkdtemp('ch-reload-auth-never-');
       file2 = path.join(base2, 'auth.json');
       write2([]);
       server2 = await startServer(PORT2, ['--workerThread', '--moduleSandbox', 'enforce', '--authoringTools', '--authProvider', 'file', '--authConfigPath', file2,
         '--loadModule', path.join(ROOT, 'pre-installed-packages', 'echo-device-module')],
       {env: {NODE_OPTIONS: `--require ${JSON.stringify(path.join(ROOT, 'test', 'fixtures', 'auth-provider-preload.js'))}`, CH_TEST_PROVIDER: 'reloadnever'}});
     });
-    after(() => {
-      stopServer(server2);
-      if (base2 != null) require('../helpers/test-tmp').remove(base2);
-    });
+    after(() => { stopServer(server2); });
     it('POST /reload-auth and countinghouse_reload_auth answer AUTH_RELOAD_INDEX_FAILED with the deadline\'s reason; the reloaded grants are in force', async () => {
       const ECHO = 'echo_device_echoservice_echo';
       assert.strictEqual((await invokeAs2(ALICE)).body.code, 'MODULE_NOT_LISTED', 'premise: no grant before the reload');
@@ -432,6 +434,7 @@ describe('auth 32: a reload whose provider never lists its entries is refused at
       assert.ok(JSON.stringify(res).includes(NEVER_LISTED), JSON.stringify(res));
       noKeys(t.body);
     });
+    tmp2.hooks();
   });
 });
 
