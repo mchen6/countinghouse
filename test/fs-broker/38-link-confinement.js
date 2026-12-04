@@ -119,13 +119,12 @@ describe('fs-broker 38: links never take a module past its roots', function() {
         fs.writeFileSync(path.join(t.dirs.out, 'file'), 'f');
         if (!linkOrSkip(this, path.join(t.dirs.out, 'file', 'sub'), path.join(t.dirs.data, 'via-file'), 'dir')) return;
         fs.symlinkSync(path.join(t.dirs.out, 'nothing', 'sub'), path.join(t.dirs.data, 'via-nothing'), 'dir');
-        // (to a folder it can't write: the destination's answer, never the
-        // source's look-up. Where the call itself runs -- to /data -- the
-        // kernel's own errno through such a folder is a known limit, as for
-        // any call through a link on the way that can't be resolved)
+        // (a source that fails to resolve outside answers as one that leads
+        // outside, whatever is out there: ENOENT under enforce, EACCES under
+        // audit, a source outside its area, before the destination's answer
+        // -- test 39)
         const got = await alike(['/data/via-file/x', '/data/via-nothing/x'], (from) => t.broker.handle('link', [from, '/app/y']));
-        // (a write in /app: EROFS under enforce, EACCES under audit, as any)
-        assert.deepStrictEqual(got, Array(2).fill(mode === 'enforce' ? 'EROFS' : 'EACCES'));
+        assert.deepStrictEqual(got, Array(2).fill(mode === 'enforce' ? 'ENOENT' : 'EACCES'));
       } finally { await t.done(); }
     });
 

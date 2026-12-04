@@ -296,6 +296,22 @@ whether a file outside its folders exists.
 This is about a link at the name itself: a path that passes through a link
 to a folder outside is outside, and is refused as before.
 
+**A path that can't be resolved** (a missing folder, a file where a folder
+should be, a folder that can't be searched, or too many links on the way)
+gets the kernel's own answer only when the broker finds the failure inside
+the module's folders, and it looks only there: a file of the module's own
+on the way answers `ENOTDIR`. Anywhere else the path answers as one that
+leads outside: `ENOENT` under `enforce`; under `audit` a read gets the
+kernel's answer from the check and is reported, and a write is refused
+`EACCES`. So under `enforce`, whatever lies out there (a file, a folder, a
+loop or nothing), the module gets the same answer. The broker follows links
+on the way as the kernel does (as many as the system allows: 40 on Linux,
+32 on macOS) while they stay in the module's folders. A link whose `..`
+leaves them on the way, or whose absolute target reaches them only through
+a link above them, counts as outside even if it would lead back in. So
+does, on Windows, a link target with `\`, `:` or a leading `/`, which is
+the system's to resolve.
+
 **A write at a link in a read-only folder** (`/app`, or a path declared
 `r`) without `O_NOFOLLOW` (above) answers `ENOENT` under `enforce`,
 whether the link's target exists or not, reported as `link-dangling` when

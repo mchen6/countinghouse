@@ -1,0 +1,426 @@
+// A resolution that fails tells a module nothing of what is outside its
+// roots. When a path through a link fails to resolve with anything but
+// ENOENT -- ENOTDIR through a file, EACCES on a folder it can't search,
+// ELOOP -- the errno is the module's only where the failing component is
+// provably inside a root: a walk from the root's real path that never looks
+// at a path whose parent is in no root finds it there, and answers with its
+// own errno. Any other failure answers as a path leading outside does
+// (place's escape: ENOENT under enforce; under audit a read goes on and is
+// reported escape, a write is EACCES, denied).
+// - Through a link out: to a file, a folder it can't search, a loop, or
+//   nothing: one answer under enforce, alike in shape.
+// - Inside: an own file on the way, an own folder it can't search, a loop
+//   of its own links (40 hops resolve, 41 are ELOOP), an absolute link to
+//   its own real path: the errno stands.
+// - Known limit: an absolute link that reaches a root through a link above
+//   it, a relative one whose ".." leaves the root on the way, and on
+//   Windows a target with "\" or ":" answer as outside (ENOENT under
+//   enforce), the cautious answer.
+// - The walk never lstats a path whose parent is in no root.
+const assert = require('assert');
+const fs = require('fs');
+const fsp = require('fs/promises');
+const path = require('path');
+const {createNamespace} = require('../../lib/fs-broker/namespace');
+const {FsBroker} = require('../../lib/fs-broker/broker');
+const tmp = require('../helpers/test-tmp').forFile(['broker-resolve-']);
+
+const WIN = process.platform === 'win32';
+// (the system's own bound on links in one path: Linux's MAXSYMLINKS 40,
+// macOS's and the BSDs' 32)
+const HOPS = process.platform === 'linux' ? 40 : 32;
+const ROOT_USER = typeof process.getuid === 'function' && process.getuid() === 0;
+
+async function setup(mode) {
+  const base = fs.realpathSync(tmp.mkdtemp('broker-resolve-'));
+  const dirs = {app: path.join(base, 'app'), data: path.join(base, 'data'), tmp: path.join(base, 'tmp'), out: path.join(base, 'outside')};
+  Object.values(dirs).forEach((d) => fs.mkdirSync(d));
+  const namespace = createNamespace({moduleRoot: dirs.app, dataDir: dirs.data, tmpDir: dirs.tmp, declared: [], protectedPaths: []});
+  await namespace.prepare();
+  const reports = [];
+  const broker = new FsBroker({name: 'm', mode, namespace, cwd: '/', report: (rule, target) => reports.push(`${rule} ${target}`)});
+  return {base, dirs, broker, reports, done: () => broker.closeAll()};
+}
+
+describe('fs-broker 39: a failed resolution tells nothing of what is outside', function() {
+  this.timeout(60000);
+  // (a symbolic link, or a skip: Windows without the symlink privilege)
+  const linkOrSkip = (ctx, target, at, type) => {
+    try {
+      fs.symlinkSync(target, at, type);
+      return true;
+    } catch (e) {
+      if (e.code === 'EPERM') { ctx.skip(); return false; }
+      throw e;
+    }
+  };
+  const answer = (p) => p.then(() => 'ok', (e) => e.code);
+  const native = (p) => fsp.stat(p).then(() => 'ok', (e) => e.code);
+  // Each leaf's answer code, the answers asserted alike in shape: code,
+  // syscall, path, dest and message, each leaf's own name read as <leaf>
+  const alike = async(leaves, call) => {
+    const got = [];
+    for (const leaf of leaves) {
+      const named = (x) => (x == null ? x : String(x).split(leaf).join('<leaf>'));
+      got.push(await call(leaf).then(() => ({code: 'ok', shape: 'ok'}), (e) => ({code: e.code,
+        shape: JSON.stringify({code: e.code, syscall: e.syscall, path: named(e.path), dest: named(e.dest), message: named(e.message)})})));
+    }
+    for (const g of got.slice(1)) assert.strictEqual(g.shape, got[0].shape, `${leaves.join(', ')}: alike`);
+    return got.map((g) => g.code);
+  };
+  // the calls, each through a path below the link: reads (following and
+  // not), and writes
+  const READS = {
+    stat: (p) => ['stat', [p]],
+    lstat: (p) => ['lstat', [p]],
+    readlink: (p) => ['readlink', [p]],
+    readFile: (p) => ['readFile', [p]],
+    open: (p) => ['open', [p, 'r']],
+    readdir: (p) => ['readdir', [p]]
+  };
+  const WRITES = {
+    writeFile: (p) => ['writeFile', [p, 'x']],
+    unlink: (p) => ['unlink', [p]],
+    rename: (p) => ['rename', [p, '/data/renamed']]
+  };
+
+  // The links out: each /data/<name> leads outside, and <name>/x fails there
+  // in its own way. (outside: a file; a folder no one can search; a link
+  // to itself; nothing.)
+  const outLinks = (t) => {
+    fs.writeFileSync(path.join(t.dirs.out, 'file'), 'outside the roots');
+    const rows = [['via-file', path.join(t.dirs.out, 'file')], ['via-loop', path.join(t.dirs.out, 'loop')], ['via-nothing', path.join(t.dirs.out, 'nothing')]];
+    fs.symlinkSync(path.join(t.dirs.out, 'loop'), path.join(t.dirs.out, 'loop'));
+    if (!WIN && !ROOT_USER) {
+      fs.mkdirSync(path.join(t.dirs.out, 'locked'));
+      fs.mkdirSync(path.join(t.dirs.out, 'locked', 'sub'));
+      fs.chmodSync(path.join(t.dirs.out, 'locked'), 0o000);
+      rows.push(['via-locked', path.join(t.dirs.out, 'locked', 'sub')]);
+    }
+    return rows;
+  };
+  const unlock = (t) => { try { fs.chmodSync(path.join(t.dirs.out, 'locked'), 0o755); } catch (e) { /* (none made) */ } };
+
+  for (const mode of ['enforce', 'audit']) {
+    it(`through a link out (${mode}): a file, a folder it can't search, a loop or nothing on the way answer alike; reported`, async function() {
+      const t = await setup(mode);
+      try {
+        if (!linkOrSkip(this, path.join(t.dirs.out, 'file'), path.join(t.dirs.data, 'probe'))) return;
+        fs.unlinkSync(path.join(t.dirs.data, 'probe'));
+        const rows = outLinks(t);
+        for (const [name, target] of rows) fs.symlinkSync(target, path.join(t.dirs.data, name), WIN ? 'dir' : undefined);
+        const leaves = rows.map(([name]) => `/data/${name}/x`);
+        const hosts = rows.map(([name]) => path.join(t.dirs.data, name, 'x'));
+        const kernel = [];
+        for (const h of hosts) kernel.push(await native(h));
+        for (const [op, args] of Object.entries(READS)) {
+          if (mode === 'enforce') {
+            const got = await alike(leaves, (leaf) => t.broker.handle(...args(leaf)));
+            assert.deepStrictEqual(got, Array(leaves.length).fill('ENOENT'), op);
+          } else {
+            // (audit reads outside: the kernel's own answer, reported)
+            const got = [];
+            for (const leaf of leaves) got.push(await answer(t.broker.handle(...args(leaf))));
+            assert.deepStrictEqual(got, kernel, op);
+          }
+        }
+        for (const [op, args] of Object.entries(WRITES)) {
+          const got = await alike(leaves, (leaf) => t.broker.handle(...args(leaf)));
+          assert.deepStrictEqual(got, Array(leaves.length).fill(mode === 'enforce' ? 'ENOENT' : 'EACCES'), op);
+        }
+        // (reported: each past the roots as escape, nothing on the way
+        // included; under audit a write is denied too)
+        for (const leaf of leaves) {
+          assert.ok(t.reports.includes(`escape ${leaf}`), `escape ${leaf}: ${t.reports.join(', ')}`);
+          if (mode === 'audit') assert.ok(t.reports.includes(`denied ${leaf}`), `denied ${leaf}: ${t.reports.join(', ')}`);
+        }
+        assert.strictEqual(fs.readFileSync(path.join(t.dirs.out, 'file'), 'utf8'), 'outside the roots');
+      } finally {
+        unlock(t);
+        await t.done();
+      }
+    });
+
+    it(`inside (${mode}): an own file, an own folder it can't search, an own loop, an absolute link to its own real path: the errno stands`, async function() {
+      if (WIN) return this.skip(); // (Windows' links with "\\" or ":" are taken as outside: the cross-OS case)
+      const t = await setup(mode);
+      try {
+        fs.writeFileSync(path.join(t.dirs.data, 'own-file'), 'own');
+        if (!linkOrSkip(this, path.join(t.dirs.data, 'own-file'), path.join(t.dirs.data, 'abs-file'))) return;
+        fs.symlinkSync('iloop', path.join(t.dirs.data, 'iloop'));
+        fs.symlinkSync('own-file', path.join(t.dirs.data, 'rel-file'));
+        const leaves = ['/data/own-file/x', '/data/abs-file/x', '/data/rel-file/x', '/data/iloop/x'];
+        if (!WIN && !ROOT_USER) {
+          fs.mkdirSync(path.join(t.dirs.data, 'own-locked'));
+          fs.mkdirSync(path.join(t.dirs.data, 'own-locked', 'sub'));
+          fs.symlinkSync('own-locked/sub', path.join(t.dirs.data, 'via-own-locked'));
+          fs.chmodSync(path.join(t.dirs.data, 'own-locked'), 0o000);
+          leaves.push('/data/via-own-locked/x');
+        }
+        try {
+          for (const leaf of leaves) {
+            const kernel = await native(path.join(t.dirs.data, leaf.slice('/data/'.length)));
+            assert.notStrictEqual(kernel, 'ENOENT', leaf);
+            for (const [op, args] of Object.entries(READS)) {
+              assert.strictEqual(await answer(t.broker.handle(...args(leaf))), kernel, `${op} ${leaf}`);
+            }
+          }
+          assert.strictEqual(await answer(t.broker.handle('stat', ['/data/own-file/x'])), 'ENOTDIR');
+          assert.strictEqual(await answer(t.broker.handle('stat', ['/data/iloop/x'])), 'ELOOP');
+          // (a copy's destination: in a copy's shape, the source as its path)
+          fs.writeFileSync(path.join(t.dirs.data, 'src'), 'own');
+          await assert.rejects(t.broker.handle('copyFile', ['/data/src', '/data/rel-file/x']),
+            (e) => e.code === 'ENOTDIR' && e.path === '/data/src' && e.dest === '/data/rel-file/x');
+          assert.ok(!t.reports.some((r) => r.startsWith('escape ')), t.reports.join(', '));
+        } finally {
+          try { fs.chmodSync(path.join(t.dirs.data, 'own-locked'), 0o755); } catch (e) { /* (none made) */ }
+        }
+      } finally { await t.done(); }
+    });
+
+    it(`the hop bound (${mode}): a chain of the system's bound of its own links resolves as the kernel's; one more is ELOOP`, async function() {
+      if (WIN) return this.skip(); // (Windows' links are taken as outside: the cross-OS case)
+      const t = await setup(mode);
+      try {
+        fs.writeFileSync(path.join(t.dirs.data, 'own-file'), 'own');
+        const chain = (prefix, n) => {
+          for (let i = 0; i < n; i++) fs.symlinkSync(i === n - 1 ? 'own-file' : `${prefix}${i + 1}`, path.join(t.dirs.data, `${prefix}${i}`));
+          return `/data/${prefix}0/x`;
+        };
+        const got = [];
+        const kernel = [];
+        for (const [prefix, n] of [['a', HOPS], ['b', HOPS + 1]]) {
+          const leaf = chain(prefix, n);
+          got.push(await answer(t.broker.handle('stat', [leaf])));
+          kernel.push(await native(path.join(t.dirs.data, `${prefix}0`, 'x')));
+        }
+        assert.deepStrictEqual(got, kernel);
+        if (process.platform === 'linux') assert.deepStrictEqual(got, ['ENOTDIR', 'ELOOP']);
+      } finally { await t.done(); }
+    });
+
+    it(`known limit (${mode}): a link that reaches a root only through a link above it, or whose ".." leaves the root on the way, answers as outside`, async function() {
+      if (WIN) return this.skip(); // (Windows' own rows: the cross-OS case below)
+      const t = await setup(mode);
+      try {
+        fs.writeFileSync(path.join(t.dirs.data, 'own-file'), 'own');
+        fs.symlinkSync(t.dirs.data, path.join(t.dirs.out, 'to-data'));
+        fs.symlinkSync(path.join(t.dirs.out, 'to-data', 'own-file'), path.join(t.dirs.data, 'via-up'));
+        fs.symlinkSync(path.join('..', 'data', 'own-file'), path.join(t.dirs.data, 'round-trip'));
+        fs.writeFileSync(path.join(t.dirs.out, 'file'), 'outside the roots');
+        fs.symlinkSync(path.join('..', 'outside', 'file'), path.join(t.dirs.data, 'rel-out'));
+        const leaves = ['/data/via-up/x', '/data/round-trip/x', '/data/rel-out/x'];
+        for (const leaf of leaves) {
+          const want = mode === 'enforce' ? 'ENOENT' : await native(path.join(t.dirs.data, leaf.slice('/data/'.length)));
+          assert.strictEqual(await answer(t.broker.handle('stat', [leaf])), want, leaf);
+          assert.ok(t.reports.includes(`escape ${leaf}`), `escape ${leaf}: ${t.reports.join(', ')}`);
+        }
+        if (mode === 'enforce') await alike(leaves, (leaf) => t.broker.handle('stat', [leaf]));
+      } finally { await t.done(); }
+    });
+  }
+
+  it('cross-OS (enforce): an absolute link to its own real path and the link forms Windows resolves itself', async function() {
+    const t = await setup('enforce');
+    try {
+      fs.writeFileSync(path.join(t.dirs.data, 'own-file'), 'own');
+      fs.writeFileSync(path.join(t.dirs.out, 'file'), 'outside the roots');
+      if (!linkOrSkip(this, path.join(t.dirs.data, 'own-file'), path.join(t.dirs.data, 'abs-own'))) return;
+      // [name, target, the answer under enforce: on POSIX, on Windows]
+      // (Windows: a target with "\" or ":" -- every absolute one -- is the
+      // OS's to resolve: taken as outside, ENOENT; on POSIX the absolute
+      // link to its own real path is inside, the kernel's errno)
+      const rows = [
+        ['abs-own', null, 'kernel', 'ENOENT'],
+        ['abs-out', path.join(t.dirs.out, 'file'), 'ENOENT', 'ENOENT'],
+        ['bs-out', '..\\outside\\file', 'ENOENT', 'ENOENT'],
+        ['bs-own', 'own-file', 'kernel', 'ENOENT']
+      ];
+      if (WIN) rows[3][1] = '.\\own-file';
+      for (const [name, target] of rows) if (target != null) fs.symlinkSync(target, path.join(t.dirs.data, name), WIN ? 'file' : undefined);
+      for (const [name, , posixWant, winWant] of rows) {
+        const leaf = `/data/${name}/x`;
+        let want = WIN ? winWant : posixWant;
+        if (want === 'kernel') want = await native(path.join(t.dirs.data, name, 'x'));
+        assert.strictEqual(await answer(t.broker.handle('stat', [leaf])), want, leaf);
+      }
+    } finally { await t.done(); }
+  });
+
+  // An operator's link from /data into the read-only /app, absolute or
+  // relative: a write through a folder missing past it is a write in /app
+  // (a recursive mkdir made its folders there, in both modes: placed in the
+  // root its virtual path names, /data, and no descriptor for the check
+  // after an open to see). Placed where the walk failed: /app, read-only
+  // (EROFS under enforce, EACCES and denied under audit); the relative
+  // link's ".." leaves /data on the way: outside (ENOENT under enforce).
+  for (const mode of ['enforce', 'audit']) {
+    it(`a write through a folder missing past an operator's link into /app is a write in /app (${mode}): nothing made there`, async function() {
+      if (WIN) return this.skip(); // (a relative "../app" and the absolute real path: POSIX link forms)
+      const t = await setup(mode);
+      try {
+        if (!linkOrSkip(this, t.dirs.app, path.join(t.dirs.data, 'abs-app'))) return;
+        fs.symlinkSync(path.join('..', 'app'), path.join(t.dirs.data, 'rel-app'));
+        fs.writeFileSync(path.join(t.dirs.data, 'src'), 'own');
+        const WRITES_PAST = {
+          'mkdir -p': (p) => ['mkdir', [p, {recursive: true}]],
+          mkdir: (p) => ['mkdir', [p]],
+          writeFile: (p) => ['writeFile', [p, 'x']],
+          open: (p) => ['open', [p, 'w']],
+          'rename to': (p) => ['rename', ['/data/src', p]],
+          symlink: (p) => ['symlink', ['src', p]],
+          'link to': (p) => ['link', ['/data/src', p]],
+          'copyFile to': (p) => ['copyFile', ['/data/src', p]],
+          utimes: (p) => ['utimes', [p, 1, 1]],
+          chmod: (p) => ['chmod', [p, 0o600]],
+          truncate: (p) => ['truncate', [p, 0]],
+          'rm -r': (p) => ['rm', [p, {recursive: true}]],
+          mkdtemp: (p) => ['mkdtemp', [p]]
+        };
+        for (const [link, want, said] of [
+          ['abs-app', mode === 'enforce' ? 'EROFS' : 'EACCES', mode === 'enforce' ? ['readonly'] : ['denied']],
+          ['rel-app', mode === 'enforce' ? 'ENOENT' : 'EACCES', mode === 'enforce' ? ['escape'] : ['escape', 'denied']]]) {
+          for (const [i, [op, args]] of Object.entries(WRITES_PAST).entries()) {
+            // (a folder of its own per call: a report is made once per path)
+            const p = `/data/${link}/missing-${i}/x`;
+            t.reports.length = 0;
+            assert.strictEqual(await answer(t.broker.handle(...args(p))), want, `${op} ${p}`);
+            assert.deepStrictEqual(fs.readdirSync(t.dirs.app), [], `${op} ${p}: nothing made in /app`);
+            for (const r of said) assert.ok(t.reports.includes(`${r} ${p}`), `${op} ${r} ${p}: ${t.reports.join(', ')}`);
+          }
+        }
+        assert.strictEqual(fs.readFileSync(path.join(t.dirs.data, 'src'), 'utf8'), 'own');
+      } finally { await t.done(); }
+    });
+  }
+
+  it('audit: a read through a link out that failed to resolve answers the check\'s errno, the call never run', async function() {
+    if (WIN) return this.skip(); // (a path through a file: POSIX's ENOTDIR)
+    const t = await setup('audit');
+    try {
+      fs.writeFileSync(path.join(t.dirs.out, 'file'), 'outside the roots');
+      fs.mkdirSync(path.join(t.dirs.out, 'dir'));
+      fs.writeFileSync(path.join(t.dirs.out, 'dir', 'x'), 'pointed at after the check');
+      if (!linkOrSkip(this, path.join(t.dirs.out, 'file'), path.join(t.dirs.data, 'l'))) return;
+      // (pointed elsewhere right after the check, before the call would run)
+      const check = t.broker.checkHost;
+      t.broker.checkHost = async function(...a) {
+        const r = await check.apply(this, a);
+        fs.unlinkSync(path.join(t.dirs.data, 'l'));
+        fs.symlinkSync(path.join(t.dirs.out, 'dir'), path.join(t.dirs.data, 'l'));
+        return r;
+      };
+      assert.strictEqual(await answer(t.broker.handle('readFile', ['/data/l/x'])), 'ENOTDIR');
+      assert.ok(t.reports.includes('escape /data/l/x'), t.reports.join(', '));
+    } finally { await t.done(); }
+  });
+
+  for (const mode of ['enforce', 'audit']) {
+    it(`a missing folder in the root is walked once for the names probed under it (${mode})`, async() => {
+      const t = await setup(mode);
+      try {
+        let walks = 0;
+        const walk = t.broker.failsWhere;
+        t.broker.failsWhere = async function(...a) {
+          walks++;
+          return walk.apply(this, a);
+        };
+        // (the clock held still: the cache's second, whatever the runner's pace)
+        const now = Date.now;
+        const at = now();
+        Date.now = () => at;
+        try {
+          for (const name of ['a', 'b', 'c']) assert.strictEqual(await answer(t.broker.handle('stat', [`/data/missing/${name}`])), 'ENOENT');
+        } finally { Date.now = now; }
+        assert.strictEqual(walks, 1);
+        assert.ok(!t.reports.some((r) => r.startsWith('escape ')), t.reports.join(', '));
+      } finally { await t.done(); }
+    });
+  }
+
+  for (const mode of ['enforce', 'audit']) {
+    it(`a resolution that failed though nothing on the way fails now answers the kernel's errno: the call never run (${mode})`, async function() {
+      if (WIN) return this.skip(); // (a link of its own: POSIX's symlink)
+      const t = await setup(mode);
+      const realpath = fsp.realpath;
+      try {
+        fs.writeFileSync(path.join(t.dirs.data, 'f'), 'own');
+        fs.symlinkSync('f', path.join(t.dirs.data, 'l'));
+        fs.symlinkSync('f', path.join(t.dirs.data, 'swapped'));
+        // (a realpath that fails as the pool can -- EIO, EMFILE -- where every
+        // lstat on the way passes: never taken for a missing name. One that
+        // failed on a path, ENOTDIR, maybe through a link swapped since for
+        // one that stays inside, says nothing the walk can stand behind:
+        // ENOENT)
+        fsp.realpath = async(p, ...rest) => {
+          if (String(p) === path.join(t.dirs.data, 'l')) throw Object.assign(new Error('EIO: i/o error'), {code: 'EIO'});
+          if (String(p) === path.join(t.dirs.data, 'swapped')) throw Object.assign(new Error('ENOTDIR: not a directory'), {code: 'ENOTDIR'});
+          return realpath(p, ...rest);
+        };
+        assert.strictEqual(await answer(t.broker.handle('readFile', ['/data/l'])), 'EIO');
+        assert.strictEqual(await answer(t.broker.handle('readFile', ['/data/swapped'])), 'ENOENT');
+        assert.strictEqual(await answer(t.broker.handle('unlink', ['/data/l'])), 'ok');
+      } finally {
+        fsp.realpath = realpath;
+        await t.done();
+      }
+    });
+  }
+
+  for (const mode of ['enforce', 'audit']) {
+    it(`a ".." after a file of its own answers as the kernel does, though it would climb out (${mode})`, async function() {
+      if (WIN) return this.skip(); // (a path through a file: POSIX's ENOTDIR)
+      const t = await setup(mode);
+      try {
+        fs.writeFileSync(path.join(t.dirs.data, 'own-file'), 'own');
+        fs.symlinkSync('own-file/../..', path.join(t.dirs.data, 'l'));
+        let kernel = 'ok';
+        try { fs.statSync(path.join(t.dirs.data, 'l', 'x')); } catch (e) { kernel = e.code; }
+        assert.strictEqual(kernel, 'ENOTDIR');
+        assert.strictEqual(await answer(t.broker.handle('stat', ['/data/l/x'])), kernel);
+        assert.ok(!t.reports.some((r) => r.startsWith('escape ')), t.reports.join(', '));
+      } finally { await t.done(); }
+    });
+  }
+
+  // (the walk's own lstats: checkHost's look at a leaf under a parent it
+  // resolved, outside too, for the denied set, is not the walk's)
+  for (const mode of ['enforce', 'audit']) {
+    it(`the walk never lstats a path whose parent is in no root (${mode})`, async function() {
+      const t = await setup(mode);
+      const saved = fsp.lstat;
+      const seen = [];
+      let walking = 0;
+      const walk = t.broker.failsWhere;
+      assert.strictEqual(typeof walk, 'function', 'the walk');
+      t.broker.failsWhere = async function(...a) {
+        walking++;
+        try { return await walk.apply(this, a); } finally { walking--; }
+      };
+      try {
+        if (!linkOrSkip(this, path.join(t.dirs.out, 'nothing'), path.join(t.dirs.data, 'probe'))) return;
+        fs.unlinkSync(path.join(t.dirs.data, 'probe'));
+        const rows = outLinks(t);
+        for (const [name, target] of rows) fs.symlinkSync(target, path.join(t.dirs.data, name), WIN ? 'dir' : undefined);
+        fs.symlinkSync(path.join('..', 'outside', 'file'), path.join(t.dirs.data, 'rel-out'));
+        fsp.lstat = async(p, o) => {
+          if (walking > 0) seen.push(String(p));
+          return saved(p, o);
+        };
+        for (const leaf of [...rows.map(([name]) => `/data/${name}/x`), '/data/rel-out/x']) {
+          for (const op of ['stat', 'lstat']) await answer(t.broker.handle(op, [leaf]));
+        }
+        fsp.lstat = saved;
+        const outside = seen.filter((p) => t.broker.ns.rootForReal(path.dirname(p)) == null);
+        assert.deepStrictEqual(outside, [], `looked at: ${outside.join(', ')}`);
+        assert.ok(seen.length > 0, 'the walk ran');
+      } finally {
+        fsp.lstat = saved;
+        unlock(t);
+        await t.done();
+      }
+    });
+  }
+
+  tmp.hooks();
+});
