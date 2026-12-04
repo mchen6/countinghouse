@@ -437,11 +437,8 @@ describe('remote 03: the client', function() {
     assert.strictEqual(await codeOf(c.list()), 'REMOTE_PROTOCOL');
   });
 
-  // Code review of step 4: a call that reaches a client after close() (a
-  // reload while it waited) must not connect it again.
-  // (the reviewer's pre-work high on #508, F3: listTools had the SDK compile
-  // every outputSchema with Ajv, synchronously on main, with no bound on the
-  // tools or their size)
+  // (listTools had the SDK compile every tool's outputSchema with Ajv,
+  // synchronously on main, with no bound on the tools or their size)
   it('a tool\'s outputSchema is never compiled at listing: one Ajv cannot compile lists all the same', async () => {
     server.listed = [{name: 'odd', inputSchema: {type: 'object'}, outputSchema: {type: 'object', properties: {n: {type: 'no-such-type'}}}}];
     c = client();
@@ -479,23 +476,44 @@ describe('remote 03: the client', function() {
     assert.ok(e.message.includes(`more than ${MAX_LISTING_CHARS} characters`), e.message);
   });
 
-  it('a tool without a string name, or a page whose tools are not a list, is REMOTE_PROTOCOL', async () => {
+  it('a tool without a string name and an inputSchema of type object, a page whose tools are not a list, or a nextCursor that is not a string, is REMOTE_PROTOCOL, saying so', async () => {
     c = client();
-    for (const listed of [[{name: 7, inputSchema: {type: 'object'}}], [{inputSchema: {type: 'object'}}], [{name: 'x', inputSchema: 'no'}]]) {
+    const shaped = (listed, said) => async () => {
       server.listed = listed;
-      assert.strictEqual(await codeOf(c.list()), 'REMOTE_PROTOCOL', JSON.stringify(listed));
+      const e = await c.list().then(() => null, (err) => err);
+      assert.ok(e != null && e.code === 'REMOTE_PROTOCOL', JSON.stringify(listed));
+      assert.ok(e.message.includes(said), `${JSON.stringify(listed)}: ${e.message}`);
+    };
+    const tool = "tool 0 needs a string name and an inputSchema of type object";
+    for (const listed of [[{name: 7, inputSchema: {type: 'object'}}], [{inputSchema: {type: 'object'}}], [{name: 'x', inputSchema: 'no'}],
+      [{name: 'x', inputSchema: {}}], [{name: 'x', inputSchema: {type: 'string'}}], [{name: 'x', inputSchema: {type: 'object', properties: {a: 1}}}],
+      [{name: 'x', inputSchema: {type: 'object', properties: []}}], [{name: 'x', inputSchema: {type: 'object', required: [1]}}], ['x']]) {
+      await shaped(listed, tool)();
     }
+    await shaped('x', 'answered without a list of tools')();
+    // (the tool after a good one is named by its place in the whole listing)
+    await shaped([{name: 'ok', inputSchema: {type: 'object'}}, {name: 'x', inputSchema: {type: 'string'}}], "tool 1 needs")();
+    server.nextCursor = 7;
+    try {
+      await shaped([{name: 'ok', inputSchema: {type: 'object'}}], 'answered a nextCursor that is not a string')();
+    } finally {
+      server.nextCursor = undefined;
+    }
+    // (an inputSchema MCP allows lists: properties of objects, required strings, other fields)
+    server.listed = [{name: 'ok', inputSchema: {type: 'object', properties: {a: {type: 'string'}}, required: ['a'], $defs: {}}, extra: true}];
+    assert.deepStrictEqual((await c.list()).map((t) => t.name), ['ok']);
   });
 
   // (the scrub matched the credential exactly, before the log's cleaning made
-  // whitespace and hidden characters into one space: a value that holds its
-  // own scheme, declared with none, and whose parts are under 8 characters,
-  // echoed with its space doubled, became the credential again in the log)
-  it('the credential is scrubbed however its spaces were echoed: doubled, a tab, a newline, a hidden character', () => {
+  // whitespace and hidden characters into one space: a value with a space in
+  // it, every part under 8 characters, echoed with that space doubled,
+  // became the credential again in the log)
+  it('the credential is scrubbed however its spaces were echoed: doubled, a tab, a newline, a hidden character, a joiner, a Unicode space', () => {
     const short = ['ab', 'c1', '23'].join('');
     const {moduleLine} = require('../../lib/module-text');
     const echoes = (word) => [`${word}  ${short}`, `${word}\t${short}`, `${word}\n${short}`, `${word}\u200b${short}`, `${word} \u2028 ${short}`,
-      `${word.slice(0, 2)}\u200b${word.slice(2)} ${short}`, `${word} ${short}`];
+      `${word.slice(0, 2)}\u200b${word.slice(2)} ${short}`, `${word.slice(0, 3)}\u200d${word.slice(3)} ${short}`, `${word} ab\u200cc123`,
+      `${word}\u00a0${short}`, `${word}\u3000${short}`, `${word}\u2009${short}`, `${word} ${short}`];
     // (scheme '': the variable's value is sent as is, its own "Bearer" with it)
     for (const word of ['Bearer', 'Token']) {
       const sc = createRemoteClient(remote(PORT), {header: 'Authorization', value: `${word} ${short}`, scheme: '', source: 'CH_TEST_REMOTE_TOKEN'}, {debug: true}).scrub;
@@ -515,14 +533,32 @@ describe('remote 03: the client', function() {
     assert.strictEqual(declared('a Bearer scheme alone'), 'a Bearer scheme alone');
   });
 
-  it('a scrubbed text is cut to 500 characters after the replacing, so a value across the cut is replaced too', () => {
-    const value = ['Token ', 'ab', 'c1', '23'].join('');
-    const sc = createRemoteClient(remote(PORT), {header: 'Authorization', value, scheme: '', source: 'CH_TEST_REMOTE_TOKEN'}, {debug: true}).scrub;
-    const out = sc(`${'x'.repeat(495)}${value.replace(' ', '  ')} and more`);
-    assert.ok(out.length <= 500, String(out.length));
-    assert.ok(!out.includes('abc1'), JSON.stringify(out.slice(480)));
+  it('a credential echoed after whitespace padding is replaced, wherever the padding puts it', () => {
+    const token = Array.from({length: 40}, (_, i) => 'QRSTUVWXYZ'[i % 10]).join('');
+    const sc = createRemoteClient(remote(PORT), {header: 'Authorization', value: `Bearer ${token}`, scheme: 'Bearer', source: 'CH_TEST_REMOTE_TOKEN'}, {debug: true}).scrub;
+    const {moduleLine} = require('../../lib/module-text');
+    for (const k of [0, 499, 1990, 2000, 2010, 2100, 4000, 100000]) {
+      for (const pad of [' ', '\t', '\u200b']) {
+        const out = moduleLine(sc(`${pad.repeat(k)}Bearer ${token} after`), 500);
+        assert.ok(!out.includes(token.slice(0, 8)), `${k} x ${JSON.stringify(pad)}: ${JSON.stringify(out.slice(0, 80))}`);
+      }
+    }
   });
 
+  it('a short part of a credential beside a long one is replaced with it, as one value', () => {
+    const long = ['ghij', 'klmn', 'op'].join('');
+    const short = ['ab', 'c1'].join('');
+    const sc = createRemoteClient(remote(PORT), {header: 'Authorization', value: `Bearer ${short} ${long}`, scheme: '', source: 'CH_TEST_REMOTE_TOKEN'}, {debug: true}).scrub;
+    for (const v of [`Bearer ${short} ${long}`, `Bearer  ${short}  ${long}`, `Bearer\t${short}\n${long}`]) {
+      const out = sc(`bad header: ${v} (end)`);
+      assert.strictEqual(out, 'bad header: <credential> (end)', JSON.stringify(v));
+    }
+    // (the long part alone, as a server writes back a bare token)
+    assert.strictEqual(sc(`saw ${long}`), 'saw <credential>');
+  });
+
+  // Code review of step 4: a call that reaches a client after close() (a
+  // reload while it waited) must not connect it again.
   it('a closed client does not connect again', async () => {
     c = client();
     await c.call('echo_text', {});

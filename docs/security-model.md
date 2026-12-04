@@ -2332,15 +2332,17 @@ the main thread's, not the module's (spec:
   `\/`, as JSON may write it. Not caught: a credential under 8 characters,
   a part of one cut short, a form that holds it inside more text before
   encoding (base64 of `user:<token>`, say), or one escaped another way (an
-  `=` written `\u003d`). Text the runtime logs of the remote's (an
-  error, a tool's name) has the credential replaced again after it is
-  cleaned to one line, so a value echoed back with its spaces doubled, made
-  a tab or a newline, or split by a hidden character is replaced too.
+  `=` written `\u003d`). When the runtime logs text from a remote (an
+  error, a tool's name), it makes every run of whitespace and hidden
+  characters one space before it replaces the credential, so a value echoed
+  back with its spaces doubled, turned into a tab, a newline or another
+  space, or split by a hidden character is replaced too.
 - **A remote's tools/list is bounded.** It is held to at most 2,048 tools
-  and 4 MiB of their JSON (as well as 100 pages, each at most
-  `--remoteMaxBytes`), and each tool must be a name and an input schema.
-  Past any of these the listing fails as `REMOTE_PROTOCOL`, and the load
-  line says so. The runtime compiles none of the schemas a remote lists.
+  and 4,194,304 characters of their JSON (as well as 100 pages, each at
+  most `--remoteMaxBytes` bytes), and each tool must have a name and an
+  input schema of type object. Past any of these the listing fails as
+  `REMOTE_PROTOCOL`, and the load line says so. The runtime compiles none
+  of the schemas a remote lists.
 - **The tools it is used for.** A remote declares `tools`, and one that
   names none is refused at load: the runtime calls no other tool on it with
   the credential, and refuses any other before the call is charged or the

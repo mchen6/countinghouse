@@ -24,7 +24,8 @@
 // call answered with the Authorization header it came with, in its text, its
 // structured content and its _meta: a remote that writes the credential back).
 // listed: when set, the raw tool objects tools/list answers with (paged
-// mode pages them too); methods: every JSON-RPC method received, in order.
+// mode pages them too); nextCursor: when set, the one page tools/list
+// answers names it as its nextCursor, whatever it is; methods: every JSON-RPC method received, in order.
 const http = require('http');
 const path = require('path');
 // The SDK copy lib/remote/client.js loads, found the same way.
@@ -58,7 +59,7 @@ function answer(name, args) {
 // setMode(mode), extraTools: [], methods: [], listed (settable)}>
 function startRemoteServer(port, opts) {
   const o = Object.assign({mode: 'ok', redirectTo: null}, opts);
-  const state = {hanging: new Set(), initializes: 0, aborted: 0, cancelled: [], headers: [], paths: [], calls: [], connections: 0, open: 0, sockets: new Set(), mode: o.mode, extraTools: [], listed: null, methods: [], pageSize: 2};
+  const state = {hanging: new Set(), initializes: 0, aborted: 0, cancelled: [], headers: [], paths: [], calls: [], connections: 0, open: 0, sockets: new Set(), mode: o.mode, extraTools: [], listed: null, methods: [], pageSize: 2, nextCursor: undefined};
   const server = http.createServer((req, res) => {
     let body = '';
     req.on('data', (d) => { body += d; });
@@ -113,6 +114,7 @@ function startRemoteServer(port, opts) {
       s.setRequestHandler(ListToolsRequestSchema, async (r) => {
         const all = (state.listed != null) ? state.listed : TOOLS.concat(state.extraTools).map(tool);
         if (state.mode === 'loopcursor') return {tools: all.slice(0, 1), nextCursor: '0'};
+        if (state.nextCursor !== undefined) return {tools: all, nextCursor: state.nextCursor};
         if (state.mode !== 'paged') return {tools: all};
         const at = (r.params != null && r.params.cursor != null) ? Number(r.params.cursor) : 0;
         const page = {tools: all.slice(at, at + state.pageSize)};
@@ -173,6 +175,7 @@ function startRemoteServer(port, opts) {
       get listed() { return state.listed; },
       set listed(v) { state.listed = v; },
       set pageSize(n) { state.pageSize = n; },
+      set nextCursor(v) { state.nextCursor = v; },
       // (a hang still waiting is answered first: nothing is left pending past the server)
       close: () => new Promise((done) => {
         for (const resolve of state.hanging) resolve({content: [{type: 'text', text: 'closed'}]});
