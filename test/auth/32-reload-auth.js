@@ -279,7 +279,7 @@ describe('auth 32: a reload whose identity rebuild fails still tells the listens
 // high, L4). Before, the reload waited forever.
 const NEVER_LISTED = 'the auth provider did not list its entries within 90 s';
 // (business's words: the configuration and its grants are in force)
-const INDEX_FAILED_TEXT = 'The auth configuration was reloaded and its grants are in force, but the key index could not be rebuilt';
+const INDEX_FAILED_TEXT = 'The auth configuration was reloaded and its grants are in force, but the key index could not be rebuilt -- it stays as it was until the provider\'s list is read; check the auth provider and reload again';
 // (what the process's identity answered before the suite: the next describe
 // checks it answers the same after, so the suite's test index never outlives it)
 const PROBE = `k${require('crypto').randomBytes(12).toString('hex')}`;
@@ -374,6 +374,8 @@ describe('auth 32: a reload whose provider never lists its entries is refused at
       const refused = auth.reloadRefusal(err, stage);
       assert.deepStrictEqual([refused.code, refused.message.includes(INDEX_FAILED_TEXT), refused.message.includes(err.message)], ['AUTH_RELOAD_INDEX_FAILED', true, true], label);
       assert.ok(!refused.message.includes('the store is down'), label);
+      // (an operator's to fix: a clash or a non-list fails alike on every retry)
+      assert.strictEqual(refused.retryable, false, label);
     }
     provider.reload = (cb) => cb(Object.assign(new Error('the file is not valid JSON'), {code: 'AUTH_RELOAD_INVALID'}));
     const [failed, , failedStage] = await new Promise((resolve) => auth.reloadAuth((...a) => resolve(a)));
