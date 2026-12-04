@@ -8,10 +8,13 @@
 //   exclusive lock: judged by POSIX bits alone they passed as a read), as are
 //   O_DIRECTORY with O_CREAT and a string that is no flag's name.
 // - F5: under enforce an exclusive create at any link leaf answers EEXIST,
-//   whether its target exists or not, and the module's own O_NOFOLLOW ELOOP;
+//   whether its target exists or not, and the module's own O_NOFOLLOW ELOOP
+//   (ENOTDIR with O_DIRECTORY, as Linux's kernel answers there);
 //   a write at a dangling link in a root it can't write answers ENOENT, as one
 //   at a link that leaves the root; a copy judges each end's link before
 //   anything of the other end, the quota or the source's open answers.
+//   Each exists/missing pair is alike in code, syscall, path, dest and
+//   message (alike).
 // - F6: for the broker's own checks, two identities are the same file only
 //   when both are known: bigint dev and ino, the ino not 0; every call site
 //   asks that check (a stub of it is seen at each).
@@ -61,6 +64,19 @@ describe('fs-broker 38: links never take a module past its roots', function() {
     }
   };
   const answer = (p) => p.then(() => 'ok', (e) => e.code);
+  // Each leaf's answer code, the answers asserted alike in shape: code,
+  // syscall, path, dest and message, each leaf's own name read as <leaf>
+  // (an exists/missing pair that differs in any of them tells which it is)
+  const alike = async(leaves, call) => {
+    const got = [];
+    for (const leaf of leaves) {
+      const named = (x) => (x == null ? x : String(x).split(leaf).join('<leaf>'));
+      got.push(await call(leaf).then(() => ({code: 'ok', shape: 'ok'}), (e) => ({code: e.code,
+        shape: JSON.stringify({code: e.code, syscall: e.syscall, path: named(e.path), dest: named(e.dest), message: named(e.message)})})));
+    }
+    for (const g of got.slice(1)) assert.strictEqual(g.shape, got[0].shape, `${leaves.join(', ')}: alike`);
+    return got.map((g) => g.code);
+  };
 
   for (const mode of MODES) {
     it(`F1 (${mode}): a hard link's source that is a symbolic link is refused and reported, on every platform`, async function() {
@@ -107,10 +123,9 @@ describe('fs-broker 38: links never take a module past its roots', function() {
         // source's look-up. Where the call itself runs -- to /data -- the
         // kernel's own errno through such a folder is a known limit, as for
         // any call through a link on the way that can't be resolved)
-        const got = [];
-        for (const from of ['/data/via-file/x', '/data/via-nothing/x']) got.push(await answer(t.broker.handle('link', [from, '/app/y'])));
-        assert.strictEqual(got[0], got[1], got.join(' '));
-        assert.notStrictEqual(got[0], 'ok');
+        const got = await alike(['/data/via-file/x', '/data/via-nothing/x'], (from) => t.broker.handle('link', [from, '/app/y']));
+        // (a write in /app: EROFS under enforce, EACCES under audit, as any)
+        assert.deepStrictEqual(got, Array(2).fill(mode === 'enforce' ? 'EROFS' : 'EACCES'));
       } finally { await t.done(); }
     });
 
@@ -143,19 +158,15 @@ describe('fs-broker 38: links never take a module past its roots', function() {
         fs.symlinkSync(path.join(t.dirs.out, 'missing'), path.join(t.dirs.data, 'to-missing'));
         fs.symlinkSync(path.join(t.dirs.out, 'there'), path.join(t.dirs.app, 'to-there'));
         fs.symlinkSync(path.join(t.dirs.out, 'missing'), path.join(t.dirs.app, 'to-missing'));
-        for (const leaf of ['/data/to-there', '/data/to-missing']) {
-          await assert.rejects(t.broker.handle('open', [leaf, 'wx']), code('EEXIST'), leaf);
-        }
+        assert.deepStrictEqual(await alike(['/data/to-there', '/data/to-missing'], (leaf) => t.broker.handle('open', [leaf, 'wx'])), ['EEXIST', 'EEXIST']);
         // (the exclusive copy's answer is the same for both: EEXIST at the leaf)
         fs.writeFileSync(path.join(t.dirs.data, 'src'), 'own');
-        const answers = [];
-        for (const leaf of ['/data/to-there', '/data/to-missing']) answers.push(await answer(t.broker.handle('copyFile', ['/data/src', leaf, fs.constants.COPYFILE_EXCL])));
+        const answers = await alike(['/data/to-there', '/data/to-missing'], (leaf) => t.broker.handle('copyFile', ['/data/src', leaf, fs.constants.COPYFILE_EXCL]));
         assert.deepStrictEqual(answers, ['EEXIST', 'EEXIST']);
         // (a write in /app: one answer whether the target exists -- ENOENT
         // under enforce, as a link leaving the root; EACCES under audit, as
         // any write in /app -- and reported)
-        const ro = [];
-        for (const leaf of ['/app/to-there', '/app/to-missing']) ro.push(await answer(t.broker.handle('open', [leaf, 'w'])));
+        const ro = await alike(['/app/to-there', '/app/to-missing'], (leaf) => t.broker.handle('open', [leaf, 'w']));
         const refused = mode === 'enforce' ? 'ENOENT' : 'EACCES';
         assert.deepStrictEqual(ro, [refused, refused]);
         const said = mode === 'enforce' ? ['escape /app/to-there', 'link-dangling ENOENT /app/to-missing'] : ['denied /app/to-there', 'denied /app/to-missing'];
@@ -172,9 +183,7 @@ describe('fs-broker 38: links never take a module past its roots', function() {
         fs.symlinkSync(path.join(t.dirs.out, 'there'), path.join(t.dirs.out, 'is-link'));
         fs.writeFileSync(path.join(t.dirs.data, 'src'), 'own');
         for (const [op, args] of [['open', (leaf) => [leaf, 'wx']], ['copyFile', (leaf) => ['/data/src', leaf, fs.constants.COPYFILE_EXCL]]]) {
-          const answers = [];
-          for (const leaf of ['/data/d/is-link', '/data/d/is-nothing']) answers.push(await answer(t.broker.handle(op, args(leaf))));
-          assert.strictEqual(answers[0], answers[1], `${op}: ${answers}`);
+          const answers = await alike(['/data/d/is-link', '/data/d/is-nothing'], (leaf) => t.broker.handle(op, args(leaf)));
           assert.notStrictEqual(answers[0], 'ok', op);
         }
         assert.strictEqual(fs.existsSync(path.join(t.dirs.out, 'is-nothing')), false, 'nothing made outside');
@@ -184,7 +193,7 @@ describe('fs-broker 38: links never take a module past its roots', function() {
       } finally { await t.done(); }
     });
 
-    it(`F5 (${mode}): the module's own O_NOFOLLOW at a link out answers ELOOP whether its target exists, in /data and in /app`, async function() {
+    it(`F5 (${mode}): the module's own O_NOFOLLOW at a link out answers ELOOP whether its target exists, in /data and in /app (with O_DIRECTORY as the kernel answers); audit reports`, async function() {
       if (fs.constants.O_NOFOLLOW === undefined) return this.skip(); // (Windows has none)
       const t = await setup(mode);
       try {
@@ -192,17 +201,33 @@ describe('fs-broker 38: links never take a module past its roots', function() {
         fs.symlinkSync(path.join(t.dirs.out, 'missing'), path.join(t.dirs.data, 'to-missing'));
         fs.symlinkSync(path.join(t.dirs.out, 'there'), path.join(t.dirs.app, 'to-there'));
         fs.symlinkSync(path.join(t.dirs.out, 'missing'), path.join(t.dirs.app, 'to-missing'));
+        fs.writeFileSync(path.join(t.dirs.data, 'own'), 'own');
+        fs.symlinkSync(path.join(t.dirs.data, 'own'), path.join(t.dirs.data, 'to-own'));
         const c = fs.constants;
         const leaves = ['/data/to-there', '/data/to-missing', '/app/to-there', '/app/to-missing'];
+        // (O_DIRECTORY too: what the kernel itself answers at a link, asked
+        // natively here -- Linux's ENOTDIR -- for a link out and one in the root)
+        const dirFlags = c.O_RDONLY | c.O_NOFOLLOW | c.O_DIRECTORY;
+        const kernel = await answer(fsp.open(path.join(t.dirs.data, 'to-own'), dirFlags));
+        assert.notStrictEqual(kernel, 'ok');
         // (with O_EXCL too: EEXIST, the kernel's answer to an exclusive create at a link)
         for (const [flags, want] of [[c.O_RDONLY | c.O_NOFOLLOW, 'ELOOP'], [c.O_WRONLY | c.O_NOFOLLOW, 'ELOOP'],
-          [c.O_WRONLY | c.O_CREAT | c.O_NOFOLLOW, 'ELOOP'], [c.O_WRONLY | c.O_CREAT | c.O_EXCL | c.O_NOFOLLOW, 'EEXIST']]) {
-          const got = [];
-          for (const leaf of leaves) got.push(await answer(t.broker.handle('open', [leaf, flags])));
+          [c.O_WRONLY | c.O_CREAT | c.O_NOFOLLOW, 'ELOOP'], [c.O_WRONLY | c.O_CREAT | c.O_EXCL | c.O_NOFOLLOW, 'EEXIST'],
+          [dirFlags, kernel]]) {
+          const got = await alike(leaves, (leaf) => t.broker.handle('open', [leaf, flags]));
           assert.deepStrictEqual(got, Array(leaves.length).fill(want), `0x${flags.toString(16)}`);
+          assert.strictEqual(await answer(t.broker.handle('open', ['/data/to-own', flags])), want, `0x${flags.toString(16)}, a link in the root`);
         }
         assert.strictEqual(fs.existsSync(path.join(t.dirs.out, 'missing')), false, 'nothing made outside');
         assert.strictEqual(t.broker.fds.size, 0);
+        // (audit loads and reports: answered before the link is resolved, a
+        // write is still reported as place reports it -- a write in /app, or
+        // out, denied; a link out, escape)
+        if (mode === 'audit') {
+          for (const r of ['escape /data/to-there', 'denied /data/to-there', 'escape /app/to-there', 'denied /app/to-there', 'denied /app/to-missing']) {
+            assert.ok(t.reports.includes(r), `${r}: ${t.reports.join(', ')}`);
+          }
+        }
       } finally { await t.done(); }
     });
 
@@ -214,8 +239,7 @@ describe('fs-broker 38: links never take a module past its roots', function() {
         const before = fs.statSync(path.join(t.dirs.out, 'there')).mode;
         const refused = mode === 'enforce' ? 'ENOENT' : 'EACCES';
         for (const [op, args] of [['truncate', (leaf) => [leaf, 0]], ['chmod', (leaf) => [leaf, 0o600]]]) {
-          const got = [];
-          for (const leaf of ['/app/to-there', '/app/to-missing']) got.push(await answer(t.broker.handle(op, args(leaf))));
+          const got = await alike(['/app/to-there', '/app/to-missing'], (leaf) => t.broker.handle(op, args(leaf)));
           assert.deepStrictEqual(got, [refused, refused], op);
         }
         assert.strictEqual(fs.readFileSync(path.join(t.dirs.out, 'there'), 'utf8'), 'outside the roots');
@@ -479,13 +503,11 @@ describe('fs-broker 38: links never take a module past its roots', function() {
       fs.writeFileSync(path.join(t.dirs.data, 'exists'), 'e');
       fs.writeFileSync(path.join(t.dirs.data, 'big'), '0123456789');
       fs.mkdirSync(path.join(t.dirs.data, 'dir'));
-      const both = async(call) => {
-        const got = [];
-        for (const leaf of ['/data/to-there', '/data/to-missing']) got.push(await answer(call(leaf)));
-        return got;
-      };
-      // (the source: to a destination in /app, read-only; exclusively onto a file there)
-      for (const [to, flags] of [['/app/copy', 0], ['/data/exists', fs.constants.COPYFILE_EXCL]]) {
+      fs.symlinkSync(path.join(t.dirs.data, 'exists'), path.join(t.dirs.data, 'to-exists'));
+      const both = (call) => alike(['/data/to-there', '/data/to-missing'], call);
+      // (the source: to a destination in /app, read-only; exclusively onto a
+      // file there, and onto a link, whose own EEXIST waits for the source)
+      for (const [to, flags] of [['/app/copy', 0], ['/data/exists', fs.constants.COPYFILE_EXCL], ['/data/to-exists', fs.constants.COPYFILE_EXCL]]) {
         assert.deepStrictEqual(await both((leaf) => t.broker.handle('copyFile', [leaf, to, flags])), ['ENOENT', 'ENOENT'], to);
       }
       // (the destination: from a directory, EPERM once opened; from a file over the quota, ENOSPC)
@@ -495,6 +517,27 @@ describe('fs-broker 38: links never take a module past its roots', function() {
       assert.strictEqual(fs.existsSync(path.join(t.dirs.out, 'missing')), false, 'nothing made outside');
       assert.strictEqual(fs.readFileSync(path.join(t.dirs.out, 'there'), 'utf8'), 'outside the roots');
       assert.ok(!fs.existsSync(path.join(t.dirs.app, 'copy')));
+    } finally { await t.done(); }
+  });
+
+  it('F5 (audit): a copy\'s destination at a link to nothing answers ENOENT before the quota; at a link out, EACCES, reported', async function() {
+    const quota = new Quota({maxBytes: 4, maxEntries: 100, enforce: true, report: () => {}});
+    const t = await setup('audit', quota);
+    try {
+      if (!linkOrSkip(this, path.join(t.dirs.out, 'there'), path.join(t.dirs.data, 'to-there'))) return;
+      fs.symlinkSync(path.join(t.dirs.out, 'missing'), path.join(t.dirs.data, 'to-missing'));
+      fs.writeFileSync(path.join(t.dirs.data, 'big'), '0123456789');
+      fs.mkdirSync(path.join(t.dirs.data, 'dir'));
+      for (const from of ['/data/dir', '/data/big']) {
+        const got = [];
+        for (const leaf of ['/data/to-there', '/data/to-missing']) got.push(await answer(t.broker.handle('copyFile', [from, leaf])));
+        assert.deepStrictEqual(got, ['EACCES', 'ENOENT'], from);
+      }
+      for (const r of ['escape /data/to-there', 'denied /data/to-there', 'link-dangling ENOENT /data/to-missing']) {
+        assert.ok(t.reports.includes(r), `${r}: ${t.reports.join(', ')}`);
+      }
+      assert.strictEqual(fs.existsSync(path.join(t.dirs.out, 'missing')), false, 'nothing made outside');
+      assert.strictEqual(fs.readFileSync(path.join(t.dirs.out, 'there'), 'utf8'), 'outside the roots');
     } finally { await t.done(); }
   });
 
