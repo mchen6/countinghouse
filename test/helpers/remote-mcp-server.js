@@ -13,6 +13,9 @@
 //   slow        echo_text's answer after 3 s
 //   hang        no answer until close() (called, not listed): close() answers
 //               every one still waiting, then closes, so none outlives the server
+//   after_hang  echo_text's answer once a hang is waiting (called, not listed): a
+//               caller that awaits it knows its hang went out; after 10 s with
+//               none, the text 'no hang arrived' instead
 //
 // mode: 'ok' (default), '401' (every request), 'garbage' (200 with a body
 // that is not JSON-RPC), 'redirect' (302 to `redirectTo`), 'redirect-same'
@@ -136,6 +139,10 @@ function startRemoteServer(port, opts) {
           return {content: [{type: 'text', text: 'ok'}], structuredContent: {'<credential>': 1, [bare]: 2}};
         }
         if (r.params.name === 'hang') return new Promise((resolve) => state.hanging.add(resolve));
+        if (r.params.name === 'after_hang') {
+          for (let i = 0; i < 200 && state.hanging.size === 0; i++) await new Promise((resolve) => setTimeout(resolve, 50));
+          return state.hanging.size > 0 ? answer('echo_text', r.params.arguments) : {content: [{type: 'text', text: 'no hang arrived'}]};
+        }
         return answer(r.params.name, r.params.arguments);
       });
       const t = new StreamableHTTPServerTransport({sessionIdGenerator: undefined, enableJsonResponse: !SSE_TOOLS.has(callName)});

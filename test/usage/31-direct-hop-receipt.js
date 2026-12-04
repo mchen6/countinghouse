@@ -10,7 +10,9 @@
 // field, the runner's own run), never read from what a worker sends, and only
 // on a root entry. The broker marks the call once a direct hop's every check
 // has passed and its callee's token is issued; a refused match marks nothing;
-// a mark for a call no longer open is dropped without a word.
+// a mark for a call no longer open is dropped without a word. A receipt is
+// a success's alone: an error or a refusal after the part's read carries
+// none, whichever way its hop went.
 //
 // Unit cases first (no server), then the hosting shape end to end: worker
 // mode, direct peer channels on (the default outside the single-identity
@@ -22,7 +24,7 @@ const assert = require('assert');
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
-const {ROOT, startServer, stopServer, mcpCall} = require('../helpers/sandbox-server');
+const {ROOT, startServer, stopServer, mcpCall, waitFor} = require('../helpers/sandbox-server');
 const {startRemoteServer} = require('../helpers/remote-mcp-server');
 const {testPort} = require('../helpers/test-env');
 const {createUsage, WORDS} = require('../../lib/usage');
@@ -147,25 +149,24 @@ describe('usage 31: the receipt of a call that took a direct hop (unit)', () => 
     const call = rec.beginCall({scenario: 's', tool: 't'});
     read(rec, call);
     rec.directHopMatched(call);
-    assert.strictEqual(rec.readSentenceOf(call), `read 7 B in 1 call to github${WORDS.directBeside}`);
+    assert.strictEqual(rec.receiptSentenceOf(call).indexOf(`read 7 B in 1 call to github${WORDS.directBeside}; `), 0);
     const end = rec.serverCallBegun(call);
-    assert.strictEqual(rec.readSentenceOf(call), `read ${WORDS.floor}7 B in 1 call to github ${WORDS.running}${WORDS.directBeside}`);
+    assert.strictEqual(rec.receiptSentenceOf(call).indexOf(`read ${WORDS.floor}7 B in 1 call to github ${WORDS.running}${WORDS.directBeside}; `), 0);
     end();
     // (ctx.usage() so far says it too)
     assert.strictEqual(rec.soFar(call).sentence, `read 7 B in 1 call to github${WORDS.directBeside}`);
   });
 
-  it('a failure that read nothing counted gets its receipt, with the direct channels\' words', () => {
+  it('a failure that took a direct hop gets no receipt: a receipt is a success\'s alone', () => {
     const rec = u();
     const call = rec.beginCall({scenario: 's', tool: 't'});
     rec.directHopMatched(call);
     const r = finishToolCall({usage: rec, call, result: failed('no'), role: 'scenario', tool: 't', startedMs: t, now: () => t});
-    assert.strictEqual(r.content.length, 2);
-    assert.strictEqual(r.content[1].text, `${WORDS.direct}; ${WORDS.failed}; ${WORDS.tail}.`);
-    assert.strictEqual(r._meta['countinghouse/receipt'].directHops, true);
+    assert.strictEqual(r.content.length, 1);
+    assert.ok(r._meta['countinghouse/receipt'] === undefined);
   });
 
-  it('a call with no direct hop: unchanged ("no server was called"; a failure that read nothing gets no receipt)', () => {
+  it('a call with no direct hop: unchanged ("no server was called"; a failure gets no receipt)', () => {
     const rec = u();
     const ok = rec.beginCall({scenario: 's', tool: 't'});
     const r = finishToolCall({usage: rec, call: ok, result: echo('hi'), role: 'scenario', tool: 't', startedMs: t, now: () => t});
@@ -337,26 +338,48 @@ const STAND_IN = testPort(9849);
 const KEY = 'usage-31-key';
 const TOKEN = `ghp_${'F'.repeat(36)}`;
 
-// the scenario: one server call through its part, then its answer (or a refusal of its own)
+// the scenario: one server call through its part, then its answer, its error or a refusal of its own
 function writeScenario(dir) {
   fs.mkdirSync(path.join(dir, 'handlers', 'hopService'), {recursive: true});
   fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({name: 'hop-scenario', version: '1.0.0', countinghouse: {role: 'scenario', calls: ['remote-probe/probeService.callTool']}}));
   const action = (name, description) => ({name, description, input: {schema: `/hopService/${name}/input`}, output: {schema: `/hopService/${name}/output`}});
   fs.writeFileSync(path.join(dir, 'api.json'), JSON.stringify({device: {friendlyName: 'hop-scenario', manufacturer: 'countinghouse-test', modelDescription: 'usage 31: a scenario whose part reads a server',
-    serviceList: {'urn:countinghouse-test:serviceID:hopService': {actionList: [action('read_once', 'Reads once through its part.'), action('read_then_fail', 'Reads once through its part, then fails.')]}}}}));
+    serviceList: {'urn:countinghouse-test:serviceID:hopService': {actionList: [action('read_once', 'Reads once through its part.'), action('read_then_fail', 'Reads once through its part, then fails.'),
+      action('read_then_refuse', 'Reads once through its part, then refuses the request.')]}}}}));
   fs.writeFileSync(path.join(dir, 'schema.json'), JSON.stringify({$schema: 'https://json-schema.org/draft/2020-12/schema', $id: '#/', type: 'object',
-    hopService: {read_once: {input: {type: 'object'}, output: {type: 'object'}}, read_then_fail: {input: {type: 'object'}, output: {type: 'object'}}}}));
+    hopService: {read_once: {input: {type: 'object'}, output: {type: 'object'}}, read_then_fail: {input: {type: 'object'}, output: {type: 'object'}},
+      read_then_refuse: {input: {type: 'object'}, output: {type: 'object'}}}}));
   const read = "await ctx.call('remote-probe/probeService.callTool', {tool: 'echo_text', args: {a: 1}})";
   fs.writeFileSync(path.join(dir, 'handlers', 'hopService', 'read_once.js'), `module.exports = async (input, ctx) => { ${read}; return {output: {done: true}}; };\n`);
   fs.writeFileSync(path.join(dir, 'handlers', 'hopService', 'read_then_fail.js'), `module.exports = async (input, ctx) => { ${read}; throw new Error('the scenario gave up'); };\n`);
+  fs.writeFileSync(path.join(dir, 'handlers', 'hopService', 'read_then_refuse.js'), `module.exports = async (input, ctx) => { ${read}; throw ctx.error('HOP_PROBE_REFUSED', 'no such run', null, {kind: 'caller'}); };\n`);
+}
+
+// a usage directory's Out records (a call's own line: no server)
+function outRecords(usageDir) {
+  const out = [];
+  for (const day of fs.existsSync(usageDir) ? fs.readdirSync(usageDir) : []) {
+    const at = path.join(usageDir, day);
+    if (!fs.statSync(at).isDirectory()) continue;
+    for (const file of fs.readdirSync(at)) {
+      for (const line of fs.readFileSync(path.join(at, file), 'utf8').split('\n')) {
+        if (line === '') continue;
+        const r = JSON.parse(line);
+        if (r.outcome != null && r.server == null) out.push(r);
+      }
+    }
+  }
+  return out;
 }
 
 describe('usage 31: hosting\'s shape, end to end', function() {
   this.timeout(180000);
   let standIn = null;
+  let usageRoot = null;
   const servers = {};
   before(async () => {
     const root = tmpDirs.mkdtemp('ch-usage-31-');
+    usageRoot = root;
     const scenario = path.join(root, 'hop-scenario');
     const probe = path.join(scenario, 'node_modules', 'remote-probe');
     fs.cpSync(path.join(ROOT, 'test', 'fixtures', 'remote-probe'), probe, {recursive: true});
@@ -379,7 +402,7 @@ describe('usage 31: hosting\'s shape, end to end', function() {
         const dir = path.join(root, which);
         servers[which] = await startServer(PORTS[which], ['--debug', '--debugKey', KEY, '--workerThread', ...flags, '--moduleSandbox', 'enforce',
           '--store', 'local', '--storePath', path.join(dir, 'store'), '--moduleDataPath', path.join(dir, 'module_data'), '--modulePath', path.join(dir, 'modules'),
-          '--authConfigPath', auth, '--remoteCredentials', allowance, '--loadModule', scenario], {env: {CH_TEST_REMOTE_TOKEN: TOKEN}});
+          '--usageDir', path.join(dir, 'usage'), '--authConfigPath', auth, '--remoteCredentials', allowance, '--loadModule', scenario], {env: {CH_TEST_REMOTE_TOKEN: TOKEN}});
       }
     } finally {
       if (redisUrl !== undefined) process.env.CH_TEST_REDIS_URL = redisUrl;
@@ -404,15 +427,26 @@ describe('usage 31: hosting\'s shape, end to end', function() {
     assert.strictEqual(said(raw).indexOf(`${WORDS.direct}; `), 0, shown);
   });
 
-  it('direct channels: a failure after the part\'s read gets its receipt, with the same words', async () => {
-    const raw = await mcpCall(PORTS.direct, KEY, 'read_then_fail', {});
-    const shown = JSON.stringify(raw).slice(0, 1500);
-    assert.strictEqual(raw.isError, true, shown);
-    assert.strictEqual(raw._meta['countinghouse/receipt'].directHops, true, shown);
-    // (a handler that throws is answered with the runtime's own code, which the receipt names)
-    assert.strictEqual(raw._meta['countinghouse/code'], 'DEVICE_INVOKE_EXCEPTION', shown);
-    assert.strictEqual(said(raw), `${WORDS.direct}; ${WORDS.coded('DEVICE_INVOKE_EXCEPTION')}; ${WORDS.tail}.`, shown);
-  });
+  // (a receipt only on a success: an error and a refusal after the part's read carry none, either way the hop goes)
+  for (const which of ['direct', 'routed']) {
+    it(`${which === 'direct' ? 'direct channels' : 'through the main thread'}: an error and a refusal after the part's read carry no receipt`, async () => {
+      for (const [tool, code, outcome] of [['read_then_fail', 'DEVICE_INVOKE_EXCEPTION', 'error'], ['read_then_refuse', 'HOP_PROBE_REFUSED', 'refused']]) {
+        const before = standIn.calls.length;
+        const raw = await mcpCall(PORTS[which], KEY, tool, {});
+        const shown = JSON.stringify(raw).slice(0, 1500);
+        assert.strictEqual(raw.isError, true, shown);
+        assert.strictEqual(raw._meta['countinghouse/code'], code, shown);
+        // (the part's server call was made: the call read a server)
+        assert.deepStrictEqual(standIn.calls.slice(before), ['echo_text'], shown);
+        assert.ok(raw._meta['countinghouse/receipt'] === undefined, shown);
+        assert.strictEqual(raw.content.length, 1, shown);
+        // (its usage still recorded: the Out record the report counts, as an error or a refusal)
+        const outs = () => outRecords(path.join(usageRoot, which, 'usage')).filter((r) => r.tool === tool);
+        await waitFor(() => outs().length === 1, 10000, `${tool}'s Out record`);
+        assert.strictEqual(outs()[0].outcome, outcome, JSON.stringify(outs()));
+      }
+    });
+  }
 
   it('through the main thread: the part\'s server call is counted, and nothing is said of direct channels', async () => {
     const raw = await mcpCall(PORTS.routed, KEY, 'read_once', {});
