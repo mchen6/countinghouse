@@ -263,6 +263,8 @@ describe('validation 30: countinghouse_settings and module settings', () => {
       await refused(make().set('module.@acme/weather-tool.maxResults', '50'), 'SETTING_MODULE_NEEDS_CONFIRMATION');
       ceiling = {state: 'untrusted', file: '/etc/countinghouse/ceiling.json', problem: 'it is a symbolic link'};
       await refused(make().set('module.@acme/weather-tool.maxResults', '50'), 'SETTING_CEILING_UNTRUSTED');
+      ceiling = {state: 'untrusted', file: '/etc/countinghouse/ceiling.json', problem: 'it cannot be examined under --hardened (ERR_ACCESS_DENIED)', hardened: true};
+      await refused(make().set('module.@acme/weather-tool.maxResults', '50'), 'SETTING_CEILING_HARDENED');
       assert.strictEqual(applied, 0);
     });
 
