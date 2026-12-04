@@ -38,6 +38,8 @@ async function runBrokered(script, opts) {
       const handle = broker.handle.bind(broker);
       broker.handle = (op, args) => { ops[op] = (ops[op] || 0) + 1; return handle(op, args); };
     }
+    // wrapHandle(handle): the broker's answers, as a test changes them
+    if (opts.wrapHandle) broker.handle = opts.wrapHandle(broker.handle.bind(broker));
     bridge = createBridge({broker, scheduler, key: 't'});
     data.fsBridge = bridge.transfer;
     data.root = '/data';
@@ -45,7 +47,12 @@ async function runBrokered(script, opts) {
   }
   const worker = new Worker(ENTRY, {workerData: data, transferList: transferList});
   try {
-    const m = await new Promise((resolve, reject) => { worker.once('message', resolve); worker.once('error', reject); });
+    // within: ms the script may take before the worker is ended and the run fails
+    let timer = null;
+    const bound = opts.within ? new Promise((resolve, reject) => { timer = setTimeout(() => reject(new Error(`the script did not answer within ${opts.within} ms`)), opts.within); }) : null;
+    const answer = new Promise((resolve, reject) => { worker.once('message', resolve); worker.once('error', reject); });
+    let m;
+    try { m = await (bound ? Promise.race([answer, bound]) : answer); } finally { if (timer) clearTimeout(timer); }
     return opts.countOps ? Object.assign(m, {ops: ops}) : m;
   } finally {
     await worker.terminate();
