@@ -214,10 +214,10 @@ runtime adds no receipt to it.
 A scenario's error or refusal carries no receipt, whatever it read. Its
 usage is still recorded, and the usage report counts it.
 
-If a server call was still running when the call answered (one it started
-and didn't wait for, say), the receipt holds `complete: false` and its sentence
-says the figures are the least that was read: `read at least 7 B in 1 call to
-github (some calls were still running)`. A server call that ends after the
+If a server call was still running when the call answered, the receipt holds
+`complete: false` and its sentence says the figures are the least that was
+read: `read at least 7 B in 1 call to github (some calls were still
+running)`. A server call that ends after the
 answer is never recorded. Counting starts when a server call goes out, so a
 hop to a part that hasn't made its server call yet doesn't count. A cancelled
 call gets no receipt, because a cancelled request is sent no answer.
