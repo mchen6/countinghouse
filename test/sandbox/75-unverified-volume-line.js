@@ -2,7 +2,8 @@
 // Under audit, a volume that gives no file ids has its writes reported once,
 // as `unverified` (lib/fs-broker/broker.js, verifyOpened). The runtime logs
 // that report as what it is -- the volume's writes can't be verified, and
-// later ones there aren't reported again -- not as a file violation. Driven
+// later ones there that can't be checked aren't reported again -- not as a
+// file violation. Driven
 // through the report the runtime itself hands a worker's file broker
 // (createForWorker's cfg.report), in-process, as sandbox 22 drives a
 // validation; no volume without file ids is needed. The validation's site
@@ -63,7 +64,7 @@ describe('sandbox 75: an unverified volume is logged as what it is', function() 
           if (mode === 'audit') {
             report('unverified', '/data/n0');
             lines.push(['E', "validate: validate-probe can't verify writes on the volume holding /data/n0 (it gives no file ids) -- " +
-              "audit lets them through, and later writes there aren't reported again; enforce would refuse them"]);
+              "audit lets them through, and later ones there that can't be checked aren't reported again; enforce would refuse them"]);
           }
           assert.deepStrictEqual(said, lines);
           return done();

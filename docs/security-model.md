@@ -328,9 +328,9 @@ shares do, it can't, so under `enforce` an open there is refused
 existing file, and a create too, which is refused after the file is made:
 the new, empty file stays. Under `audit` such an open for writing goes
 through. The first one on each volume is logged as a write that couldn't
-be checked, not one found to escape. Later ones on that volume aren't
-logged again until the module's worker starts again; each session's worker
-logs its own. It is still refused if the file is known to have been
+be checked, not one found to escape. Later ones on that volume that can't
+be checked aren't logged again until the module's worker starts again;
+each session's worker logs its own. It is still refused if the file is known to have been
 replaced, if the name held a file with a known file id when checked but
 opens as one without, or if a link was swapped in at its name (on Windows,
 apart from the race under the accepted limits below).
