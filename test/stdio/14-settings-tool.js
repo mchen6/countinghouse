@@ -896,8 +896,11 @@ describe('stdio 14: countinghouse_settings', () => {
       saved = {spawn: childProcess.spawn, places: fsBroker.serverLinkPlaces, cached: require.cache[LAUNCH],
         listeners: SIGNALS.map((sig) => process.listeners(sig))};
       childProcess.spawn = (cmd, args) => {
-        spawned.push({cmd, args});
-        return {stdio: [null, null, null, {end() {}}], on() {}, kill() {}};
+        // (fd 3 records the events listened for: the hand-over's write has
+        // its 'error' listener, lib/hardened-realpaths.js send)
+        const entry = {cmd, args, fd3: []};
+        spawned.push(entry);
+        return {stdio: [null, null, null, {on(event) { entry.fd3.push(event); }, end() {}}], on() {}, kill() {}};
       };
       fsBroker.serverLinkPlaces = () => ({});
       // hardened-launch keeps its own reference to spawn: a fresh load takes the stub
@@ -919,6 +922,7 @@ describe('stdio 14: countinghouse_settings', () => {
       process.argv = [process.execPath, ENTRY].concat(own);
       try { launch.relaunch(FLAGS, {}, childArgs); } finally { process.argv = argv; }
       assert.ok(spawned.length === 1 && spawned[0].cmd === process.execPath, `spawned ${spawned.length}`);
+      assert.ok(spawned[0].fd3.includes('error'), `fd 3 listened for: ${JSON.stringify(spawned[0].fd3)}`);
       return spawned[0].args;
     };
     // what the child's framework.js parses: its arguments after node's own
@@ -1001,6 +1005,15 @@ describe('stdio 14: countinghouse_settings', () => {
       for (const [name, value] of [['maxOutputBytes', '64MiB'], ['autoUpgrade', 'on'], ['moduleSandbox', 'audit']]) {
         const err = await refused(t.set(name, value), 'SETTING_CEILING_UNTRUSTED');
         assert.match(err.message, /ceiling file \/etc\/countinghouse\/ceiling\.json cannot be trusted \(the file is not owned by root\)/);
+      }
+      assert.deepStrictEqual(await t.set('requestTimeout', '10s'), {name: 'requestTimeout', old: 60000, new: 10000, applies: 'now'});
+    });
+
+    it('under --hardened the ceiling can\'t be read: every loosening refused, saying so and what still works; tightening still works', async () => {
+      const t = withCeiling({state: 'untrusted', file: '/etc/countinghouse/ceiling.json', problem: 'it cannot be examined under --hardened (ERR_ACCESS_DENIED)', hardened: true});
+      for (const [name, value] of [['maxOutputBytes', '64MiB'], ['autoUpgrade', 'on'], ['moduleSandbox', 'audit']]) {
+        const err = await refused(t.set(name, value), 'SETTING_CEILING_HARDENED');
+        assert.strictEqual(err.message, "This server runs with --hardened, which keeps it from reading the operator's ceiling file (/etc/countinghouse/ceiling.json, if there is one), so no setting can be loosened in conversation; nothing was changed. A tighter value still works. To loosen it, whoever starts this server can give the value as a start option (still held to any ceiling), or start it without --hardened.");
       }
       assert.deepStrictEqual(await t.set('requestTimeout', '10s'), {name: 'requestTimeout', old: 60000, new: 10000, applies: 'now'});
     });

@@ -1,0 +1,5 @@
+{"device": {"friendlyName": "write-position-probe", "manufacturer": "countinghouse-test",
+  "modelDescription": "writes past one of the file broker's chunks at positions Node takes as none",
+  "serviceList": {"urn:countinghouse-test:serviceID:probeService": {"actionList": [
+    {"name": "write", "description": "Write past one chunk at -1, a bigint and none, and say where each landed.", "input": {"schema": "/probeService/write/input"}, "output": {"schema": "/probeService/write/output"}}
+  ]}}}}

@@ -307,10 +307,13 @@ kernel's answer from the check and is reported, and a write is refused
 loop or nothing), the module gets the same answer. The broker follows links
 on the way as the kernel does (as many as the system allows: 40 on Linux,
 32 on macOS) while they stay in the module's folders. A link whose `..`
-leaves them on the way, or whose absolute target reaches them only through
-a link above them, counts as outside even if it would lead back in. So
-does, on Windows, a link target with `\`, `:` or a leading `/`, which is
-the system's to resolve.
+leaves them on the way counts as outside, unless the very next name leads
+straight back into one of them by that folder's own path (an operator's
+link `/data/x` → `../decl`, where `/data` is backed by the host folder
+`/srv/m/data` and the operator declared `/srv/m/decl`). A link whose
+absolute target reaches them only through a link above them counts as
+outside even if it would lead back in. So does, on Windows, a link target
+with `\`, `:` or a leading `/`, which is the system's to resolve.
 
 **A write at a link in a read-only folder** (`/app`, or a path declared
 `r`) without `O_NOFOLLOW` (above) answers `ENOENT` under `enforce`,
@@ -2205,9 +2208,12 @@ and the short list of what the in-process sandbox cannot give.
 - **The quota is approximate in the safe direction.** Concurrent writes that
   extend one file can each count the growth, so a module can be refused
   before it is really over.
-  The quota counts by the root a path names; a link a module makes between
-  its own declared roots can move bytes between their counts, never past an
-  uncounted root's existing freedom.
+  The quota counts a write where it lands, as its measurement at start-up
+  does. A link the operator made between a declared folder and `/data` or
+  `/tmp` neither takes a write that lands in `/data` or `/tmp` out of the
+  count nor adds one that lands in a declared folder. That holds too when a
+  module moves a link the operator made, which can change where a relative
+  link leads.
 - **A stuck host operation delays a restart by at most 35 s.** After that
   the next start goes ahead and logs what was still running; a late write
   can land in the fresh `/tmp`, or leave the quota count a little off.

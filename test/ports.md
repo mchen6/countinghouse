@@ -61,7 +61,7 @@ one) as well as the ports it binds.
 | `test/auth/25-job-schedulers.js` | 9670 |
 | `test/auth/30-no-keys-reach-modules.js` | 9631 |
 | `test/auth/31-identity.js` | 9646–9649 |
-| `test/auth/32-reload-auth.js` | 9628 |
+| `test/auth/32-reload-auth.js` | 9628, 9852 |
 | `test/auth/33-jobs-authorized-at-run.js` | 9641 |
 | `test/auth/34-job-bounds.js` | 9642 |
 | `test/auth/40-no-metering-in-workers.js` | 9650 |
@@ -115,6 +115,7 @@ one) as well as the ports it binds.
 | `test/fs-broker/13-collisions.js` | 9631 |
 | `test/fs-broker/14-hoisted-install.js` | 9633 |
 | `test/fs-broker/29-handle-stream-close.js` | 9758 |
+| `test/fs-broker/45-write-positions.js` | 9731 |
 | `test/job-control/test001.js` | 9527 |
 | `test/load-module/test001.js` | 9527 |
 | `test/load-module/test002.js` | 9527 |
@@ -225,6 +226,7 @@ one) as well as the ports it binds.
 | `test/single-thread/02-identity.js` | 9636 |
 | `test/single-thread/03-resolve.js` | 9727 |
 | `test/stdio/03-module-data-dirs.js` | 9733 (a `--redisUrl` nothing listens on) |
+| `test/stdio/56-toplevel-throw-exits.js` | 9851 |
 | `test/store/08-blob-options.js` | 9579 |
 | `test/test1.js` | 9527 |
 | `test/test2.js` | 9527 |

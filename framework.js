@@ -37,8 +37,53 @@ const brokenPipe = (e) => e != null && e.code === 'EPIPE';
 process.stdout.on('error', (e) => { if (!brokenPipe(e)) throw e; });
 process.stderr.on('error', (e) => { if (!brokenPipe(e)) throw e; });
 
+// A throw while the top level below runs -- before anything is served --
+// ends the start, exit 1 and one line: only logged, the process would end 0,
+// and whoever started it (a shell, ch-local, the --hardened parent, which
+// exits with its child's code) would see a start that worked. So does one
+// in serve(), once the id index is built (couldNotStart, at its call below).
+// Once the top level has run, any other throw is logged and the server
+// serves on; so too, once a --hardened first process has relaunched the
+// server (its top level ends there, below). (A refusal at the start is exit 2
+// and its own line, above and below.)
+var topLevelRan = false;
+// (the error's first line, cleaned of control and bidi characters as text a
+// module supplies is, and cut at 500: no module has run yet -- modules load
+// once serving starts -- but a message can quote an operator's file or a
+// path; if module-text itself is what failed to load, the same characters
+// are made spaces here, and the cut keeps a surrogate pair whole, as there;
+// a value with no text to show, or an empty first line, says so)
+function couldNotStart(e) {
+  var said = '';
+  try {
+    said = String((e != null && typeof(e.message) === 'string') ? e.message : e).split(/\r?\n/)[0];
+  } catch (x) {
+    said = '';
+  }
+  var shown;
+  try {
+    shown = require('./lib/module-text').moduleLine(said, 500);
+  } catch (x) {
+    shown = said.replace(/[\u0000-\u001f\u007f-\u009f\u2028-\u202e\u2066-\u2069\u200e\u200f\u061c]/g, ' ').replace(/ {2,}/g, ' ').trim().slice(0, 500).replace(/[\ud800-\udbff]$/, '').trimEnd();
+  }
+  console.error('countinghouse could not start: ' + (shown !== '' ? shown : 'an error with no message'));
+  process.exit(1);
+}
+// A throw logged, the server serving on: its stack, or its text for a value
+// with none (a thrown null too: never a throw inside the handler, whose
+// stack Node would print, exit 7)
+function logged(e) {
+  var said;
+  try {
+    said = (e != null && typeof(e.stack) === 'string') ? e.stack : String(e);
+  } catch (x) {
+    said = 'an error with no message';
+  }
+  console.error('Error: ' + said);
+}
 process.on('uncaughtException', function(e) {
-  console.error('Error: ' + e.stack);
+  if (topLevelRan !== true) couldNotStart(e);
+  logged(e);
 });
 
 process.on('warning', function(e) {
@@ -509,6 +554,10 @@ if (options.hardened === true && process.permission == null) {
   hardenedLaunch.relaunch(hardenedFlags, realpathRecorder.known(), hardenedChildArgs);
   // (a refusal only the child can make comes after it: the parent can't know it)
   if (startNotice != null) console.error(startNotice);
+  // (this process's top level ends here: it waits for the server it started,
+  // whose exit is its own; a throw from now on is logged, never an exit that
+  // would leave that server running alone)
+  topLevelRan = true;
   return;
 }
 
@@ -635,7 +684,7 @@ if (options.debug === true && require('./lib/auth').identitySource(options) != n
   // --debug bypasses auth, but the single-identity profile still indexes its
   // one stable entry, so its caller id comes from the secret and "local",
   // not from the key, under --debug too (review of B4).
-  identityReady = identity.rebuild(require('./lib/auth').identitySource(options));
+  identityReady = identity.rebuildBounded(require('./lib/auth').identitySource(options));
 } else if (options.debug !== true) {
   var authProvider = null;
   try {
@@ -654,7 +703,7 @@ if (options.debug === true && require('./lib/auth').identitySource(options) != n
   // The id index, from the provider's entries: built before the server
   // listens (below), so a user with a stable id never gets a key-based id
   // from an early call; rebuilt again on every reload.
-  identityReady = identity.rebuild(authProvider);
+  identityReady = identity.rebuildBounded(authProvider);
 } else if (options.debugKey != null) {
   identity.addKey(options.debugKey, 'debug', true);
 }
@@ -766,8 +815,18 @@ function serve() {
   // whenServing): over HTTP, listen() with a host binds only after resolving
   // it, and a start with nothing to load finishes discovery at once, so
   // "countinghouse ready" (which every waiter waits for) would otherwise come
-  // before the port is bound.
-  routeManager.whenServing(function() { mm.loadAllModules(); });
+  // before the port is bound. A port that can't be bound (taken, or not
+  // allowed) is a failed start: nothing is served. A throw while modules load
+  // is a module's failure, never the runtime's: logged, the built-ins served
+  // on, on every transport (--stdio and a session socket load at once, inside
+  // serve(), which is a failed start's scope).
+  routeManager.whenServing(function() {
+    try {
+      mm.loadAllModules();
+    } catch (e) {
+      logged(e);
+    }
+  }, couldNotStart);
 }
 
 // The Redis host name a module worker is denied is resolved before any module
@@ -786,7 +845,10 @@ var denied = deniedResolved();
 // the job queue's server id claimed, or refused (exit 2) before anything is
 // served (lib/server-claim.js; the Redis runner's only)
 var claimDecided = (options.workerThread === true && options.store !== 'local') ? require('./lib/store').jobs.claimServerId().decided : Promise.resolve();
-identityReady.then(function() { return Promise.all([denied, claimDecided]).then(serve); }, function(e) {
+// (a throw in serve() is a failed start too: nothing is served yet, and its
+// rejection would otherwise reach the handler above only once the top level
+// has run, to be logged)
+identityReady.then(function() { return Promise.all([denied, claimDecided]).then(serve).then(null, couldNotStart); }, function(e) {
   // (the provider's own reason, when this is lib/auth's guard answering in
   // the catalogue's words with the provider's error as its cause; else the
   // error's own message: the Reviewer's high review of #448, 8)
@@ -797,6 +859,9 @@ identityReady.then(function() { return Promise.all([denied, claimDecided]).then(
   console.error('identity: the id index could not be built from --authProvider ' + options.authProvider + ': ' + why);
   process.exit(2);
 });
+
+// (the top level has run: a throw from here on is logged, not a failed start)
+topLevelRan = true;
 
 
 // forever to restart on crash?
