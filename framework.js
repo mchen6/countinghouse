@@ -262,7 +262,17 @@ if (options.settingsFile != null && options.singleIdentity !== true) {
 // here resolves a path (lib/hardened-realpaths.js), and before the start's
 // ceiling (below), which needs to know whether a parent read it. Nothing
 // above uses the real paths, and no process is spawned before here.
-if (process.permission != null) require('./lib/hardened-realpaths').receive();
+// One that is not a hand-over stops the start, exit 2 and one line (the
+// parent exits with the child's code): never the uncaughtException handler
+// above, which only logs, so the process would end 0.
+if (process.permission != null) {
+  try {
+    require('./lib/hardened-realpaths').receive();
+  } catch (e) {
+    console.error(e.message);
+    process.exit(2);
+  }
+}
 // Under the permission model without that hand-over (node --permission by
 // hand, not --hardened): the links the install is reached through cannot be
 // looked for, and the start is refused rather than served without them
