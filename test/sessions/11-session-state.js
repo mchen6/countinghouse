@@ -13,6 +13,7 @@ const options = require('../../lib/cli-options');
 const confirm = require('../../lib/settings-confirm');
 const notices = require('../../lib/notices');
 const sessions = require('../../lib/sessions');
+const tmp = require('../helpers/test-tmp');
 const settings = require('../../lib/session-settings');
 const jobSessions = require('../../lib/job-sessions');
 const settingsTool = require('../../lib/settings-tool');
@@ -1093,6 +1094,115 @@ describe('sessions 11: a session\'s state across a runtime restart (shared runti
       for (const kind of ['maxOutputBytes', 'requestTimeout', 'enabled']) assert.strictEqual(confirm.userWindow().locked(kind), true, kind);
       assert.deepStrictEqual(sessions.importTable(table([row(A)])), {sessions: 0});
       assert.strictEqual(sessionState.pending(), 0);
+    });
+
+    // A shim that lost a record of its own (one it couldn't keep) says so in
+    // its replay (lost). Before this runtime has kept a replay of the session,
+    // what it held came from elsewhere (a daemon's row, which may predate a
+    // tightening the shim no longer has, or nothing), so a replay with lost
+    // is not kept: refused. Once a replay is kept, the runtime holds every
+    // record the shim had and makes each later change itself, so from then on
+    // lost is judged as any replay
+    describe('a replay saying a record was lost', () => {
+      const answersOf = (id) => sources[id].answers || [];
+      const settle = () => new Promise((r) => setImmediate(r));
+
+      it('on a session resumed from the daemon\'s row: not kept, and refused (with entries, or none)', async () => {
+        const D = 'd'.repeat(32);
+        sessions.importTable(table([row(C, {overrides: [tighten('requestTimeout', 20000)]}), row(D, {overrides: [tighten('requestTimeout', 20000)]})]));
+        for (const [id, entries] of [[C, []], [D, [{requestTimeout: 15000}]]]) {
+          await resumed(id);
+          sources[id].emit('replay', entries, true);
+          await settle();
+          assert.deepStrictEqual(answersOf(id), [[false, 'replay']], JSON.stringify(entries));
+          const refusal = sessions.refusalOf(id);
+          assert.ok(refusal != null && refusal.code === 'SESSION_TIGHTENINGS_LOST', 'refused on every route');
+        }
+        // (refused, its entries are still applied, as any replay's: tighter
+        // than the row's 20000, so the value proves the apply)
+        assert.strictEqual(settings.effective(D, 'requestTimeout'), 15000);
+      });
+
+      it('refused, a replay\'s tighter entries are still applied and recorded', async () => {
+        const fs = require('fs');
+        const path = require('path');
+        const home = tmp.mkdtemp('ch-s11-lost-');
+        const was = options.settingsFile;
+        options.settingsFile = path.join(home, 'settings.json');
+        try {
+          sessions.importTable(table([row(C, {overrides: [tighten('requestTimeout', 20000)]})]));
+          await resumed(C);
+          const historyFile = path.join(home, 'history.jsonl');
+          const lines = () => (fs.existsSync(historyFile) ? fs.readFileSync(historyFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : []);
+          const restored = lines().length;
+          let replaced = 0;
+          sources[C].replace = () => { replaced += 1; };
+          sources[C].emit('replay', [{requestTimeout: 10000}], true);
+          await settle();
+          assert.deepStrictEqual(answersOf(C), [[false, 'replay']]);
+          assert.strictEqual(settings.effective(C, 'requestTimeout'), 10000);
+          const replayed = lines().slice(restored).map(({at, ...rest}) => rest);
+          assert.deepStrictEqual(replayed, [{by: 'replay', setting: 'requestTimeout', old: 20000, new: 10000, change: 'this session (replayed after a restart)', session: C}]);
+          assert.strictEqual(replaced, 0, 'refused: no snapshot replaces what the shim holds');
+        } finally {
+          options.settingsFile = was;
+          tmp.remove(home);
+        }
+      });
+
+      it('on a session with no row (a row skipped, a daemon that restarted): its first replay with lost is not kept', async () => {
+        await resumed(A);
+        sources[A].emit('replay', [], true);
+        await settle();
+        assert.deepStrictEqual(answersOf(A), [[false, 'replay']]);
+        const refusal = sessions.refusalOf(A);
+        assert.ok(refusal != null && refusal.code === 'SESSION_TIGHTENINGS_LOST');
+      });
+
+      it('on a session held since this runtime\'s start (its first replay, empty, kept): judged as today, kept', async () => {
+        await resumed(A);
+        sources[A].emit('replay', []);
+        await settle();
+        sources[A].emit('detach');
+        sources[A].emit('attach');
+        sources[A].emit('replay', [], true);
+        await settle();
+        assert.deepStrictEqual(answersOf(A), [[true, 'replay'], [true, 'replay']]);
+        assert.strictEqual(sessions.refusalOf(A), null);
+      });
+
+      it('after a kept replay on a resumed session: judged as today, kept (the row no longer matters)', async () => {
+        // (the first replay kept with entries, or with none: each clears it)
+        const D = 'd'.repeat(32);
+        sessions.importTable(table([row(C, {overrides: [tighten('requestTimeout', 20000)]}), row(D, {overrides: [tighten('requestTimeout', 20000)]})]));
+        for (const [id, first] of [[C, [{requestTimeout: 20000}]], [D, []]]) {
+          await resumed(id);
+          sources[id].emit('replay', first, false);
+          await settle();
+          assert.deepStrictEqual(answersOf(id), [[true, 'replay']], JSON.stringify(first));
+          // (a later connection of the same session, on this runtime)
+          sources[id].emit('detach');
+          sources[id].emit('attach');
+          // (kept, its snapshot replaces what the shim holds: that replace is
+          // what clears the shim's lost mark)
+          const replaced = [];
+          sources[id].replace = (entries) => replaced.push(entries);
+          sources[id].emit('replay', [], true);
+          await settle();
+          assert.deepStrictEqual(answersOf(id), [[true, 'replay'], [true, 'replay']], JSON.stringify(first));
+          assert.strictEqual(sessions.refusalOf(id), null);
+          assert.ok(replaced.length >= 1 && Array.isArray(replaced[replaced.length - 1]), 'the replace that clears the shim\'s mark');
+          assert.ok(replaced[replaced.length - 1].some((e) => JSON.stringify(e).includes('20000')), JSON.stringify(replaced));
+        }
+      });
+
+      it('a replay with no lost on a resumed session is judged as today', async () => {
+        sessions.importTable(table([row(C, {overrides: [tighten('requestTimeout', 20000)]})]));
+        await resumed(C);
+        sources[C].emit('replay', [{requestTimeout: 20000}]);
+        await settle();
+        assert.deepStrictEqual(answersOf(C), [[true, 'replay']]);
+      });
     });
   });
 });

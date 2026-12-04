@@ -323,6 +323,16 @@
       "hex": "430000001c7b226f70223a227265706c6179222c22656e7472696573223a5b5d7d",
       "rule": "sent after every settle when the shim holds no record: answered tighteningsKept, then a replace"
     },
+    "replayLostNone": {
+      "json": "{\"op\":\"replay\",\"entries\":[],\"lost\":true}",
+      "hex": "43000000287b226f70223a227265706c6179222c22656e7472696573223a5b5d2c226c6f7374223a747275657d",
+      "rule": "a shim whose only record was lost replays none, saying so (an empty list never drops lost): judged as replayLost"
+    },
+    "replayLost": {
+      "json": "{\"op\":\"replay\",\"entries\":[{\"kind\":\"value\",\"name\":\"maxOutputBytes\",\"value\":1048576}],\"lost\":true}",
+      "hex": "43000000607b226f70223a227265706c6179222c22656e7472696573223a5b7b226b696e64223a2276616c7565222c226e616d65223a226d61784f75747075744279746573222c2276616c7565223a313034383537367d5d2c226c6f7374223a747275657d",
+      "rule": "lost is true, or absent (any other value closes the connection): the shim lost a record of its own since its last replace that fit. Before the runtime has kept a replay of the session, answered tighteningsLostReplay (its entries still applied, tighter only); after, judged as any replay"
+    },
     "recordDeclines": {
       "json": "{\"op\":\"record\",\"entry\":{\"requestTimeout\":20000,\"declines\":{\"locks\":[\"enabled\"],\"formsLeft\":2,\"unanswered\":[]}}}",
       "hex": "430000006f7b226f70223a227265636f7264222c22656e747279223a7b227265717565737454696d656f7574223a32303030302c226465636c696e6573223a7b226c6f636b73223a5b22656e61626c6564225d2c22666f726d734c656674223a322c22756e616e737765726564223a5b5d7d7d7d",
@@ -4302,6 +4312,16 @@
       "name": "a mid-session fallback with no record",
       "given": "a live legacy session with no record loses the daemon and finds a fresh failed.json",
       "expect": "the shim starts own-runtime, replays its initialize and notifications/initialized first, drops that answer, then sends the held lines"
+    },
+    {
+      "name": "a replay after a lost record, the session resumed on a restarted runtime",
+      "given": "a session whose shim could not keep a record (one over the bounds, pushed out, or a record frame it could not read) since its last replace that fit loses the runtime; the restarted runtime accepts its resume",
+      "expect": "at the settle the shim sends replay with lost: true (control.replayLost); the runtime, not having kept a replay of this session yet, answers tighteningsLostReplay; the shim answers every held and later request SESSION_TIGHTENINGS_LOST, attaches no more, and exits non-zero when stdin ends"
+    },
+    {
+      "name": "a replay after a lost record, on the same runtime",
+      "given": "a session whose replay this runtime has kept loses its connection after its shim could not keep a record, and resumes on the same runtime",
+      "expect": "the shim sends replay with lost: true; the runtime judges it as any replay and answers tighteningsKept, then a replace with every record it holds, which clears the shim's lost mark"
     },
     {
       "name": "a new session after a lost record",
