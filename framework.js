@@ -69,9 +69,21 @@ function couldNotStart(e) {
   console.error('countinghouse could not start: ' + (shown !== '' ? shown : 'an error with no message'));
   process.exit(1);
 }
+// A throw logged, the server serving on: its stack, or its text for a value
+// with none (a thrown null too: never a throw inside the handler, whose
+// stack Node would print, exit 7)
+function logged(e) {
+  var said;
+  try {
+    said = (e != null && typeof(e.stack) === 'string') ? e.stack : String(e);
+  } catch (x) {
+    said = 'an error with no message';
+  }
+  console.error('Error: ' + said);
+}
 process.on('uncaughtException', function(e) {
   if (topLevelRan !== true) couldNotStart(e);
-  console.error('Error: ' + e.stack);
+  logged(e);
 });
 
 process.on('warning', function(e) {
@@ -803,8 +815,18 @@ function serve() {
   // whenServing): over HTTP, listen() with a host binds only after resolving
   // it, and a start with nothing to load finishes discovery at once, so
   // "countinghouse ready" (which every waiter waits for) would otherwise come
-  // before the port is bound.
-  routeManager.whenServing(function() { mm.loadAllModules(); });
+  // before the port is bound. A port that can't be bound (taken, or not
+  // allowed) is a failed start: nothing is served. A throw while modules load
+  // is a module's failure, never the runtime's: logged, the built-ins served
+  // on, on every transport (--stdio and a session socket load at once, inside
+  // serve(), which is a failed start's scope).
+  routeManager.whenServing(function() {
+    try {
+      mm.loadAllModules();
+    } catch (e) {
+      logged(e);
+    }
+  }, couldNotStart);
 }
 
 // The Redis host name a module worker is denied is resolved before any module

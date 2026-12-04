@@ -10,6 +10,11 @@
 // - CH_TEST_THROW_IN_SEND=1, in a --hardened first process: once the
 //   hand-over to the server it relaunched is written, a throw, before it can
 //   wait for that server;
+// - CH_TEST_THROW_IN_LOAD=1: ModuleManager's loadAllModules, which starts
+//   loading modules once the server takes requests, throws at once, as a
+//   module folder the synchronous part of it can't read would make it;
+// - CH_TEST_SERVER_ERROR=1: the HTTP server, once it is listening, emits an
+//   'error' (as a failed accept would, EMFILE), on the main thread only;
 // - CH_TEST_THROW_LATER=1 throws once, uncaught, just after the top level has
 //   run (setImmediate: the main script runs to its end first), on the main
 //   thread only (a -r reaches each worker too, through execArgv), in a
@@ -24,6 +29,18 @@ const path = require('path');
 
 const at = process.env.CH_TEST_THROW_AT;
 const framework = path.join(__dirname, '..', '..', 'framework.js');
+if (process.env.CH_TEST_THROW_IN_LOAD === '1') {
+  const load = Module._load;
+  Module._load = function(request, parent) {
+    const got = load.apply(this, arguments);
+    if (request === './lib/module-manager' && parent != null && parent.filename === framework && got.prototype.loadAllModules.patched !== true) {
+      const patched = function() { throw new Error('a test\'s failure loading the modules\nits second line'); };
+      patched.patched = true;
+      got.prototype.loadAllModules = patched;
+    }
+    return got;
+  };
+}
 if (typeof(at) === 'string' && at !== '') {
   const failing = new Set(at.split(','));
   const load = Module._load;
@@ -45,6 +62,19 @@ if (process.env.CH_TEST_THROW_IN_SEND === '1' && process.permission == null && r
   realpaths.send = function() {
     send.apply(this, arguments);
     throw new Error('a test\'s failure once the hand-over was written');
+  };
+}
+if (process.env.CH_TEST_SERVER_ERROR === '1' && require('worker_threads').isMainThread) {
+  const http = require('http');
+  const create = http.createServer;
+  http.createServer = function() {
+    const server = create.apply(this, arguments);
+    server.once('listening', () => setTimeout(() => {
+      const e = new Error('a test\'s server error once listening');
+      e.code = 'EMFILE';
+      server.emit('error', e);
+    }, 200));
+    return server;
   };
 }
 if (process.env.CH_TEST_THROW_LATER === '1' && require('worker_threads').isMainThread) {

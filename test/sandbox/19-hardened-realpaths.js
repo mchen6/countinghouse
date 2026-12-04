@@ -217,6 +217,10 @@ describe('sandbox 19: --hardened precomputed real paths', function() {
     const onUncaught = (e) => { uncaught = e; };
     // (mocha's own listener stays; this one records what reached the process)
     process.on('uncaughtException', onUncaught);
+    // (and nothing said: a child that ended is its exit's to say)
+    const printed = [];
+    const own = console.error;
+    console.error = (...a) => { printed.push(a.join(' ')); };
     try {
       const child = spawn(process.execPath, ['-e', 'process.exit(3)'], {stdio: ['ignore', 'ignore', 'ignore', 'pipe']});
       const exited = new Promise((resolve, reject) => { child.on('error', reject); child.on('exit', resolve); });
@@ -228,9 +232,14 @@ describe('sandbox 19: --hardened precomputed real paths', function() {
       const deadline = Date.now() + 10000;
       while (child.stdio[3].destroyed !== true && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 50));
       assert.ok(child.stdio[3].destroyed === true, 'fd 3 ended');
+      // (the write did fail, so the listener was what kept it from the process)
+      const errored = child.stdio[3].errored;
+      assert.ok(errored != null && ['EPIPE', 'ECONNRESET'].includes(errored.code), String(errored && errored.code));
       await new Promise((resolve) => setImmediate(resolve));
       assert.strictEqual(uncaught, null, uncaught == null ? '' : String(uncaught.stack));
+      assert.deepStrictEqual(printed, []);
     } finally {
+      console.error = own;
       process.removeListener('uncaughtException', onUncaught);
     }
   });

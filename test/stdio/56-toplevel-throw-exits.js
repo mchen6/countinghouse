@@ -7,7 +7,10 @@
 // (test/fixtures/toplevel-throw-preload.js makes both).
 const assert = require('assert');
 const path = require('path');
-const {startServer, stopServer, waitFor} = require('../helpers/sandbox-server');
+const net = require('net');
+const {spawn} = require('child_process');
+const {startServer, stopServer, waitFor, redisArgsFor, ROOT} = require('../helpers/sandbox-server');
+const {startStdio} = require('../helpers/stdio-client');
 const {testPort} = require('../helpers/test-env');
 
 const PORT = testPort(9851);
@@ -32,6 +35,9 @@ describe('stdio 56: a throw at the top level ends the start non-zero, with one l
       server = await startServer(PORT, ['--no-workerThread'],
         {nodeArgs: PRELOAD, env: {CH_TEST_THROW_AT: at}, expectExit: true, exitWithinMs: 30000});
       assert.strictEqual(server.exitCode, 1, server.output);
+      // (serve()'s: it had begun, its listen said, a top-level require can't pass)
+      const listened = server.output.indexOf('countinghouse listen on');
+      if (at === './lib/countinghouse-device') assert.ok(listened >= 0 && listened < server.output.indexOf('could not start'), server.output);
       const said = server.output.split('\n').filter((l) => l.includes('a test\'s failure'));
       // (the escape's ESC and the override each a space, and spaces run together: as module-text's moduleLine does)
       assert.deepStrictEqual(said, [`countinghouse could not start: a test's failure loading ${at.split(',')[0]} [2J here`], server.output);
@@ -122,5 +128,83 @@ describe('stdio 56: a throw at the top level ends the start non-zero, with one l
     assert.strictEqual(server.exitCode, null, server.output);
     const res = await fetch(`http://127.0.0.1:${PORT}/.well-known/oauth-protected-resource`).catch((e) => ({status: `error ${e.code || e.message}`}));
     assert.ok(typeof(res.status) === 'number', `still serving: ${res.status}`);
+  });
+
+  // (a port that can't be bound is a failed start: nothing is served. Before,
+  // its error came once the top level had run, to be logged: the start hung
+  // with no port, or ended 0)
+  it('a port already taken ends the start with exit 1 and one line', async () => {
+    // (once the last case's server has let it go: bounded)
+    const taken = net.createServer();
+    const take = () => new Promise((resolve) => { taken.once('error', (e) => resolve(e.code)); taken.listen(PORT, '127.0.0.1', () => resolve('taken')); });
+    let got = await take();
+    for (let i = 0; i < 100 && got === 'EADDRINUSE'; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      got = await take();
+    }
+    assert.strictEqual(got, 'taken');
+    try {
+      server = await startServer(PORT, ['--no-workerThread'], {expectExit: true, exitWithinMs: 30000});
+      assert.strictEqual(server.exitCode, 1, server.output);
+      assert.ok(server.output.split('\n').some((l) => /^countinghouse could not start: listen EADDRINUSE/.test(l)), server.output);
+      assert.ok(!/^\s+at /m.test(server.output), server.output);
+    } finally {
+      await new Promise((resolve) => taken.close(resolve));
+    }
+  });
+
+  // (the port's failure only while it is being bound: a server error once it
+  // listens, as a failed accept is, is logged, and the server serves on)
+  it('a server error once the port is bound is logged, and the server serves on', async () => {
+    server = await startServer(PORT, ['--no-workerThread'], {nodeArgs: PRELOAD, env: {CH_TEST_SERVER_ERROR: '1'}});
+    await waitFor(() => server.output.includes('a test\'s server error once listening'), 20000, 'the server error logged', () => server.output.slice(-2000));
+    // (sent to couldNotStart, the line would be its one, the exit at once)
+    assert.ok(!server.output.includes('could not start'), server.output);
+    assert.strictEqual(server.exitCode, null, server.output);
+    const res = await fetch(`http://127.0.0.1:${PORT}/.well-known/oauth-protected-resource`).catch((e) => ({status: `error ${e.code || e.message}`}));
+    assert.ok(typeof(res.status) === 'number', `still serving: ${res.status}`);
+  });
+
+  // (loading modules is the modules': a throw there, even the synchronous
+  // part --stdio runs inside serve(), is logged, and the built-ins are served
+  // on, over HTTP and --stdio alike)
+  it('a throw while modules load is logged, and the server serves on over HTTP', async () => {
+    // (spawned here: with no module loaded, discovery never ends, so no
+    // "ready" line comes for startServer to wait on; its own group, stopped
+    // by afterEach as any other)
+    // (the child's own exitCode, null while it runs)
+    const child = spawn(process.execPath, PRELOAD.concat([path.join(ROOT, 'framework.js'), '--bindAddr', '127.0.0.1', '--port', String(PORT), '--no-workerThread'],
+      redisArgsFor(['--no-workerThread'])),
+      {cwd: ROOT, env: Object.assign({}, process.env, {NODE_PATH: path.join(ROOT, 'lib'), CH_TEST_THROW_IN_LOAD: '1'}), stdio: ['ignore', 'pipe', 'pipe'], detached: true});
+    child.output = '';
+    child.stdout.on('data', (c) => { child.output += c; });
+    child.stderr.on('data', (c) => { child.output += c; });
+    server = child;
+    await waitFor(() => server.output.includes('a test\'s failure loading the modules') || server.exitCode != null, 30000, 'the load\'s throw logged',
+      () => server.output.slice(-2000));
+    assert.strictEqual(server.exitCode, null, server.output);
+    assert.ok(!server.output.includes('could not start'), server.output);
+    const res = await fetch(`http://127.0.0.1:${PORT}/.well-known/oauth-protected-resource`).catch((e) => ({status: `error ${e.code || e.message}`}));
+    assert.ok(typeof(res.status) === 'number', `still serving: ${res.status}`);
+  });
+
+  it('a throw while modules load is logged, and the server serves its built-ins on over --stdio', async () => {
+    const {INITIALIZE} = require('../helpers/stdio-client');
+    const home = require('../helpers/test-tmp').mkdtemp('ch-stdio-56-');
+    const io = startStdio(['--no-workerThread', '--store', 'local', '--storePath', path.join(home, 'store'), '--modulePath', path.join(home, 'modules'),
+      '--moduleDataPath', path.join(home, 'module_data')], {nodeArgs: PRELOAD, env: {CH_TEST_THROW_IN_LOAD: '1'}});
+    try {
+      const init = await io.request({...INITIALIZE, id: 1}, 30000);
+      assert.ok(init.result != null, `${JSON.stringify(init)}; ${io.err.slice(-2000)}`);
+      io.notify({jsonrpc: '2.0', method: 'notifications/initialized'});
+      const list = await io.request({jsonrpc: '2.0', id: 2, method: 'tools/list', params: {}}, 30000);
+      assert.ok(Array.isArray(list.result.tools) && list.result.tools.length > 0, JSON.stringify(list));
+      assert.ok(io.err.includes('a test\'s failure loading the modules'), io.err.slice(-2000));
+      assert.ok(!io.err.includes('could not start'), io.err.slice(-2000));
+      assert.strictEqual(io.child.exitCode, null, io.err.slice(-2000));
+    } finally {
+      await io.stop();
+      require('../helpers/test-tmp').remove(home);
+    }
   });
 });
