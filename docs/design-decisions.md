@@ -137,11 +137,14 @@ not expected to deviate from without deliberately revisiting them.
   main thread being the one to notice first.
 - **D5 — metering must not create a blind spot.** The direct path bypasses
   the main thread for data, but not for billing: every call is still
-  metered, via a synchronous request/reply back to the main thread (not
-  fire-and-forget) so the callee only replies to the original caller once
-  billing has actually landed. See "Billing authority" above for how this
-  combines with the main-thread-routed path's own metering to avoid
-  double-charging.
+  metered, via a request/reply back to the main thread (not
+  fire-and-forget), and a hop doesn't start while its charge can't be
+  recorded. The charge is waited for at most 500 ms: past it the callee
+  replies with its billing pending, and a charge that then fails is logged
+  and that call goes unbilled (lib/metering/charge-bound.js); the next
+  billed call is refused until the ledger answers. See "Billing authority"
+  above for how this combines with the main-thread-routed path's own
+  metering to avoid double-charging.
 
 ## Every entry path gets a row before it ships
 
@@ -485,9 +488,10 @@ class style,     for..in over the prototype:  18 keys  (only the inherited membe
 The failure mode is what makes this a blocker rather than a chore. The loop
 would not throw and would not iterate zero times — it would keep finding the 18
 EventEmitter members and silently stop covering exactly the 11 methods that
-matter: `setAction`, `initServices`, `getDeviceSpec`, `connect`, `disconnect`,
-`getHWAddress`, `deviceControl`, `updateDeviceSpec`,
-`getDeviceRootSchema`, `destroyCdifDevice`,
+matter (11 when this was written; 10 since `updateDeviceSpec` was removed,
+which nothing called and which changed what tools/list shows without saying
+so): `setAction`, `initServices`, `getDeviceSpec`, `connect`, `disconnect`,
+`getHWAddress`, `deviceControl`, `getDeviceRootSchema`, `destroyCdifDevice`,
 `resolveSchemaFromPath`. A module
 could then override `setAction` or `deviceControl`, which it cannot today, and
 no test would notice. All five bundled modules go through this helper.
@@ -508,3 +512,21 @@ change shape, in the most fragile files in the tree.
 Two other candidate hazards were checked and cleared: `.super_` is referenced
 nowhere, and every `for (const x in this.…)` walks a data property
 (`this.modules`, `this.deviceMap`, `this.pending`), not a prototype.
+
+## Lineage and what was merged in
+
+- The README credits the 2015 CDIF lineage. The rebrand removed branding
+  noise (the old names, the private registry, customer folders), not
+  history.
+- countinghouse was refactored and rebranded from a Node.js API hosting
+  framework. Not being a marketplace was decided in 7.0.0; what it
+  forecloses (module authors are not paid through countinghouse) is in
+  `docs/superpowers/specs/2026-09-04-marketplace-backend-design.md`.
+- The old sqlite3-based module manager is merged as `lib/device-db.js`,
+  with no private-registry dependency.
+- The original sprint-by-sprint working plan was an internal working
+  document; it is not in the repo. This file carries forward the technical
+  rationale from it that has lasting public value (the AuthProvider
+  backends, the billing-authority principle, direct peer channels D1–D5,
+  the MCP protocol version strategy). For current status, read the code and
+  git history rather than looking for a plan doc.

@@ -151,7 +151,7 @@ Known limits of this rule:
   reachable through the require cache until the runtime's own loads move
   off it (#194).
 
-**Modes.** `--moduleSandbox off|audit|enforce`, default `audit`. The sandbox
+**Modes.** `--moduleSandbox off|audit|enforce`, default `enforce` (`audit` up to 8.0.0). The sandbox
 needs worker mode; without it the mode is `off`. countinghouse 8 needs Node
 22.16 or later. Below 24.15 a compatibility shim routes `require.resolve`
 through the sandbox's hooks (`lib/resolve-shim.js`); multi-tenant hosting of
@@ -163,7 +163,7 @@ all); only before any `require` has run in the worker does it take Node's
 default list (`require`, `node`, `node-addons`, `module-sync`). A plain
 `require` always resolves with its own.
 
-| | `off` | `audit` (default) | `enforce` |
+| | `off` | `audit` | `enforce` (default) |
 |---|---|---|---|
 | Virtual paths, file broker, bridge | yes | yes | yes |
 | Link rules, main-thread protection | yes | yes | yes |
@@ -171,6 +171,7 @@ default list (`require`, `node`, `node-addons`, `module-sync`). A plain
 | Writes outside the module's own area (outside the namespace, `/app`, `r` paths) | pass through | refused (`EACCES`), recorded | refused |
 | Disk quota | not counted | logged | enforced |
 | Lockdown, resource limits, clean environment | no | yes | yes |
+| Processes, threads and native code (`child_process`, `worker_threads`, `process.dlopen`, `process.binding`) | allowed | allowed, reported | refused |
 
 Under `off` and `audit`, Node's resolver internals and their host paths
 are module code's to see, as before: `Module._findPath` and
@@ -267,22 +268,106 @@ a Windows runner, each failure given its cause):
   file-broker suites run on Windows only when the Windows subset workflow is
   dispatched by hand with them: no pull request or merge runs them there.
 
-**Under `audit` a module changes nothing outside its own area**
-(maintainer's decision, 2026-11-15). Its own area for writes is its `/data`, its `/tmp` and what it
+**A hard link through a symbolic link.** On macOS `link` follows a
+symbolic link in its source, and Windows documents the same; on Linux it
+does not. So a hard link made from a symbolic link that points outside a
+module's folders would give the module a second name for that outside
+file. The broker refuses a hard link whose source is a symbolic link,
+wherever it points: `EPERM`, on every platform, under `audit` and
+`enforce`, reported as `link-source`.
+
+**Open flags.** An `open` given its flags as a number takes only the bits
+a string flag maps to, `O_NOFOLLOW`, the POSIX bits that change only how
+it reads or waits (`O_NONBLOCK`, `O_DIRECTORY`, `O_NOATIME`, `O_NOCTTY`,
+`O_DIRECT`), and Windows' `UV_FS_O_FILEMAP` (a read through a file
+mapping), by the platform's own values. Any other bit is refused `EINVAL`
+and reported as `flags` (on Windows such bits can ask for the file to be
+deleted when it is closed, or locked), and so is `O_DIRECTORY` together
+with `O_CREAT`.
+
+**An exclusive create at a link** (`open` with `wx`, `copyFile` with
+`COPYFILE_EXCL`) in a folder the module can write answers `EEXIST` before
+the link is resolved, whether or not its target exists, under `audit` and
+`enforce`, as the POSIX kernel does. An `open` with the module's own
+`O_NOFOLLOW` at a link in any of its folders, a read-only one included,
+answers `ELOOP` the same way (`EEXIST` if it asks `O_EXCL` too; on Linux,
+`ENOTDIR` if it asks `O_DIRECTORY`). So neither answer tells a module
+whether a file outside its folders exists.
+This is about a link at the name itself: a path that passes through a link
+to a folder outside is outside, and is refused as before.
+
+**A path that can't be resolved** (a missing folder, a file where a folder
+should be, a folder that can't be searched, or too many links on the way)
+gets the kernel's own answer only when the broker finds the failure inside
+the module's folders, and it looks only there: a file of the module's own
+on the way answers `ENOTDIR`. Anywhere else the path answers as one that
+leads outside: `ENOENT` under `enforce`; under `audit` a read gets the
+kernel's answer from the check and is reported, and a write is refused
+`EACCES`. So under `enforce`, whatever lies out there (a file, a folder, a
+loop or nothing), the module gets the same answer. The broker follows links
+on the way as the kernel does (as many as the system allows: 40 on Linux,
+32 on macOS) while they stay in the module's folders. A link whose `..`
+leaves them on the way counts as outside, unless the very next name leads
+straight back into one of them by that folder's own path (an operator's
+link `/data/x` → `../decl`, where `/data` is backed by the host folder
+`/srv/m/data` and the operator declared `/srv/m/decl`). A link whose
+absolute target reaches them only through a link above them counts as
+outside even if it would lead back in. So does, on Windows, a link target
+with `\`, `:` or a leading `/`, which is the system's to resolve.
+
+**A write at a link in a read-only folder** (`/app`, or a path declared
+`r`) without `O_NOFOLLOW` (above) answers `ENOENT` under `enforce`,
+whether the link's target exists or not, reported as `link-dangling` when
+it doesn't. Before, a link to nothing answered `EROFS`, so the answer told
+a module whether a file outside its folders exists.
+
+**Volumes without file ids.** The broker tells files apart by their volume
+and file id. On a volume that reports no file id (0), as some network
+shares do, it can't, so under `enforce` an open there is refused
+(`ENOENT`, reported as `escape`) rather than guessed at. That covers an
+existing file, and a create too, which is refused after the file is made:
+the new, empty file stays.
+
+**Under `audit` a module changes nothing outside its own area through
+`fs`** (maintainer's decision, 2026-11-15). Its own area for writes is its `/data`, its `/tmp` and what it
 declared `rw`. Every write-class operation aimed anywhere else is refused
 `EACCES` and recorded as a denial: an open for writing, a create or truncate,
 `writeFile`, `appendFile`, `mkdir`, `rmdir`, `rm`, `unlink`, `rename` or
-`link` with either end outside (a hard link's source included), a symlink
-made outside, `chmod`, `chown`, `utimes`, `truncate`, and `copyFile` or `cp`
+`link` with either end outside (a source that is a symbolic link is
+refused, above), a symlink made
+outside, `chmod`, `chown`, `utimes`, `truncate`, and `copyFile` or `cp`
 to an outside destination; writes to `/app` and to a path declared `r` too.
 A symlink made inside the namespace that points outside it is refused
-`EPERM`, in every mode, as before.
+`EPERM`, in every mode, as before. One limit: under `audit`, a host process
+that can write in one of a module's writable folders can put a symbolic
+link at a name between the broker's check and its open, and the open then
+follows the link. A module can't stage this itself, and the host process
+could already write the file the link points to. `enforce` refuses such an
+open and reports it as `link-appeared`.
+
+**`audit` does not confine a module.** It holds a module's `fs` and loader
+traffic only. What `enforce` refuses beyond them, the lockdown reports under `audit`
+and then allows: `child_process` and the other blocked built-ins,
+`worker_threads`, `process.dlopen` and native addons, and `process.binding`.
+Through them a module can start a process or a thread the sandbox does not
+hold, or run native code, and so read the always-denied files and the
+protected paths, or change anything the OS user can. Only `enforce` confines
+a module, and `enforce` too is a sandbox, not a security boundary: a module
+that escapes it runs with the runtime's rights. The runtime's own default is `--moduleSandbox enforce`; `audit` is an
+operator's explicit choice, and on Windows with no free drive letter the
+runtime refuses to start rather than run under it. ch-local
+starts packs under `enforce` by default: there `audit` is a loosening the
+user confirms, which an operator's ceiling can forbid and an own module
+refuses, and on Windows it falls back to `audit` only where `enforce` is
+not available.
 
 **Only `enforce` hides files.** Under `audit` and `off` reads outside a
 module's namespace pass through to the host, except the always-denied set
 and the protected paths above: under `audit` a module can read any other
 file the OS user can -- the operator's project directory, the current
-directory, `~/.npmrc`, `~/.ssh` -- and each read is logged. So don't run
+directory, `~/.npmrc`, `~/.ssh` -- and each read is logged (the first 100
+distinct reports per worker start; then one line says the rest were
+suppressed). So don't run
 untrusted packs under `audit` on a machine that holds secrets: use
 `enforce`. In `audit` every check runs, a violation is logged once per
 (module, rule, target), and a read goes ahead. In
@@ -532,8 +617,10 @@ name to get its policy entry and data. `__filename`, `__dirname`,
 frames, `process.cwd()` (`/app`) and `os.tmpdir()` (`/tmp`) are virtual, and
 so are paths in results and errors. Frames of the runtime's own files in a
 stack module code can read can still name the install directory (being
-fixed). Ancestors of a root (`/`, `/var`) answer as
-read-only directories that list only the way to the root. A declared path
+fixed). Under `enforce`, ancestors of a root (`/`, `/var`) answer as
+read-only directories that list only the way to the root; under `audit` and
+`off` they are the host's (`readdir('/')` lists the host's root), except
+one in a protected path, which is refused under `audit`. A declared path
 can never cover countinghouse's own directories (the install directory,
 `--modulePath`, `--moduleDataPath`, the auth and device-config paths, the
 policy file, the `--remoteCredentials` file) or an ancestor of one: such a declaration is refused in every
@@ -574,8 +661,9 @@ store, the auth and device configuration, the policy file, the
 ch-local's home (the
 directory of `--settingsFile`: its settings, the daemon's session secret
 under `run/`, the launcher, the pack records) is refused to a module's reads
-and writes under `audit` and `enforce` (`EACCES`, recorded), however it is
-named: directly, through `..`, a symlink or a hard link to the settings
+and writes through `fs` and the loader under `audit` and `enforce`
+(`EACCES`, recorded; under `audit`, not to a process or thread the module
+starts, above), however it is named: directly, through `..`, a symlink or a hard link to the settings
 files. The policy file and the `--remoteCredentials` file are refused by
 their paths, not by identity as the settings files and the auth
 configuration are: a hard link to one of them, under a name outside these
@@ -618,11 +706,15 @@ has a name outside its `/data` and `/tmp`, does not start until the operator
 removes it (the log names the entries). The disk quota (`diskMb`, `diskEntries`, one pool for
 `/data` and `/tmp`) answers `ENOSPC` under `enforce`.
 
-The main thread is protected in every mode: the thread pool is raised to 16
-unless the operator set `UV_THREADPOOL_SIZE`, brokered operations in flight
-are capped globally and scheduled round-robin across workers, each worker
-has a queue of 4096 (`EMFILE` past it) and at most 256 descriptors, and a
-transfer is at most 16 MB, with `readFile` served in chunks. A brokered call
+The main thread's file work is bounded in every mode: the thread pool is
+raised to 16 unless the operator set `UV_THREADPOOL_SIZE` (the runtime sets
+the variable as it starts; on Windows libuv may not see that, so set it in
+the environment there), brokered operations in flight are capped globally
+and scheduled round-robin across workers, each worker has a queue of 4096
+calls (`EMFILE` past it) and at most 256 descriptors, and a transfer is at
+most 16 MB, with `readFile` served in chunks. Calls waiting on a lock are
+not counted in that queue, and there is no budget on the bytes queued (a
+fix in 1.1). A brokered call
 that takes over 30 s answers `ETIMEDOUT`.
 
 **3. The bounded loader** (`lib/fs-broker/identity.js`). Node's loader reads
@@ -701,7 +793,11 @@ through the whole tree, resolves inside the module's directory), must not
 contain native code (`.node`, `binding.gyp`, `"gypfile": true`), and must
 have valid permissions; install scripts are warned about. In `enforce` a
 failing module is refused with `MODULE_SANDBOX_REFUSED`; in `audit` the
-failures are logged and the module loads. This is a structural check of
+failures are logged and the module loads. `enforce` also refuses a module
+whose directory holds a link to a directory, a link that does not resolve
+or a `package.json` that is a link, and one with a `package.json` whose
+`"main"` leads outside the module's directory or names the directory itself
+([module development](module-development.md)); `audit` reports them. This is a structural check of
 what is on disk at load time, not a review of what the code does.
 
 **6. Resource limits, restart and suspend.** `heapMb` (V8 `resourceLimits`,
@@ -720,7 +816,9 @@ decodes anything: over `--maxOutputBytes` plus 64 KiB (16 MiB plus 64 KiB on
 the file bridge) it is refused in the worker (`MESSAGE_TOO_LARGE`, or
 `EINVAL` for a file call), and under audit and enforce the lockdown pins the
 worker's ports, so module code that patches `MessagePort.prototype` is never
-handed one. A message that is not an envelope, or one over the cap, is a
+handed one. Under `audit`, though, `require('worker_threads')` is allowed
+(and reported), and it hands module code `parentPort` and the file bridge's
+ports in `workerData`: what follows holds under `enforce`. A message that is not an envelope, or one over the cap, is a
 tampered worker's: the main thread ends the worker (a bridge call is
 answered `EINVAL` and reported, and the worker is ended too). Module code
 gets no port by any other route either: the runtime's port callbacks run in
@@ -748,7 +846,11 @@ next start (and an uninstall) wait for them. This bounds memory, blocking,
 disk use and crash loops. It does not bound CPU use that yields to the event
 loop, or network traffic.
 
-A module's stdout and stderr are bounded the same way. Under audit and
+A module's stdout and stderr are bounded the same way. Unless the runtime
+runs with `--debug`, a module's worker makes every `console` method do
+nothing and drops `fs.writeSync` to descriptors 1 and 2, in every mode,
+before module code loads: what reaches the log is what a module writes with
+`process.stdout.write` and `process.stderr.write`. Under audit and
 enforce the lockdown gives module code runtime-owned streams for
 `process.stdout`, `process.stderr` and `process.stdin` (fixed getters),
 points `console` and `process._rawDebug` at them, and Node's own stdio
@@ -848,7 +950,8 @@ files with the runtime stopped.
 **7. `--hardened`.** Re-launches the server under Node's permission model
 (`--permission`) with read access to the install directory, `--modulePath`,
 `--moduleDataPath` and the configured config files, and write access to
-`--modulePath`, `--moduleDataPath` (and the SQLite auth directory). This
+`--modulePath`, `--moduleDataPath`, `--storePath` under `--store local` (read
+too), and the SQLite auth directory. This
 applies to the whole process, **main thread included**, so it limits what
 any module can reach on the host even under `audit`, but cannot separate a
 module from countinghouse's own data in the directories the process may
@@ -865,8 +968,24 @@ network is left to the OS. A systemd unit example is in
 `--storePath` (default `<moduleDataPath>/../store`, outside every module's
 namespace) and in memory, and opens no socket of its own. The directory is
 the owner's only (0700) and each file too (0600); every write is a temp
-file renamed into place under `<storePath>/.lock`, merged by key, so
-several processes may share the store. No file under it holds an API key:
+file, synced to disk, renamed into place under `<storePath>/.lock`, merged
+by key, so several processes may share the store. Where a Node's permission model
+(`--hardened`) refuses the `fsync` call (some 22.x and 24.x releases do),
+the first refusal is remembered and the store's files are opened for
+synchronous writes instead. How durable that is depends on the system: on
+Linux each write is synced to the disk before it returns; on macOS the
+drive's own cache isn't flushed (a normal `fsync` there flushes it), and
+on Windows write-through relies on the device honouring it. So under
+`--hardened` on macOS and Windows, a power loss can leave the newest store
+file without its data: it's found corrupt at the next start and refused,
+as any corrupt store file is. The rename's own durability depends on
+syncing the directory, which the model refuses too: after a power loss,
+the store may come back as its previous write left it. With `--meter`, the first billed call checks, before it runs,
+that the store's directory takes a synced write (a small probe file of
+its own, then removed), so a store directory the process can't write or
+sync refuses that call (`LEDGER_UNWRITABLE`) rather than running it
+uncharged. A full disk is found by a charge's own write, which marks the
+ledger, as before. No file under it holds an API key:
 metering without `--meter` records calls in memory only, and with
 `--meter` `metering.json` keeps each key's balance and free calls under
 the key's fingerprint (a full, domain-separated sha256). The Redis store's
@@ -876,6 +995,70 @@ command, `countinghouse-meter` (`--storePath <dir>` for the local store,
 `--store redis` for Redis's), reads the key from `COUNTINGHOUSE_SEED_KEY`,
 never from its arguments, and prints only the fingerprint. No metering
 answer carries the key: `GET /balance` answers the balance alone.
+
+A key whose usage record can't be used (its free-call record isn't JSON of
+an object or a list with every number finite, or the record isn't one) is
+refused on every billed call, and `countinghouse-meter set` refuses it
+too: it writes nothing and names the fault. `--resetFreeCalls` sets the
+balance and clears that key's remaining free calls for good (nothing
+grants them again): every call it makes is then charged to its balance. On
+Redis, a key that isn't a hash is refused with its type named, and never
+deleted, with the flag or without.
+
+A charge lost after its call ran is kept, not only logged. When a charge's
+store fails it (a full disk, Redis down), or the charge is still unanswered
+when the runtime stops, it goes in the billing journal:
+`<own dir>/.billing-journal/journal.jsonl`, where the own dir is
+`--moduleDataPath`, or `--storePath` in the single-identity profile. The
+journal is local even under Redis, owner-only, and appended synced. Its
+directory's name starts with a dot, so no module's data directory can be
+it. Each entry names the ledger record by its fingerprint, as
+`metering.json` does, never the key; an entry settled or dismissed is taken
+out of the file at the next settle round.
+- **Owed:** a charge the store surely didn't take. The local ledger's
+  failures are all of this kind; on Redis, it's a reply that says the
+  command didn't run (such as `OOM` or `READONLY`, or the record refused),
+  or a command never sent. The runtime settles it once the ledger takes writes
+  again, exactly once: the record keeps the highest entry it settled for
+  each runtime process, compared and set in the same atomic step as the
+  charge.
+- **Unsure:** a charge that may have landed, such as a Redis command sent
+  whose reply was lost. It's never settled automatically, since that could
+  charge twice. `countinghouse-meter journal --dataDir <own dir>` lists it,
+  and `journal settle <id>` or `journal dismiss <id>` decides it.
+- **Refused:** an entry whose record can't take it, or whose record is
+  gone (a gone record is never recreated with a negative balance to take
+  it). It's kept and listed for the operator, who repairs the record, sets
+  the balance by hand and then runs `journal dismiss <id>`. A gone record
+  can't be told from one not made yet. So the first charge of a new key, if
+  it's lost before the key's record exists, is refused and listed too: the
+  operator sets that key's balance with `countinghouse-meter set`, taking
+  the charge into account, then dismisses the entry. For the same reason,
+  `journal settle` pointed at the wrong ledger (`--storePath` or
+  `--redisUrl`) refuses rather than charging there.
+
+The journal fails closed:
+- A journal that can't be written refuses billed calls (`LEDGER_UNWRITABLE`)
+  until a probe succeeds, at most once a second: an empty synced append to
+  the journal file, and a small file written in its directory.
+- A journal that can't be read refuses billed calls and balance checks:
+  `LEDGER_UNREADABLE` when the read fails now (read again within a
+  second), and `LEDGER_CORRUPT`, until the runtime restarts, when a line in
+  it is not one. A corrupt file is copied aside into a directory the
+  runtime made (one copy of each content), and never removed.
+
+Three limits remain:
+- A hard crash (SIGKILL, out of memory, a power loss) inside one store
+  round trip undercharges at most the calls in flight at the crash. A clean
+  stop drains first, and journals what is still pending.
+- On Redis, a charge whose reply was lost is listed for the operator rather
+  than charged: at most the calls in flight when the connection dropped.
+- If a charge can't be written and the journal can't be written either,
+  the charge is only logged, as "not journaled". A journal write that
+  failed after its bytes reached the file can leave the entry there anyway;
+  it's then settled once, like any other.
+
+A charge owed by a runtime whose data directory is gone is lost with it.
 
 The store's files are written back every 5 seconds, and at a clean stop. So
 a runtime killed without one (SIGKILL, a power loss) can lose up to the
@@ -907,7 +1090,7 @@ conversation or the `ch-local` command, with an optional, machine-wide file:
 
 ```json
 {"version": 1, "maxOutputBytes": 16777216, "requestTimeout": 60000,
- "forbid": ["moduleSandbox", "autoUpgrade"],
+ "forbid": ["moduleSandbox", "autoUpgrade", "confirmAtTerminal", "extraCaCerts"],
  "modules": ["@countinghouse/ch-pack-ci-failure-triage", "@countinghouse/ch-access-github"],
  "conversation": false}
 ```
@@ -915,14 +1098,20 @@ conversation or the `ch-local` command, with an optional, machine-wide file:
 Every key but `version` is optional: `maxOutputBytes` and `requestTimeout`
 lower the hard bounds (`requestTimeout` in whole seconds, as milliseconds:
 the runtime takes seconds, so any other value fails closed); `forbid`
-refuses loosening the sandbox or turning automatic upgrades on; `modules`
+refuses loosening the sandbox, turning automatic upgrades on, turning
+`confirmAtTerminal` off (ch-local's confirmations kept at a terminal), or
+setting ch-local's `extraCaCerts` (ch-local then keeps extra certificate
+authorities at none; only ch-local has this setting, so only it enforces this,
+and a runtime you start yourself takes its certificate authorities from the
+environment you give it); `modules`
 is the operator's list of modules by package name, parts included: when
 present, only those ever load, at start, in place and on install, whatever
 `settings.json` or the history say, and installing another is refused (a
 ceiling that still holds `packs`, the list before it, is not trusted: it
 says to list each module under `modules`); `"conversation": false` refuses every
 loosening asked for in conversation, so no dialog is ever shown and each
-ends at the terminal command (below). A value above it is
+ends at the terminal command (below); ch-local reads it as forbidding
+`confirmAtTerminal` off too. A value above it is
 `SETTING_ABOVE_CEILING`, a loosening it forbids `SETTING_FORBIDDEN_BY_CEILING`.
 A tightening of the value the runtime runs with is never refused by it. A
 change that only lowers a stored value, and is still above both the ceiling
@@ -930,7 +1119,10 @@ and what the runtime runs with, is refused (`SETTING_ABOVE_CEILING`): it
 would put a value above the ceiling in `settings.json` for the next start.
 For the two caps the settings tool reports, and judges a change against,
 what the runtime runs with (with nothing stored, what it started with: the
-ceiling may have bounded the start), not the stored default. What it
+ceiling may have bounded the start), not the stored default. For
+`moduleSandbox` it reports the mode this runtime runs, from its start (`off`
+where it runs without workers), with the stored value beside it as `stored`
+where the two differ. What it
 writes to `settings.json` without the user's confirmation never exceeds
 what the file yields already (its stored value, else the default), and is
 above the ceiling only when it lowers what the file yields: a
@@ -956,8 +1148,8 @@ per process, and again when the file changes.
   entry.
 - `{"confirm": true}` and `{"conversation": false}` are rules for a change
   in conversation. They bind once the settings tool changes module settings
-  (its `module.*` names; until then no conversation can change one): the
-  first needs the user's confirmation, the second allows the terminal only.
+  (its `module.*` names): the first needs the user's confirmation, the
+  second allows the terminal only.
   `"conversation": false` directly under `moduleSettings` makes every module
   setting terminal-only.
 
@@ -1041,6 +1233,13 @@ beyond any ceiling, as they are beyond the runtime itself.
 
 ### Confirming a loosening in the client's dialog
 
+In this release no client is on the tested-client list, so no dialog is
+shown: a loosening asked for in conversation is refused with the `ch-local`
+command the user runs at a terminal, and a raised `maxOutputBytes` or
+`requestTimeout` above what the runtime started with takes effect when it
+next starts. The rest of this section describes the dialog as it is built;
+it is not shown while no client is on the list.
+
 A loosening asked for in conversation could come from a prompt injected
 through a tool's result, not from the user. So `countinghouse_settings`
 never applies one on the model's word. A raised `maxOutputBytes` or
@@ -1058,12 +1257,11 @@ A dialog is shown only when all of these hold:
 - **A tested client.** The client's name and version are inside a range on
   the tested-client list (`lib/elicitation-clients.json`). A range names
   exactly the versions tested, with no open range, so a new version gets no
-  dialog until it is re-tested. The list ships empty: until the
-  maintainer's hand test before release
+  dialog until it is re-tested. The list ships empty, so no client is shown a
+  dialog in this version. A maintainer's hand test
   ([`docs/development/elicitation-hand-test.md`](development/elicitation-hand-test.md))
-  adds the first range, no client sees a dialog. After that, the automated
-  re-test of each new Claude Code version (not built yet) will open the pull
-  request that adds its range.
+  adds the first range. After that, the automated re-test of each new Claude
+  Code version (not built yet) will open the pull request that adds its range.
 - **The request declares form elicitation.** The capability is read from
   the request itself, never inferred from earlier ones.
 - **Nothing in the client's own configuration could answer the dialog.**
@@ -1084,8 +1282,11 @@ A dialog is shown only when all of these hold:
   three dialogs.
 
 The dialog has one checkbox and no default. Its text is built from the
-change alone, naming the current value (and a module's version, from
-ch-local's `modules.json`); no text from the model appears in it. The model's arguments
+change, naming the current value (and a module's version, from ch-local's
+`modules.json`). For a runtime setting no text from the model appears in
+it. A module setting's dialog quotes the old value and the value asked for,
+which is the model's, each cut to 200 characters, and the module's own
+title for the setting, labelled as the module's own words. The model's arguments
 cannot carry the answer: `requestState` and the user's answer are read only
 from the request's own parameters. `requestState` carries only a random
 nonce and an HMAC, under a key held in memory for this start, binding the
@@ -1127,10 +1328,22 @@ sessions) all of this is each session's own, for the two caps:
 
 - **The change.** A confirmed raise of `maxOutputBytes` or `requestTimeout`
   is that session's override, for its calls only, until the session ends.
-  It is judged against the value the session runs with. The options every
-  session shares, and `settings.json`, are not touched; every history line
-  names the session, and only that session reads it. Every other setting,
-  a pack included, is changed from a terminal.
+  It is judged against the value the session runs with. A session's own
+  lowering is undone in conversation without a dialog, up to and never
+  above what a session with no value of its own runs at (the value for all
+  sessions, under the ceiling), which only the user or operator set at a
+  terminal or confirmed. The ceiling's rules still apply to the undo: one
+  that forbids the setting, or turns conversation off, refuses it, and so
+  does a kind held in the session (a dialog declined, two left unanswered, or
+  one still open when the session's dialogs were locked), or one locked
+  across the user's sessions. Past a session's 32 recorded changes, each
+  further undo is still told but only counted in history, and a hard crash
+  can lose that count. The options every session shares, and `settings.json`, are not touched; every history line
+  names the session, and only that session reads it. A session may also
+  turn a module on or off (`enabled.*`) and change a module's settings
+  (`module.*`), under the same rules as a single-user runtime: those are
+  written to `settings.json` and apply to every session of the user. Every
+  other setting is changed from a terminal.
 - **The dialog.** Each session has its own pending change, nonce, decline
   locks and three dialogs. The key is one for the runtime and the session's
   id, which comes from its connection and not from the request, is in the
@@ -1141,15 +1354,28 @@ sessions) all of this is each session's own, for the two caps:
   applied; nothing process-wide is asked. Any frame from a session's client
   that says its configuration could answer a dialog locks every setting for
   that session's life, even when a later answer says otherwise (a hook the
-  client has loaded can be deleted from disk and still answer). Every frame
-  is seen as it arrives, also one that answers late or that nobody asked
-  for. A latched session is told `SETTING_CLIENT_NOT_CONFIRMED`, never that
-  the user declined, with why its client said so when the client line gives
-  it (contract 2's conditionsWhy: a reason from a closed set and a place
-  under the home as "~/...", checked again by the runtime, so no user name
-  and no path outside the home reaches the agent), and the terminal
-  command. A session locked by a decline, or by two dialogs left
-  unanswered, is told `SETTING_DECLINED_THIS_SESSION`. A confirmed raise of
+  client has loaded can be deleted from disk and still answer). The lock is
+  on dialogs. A session's own lowering shows none when it is undone, so it
+  can still be undone. After a runtime restart a lock's cause isn't known, so
+  with a client on the tested list, or a list that can't be read whole, any
+  lock kept from before it holds the undo. With none, no dialog is shown that
+  could be declined, and such a lock doesn't hold it; nor does a decline made
+  under a later version that had one, after going back from it. Nothing is
+  raised above the value for all sessions by either. Every frame is seen as it
+  arrives, also one that answers late or that nobody asked for. While no client
+  is on the tested list no dialog is shown to anyone, so a latched session gets
+  the answer every session gets, the terminal command
+  (`SETTING_NEEDS_CONFIRMATION`); one resumed after a runtime restart is told
+  `SETTING_LOCKED_THIS_SESSION` until its client again reports that its
+  configuration could answer a dialog by itself. With one listed, or a list
+  that can't be read whole, a latched session is told
+  `SETTING_CLIENT_NOT_CONFIRMED`, never that the user declined, with why its
+  client said so when the client line gives it (contract 2's conditionsWhy: a
+  reason from a closed set and a place under the home as "~/...", checked
+  again by the runtime, so no user name and no path outside the home reaches
+  the agent), and the terminal command. A session locked by a decline, or by
+  two dialogs left unanswered, is told
+  `SETTING_DECLINED_THIS_SESSION`. A confirmed raise of
   the output cap waits for the validators to grow; the session, its lock,
   the ceiling and its value are checked again after that wait, and a change
   made meanwhile wins.
@@ -1183,7 +1409,16 @@ is:
   the history line names the asking session and, unlike a session's own
   lines, is every session's to read (no session's id is ever shown). A
   request for all sessions that was not made is the asking session's line,
-  and says what it was for.
+  and says what it was for;
+- past the asking session's 32 recorded changes, a tightening for all
+  sessions still applies at once to every session, but is not written to
+  `settings.json`: its history is one line and a count written later, and a
+  file ahead of the history would read as an edit made outside the tools.
+  It lasts until the runtime restarts, and the answer and its history line
+  say so. A tightening the user wants kept is made at a terminal. Past the
+  budget, taking back a raise stored for the next start changes nothing now
+  and is answered the same way: the stored raise still applies at the next
+  start.
 
 A tightening needs no dialog. A loosening always needs one: the asking
 session's own (it spends one of that session's three and counts in the
@@ -1201,8 +1436,8 @@ too: its own lower value for that setting goes, and it is told; another
 session's own tighter value stays. What is written without a dialog never
 raises what the file yields (a runtime started above it by a flag, or a
 tighter value stored for the next start): such a value holds for every
-session until the runtime restarts. Every other setting stays the
-terminal's.
+session until the runtime restarts. Besides `enabled.*` and `module.*`
+(above), every other setting stays the terminal's.
 
 **Across a runtime restart.** The runtime keeps nothing of a session on
 disk. After every change it tells ch-local's daemon the session's whole
@@ -1415,8 +1650,7 @@ notice never tells a caller about a module it cannot reach. A
 `resources/updated` notice goes only to the subscriptions of the key whose
 call succeeded: a module that keeps data per caller would otherwise tell one
 tenant when another was active. Each subscription's URIs are resolved in its
-own view (a pack a session doesn't list resolves nothing for it), and on a
-shared runtime a per-session module's change reaches only the calling
+own view (its key and session), and on a shared runtime a per-session module's change reaches only the calling
 session. A URI the caller can't read is left out of what is agreed, so a
 listen can't be used to learn that another tenant's resource exists. A call
 is announced where it is recorded, on the main thread, by every entry path;
@@ -1443,8 +1677,8 @@ tenant's task exists. A change is announced by its id alone. Every
 `notifications/tasks` is built by that same lookup again when it is sent,
 with the caller's key resolved again, and it is the task exactly as
 `tasks/get` would answer it. A task the caller can no longer read (its job
-gone, its session ended, its key revoked or no longer an admin's) is dropped
-silently. A working task's notices are coalesced to at most one a second
+gone, its session ended, or no longer an admin's) is dropped silently. A
+listen whose key no longer resolves (revoked) ends, with an error. A working task's notices are coalesced to at most one a second
 per listener and task, a flood of changes costs one lookup at a time, and a
 closed listen frees its timers.
 
@@ -1487,18 +1721,25 @@ and every one is bounded.
   one never registered, and the runtime's own `countinghouse_*` tools,
   enabled or not. A known key: a name never registered, a tool outside its
   grants (an unlisted part's too) and one hidden while its module goes on
-  or off all answer `unknown tool: <name>`, byte for byte, and so does a
+  or off all answer `unknown tool: <name>; countinghouse_overview shows what is installed here and which tools you can use`, byte for byte, and so does a
   runtime tool not listed to it: an authoring tool for a key that is no
   admin's (whatever `--authoringTools` says), and in the single-identity
-  profile the built-ins it hides (outside it, `countinghouse_settings`). A
+  profile the built-ins it hides (outside it, `countinghouse_settings`).
+  Each of these answers spends the key's per-key unit first, as a call to
+  a tool it can use does at its gate: over its budget the key gets the limiter's
+  `RATE_LIMIT_EXCEEDED`, the same answer as for a tool it can use, so the
+  limit tells nothing of what exists either. A
   key granted an unlisted part still learns it is not listed. The grant set that chooses
   the answer is kept per known key (by a SHA-256 digest of the key, never
   the key) for at most 5 s; authorisation is still `userAuth`'s read on
   every call, so within those 5 s a revoked grant's tool gets the auth
   refusal (which tells it from a name never registered), and a new grant's
   answers "unknown tool". A reload of the auth config ends that window at
-  once for the file provider; the sqlite and CouchDB providers have no
-  change signal, so for them the 5 s is the bound. The cost: a key not in
+  once for the file provider; the sqlite provider has no change signal, so
+  for it the 5 s is the bound. The CouchDB provider keeps its own cache of
+  the users it has looked up (at most 4096, the least recently used
+  dropped), which never expires on its own: a change made in CouchDB is seen
+  after `POST /reload-auth`, which empties it, or a restart. The cost: a key not in
   the cache -- never seen, pushed out past the 1024, or after a reload
   cleared every key -- is resolved before its grants are read, so an
   unknown key costs one provider read and a valid key's first call one
@@ -1776,10 +2017,13 @@ and the short list of what the in-process sandbox cannot give.
   Anything else refuses the start, naming the fix. Under `--hardened` on
   Windows the sqlite store is refused at every start, as its ACL can't be
   checked there. A reload of an `auth.json` that is this user's own but
-  others may read, or whose ACL can't be checked, applies only what
-  tightens. CouchDB is a remote store, and its access control is
+  others may only read applies only what tightens; one that others may
+  have written (no access list, a grant that writes, or an access list
+  that can't be read) is refused. The exception is --hardened on Windows,
+  where a reload can't check the file at all: it applies only what
+  tightens, whatever the file's access list. CouchDB is a remote store, and its access control is
   its operator's; the CouchDB provider keeps a cache of looked-up users in
-  memory, keyed by the raw key until it is keyed by meterId. In memory, the
+  memory, keyed by the key's meterId, never the key. In memory, the
   main thread holds raw keys for as long as it needs them:
   - for the process's life: the loaded auth config, the identity index (to
     re-check and bill a queued job's owner), `COUNTINGHOUSE_API_KEY`, and the
@@ -1892,8 +2136,10 @@ and the short list of what the in-process sandbox cannot give.
   (#170, #186, #190).** Every worker-to-main message is sent as bounded,
   transferred bytes, the main thread reads its length before decoding, and a
   worker whose message is not an envelope or is over the cap is ended; the
-  module's console output and its worker's log are capped. Under audit and
-  enforce module code is never handed a port to the main thread. What
+  module's console output and its worker's log are capped. Under `enforce`
+  module code is never handed a port to the main thread; under `audit`,
+  `require('worker_threads')` hands it `parentPort` and the file bridge's
+  ports. What
   remains: Node decodes a posted message on receipt, so a worker that did
   hold a port could have every message it queued decoded, even after it is
   ended; under `off` the bound is cooperative only.
@@ -1923,8 +2169,12 @@ and the short list of what the in-process sandbox cannot give.
   unseen for that long; under `enforce` every open is still verified. The
   other module cannot make a link that leads outside the root (the link
   rules: no `..`, so a link leads only into its own directory, however that
-  directory is later renamed), so a stale entry cannot either. A link a host
-  process made, or one made before 8.0.0, is not covered by that.
+  directory is later renamed), so a stale entry cannot either. Where a path
+  failed to resolve, the broker likewise remembers that answer for up to
+  1 s, but only when the path leads outside or finds a folder missing (never
+  for another errno), so a change there can also go unseen for up to 1 s.
+  A link a host process made, or one made before 8.0.0, is not covered by
+  that.
   An open whose parent directory did not exist when the broker checked it,
   and appeared before the open, is decided on where it really landed; under
   `enforce` a name there that is a link is refused outright, wherever it
@@ -1958,9 +2208,12 @@ and the short list of what the in-process sandbox cannot give.
 - **The quota is approximate in the safe direction.** Concurrent writes that
   extend one file can each count the growth, so a module can be refused
   before it is really over.
-  The quota counts by the root a path names; a link a module makes between
-  its own declared roots can move bytes between their counts, never past an
-  uncounted root's existing freedom.
+  The quota counts a write where it lands, as its measurement at start-up
+  does. A link the operator made between a declared folder and `/data` or
+  `/tmp` neither takes a write that lands in `/data` or `/tmp` out of the
+  count nor adds one that lands in a declared folder. That holds too when a
+  module moves a link the operator made, which can change where a relative
+  link leads.
 - **A stuck host operation delays a restart by at most 35 s.** After that
   the next start goes ahead and logs what was still running; a late write
   can land in the fresh `/tmp`, or leave the quota count a little off.
@@ -2069,17 +2322,40 @@ the main thread's, not the module's (spec:
   put in a worker message, the worker's environment, a log line, an error
   message or a result. `COUNTINGHOUSE_*` variables are still never handed
   to a worker; a remote's credential may be one of them, because only the
-  main thread reads it.
-  Text the remote sends back (an error body, a tool's name) has the
-  credential replaced before it is logged, and replaced again after it is
-  cleaned to one line: a value echoed back with its spaces doubled, made
+  main thread reads it. A remote that writes the credential back in its
+  answer (a tool's text, its structured content, its `_meta`, a tool's name
+  or schema) has it replaced with `<credential>` before a module sees it:
+  the header's value and each part of it of 8 or more characters (never
+  an Authorization header's scheme, such as `Bearer`), as written,
+  URL-encoded (upper- or lower-case, or with `/` left as is), or base64
+  (standard or URL-safe, padded or not), and any of those with `/` written
+  `\/`, as JSON may write it. Not caught: a credential under 8 characters,
+  a part of one cut short, a form that holds it inside more text before
+  encoding (base64 of `user:<token>`, say), or one escaped another way (an
+  `=` written `\u003d`). Text the runtime logs of the remote's (an
+  error, a tool's name) has the credential replaced again after it is
+  cleaned to one line, so a value echoed back with its spaces doubled, made
   a tab or a newline, or split by a hidden character is replaced too.
-- **A remote's tools/list is bounded.** Taken at load, with no operator
-  allowance needed when the remote has no credential, it is held to at most
-  2,048 tools and 4 MiB of their JSON (as well as 100 pages of at most
-  `--remoteMaxBytes`-sized answers each), or it fails as `REMOTE_PROTOCOL` and
-  names the bound. The runtime compiles none of the remote's schemas, and
-  keeps only the names and a hash of the listing.
+- **A remote's tools/list is bounded.** It is held to at most 2,048 tools
+  and 4 MiB of their JSON (as well as 100 pages, each at most
+  `--remoteMaxBytes`), and each tool must be a name and an input schema.
+  Past any of these the listing fails as `REMOTE_PROTOCOL`, and the load
+  line says so. The runtime compiles none of the schemas a remote lists.
+- **The tools it is used for.** A remote declares `tools`, and one that
+  names none is refused at load: the runtime calls no other tool on it with
+  the credential, and refuses any other before the call is charged or the
+  remote hears of it. The credential still goes on the connection and the
+  listing of the remote's tools, which the runtime records with the declared
+  ones only. A version 2 binding names the tools the key was given for, never
+  "every tool"; a version 1 file binds no endpoint, and its calls are held
+  to the declared tools all the same.
+- **One connection and session for every key.** On a runtime that serves
+  several keys, a module's remote is reached through one connection and one
+  MCP session that all of them share, as they share its credential. A
+  remote that keeps state per session (a chosen project, session resources)
+  keeps it for every key alike. Separate connections per key are planned;
+  until then, serve keys that must not share it from separate runtimes. The
+  runtime says so once, when it loads such a module.
 - **The threat it answers.** A declaration is the module author's, and the
   token is the user's. If the declaration alone decided what is read, any
   installed module could name `GITHUB_TOKEN` and a `url` of its own, and
@@ -2101,6 +2377,15 @@ the main thread's, not the module's (spec:
   a later entry may only repeat one. Another module that declares the same
   variable and origin gets nothing, and so does a version of the bound
   module that sends it to another origin or under another name.
+- **Bound to the endpoint and tools it was given for.** A version 2 binding
+  names them: `{slot, url, headers, tools}`, never a bare slot. A version of the module
+  whose remote declares another URL or other declared headers (names
+  compared without case), or a tool outside the bound list, gets no key
+  until the binding is made again; the refusal names what changed, never a
+  query or a header's value. A later entry for a slot may only repeat or
+  narrow the start's binding, never widen it. The credential's own header
+  and scheme are not bound: a change there sends the key to the same bound
+  URL, for the same tools.
 - **Never in a worker's environment** (under `--moduleSandbox audit` and
   `enforce`; with the sandbox off, or in single-thread mode, a module shares
   the runtime's environment and this does not hold). A variable a
@@ -2176,6 +2461,18 @@ HTTP request's disconnect changes nothing.
   is interrupted, and no answer is written. A remote call already running
   for the call is aborted: it rejects at once, and the remote server is
   sent `notifications/cancelled`.
+- **A billed call runs only while its charge can be recorded.** A
+  tools/call (not a completion's action), an invoke-action, a job's run and
+  a hop each ask, before they run, whether their charge can be recorded; a
+  ledger that can't record it -- Redis unreachable, or a charge it just
+  failed; a local ledger whose write just failed -- refuses them retryably
+  (`LEDGER_UNREACHABLE`, `LEDGER_UNWRITABLE`). Every call is counted by the
+  per-key limiter first, a refused one too: over the key's budget, the
+  limit's `RATE_LIMIT_EXCEEDED` with its retry hint, and the ledger is not
+  asked; within it, the ledger's refusal. A charge that fails after its call ran is lost,
+  logged by the key's fingerprint, the tool and the amount, and the ledger
+  is marked: the next billed call is refused until a probe, at most one a
+  second, finds it recording again.
 - **The bill is what ran.** Each path captures its billing key when the
   work starts, never by resolving the token again when it bills:
   - a routed hop at its start;
@@ -2191,10 +2488,19 @@ HTTP request's disconnect changes nothing.
   The outer call is billed only if its handler returned a success, as
   always: a handler that ran to its end after the cancel is billed, and one
   stopped by a refused hop is not. Its usage record is written once, with
-  outcome `cancelled`. The client's slot is freed at the cancel, but the
-  process waits for a cancelled call still running, up to the request
-  timeout, before it exits or reports a drain done, so a shutdown never
-  loses that bill. A task-augmented call cancelled before its task's id
+  outcome `cancelled`. The client's slot is freed at the cancel. Every stop
+  of the runtime (SIGINT, SIGTERM, `/shutdown`, stdin closing, the ch-local
+  daemon gone) and a session's drain wait for the calls still running,
+  cancelled ones included, up to the request timeout, and then for their
+  charges to be written, up to the store's own wait (lib/shutdown.js), so
+  they never lose that bill; a new call meanwhile is refused `RUNTIME_BUSY`
+  past its rate limit gates. Only what is still running or pending at a
+  bound, or at a second signal, is lost, and it is said: the calls still
+  running, and each charge not yet written by its key's fingerprint and
+  tool, written to stderr before the exit. A repeat of the signal within two
+  seconds is the same stop (`--hardened`'s launcher forwards it to the
+  runtime in its process group) and joins the drain; only a later one is a
+  second signal. A task-augmented call cancelled before its task's id
   was sent has its job removed if it hasn't started; one a worker has
   already started runs to its end and is billed, its result unread.
 
@@ -2289,8 +2595,9 @@ these are the checks that predate them and still apply:
     past which the call is refused `VALIDATION_TIMEOUT`, a queued request
     dropped unsent and a running one's validator replaced;
   - one queue per module, round-robin, with a module holding at most all but
-    one ready validator, and one validation in flight per caller across the
-    pool, so no tenant's flood delays another's checks;
+    one of the validators ready to take a check (a validator still compiling
+    in the background doesn't count), and one validation in flight per caller
+    across the pool, so no tenant's flood delays another's checks;
   - a slow input held against its caller (by the R2-1 caller id, never a
     key): it replaces its validator and nothing else, and a caller whose
     inputs keep stalling is refused `VALIDATION_CALLER_THROTTLED` for a
@@ -2375,6 +2682,13 @@ these are the checks that predate them and still apply:
     time; the channel it grants then serves only the devices granted on it:
     the main thread refuses a call naming any other device, or one the
     channel's callee doesn't host (`PEER_NOT_GRANTED`).
+    A call is checked against the identity its calling module runs as at
+    that call. A module can move to another identity while its channel stays
+    open, through a reloaded change to `auth.json` or `bind-module` with
+    `--authProvider sqlite`, either taking effect at the next module load.
+    Its next call then runs that identity's `userAuth`, and is refused if
+    that identity is not granted the device: `PEER_NOT_GRANTED`, or
+    `SYSTEM_ERROR_USERDB_NA` when the check can't be confirmed.
     A grant revoked while the server runs closes the channel on the
     broker's next re-check (`--peerChannelAuthRecheckSeconds`, 5 by
     default), so a revoked module identity can keep reaching a device for up
@@ -2382,23 +2696,21 @@ these are the checks that predate them and still apply:
     the main thread, with no such window.
     See [`direct-peer-channels.md`](direct-peer-channels.md) and D3 in
     [`design-decisions.md`](design-decisions.md#direct-peer-channels-five-decisions-d1d5).
-  - **`FileAuthProvider`'s zero-config first run generates and prints a
-    wildcard-access demo key** if no `auth.json` exists yet, specifically
+  - **`FileAuthProvider`'s zero-config first run generates a
+    wildcard-access demo key** if no `auth.json` exists yet, writes it
+    owner-only and prints the file's path, never the key, specifically
     so a fresh checkout is immediately usable. This is meant for local
     development and evaluation, not left running in a real deployment —
     treat an auto-generated `demo-*` key the same as any other credential
     that shouldn't ship to production, and replace it (or configure a real
     `auth.json`/`COUNTINGHOUSE_API_KEY`) before exposing the server beyond
     localhost.
-  - **An internal cross-worker call whose caller identity can't be
-    resolved is metered for free rather than denied** (see
-    `docs/cross-cutting-matrix.md`'s two "Direct peer channel" rows) — this
-    is a `MeteringProvider`-side gap (billing, not authorization: the call
-    itself still only succeeds if the resolvable identity, when there is
-    one, is separately authorized), found and documented, not fixed, since
-    the correct behavior (deny vs. bill a fallback identity vs. the
-    current silent skip) is a real design decision, not implied by
-    anything already decided.
+  - **An internal cross-worker call always has a billing identity.** A hop
+    bills the identity of the call token it runs under, and no token is
+    issued without one (`lib/call-tokens.js`), so no hop runs for free for
+    want of one (see `docs/cross-cutting-matrix.md`'s two "Direct peer
+    channel" rows). A remote call with none is refused
+    (`HOP_IDENTITY_UNRESOLVED`).
 
 ### Hardening with systemd
 
@@ -2419,6 +2731,12 @@ WorkingDirectory=/var/lib/countinghouse
 User=countinghouse
 # a stop's SIGTERM ends the runtime with status 143 (its exit work done): a clean stop
 SuccessExitStatus=143
+# the stop's SIGTERM to the --hardened launcher only, which forwards it to the
+# runtime once; the runtime drains (its calls answered and billed, its charges
+# written) inside TimeoutStopSec, then the rest of the group is killed
+KillMode=mixed
+# the drain's longest: --requestTimeout and a second, then the charges' wait
+TimeoutStopSec=60
 ProtectSystem=strict
 ReadWritePaths=/var/lib/countinghouse/modules /var/lib/countinghouse/module_data /var/lib/countinghouse/auth
 NoNewPrivileges=yes

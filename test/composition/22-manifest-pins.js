@@ -152,12 +152,37 @@ describe('composition 22: declarations pinned before the module runs, and every 
       p.pin('m', mod, true);
       write3([{name: 'gh', url: 'https://a.example/other', headers: {'X-A': '2'}}]);
       p.pin('m', mod, false);
-      assert.ok(lines[0].endsWith('[{"name":"gh","origin":"https://a.example"}] (the change is in a field not shown: a path, a query or a header)'), lines[0]);
+      assert.ok(lines[0].endsWith('[{"name":"gh","origin":"https://a.example"}] (the change is in a field not shown: a path, a query, a header or the tools)'), lines[0]);
       lines = [];
       const five = [1, 2, 3, 4, 5].map((n) => ({name: `r${n}`, url: `https://r${n}.example/mcp`}));
       write3(five);
       p.pin('m', mod, true);
       assert.ok(lines.some((l) => l.includes('{"name":"r4","origin":"https://r4.example"}] and 1 more')), lines.join('\n'));
+    });
+
+    // a widened tool list is named, as an added call is: each tool added, or "it will not load" when the list is gone (#647's
+    // Fable high, L4); a narrowed one adds nothing
+    it('a remote\'s tools added since the last pin are named in the log; a list dropped is named as not loading', () => {
+      const p = pins();
+      const write4 = (tools) => fs.writeFileSync(path.join(mod, 'package.json'), JSON.stringify({name: 'm', countinghouse: {calls: [A],
+        remotes: [{name: 'gh', url: 'https://a.example/mcp', ...(tools !== undefined ? {tools} : {})}]}}));
+      write4(['list_commits']);
+      p.pin('m', mod, true);
+      write4(['list_commits', 'create_issue', 'delete_repo']);
+      p.pin('m', mod, false);
+      assert.ok(lines.some((l) => l === 'module sandbox: m: remote gh: tools added: "create_issue", "delete_repo" since its last pin (not adopted: the pin from the last operator action stays)'), lines.join('\n'));
+      lines = [];
+      write4(undefined);
+      p.pin('m', mod, false);
+      assert.ok(lines.some((l) => /^module sandbox: m: remote gh: no tool list now \(it will not load\) since its last pin/.test(l)), lines.join('\n'));
+      lines = [];
+      write4(['list_commits']);
+      p.pin('m', mod, true);
+      lines = [];
+      write4([]);
+      write4(['list_commits']);
+      p.pin('m', mod, false);
+      assert.ok(!lines.some((l) => /tools added/.test(l)), 'nothing added: nothing named');
     });
 
     it('an operator adopting a validation\'s copy logs both: the file differs from the copy, and the copy from the last pin', () => {

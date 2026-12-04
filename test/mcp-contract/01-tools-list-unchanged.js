@@ -24,13 +24,31 @@ const net    = require('net');
 const spawn  = require('child_process').spawn;
 const waitForReady = require('../helpers/wait-for-ready');
 const {testPort} = require('../helpers/test-env');
+const tmp = require('../helpers/test-tmp').forFile(['golden-01-']);
 
 const PORT    = testPort(9531);
 const ROOT    = path.join(__dirname, '..', '..');
 const PKG_DIR = path.join(ROOT, 'pre-installed-packages');
 const GOLDEN  = require('./tools-list.golden.json');
+// (the server is given no auth file, so --debug binds the demos' declared
+// calls to the debug key; it makes its demo auth.json in its working
+// directory, so that is a folder of this file's own under test/.tmp, never
+// the repository root)
+const ROOT_AUTH = path.join(ROOT, 'auth.json');
+
+// (the root's auth.json by its name, a link not followed: null when absent)
+function rootAuth() {
+  try {
+    const st = fs.lstatSync(ROOT_AUTH);
+    return {ino: st.ino, size: st.size, mtimeMs: st.mtimeMs};
+  } catch (e) {
+    if (e.code === 'ENOENT') return null;
+    throw e;
+  }
+}
 
 let server;
+let home;
 
 // bin/countinghouse is a /bin/sh wrapper that runs node as a *child* (and
 // pipes it into bunyan when bunyan is on PATH), so killing the returned pid
@@ -81,7 +99,8 @@ function startServer(done) {
     const args = ['--no-workerThread', '--debug', '--bindAddr', '127.0.0.1', '--port', String(PORT), '--debugKey', 'aabbcc'];
     modules.forEach((m) => { args.push('--loadModule', path.join(PKG_DIR, m)); });
 
-    server = spawn(path.join(ROOT, 'bin', 'countinghouse'), args, {cwd: ROOT, stdio: ['ignore', 'pipe', 'ignore'], detached: true}); // args: --no-workerThread
+    home = tmp.mkdtemp('golden-01-');
+    server = spawn(path.join(ROOT, 'bin', 'countinghouse'), args, {cwd: home, stdio: ['ignore', 'pipe', 'ignore'], detached: true}); // args: --no-workerThread
     waitForReady(server, done);
   });
 }
@@ -106,8 +125,10 @@ describe('mcp-contract 01: the spec format change did not move the MCP surface',
   this.timeout(0);
 
   let actual;
+  let rootAuthBefore;
 
   before((done) => {
+    rootAuthBefore = rootAuth();
     startServer((startErr) => {
       if (startErr) return done(startErr);
       toolsList((err, res) => {
@@ -144,4 +165,14 @@ describe('mcp-contract 01: the spec format change did not move the MCP surface',
   it('the whole list is byte-identical once serialized', () => {
     assert.strictEqual(JSON.stringify(actual, null, 2), JSON.stringify(GOLDEN, null, 2));
   });
+
+  // (judged whether or not a checkout already has one in its root: the
+  // server's own is in its folder, and the root's is as it was before the
+  // server started -- still absent, or the same file, not rewritten)
+  it('makes its demo auth file in its own folder, never in the repository root', () => {
+    assert.ok(fs.existsSync(path.join(home, 'auth.json')), 'the server made it in its working directory');
+    assert.deepStrictEqual(rootAuth(), rootAuthBefore, `${ROOT_AUTH} was made or changed by this run`);
+  });
+
+  tmp.hooks();
 });

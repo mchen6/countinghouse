@@ -24,6 +24,11 @@ new port adds its row here in the same PR, so the next allocation is a diff.
 | 9790–9799 | B (2026-11-14) |
 | 9800–9809 | A: kind caller, usage 24 (2026-11-19) |
 | 9820–9829 | B (2026-11-20) |
+| 9834–9839 | B (2026-11-27): validation 38, sandbox 73, auth 64 and 65 |
+| 9834–9839 | B (2026-11-27): validation 38, sandbox 73, auth 64 |
+| 9834–9839 | B (2026-11-27): validation 38, sandbox 73, auth 64 and 65 |
+| 9840–9849 | B (2026-11-27): questions 09; metering 07 (9843, 9844); usage 30 (9845, 9846); usage 31 (9847, 9848, 9849) |
+| 9840–9849 | B (2026-11-27): questions 09; metering 07 (9843, 9844); usage 30 (9845, 9846) |
 | 10840–10849 | C: run-local with CH_TEST_PORT_BASE=10840, its servers and its private Redis (10849) (2026-11-16) |
 
 ## By file
@@ -75,6 +80,8 @@ one) as well as the ports it binds.
 | `test/auth/60-overview-scope.js` | 9826, 9827 |
 | `test/auth/62-auth-stores-private.js` | 9833 |
 | `test/auth/61-job-owner-never-the-key.js` | 9830, 9831, 9832 |
+| `test/auth/64-job-run-refused-uncharged.js` | 9839 |
+| `test/auth/65-job-rerun-refused-uncharged.js` | 9836 |
 | `test/benchmark/test001.js` | 9527 |
 | `test/benchmark/test002.js` | 9527 |
 | `test/composition/02-ctx-call.js` | 9556–9557, 9560 |
@@ -91,6 +98,7 @@ one) as well as the ports it binds.
 | `test/composition/17-hop-module-error.js` | 9618–9620 |
 | `test/composition/18-call-tokens.js` | 9695–9698 |
 | `test/composition/21-declared-calls-enforced.js` | 9699 (also remote/10's stand-in port; the two never run concurrently) |
+| `test/composition/25-refused-before-crash.js` | 9678–9679, 9711 |
 | `test/device-config/02-from-main-thread.js` | 9629 |
 | `test/device-config/03-json-errors-without-content.js` | 9629 |
 | `test/direct-peer-channels/01-echo-roundtrip.js` | 9527 |
@@ -107,6 +115,7 @@ one) as well as the ports it binds.
 | `test/fs-broker/13-collisions.js` | 9631 |
 | `test/fs-broker/14-hoisted-install.js` | 9633 |
 | `test/fs-broker/29-handle-stream-close.js` | 9758 |
+| `test/fs-broker/45-write-positions.js` | 9731 |
 | `test/job-control/test001.js` | 9527 |
 | `test/load-module/test001.js` | 9527 |
 | `test/load-module/test002.js` | 9527 |
@@ -126,6 +135,7 @@ one) as well as the ports it binds.
 | `test/mcp-contract/37-task-notifications.js` | 9671, 9672, 9673 |
 | `test/mcp-contract/capture-error-shape.js` | 9658–9659 |
 | `test/mcp-contract/capture-tools-list.js` | 9530 |
+| `test/metering/07-exit-drains-and-bills.js` | 9843, 9844 |
 | `test/module-authoring/03-authoring-tools-gating.js` | 9550–9552 |
 | `test/module-authoring/04-authoring-loop.js` | 9550, 9552–9554 |
 | `test/module-loading/01-load-failure-diagnostics.js` | 9571–9573 |
@@ -153,6 +163,9 @@ one) as well as the ports it binds.
 | `test/remote/12-cancel-abort.js` | 9589 |
 | `test/remote/13-by-module.js` | 9762–9763 |
 | `test/remote/14-credential-env.js` | 9764–9765 |
+| `test/remote/18-shared-session-said.js` | 9776 (declared in a remote's url only; nothing binds it) |
+| `test/remote/19-declared-tools.js` | 9803 |
+| `test/auth/67-couchdb-no-default.js` | 9772 (a start refused before it listens) |
 | `test/remote/15-pinned-remote.js` | 9766–9768 |
 | `test/module-loading/21-module-layout.js` | 9740–9741 |
 | `test/module-loading/33-registry-opt-in.js` | 9594 |
@@ -164,7 +177,7 @@ one) as well as the ports it binds.
 | `test/remote/11-hop-then-remote.js` | 9742–9743 |
 | `test/remote/16-charge-bound.js` | 9828 |
 | `test/sandbox/01-modes.js` | 9605 |
-| `test/sandbox/02-permissions.js` | 9606 |
+| `test/sandbox/02-permissions.js` | 9606, 9850 |
 | `test/sandbox/04-load-time.js` | 9607 |
 | `test/sandbox/05-lockdown.js` | 9608–9610, 9771–9773 |
 | `test/sandbox/07-restart.js` | 9611–9614 |
@@ -208,10 +221,12 @@ one) as well as the ports it binds.
 | `test/sandbox/66-no-late-runtime-loads.js` | 9775–9776 |
 | `test/sandbox/68-runtime-isolation.js` | 9759 |
 | `test/sandbox/69-compatibility-table.js` | 9777 |
+| `test/sandbox/73-uninstall-store-down.js` | 9834, 9835 (its Redis proxy) |
 | `test/single-thread/01-facade.js` | 9636 |
 | `test/single-thread/02-identity.js` | 9636 |
 | `test/single-thread/03-resolve.js` | 9727 |
 | `test/stdio/03-module-data-dirs.js` | 9733 (a `--redisUrl` nothing listens on) |
+| `test/stdio/56-toplevel-throw-exits.js` | 9851 |
 | `test/store/08-blob-options.js` | 9579 |
 | `test/test1.js` | 9527 |
 | `test/test2.js` | 9527 |
@@ -250,7 +265,13 @@ one) as well as the ports it binds.
 | `test/unit/test032.js` | 9527 |
 | `test/usage/24-caller-kind.js` | 9800, 9801, 9802 |
 | `test/usage/27-shutdown-records.js` | 9820, 9821 |
+| `test/usage/29-module-refusals.js` | 9774, 9778, 9779 |
+| `test/usage/30-receipt-floor.js` | 9845, 9846 (its stand-in) |
+| `test/usage/31-direct-hop-receipt.js` | 9847, 9848, 9849 (its stand-in) |
 | `test/validation/02-stray-output-rejected.js` | 9575 |
 | `test/validation/19-output-not-json.js` | 9576 |
 | `test/validation/20-output-not-json-hop.js` | 9577 |
 | `test/validation/20-output-not-json-hop.js` | 9578 |
+| `test/validation/35-rate-limit-options.js` | 9829 (a start that exits 2 before it listens) |
+| `test/validation/38-no-server-outlives-its-file.js` | 9837, 9838 (its fixture's servers) |
+| `test/questions/09-ask-state-gate.js` | 9840, 9841, 9842 |

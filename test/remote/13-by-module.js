@@ -23,7 +23,7 @@ const SLOT1 = 'COUNTINGHOUSE_CREDENTIAL_1';
 
 // A copy of the remote probe under another package name, its remote on this
 // file's stand-in, declaring `variable`.
-function probe(name, variable, url) {
+function probe(name, variable, url, extra = {}) {
   const dir = path.join(tmpDirs.mkdtemp('ch-remote-13-'), name);
   fs.cpSync(path.join(ROOT, 'test', 'fixtures', 'remote-probe'), dir, {recursive: true});
   const pkgPath = path.join(dir, 'package.json');
@@ -31,6 +31,7 @@ function probe(name, variable, url) {
   pkg.name = name;
   pkg.countinghouse.remotes[0].url = (url != null) ? url : `${ORIGIN}/mcp`;
   pkg.countinghouse.remotes[0].credential = variable;
+  Object.assign(pkg.countinghouse.remotes[0], extra);
   fs.writeFileSync(pkgPath, JSON.stringify(pkg));
   // the tools are named after the device's friendlyName: one per copy
   const apiPath = path.join(dir, 'api.json');
@@ -44,7 +45,8 @@ const v2file = (modules) => {
   fs.writeFileSync(file, JSON.stringify({version: 2, modules: modules}));
   return file;
 };
-const BOUND = {'remote-bound': {[ORIGIN]: {CH_TEST_REMOTE_TOKEN: SLOT1}}};
+// (bound to remote-probe's endpoint and tools as the fixture declares them: its whole URL, its headers, its tools)
+const BOUND = {'remote-bound': {[ORIGIN]: {CH_TEST_REMOTE_TOKEN: {slot: SLOT1, url: `${ORIGIN}/mcp`, headers: {'X-MCP-Toolsets': 'actions,repos'}, tools: ['echo_text', 'fails', 'slow']}}}};
 
 // this file's temporary trees, in os.tmpdir() (a module a runtime loads
 // stays outside the runtime's tree) and removed (test/helpers/test-tmp.js
@@ -109,6 +111,30 @@ describe('remote 13: a version 2 binding, at registration', function() {
       ': run `ch-local credentials add remote-bound` at a terminal');
   });
 
+  // A binding names the endpoint and tools its key was given for: a version that widens the tools, or moves the server
+  // or its headers gets nothing, saying what, in the words the user reads (business's words); one that drops the list
+  // is refused at its declaration
+  it('the bound module widening its tools, dropping the list, or changing its endpoint gets nothing, saying what', () => {
+    chLocal();
+    const was = credentials.snapshot();
+    try {
+      credentials.configure(v2file({'remote-bound': {[ORIGIN]: {CH_TEST_REMOTE_TOKEN: {slot: SLOT1, url: `${ORIGIN}/mcp`, headers: {'X-MCP-Toolsets': 'actions,repos'}, tools: ['echo_text']}}}}));
+      const hint = ': run `ch-local credentials add remote-bound` at a terminal';
+      // (the same endpoint and tools: allowed -- here only unset, as this test sets no slot)
+      const within = remoteRegistry.register('remote-bound', probe('remote-bound', 'CH_TEST_REMOTE_TOKEN', null, {tools: ['echo_text']}), {version: '1.4.0'});
+      assert.ok(!(within.disabled || []).some((d) => d.code === 'REMOTE_CREDENTIAL_NOT_ALLOWED'), JSON.stringify(within.disabled));
+      assert.strictEqual(disabledOf(remoteRegistry.register('remote-bound', probe('remote-bound', 'CH_TEST_REMOTE_TOKEN', null, {tools: ['echo_text', 'fails']}), {version: '1.5.0'})).detail,
+        `remote-bound 1.5.0 asks to use its credential CH_TEST_REMOTE_TOKEN for tools you haven't allowed (fails); it gets no key until you allow it${hint}`);
+      // (no list: the declaration is refused, so the remote is never registered to get a key)
+      assert.deepStrictEqual(remoteRegistry.register('remote-bound', probe('remote-bound', 'CH_TEST_REMOTE_TOKEN', null, {tools: undefined}), {version: '1.6.0'}).problems,
+        ['countinghouse.remotes[0] names no tools: list the remote tools the module calls, as "tools": ["<tool>", ...]']);
+      assert.strictEqual(disabledOf(remoteRegistry.register('remote-bound', probe('remote-bound', 'CH_TEST_REMOTE_TOKEN', `${ORIGIN}/other`, {headers: {}, tools: ['echo_text']}), {version: '1.7.0'})).detail,
+        `remote-bound 1.7.0 asks to send its credential CH_TEST_REMOTE_TOKEN to ${ORIGIN} differently from what you allowed (the path is now /other; the header X-MCP-Toolsets is no longer sent); it gets no key until you allow it${hint}`);
+    } finally {
+      credentials.restore(was);
+    }
+  });
+
   it('a call to a disabled remote answers the code with that sentence, and the stand-in sees nothing', async () => {
     operator();
     const before = remote.headers.length;
@@ -117,6 +143,35 @@ describe('remote 13: a version 2 binding, at registration', function() {
     assert.strictEqual(err.code, 'REMOTE_CREDENTIAL_NOT_ALLOWED');
     assert.ok(err.message.includes('no credential is bound to remote-copycat'), err.message);
     assert.strictEqual(remote.headers.length, before);
+  });
+
+  // A refused call's text is answered to the module (answerRemoteMessage), so
+  // it never holds the launcher's path, a file outside the module's root
+  // (CLAUDE.md's sandbox invariant; the medium on the launcher's follow-ups,
+  // 1), and the refusal starts no held-back read a looping module could
+  // repeat (2). Under ch-local the user's line for a missing credential is
+  // the overview's, which goes through the launcher.
+  it('under ch-local with its launcher known, a refused call\'s text, which the module reads, never names its path', async () => {
+    const heldBack = require('../../lib/held-back');
+    const home = fs.realpathSync.native(tmpDirs.mkdtemp('ch-remote-13h-'));
+    fs.mkdirSync(path.join(home, 'bin'));
+    fs.writeFileSync(path.join(home, 'bin', 'ch-local.js'), '// launcher');
+    const launcher = fs.realpathSync.native(path.join(home, 'bin', 'ch-local.js'));
+    // (private as ch-local writes it, Windows' ACL included)
+    require('../helpers/private-auth').writePrivate(path.join(home, 'held-back.json'), JSON.stringify({v: 1, modules: [], launcher}));
+    cli.setOptions({workerThread: false, debug: true, controlChannel: 'ipc', heldBackFile: path.join(home, 'held-back.json'), settingsFile: path.join(home, 'settings.json')});
+    heldBack.resetForTests();
+    try {
+      await heldBack.ready();
+      assert.strictEqual(heldBack.list().launcher, launcher, 'the launcher is known');
+      remoteRegistry.register('remote-copycat', dirs.copycat, {version: '1.0.0'});
+      const err = await remoteRegistry.callRemote('remote-copycat', 'probe', 'echo_text', {}, {billingKey: 'k'}).then(() => null, (e) => e);
+      assert.strictEqual(err.code, 'REMOTE_CREDENTIAL_NOT_ALLOWED');
+      assert.ok(!err.message.includes(home) && !err.message.includes('node "'), err.message);
+      assert.ok(err.message.includes('run `ch-local credentials add remote-copycat` at a terminal'), err.message);
+    } finally {
+      heldBack.resetForTests();
+    }
   });
 
   // Q1 (a) of the plan's review: a pack's own version 1 file is not used

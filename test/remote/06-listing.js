@@ -16,13 +16,15 @@ const SERVER = testPort(9723);
 const KEY = 'remote-listing-key';
 const TOKEN = `ghp_${'A'.repeat(36)}`;
 
-// remote-probe, copied with its url at this file's port.
+// remote-probe, copied with its url at this file's port, and declaring one tool the remote does not serve until a
+// test adds it (added_later)
 function probeAt(port) {
   const dir = path.join(tmpDirs.mkdtemp('ch-remote-06-'), 'remote-probe');
   fs.cpSync(path.join(ROOT, 'test', 'fixtures', 'remote-probe'), dir, {recursive: true});
   const pkgPath = path.join(dir, 'package.json');
   const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
   pkg.countinghouse.remotes[0].url = `http://127.0.0.1:${port}/mcp`;
+  pkg.countinghouse.remotes[0].tools = ['echo_text', 'fails', 'slow', 'added_later'];
   fs.writeFileSync(pkgPath, JSON.stringify(pkg));
   return dir;
 }
@@ -62,15 +64,47 @@ describe('remote 06: tools/list at load, in the registry', function() {
     registry.register('listing-probe', PROBE);
     const first = await registry.listing('listing-probe', 'probe');
     assert.ok(first != null, 'listed at load');
-    assert.deepStrictEqual(first.names, ['big', 'big_sse', 'echo_text', 'fails', 'slow', 'sse_text', 'structured']);
-    // (F3: only the names and the hash are kept, never the schemas)
-    assert.deepStrictEqual(Object.keys(first).sort(), ['names', 'sha256']);
+    // (the declared tools the remote serves, and only those: its four others are absent, as is added_later, not served yet)
+    assert.deepStrictEqual(first.tools.map((t) => t.name), ['echo_text', 'fails', 'slow']);
     assert.match(first.sha256, /^[0-9a-f]{16}$/);
     registry.register('listing-probe', PROBE);
     assert.strictEqual((await registry.listing('listing-probe', 'probe')).sha256, first.sha256);
   });
 
-  it('a tool missing from the list is called all the same', async () => {
+  // (fail closed, both arms: a registered remote whose tools are not a list -- which no load makes, parseRemotes refuses
+  // it -- is listed nothing and called for nothing. Pinned through a fresh copy of the registry whose parse yields one,
+  // with no credential, so the call reaches the tool check itself)
+  it('a remote registered with no tool list is listed nothing and refused every call', async () => {
+    remote = await startRemoteServer(REMOTE);
+    const declPath = require.resolve('../../lib/remote/declaration');
+    const idxPath = require.resolve('../../lib/remote');
+    const realDecl = require.cache[declPath].exports;
+    const realIdx = require.cache[idxPath];
+    let fresh;
+    delete require.cache[idxPath];
+    require.cache[declPath].exports = {...realDecl, parseRemotes: (...a) => {
+      const p = realDecl.parseRemotes(...a);
+      for (const r of p.remotes) { r.tools = null; r.credential = null; }
+      return p;
+    }};
+    try {
+      fresh = require(idxPath);
+    } finally {
+      require.cache[declPath].exports = realDecl;
+      if (realIdx != null) require.cache[idxPath] = realIdx; else delete require.cache[idxPath];
+    }
+    try {
+      fresh.register('listing-null', PROBE);
+      const listed = await fresh.listing('listing-null', 'probe');
+      assert.ok(listed != null, 'listed at load');
+      assert.deepStrictEqual(listed.tools, [], 'no list: none of the remote\'s tools');
+      await assert.rejects(fresh.callRemote('listing-null', 'probe', 'echo_text', {}, {billingKey: KEY}), (e) => e.code === 'REMOTE_TOOL_UNDECLARED');
+    } finally {
+      await fresh.unregister('listing-null');
+    }
+  });
+
+  it('a declared tool missing from the list is called all the same', async () => {
     remote = await startRemoteServer(REMOTE);
     registry.register('listing-probe', PROBE);
     await registry.listing('listing-probe', 'probe');
@@ -179,7 +213,7 @@ describe('remote 06: the load log', function() {
     await mcpCall(SERVER, KEY, 'remote_probe_probeservice_calltool', {tool: 'echo_text', args: {}}).then(toolOutput);
     assert.ok(server.output.includes(`remote probe: sends CH_TEST_REMOTE_TOKEN to http://127.0.0.1:${REMOTE}`), server.output.slice(-2000));
     // The listing runs beside the call, not before it.
-    await waitFor(() => /module remote: remote-probe: remote probe: tools\/list 7 tools sha256 [0-9a-f]{16}: names \[[^\n]*\\?"echo_text\\?"/.test(server.output),
+    await waitFor(() => /module remote: remote-probe: remote probe: tools\/list 3 tools \(3 of 4 declared served\) sha256 [0-9a-f]{16}: names \[[^\n]*\\?"echo_text\\?"/.test(server.output),
       20000, 'the tools/list line, with the names');
     assert.ok(!server.output.includes(TOKEN));
   });

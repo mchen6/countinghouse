@@ -9,7 +9,7 @@ const assert = require('assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const {execFileSync, spawn} = require('child_process');
+const {execFileSync, spawn, spawnSync} = require('child_process');
 
 const ROOT = fs.realpathSync(path.join(__dirname, '..', '..'));
 
@@ -58,6 +58,98 @@ describe('fs-broker 10: permission grants that share a prefix', function() {
       realpaths.send(child, {[dir]: dir});
     });
     assert.strictEqual(out, dir);
+  });
+
+  // A path that fails to resolve under a module root Node refuses to look
+  // at itself is judged as one inside it, as without the grants: nothing
+  // reported as leading outside, /app still read-only.
+  // The broker in a child under --permission with these grants: spec.ns the
+  // namespace (its mode added), spec.ops the calls; each call's answer
+  // code and the reports, and which of spec.refused Node refuses to
+  // resolve. null where this Node ends the process on a stat of such a
+  // directory (22.16, 24.0), past any catch: the namespace can't be
+  // prepared there, whatever the broker does.
+  const CHILD = `const {createNamespace} = require(${JSON.stringify(path.join(ROOT, 'lib', 'fs-broker', 'namespace'))});
+    const {FsBroker} = require(${JSON.stringify(path.join(ROOT, 'lib', 'fs-broker', 'broker'))});
+    const spec = JSON.parse(process.env.CH_SPEC);
+    (async () => {
+      const fsp = require('fs/promises');
+      const refused = [];
+      for (const p of spec.refused) refused.push(await fsp.realpath(p).then(() => false, (e) => e.code === 'ERR_ACCESS_DENIED'));
+      const namespace = createNamespace(Object.assign({protectedPaths: [], mode: spec.mode}, spec.ns));
+      await namespace.prepare();
+      const reports = [];
+      const broker = new FsBroker({name: 'm', mode: spec.mode, namespace, cwd: '/', report: (rule, target) => reports.push(rule + ' ' + target)});
+      const answers = [];
+      for (const [op, args] of spec.ops) answers.push(await broker.handle(op, args).then(() => 'ok', (e) => e.code));
+      await broker.closeAll();
+      console.log(JSON.stringify({refused, answers, reports}));
+    })();`;
+  function brokerUnder(grants, spec) {
+    const flags = ['--permission', `--allow-fs-read=${ROOT}`].concat(grants.read.map((p) => `--allow-fs-read=${p}`), grants.write.map((p) => `--allow-fs-write=${p}`));
+    const run = spawnSync(process.execPath, flags.concat(['-e', CHILD]),
+      {encoding: 'utf8', timeout: 25000, killSignal: 'SIGKILL', env: Object.assign({}, process.env, {CH_SPEC: JSON.stringify(spec)})});
+    if (run.status !== 0 && /ERR_ACCESS_DENIED/.test(run.stderr) && /namespace\.js/.test(run.stderr)) return null;
+    assert.strictEqual(run.status, 0, run.stderr);
+    return JSON.parse(run.stdout.trim());
+  }
+  const unpreparable = (ctx) => {
+    ctx.test.title += ` -- skipped: Node ${process.version} ends the process on a stat of the directory itself`;
+    return ctx.skip();
+  };
+
+  it('a failed resolution under a module root that is such a granted directory answers as inside', function() {
+    // (in the home folder, as every case here: test-tmp's trees are inside
+    // the repository, which the child is granted, and a directory inside a
+    // grant is no grant of its own)
+    base = fs.realpathSync(fs.mkdtempSync(path.join(os.homedir(), '.ch-perm-')));
+    const dir = path.join(base, 'ch');
+    fs.mkdirSync(dir);
+    for (const d of ['data', 'tmp']) fs.mkdirSync(path.join(`${dir}_data`, 'm', d), {recursive: true});
+    const grants = {read: [dir, `${dir}_data`], write: [dir, `${dir}_data`]};
+    const ns = {moduleRoot: dir, dataDir: `${dir}_data/m/data`, tmpDir: `${dir}_data/m/tmp`, declared: []};
+    const ops = [['stat', ['/app/node_modules/x/package.json']], ['stat', ['/app/missing']], ['stat', ['/app']], ['mkdir', ['/app/a/b', {recursive: true}]]];
+    for (const mode of ['enforce', 'audit']) {
+      const out = brokerUnder(grants, {mode, ns, ops, refused: [dir]});
+      if (out == null) return unpreparable(this);
+      if (!out.refused[0] && mode === 'enforce') this.test.title += ` -- Node ${process.version} allows the directory itself: checked as a plain root`;
+      // (/app itself answers ENOENT where Node refuses to look at it, as it
+      // did before the walk checked roots)
+      const app = out.refused[0] ? 'ENOENT' : 'ok';
+      assert.deepStrictEqual({answers: out.answers, reports: out.reports}, mode === 'enforce' ?
+        {answers: ['ENOENT', 'ENOENT', app, 'EROFS'], reports: ['readonly /app/a/b']} :
+        {answers: ['ENOENT', 'ENOENT', app, 'EACCES'], reports: ['denied /app/a/b']}, mode);
+    }
+  });
+
+  // A name right in such a granted directory, by a call that doesn't
+  // follow it -- the directory is its parent, which Node refuses to
+  // resolve: answered as without the grants, from the real path found at
+  // spawn.
+  it('a call that doesn\'t follow a name right in such a granted directory answers as without the grants: /app, and a writable declared folder', function() {
+    for (const mode of ['enforce', 'audit']) {
+      base = fs.realpathSync(fs.mkdtempSync(path.join(os.homedir(), '.ch-perm-')));
+      const dir = path.join(base, 'ch');
+      const w = path.join(base, 'w');
+      for (const d of [dir, `${w}_x`, path.join(`${dir}_data`, 'm', 'data'), path.join(`${dir}_data`, 'm', 'tmp'), w]) fs.mkdirSync(d, {recursive: true});
+      fs.writeFileSync(path.join(dir, 'package.json'), '{}');
+      fs.symlinkSync('package.json', path.join(dir, 'pkg-link'));
+      for (const f of ['f', 'g']) fs.writeFileSync(path.join(w, f), f);
+      const grants = {read: [dir, `${dir}_data`, w, `${w}_x`], write: [`${dir}_data`, w, `${w}_x`]};
+      const ns = {moduleRoot: dir, dataDir: `${dir}_data/m/data`, tmpDir: `${dir}_data/m/tmp`, declared: [{path: w, access: 'rw'}]};
+      const ops = [['lstat', ['/app/package.json']], ['readlink', ['/app/pkg-link']], ['lstat', [`${w}/f`]],
+        ['mkdir', [`${w}/new`]], ['unlink', [`${w}/f`]], ['rename', [`${w}/g`, `${w}/h`]]];
+      try {
+        const out = brokerUnder(grants, {mode, ns, ops, refused: [dir, w]});
+        if (out == null) return unpreparable(this);
+        if (!out.refused.every((r) => r) && mode === 'enforce') this.test.title += ` -- Node ${process.version} allows the directories themselves: checked as plain roots`;
+        assert.deepStrictEqual({answers: out.answers, reports: out.reports}, {answers: ['ok', 'ok', 'ok', 'ok', 'ok', 'ok'], reports: []}, mode);
+        assert.deepStrictEqual(fs.readdirSync(w).sort(), ['h', 'new'], mode);
+      } finally {
+        fs.rmSync(base, {recursive: true, force: true});
+        base = null;
+      }
+    }
   });
 
   // A module must not choose its own /app: a package.json that is a symlink

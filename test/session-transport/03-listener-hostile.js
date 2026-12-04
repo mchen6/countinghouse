@@ -70,7 +70,7 @@ describe('session-transport 03: the listener against hostile peers (#245 review)
     it('an M head of 8 MiB after HELLO closes at once, buffering nothing', async() => {
       await start({listener: {preAuthDeadlineMs: 10000}});
       const c = await shim.connect(sock);
-      c.send('H', {protocol: 1, nc: handshake.newChallenge().toString('base64')});
+      c.send('H', {protocol: 2, nc: handshake.newChallenge().toString('base64')});
       assert.ok(await c.next('P') != null);
       c.raw(head('M', 8 * 1024 * 1024));
       assert.ok(await until(() => c.closed(), 500), 'closed from the head, long before the deadline');
@@ -85,9 +85,9 @@ describe('session-transport 03: the listener against hostile peers (#245 review)
       b.send('A', {mc: Buffer.alloc(32).toString('base64')});
       assert.ok(await until(() => b.closed(), 500));
       const d = await shim.connect(sock);
-      d.send('H', {protocol: 1, nc: handshake.newChallenge().toString('base64')});
+      d.send('H', {protocol: 2, nc: handshake.newChallenge().toString('base64')});
       await d.next('P');
-      d.send('H', {protocol: 1, nc: handshake.newChallenge().toString('base64')});
+      d.send('H', {protocol: 2, nc: handshake.newChallenge().toString('base64')});
       assert.ok(await until(() => d.closed(), 500));
     });
 
@@ -131,11 +131,11 @@ describe('session-transport 03: the listener against hostile peers (#245 review)
       await start();
       const c = await shim.connect(sock);
       const nc = handshake.newChallenge();
-      c.send('H', {protocol: 1, nc: nc.toString('base64')});
+      c.send('H', {protocol: 2, nc: nc.toString('base64')});
       const prove = await c.json('P');
       const ns = Buffer.from(prove.ns, 'base64');
       const bad = {mc: handshake.clientMac(handshake.newSecret(), 1, ns, nc).toString('base64')};
-      const good = {mc: handshake.clientMac(secret, 1, ns, nc).toString('base64')};
+      const good = {mc: handshake.clientMac(secret, 2, ns, nc).toString('base64')};
       c.raw(Buffer.concat([frames.encode('A', JSON.stringify(bad)), frames.encode('A', JSON.stringify(good))]));
       assert.strictEqual((await c.json('R')).code, 'BAD_PROOF');
       assert.strictEqual(await c.next('W', 300), null, 'no WELCOME');
@@ -179,7 +179,7 @@ describe('session-transport 03: the listener against hostile peers (#245 review)
       const s = registry._byId.get(a.welcome.session);
       s.notify({jsonrpc: '2.0', method: 'notifications/message'});
       s.record({kind: 'value'});
-      s.forget();
+      s.replace([]);
       const asked = s.askConditions();
       assert.strictEqual(await a.c.next(null, 200), null, 'nothing written to an unsettled connection');
       a.c.send('C', {op: 'client', status: 'ok', conditions: 'yes', repo: null, token: null});
@@ -214,7 +214,7 @@ describe('session-transport 03: the listener against hostile peers (#245 review)
       assert.strictEqual(detaches.length, 1, 'no second detach without an attach between');
     });
 
-    it('a replay is taken once per connection, and one of more than 64 entries closes', async() => {
+    it('a replay is taken once per connection: a second, or one of more than 64 entries, closes it', async() => {
       await start();
       const a = await shim.session(sock, secret);
       const s = opened[0];
@@ -222,7 +222,10 @@ describe('session-transport 03: the listener against hostile peers (#245 review)
       s.on('replay', (e) => seen.push(e));
       a.c.send('C', {op: 'replay', entries: [{n: 1}]});
       a.c.send('C', {op: 'replay', entries: [{n: 2}]});
-      await tick(100);
+      // (a second replay on one connection is no protocol: closed, so a shim
+      // that sent one attaches again and replays once, never waiting out an
+      // answer that would not come)
+      assert.ok(await until(() => a.c.closed()), 'a second replay closes the connection');
       assert.deepStrictEqual(seen, [[{n: 1}]]);
       const b = await shim.session(sock, secret);
       b.c.send('C', {op: 'replay', entries: Array.from({length: 65}, (_, i) => ({n: i}))});
@@ -230,14 +233,68 @@ describe('session-transport 03: the listener against hostile peers (#245 review)
       a.c.end();
     });
 
+    // (a replay's lost is true or absent: any other value is no protocol, and
+    // closes the connection, as a malformed replay does)
+    it('a replay whose lost is not true closes the connection; lost true, or none, is passed on', async() => {
+      await start();
+      // (the shared vectors' replayLost and replayLostNone, as the shim sends them; and a replay with no lost)
+      const seen = [];
+      for (const frame of [JSON.parse(V.control.replayLost.json), JSON.parse(V.control.replayLostNone.json), {op: 'replay', entries: [{n: 1}]}]) {
+        const a = await shim.session(sock, secret);
+        const s = opened[opened.length - 1];
+        const got = new Promise((r) => s.once('replay', (e, l) => r([e, l])));
+        a.c.send('C', frame);
+        seen.push(await got);
+        a.c.end();
+      }
+      assert.deepStrictEqual(seen, [[[{kind: 'value', name: 'maxOutputBytes', value: 1048576}], true], [[], true], [[{n: 1}], false]]);
+      for (const lost of [false, 'true', 1, null, {}]) {
+        const b = await shim.session(sock, secret);
+        const s = opened[opened.length - 1];
+        let emitted = false;
+        s.on('replay', () => { emitted = true; });
+        b.c.send('C', {op: 'replay', entries: [], lost});
+        assert.ok(await until(() => b.c.closed()), JSON.stringify(lost));
+        assert.strictEqual(emitted, false, JSON.stringify(lost));
+      }
+    });
+
+    // (a shim that, on a new session holding records, sends replay before
+    // its first client frame: the welcomed connection is closed, never
+    // settled; the session it opened ends with it, so the next attach's
+    // resume is refused and it opens a new session again)
+    it('a welcomed connection whose first frame is a replay, then its client frame, is closed unsettled; its session ends, its resume refused', async() => {
+      await start();
+      const a = await shim.attach(sock, secret);
+      assert.ok(a.welcome != null, 'welcomed');
+      a.c.send('C', {op: 'replay', entries: [{kind: 'value', name: 'maxOutputBytes', value: 1048576}]});
+      a.c.send('C', {op: 'client', status: 'ok', conditions: 'yes', repo: null, token: null});
+      // (closed with nothing sent: no settled, no own-runtime)
+      assert.strictEqual(await a.c.next(null, 2000), null, 'no frame before the close');
+      assert.ok(a.c.closed(), 'closed');
+      assert.strictEqual(opened.length, 0, 'never announced: no session, no replay applied');
+      assert.strictEqual(registry._byId.has(a.welcome.session), false, 'the session ended with its connection');
+      const b = await shim.attach(sock, secret, {resume: a.welcome.resumeToken});
+      assert.strictEqual(b.refused != null && b.refused.code, 'RESUME_REFUSED', JSON.stringify(b.refused));
+      b.c.end();
+      // (the same frames with client first settle, and the replay is heard)
+      const c = await shim.session(sock, secret);
+      assert.strictEqual(c.settled.op, 'settled');
+      const seen = [];
+      opened[0].on('replay', (e) => seen.push(e));
+      c.c.send('C', {op: 'replay', entries: [{kind: 'value', name: 'maxOutputBytes', value: 1048576}]});
+      assert.ok(await until(() => seen.length === 1));
+      c.c.end();
+    });
+
     it('past the session limit, a handshake is refused BUSY, as the vector has it', async() => {
       await start({listener: {maxSessions: 1}});
       const a = await shim.session(sock, secret);
       const b = await shim.connect(sock);
       const nc = handshake.newChallenge();
-      b.send('H', {protocol: 1, nc: nc.toString('base64')});
+      b.send('H', {protocol: 2, nc: nc.toString('base64')});
       const prove = await b.json('P');
-      b.send('A', {mc: handshake.clientMac(secret, 1, Buffer.from(prove.ns, 'base64'), nc).toString('base64')});
+      b.send('A', {mc: handshake.clientMac(secret, 2, Buffer.from(prove.ns, 'base64'), nc).toString('base64')});
       const r = await b.next('R');
       assert.strictEqual(Buffer.concat([Buffer.from('R'), Buffer.alloc(4)]).length, 5);
       assert.strictEqual(frames.encode('R', r.payload).toString('hex'), V.handshake.refusedCodes.BUSY.hex);
@@ -272,19 +329,40 @@ describe('session-transport 03: the listener against hostile peers (#245 review)
         return a.refused;
       };
       assert.strictEqual(JSON.stringify(await raw({wrongSecret: handshake.newSecret()})), V.handshake.refusedCodes.BAD_PROOF.json);
-      assert.strictEqual(JSON.stringify(await raw({protocol: 2})), V.handshake.refusedCodes.PROTOCOL.json);
+      // (a shim of protocol 1, from before replace: refused before any session, and counted beside the socket for
+      // ch-local's status to say how many client sessions need a restart)
+      const refusals = require('../../lib/session-transport/protocol-refusals');
+      const dir = require('path').dirname(sock);
+      await refusals.flush();
+      const before = refusals.read(dir);
+      assert.strictEqual(JSON.stringify(await raw({protocol: 1})), V.handshake.refusedCodes.PROTOCOL.json);
+      // (a protocol not older than ours -- a newer one, a missing one -- is refused too, and never counted)
+      assert.strictEqual(JSON.parse(JSON.stringify(await raw({protocol: 3}))).code, 'PROTOCOL');
+      await refusals.flush();
+      const counted = refusals.read(dir);
+      assert.ok(counted != null && counted.count === (before != null ? before.count : 0) + 1, JSON.stringify([before, counted]));
+      assert.ok(!JSON.stringify(counted).includes(secret.toString('hex')), 'no secret in it');
       assert.strictEqual(JSON.stringify(await raw({resume: 'rt_unknown'})), V.handshake.refusedCodes.RESUME_REFUSED.json);
     });
 
-    it('settled, own-runtime, drain, record, forget and conditions? as their vectors', async() => {
+    it('settled, own-runtime, drain, record, replace and conditions? as their vectors', async() => {
       await start();
       const a = await shim.session(sock, secret);
       assert.strictEqual(JSON.stringify(a.settled), V.control.settled.json);
       const s = opened[0];
       s.record({kind: 'value', name: 'maxOutputBytes', value: 1048576});
       assert.strictEqual(JSON.stringify(await a.c.json('C')), V.control.record.json);
-      s.forget();
-      assert.strictEqual(JSON.stringify(await a.c.json('C')), V.control.forget.json);
+      s.replace([{kind: 'value', name: 'maxOutputBytes', value: 1048576}]);
+      assert.strictEqual(JSON.stringify(await a.c.json('C')), V.control.replace.json);
+      s.replace([]);
+      assert.strictEqual(JSON.stringify(await a.c.json('C')), V.control.replaceNone.json);
+      // the answer to a replay or a restore (#596)
+      s.tightenings(true, 'replay');
+      assert.strictEqual(JSON.stringify(await a.c.json('C')), V.control.tighteningsKept.json);
+      s.tightenings(false, 'replay');
+      assert.strictEqual(JSON.stringify(await a.c.json('C')), V.control.tighteningsLostReplay.json);
+      s.tightenings(false, 'restore');
+      assert.strictEqual(JSON.stringify(await a.c.json('C')), V.control.tighteningsLostRestore.json);
       s.askConditions();
       const q = await a.c.json('C');
       assert.deepStrictEqual(Object.keys(q), Object.keys(JSON.parse(V.control.conditionsAsk.json)));

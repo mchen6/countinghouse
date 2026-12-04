@@ -228,8 +228,12 @@ describe('validation 26: module settings at a call (lib/settings-gate.js)', () =
       const err = gate.requiredRefusal(dm, dm.idOf('weather-tool'), true);
       assert.strictEqual(err.code, 'SETTING_REQUIRED');
       assert.match(err.message, /weather-tool needs a setting: defaultRepo \(Default repository\)/);
-      assert.match(err.message, /Ask the user for the value \(do not guess\)/);
-      assert.match(err.message, /ch-local settings set weather-tool\.defaultRepo/);
+      // (a text value is the user's to set, in their own terminal: no hint
+      // offers the conversation)
+      // (the command carries no value: ch-local asks for it, at the terminal,
+      // and it stays out of the conversation and the shell's history)
+      assert.match(err.message, /Ask the user to run `[^`]*ch-local[^`]* settings set weather-tool\.defaultRepo` in their own terminal; it asks for the value\. Do not guess it\./);
+      assert.doesNotMatch(err.message, /then set it/);
       assert.deepStrictEqual(err.fields.missingSettings, ['defaultRepo']);
     });
 
@@ -272,6 +276,33 @@ describe('validation 26: module settings at a call (lib/settings-gate.js)', () =
       const set = stateWith({r: {type: 'string', required: true}}, {r: 'eu'});
       assert.strictEqual(gate.requiredRefusal(dm, dm.idOf('m'), true, set), null);
       assert.ok(gate.requiredRefusal(dm, dm.idOf('m'), true) != null);
+    });
+
+    // (the dry run, walk step 9: ch-local is on no PATH) with ch-local's
+    // launcher known, the command the hint names goes through it
+    it('with ch-local\'s launcher known, the hint\'s command goes through it', async () => {
+      const fs = require('fs');
+      const path = require('path');
+      const heldBack = require('../../lib/held-back');
+      const home = require('../helpers/test-tmp').mkdtemp('ch-validation-26-');
+      const kept = {heldBackFile: options.heldBackFile, settingsFile: options.settingsFile};
+      try {
+        fs.mkdirSync(path.join(home, 'bin'));
+        fs.writeFileSync(path.join(home, 'bin', 'ch-local.js'), '// launcher');
+        const launcher = fs.realpathSync.native(path.join(home, 'bin', 'ch-local.js'));
+        // (private as ch-local writes it, Windows' ACL included)
+        require('../helpers/private-auth').writePrivate(path.join(home, 'held-back.json'), JSON.stringify({v: 1, modules: [], launcher}));
+        Object.assign(options, {heldBackFile: path.join(home, 'held-back.json'), settingsFile: path.join(home, 'settings.json')});
+        heldBack.resetForTests();
+        await heldBack.ready();
+        const dm = dmWith({'m': {state: stateWith({r: {type: 'string', required: true}})}});
+        const err = gate.requiredRefusal(dm, dm.idOf('m'), true);
+        assert.ok(err.message.includes(`run \`node "${launcher}" settings set m.r\``), err.message);
+      } finally {
+        Object.assign(options, kept);
+        heldBack.resetForTests();
+        require('../helpers/test-tmp').remove(home);
+      }
     });
 
     it('on a server outside ch-local, the operator\'s file is named, never ch-local', () => {

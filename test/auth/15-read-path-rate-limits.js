@@ -1,3 +1,4 @@
+const assert  = require('assert');
 const fs      = require('fs');
 const {deviceIDForName} = require('../../lib/call-address');
 const waitForReady = require('../helpers/wait-for-ready');
@@ -29,6 +30,8 @@ const openUrl           = `http://127.0.0.1:${OPEN_PORT}`;
 const OPEN_CONFIG_PATH  = `/tmp/countinghouse-test-auth-15-open-${process.pid}.json`;
 
 const ALICE = `alice-key-15-${process.pid}`;
+// (a key granted only a device no module serves: every module tool is outside its grants)
+const BOB = `bob-key-15-${process.pid}`;
 
 // Small on purpose: the limiter's interval is fixed at 1000ms
 // (lib/countinghouse-interface.js), so a burst has to overrun the budget
@@ -43,6 +46,7 @@ const DEVICE_ID = deviceIDForName('echo-device');
 function authConfig() {
   const config = {};
   config[ALICE] = {userName: 'alice', devices: ['*']};
+  config[BOB] = {userName: 'bob', devices: [deviceIDForName('no-such-device-15')]};
   return config;
 }
 
@@ -167,6 +171,49 @@ describe('auth 15: the authenticated read paths are rate limited', function() {
         return done();
       });
     });
+  });
+
+  // A name the key can't use spends its unit as any tools/call does (REST counts it too), and over the budget it gets the
+  // limit's answer, the same as a tool it can use: so a key can't send unseen names without limit, and a limited key learns
+  // nothing of which names exist (under the budget an unseen name is the unknown tool's, as before).
+  const UNSEEN = {jsonrpc: '2.0', id: 1, method: 'tools/call', params: {name: 'no_such_tool_15', arguments: {}}};
+  const SEEN = {jsonrpc: '2.0', id: 1, method: 'tools/call', params: {name: 'echo_device_echoservice_echo', arguments: {foo: [{item1: 'x'}], bar: 'y'}}};
+  const toolLimited = (r) => r.res != null && r.res.body != null && r.res.body.result != null && r.res.body.result.isError === true &&
+    toolErrorCode(r.res.body.result) === 'RATE_LIMIT_EXCEEDED';
+  const unknownTool = (r) => r.res != null && r.res.body != null && r.res.body.error != null && r.res.body.error.code === -32602;
+  // (the answer with its numbers and its id taken out: when to retry differs by the window's moment, never by the name)
+  const shapeOf = (r) => JSON.parse(JSON.stringify(r.res.body, (k, v) => (k === 'id' ? undefined : typeof(v) === 'number' ? 0 : v)));
+  it('tools/call on a name the key can\'t use spends its unit: a burst of them is denied, with a usable tool\'s limited answer', (done) => {
+    drain(() => burst(BURST, (cb) => mcpReq(url, ALICE, UNSEEN, cb), (unseen) => {
+      const denied = unseen.filter(toolLimited);
+      if (denied.length === 0) return done(new Error(`no unseen-name call in a burst of ${BURST} was limited: ${JSON.stringify(unseen.map((r) => r.res && r.res.body))}`));
+      // (the rest, within the budget, are the unknown tool's, as before)
+      if (!unseen.every((r) => toolLimited(r) || unknownTool(r))) return done(new Error(`an unseen-name answer of another kind: ${JSON.stringify(unseen.map((r) => r.res && r.res.body))}`));
+      return drain(() => burst(BURST, (cb) => mcpReq(url, ALICE, SEEN, cb), (seen) => {
+        const seenDenied = seen.filter(toolLimited);
+        if (seenDenied.length === 0) return done(new Error('no call of a usable tool was limited'));
+        try {
+          assert.deepStrictEqual(shapeOf(denied[0]), shapeOf(seenDenied[0]), 'the same limited answer for a name it can\'t use as for one it can');
+          assert.strictEqual(denied[0].res.status, seenDenied[0].res.status);
+        } catch (e) { return done(e); }
+        // (a registered tool outside a key's grants: the unknown tool's within the budget, the same limited answer over it)
+        return drain(() => burst(BURST, (cb) => mcpReq(url, BOB, SEEN, cb), (outside) => {
+          const outsideDenied = outside.filter(toolLimited);
+          if (outsideDenied.length === 0 || !outside.every((r) => toolLimited(r) || unknownTool(r))) {
+            return done(new Error(`a tool outside the key's grants, in a burst: ${JSON.stringify(outside.map((r) => r.res && r.res.body))}`));
+          }
+          try { assert.deepStrictEqual(shapeOf(outsideDenied[0]), shapeOf(seenDenied[0])); } catch (e) { return done(e); }
+          return done();
+        }));
+      }));
+    }));
+  });
+  // (a burst, as the other cases: every call of it counted, refused ones too, so the window right after it is full)
+  it('the budget is shared: a burst of unseen names exhausts a usable tool\'s allowance too', (done) => {
+    drain(() => burst(BURST, (cb) => mcpReq(url, ALICE, UNSEEN, cb), () => mcpReq(url, ALICE, SEEN, (err, res) => {
+      if (err) return done(err);
+      return toolLimited({res}) ? done() : done(new Error(`a usable tool's call right after a burst of ${BURST} unseen names was not limited: ${JSON.stringify(res.body)}`));
+    })));
   });
 
   // #482's high, round 3, 2: the task-creation limiter's refusal is the
@@ -464,5 +511,50 @@ describe('auth 15b: without --apiKeyRateLimit nothing is limited', function() {
       }
       return done();
     });
+  });
+});
+
+// (the review of #614: a key whose grants could not be read spends its unit
+// too, as an unseen name does, before it is answered; in a child process,
+// the gateway loaded with the grants' read failing and the limiter stubbed)
+describe('auth 15: a tools/call whose key\'s grants could not be read spends its unit first', function() {
+  this.timeout(30000);
+  const path = require('path');
+  const ROOT15 = path.join(__dirname, '..', '..');
+  const run = (limited) => {
+    const child = `
+      const W = process.argv[1];
+      const reg = require(W + '/lib/mcp/tool-registry');
+      reg.grantsForCall = (key, identify, cb) => setImmediate(() => cb(null, null, Object.assign(new Error('the grants could not be read'), {code: 'SYSTEM_ERROR'}), {isAdmin: false}));
+      let counted = 0;
+      const gate = require(W + '/lib/rate-limit-gate');
+      gate.check = (iface, key, cb) => { counted++; const { CountinghouseError } = require(W + '/lib/countinghouse-error');
+        return setImmediate(() => cb(${limited}, ${limited} ? new CountinghouseError('RATE_LIMIT_EXCEEDED') : undefined)); };
+      require(W + '/lib/cli-options').setOptions({workerThread: true, requestTimeout: 30});
+      require(W + '/lib/logger').createLogger();
+      const gw = require(W + '/lib/mcp/gateway');
+      // (an interface with no device: the tool table builds empty)
+      const iface = {deviceManager: {getAllDeviceSpecs: () => ({}), deviceMap: {}}};
+      gw.handle({jsonrpc: '2.0', id: 9, method: 'tools/call', params: {name: 'no_such_tool_15', arguments: {}}}, iface, 'k-15', (err, res) => {
+        console.log(JSON.stringify({counted, res}));
+        process.exit(0);
+      });
+      setTimeout(() => { console.log('{}'); process.exit(3); }, 10000);`;
+    const r = require('child_process').spawnSync(process.execPath, ['-e', child, ROOT15], {encoding: 'utf8', timeout: 30000});
+    const line = r.stdout.trim().split('\n').filter((l) => l.startsWith('{')).pop() || '{}';
+    return Object.assign(JSON.parse(line), {stderr: r.stderr.slice(-600)});
+  };
+
+  it('under the budget: counted, then the provider\'s failure, as for every name', () => {
+    const out = run(false);
+    assert.strictEqual(out.counted, 1, JSON.stringify(out));
+    assert.ok(out.res != null && out.res.error != null && /could not be read/.test(out.res.error.message), JSON.stringify(out));
+  });
+
+  it('over the budget: counted, and the limit\'s answer, as for a tool the key can use', () => {
+    const out = run(true);
+    assert.strictEqual(out.counted, 1, JSON.stringify(out));
+    assert.ok(out.res != null && out.res.result != null && out.res.result.isError === true, JSON.stringify(out));
+    assert.strictEqual(toolErrorCode(out.res.result), 'RATE_LIMIT_EXCEEDED', JSON.stringify(out));
   });
 });

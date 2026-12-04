@@ -17,11 +17,15 @@ no manual first publish is needed. On npmjs.com: **countinghouse → Settings
 | Organization or user | `mchen6` |
 | Repository | `countinghouse` |
 | Workflow filename | `publish.yml` |
-| Environment name | leave empty |
+| Environment name | `npm-release` |
 | Allowed actions | `npm stage publish` **and** `npm publish` |
 
-Allowing `npm publish` is what makes a release automatic; configurations
-created after September 2026 default to staged publishing, which asks the
+The publish job runs in the repository's `npm-release` environment and waits
+there for the maintainer's approval before it publishes.
+
+Allowing `npm publish` lets the workflow publish once its job is approved in
+the `npm-release` environment. Configurations created after September 2026
+default to staged publishing only, under which npm would also ask the
 maintainer to approve each release with 2FA. Then **Settings → Publishing
 access → "Require two-factor authentication and disallow tokens"**, which
 blocks token publishes and does not affect trusted publishing.
@@ -38,8 +42,8 @@ ready to tag. If it expires, delete it and create it again.
    match package.json, or a commit not on master) and push the tag:
 
 ```
-git tag v7.2.0 <sha>
-git push origin v7.2.0
+git tag v8.0.0 <sha>
+git push origin v8.0.0
 ```
 
 The workflow checks the npm version (11.5.1 or later is required), prints

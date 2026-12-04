@@ -24,7 +24,11 @@ function writeModule(dir, {name, version = '1.0.0', role, calls, service = 'svc'
   return dir;
 }
 
-describe('stdio 38: modules in place, server-free (M4 Task 2)', () => {
+// (its hooks and cases write modules to disk: a slow Windows runner took
+// the before hook over mocha's 2 s default, master's run 46040609989; each
+// ends with its own work, 30 s at most)
+describe('stdio 38: modules in place, server-free (M4 Task 2)', function() {
+  this.timeout(30000);
   const cli = require('../../lib/cli-options');
   const settingsTool = require('../../lib/settings-tool');
   let mip = null;
@@ -161,25 +165,41 @@ describe('stdio 38: modules in place, server-free (M4 Task 2)', () => {
   describe('credentials in a load message (section 7.3)', () => {
     const credentials = require('../../lib/remote/credentials');
     const ORIGIN = 'https://api.example.com';
+    // a binding: its slot, and the endpoint and tools the key was given for
+    const bind = (slot, tools = ['search', 'fetch']) => ({slot: slot, url: `${ORIGIN}/mcp/`, headers: {}, tools: tools});
     let saved = null;
     before(() => {
       saved = credentials.snapshot();
       const file = path.join(root, 'allow.json');
-      fs.writeFileSync(file, JSON.stringify({version: 2, modules: {'@t/ch-step-s': {[ORIGIN]: {API_KEY: 'COUNTINGHOUSE_CREDENTIAL_1'}}}}));
+      fs.writeFileSync(file, JSON.stringify({version: 2, modules: {'@t/ch-step-s': {[ORIGIN]: {API_KEY: bind('COUNTINGHOUSE_CREDENTIAL_1')}}}}));
       credentials.configure(file);
     });
     after(() => credentials.restore(saved));
 
     it('taken as the module\'s allowance when it repeats the start\'s file', () => {
-      const r = mip.readModuleRequest(msg({credentials: {'@t/ch-step-s': {[ORIGIN]: {API_KEY: 'COUNTINGHOUSE_CREDENTIAL_1'}}}}), {needsDirs: true});
-      assert.strictEqual(r.credentials.get('@t/ch-step-s').get(ORIGIN).get('API_KEY'), 'COUNTINGHOUSE_CREDENTIAL_1');
+      const r = mip.readModuleRequest(msg({credentials: {'@t/ch-step-s': {[ORIGIN]: {API_KEY: bind('COUNTINGHOUSE_CREDENTIAL_1')}}}}), {needsDirs: true});
+      assert.deepStrictEqual(r.credentials.get('@t/ch-step-s').get(ORIGIN).get('API_KEY'), bind('COUNTINGHOUSE_CREDENTIAL_1'));
+      // (narrower too: the same slot and endpoint, fewer tools)
+      const ep = bind('COUNTINGHOUSE_CREDENTIAL_1', ['search']);
+      // (through the load handler's own shape check, as a control message arrives)
+      const r2 = readAsLoaded(msg({credentials: {'@t/ch-step-s': {[ORIGIN]: {API_KEY: ep}}}}));
+      assert.deepStrictEqual(r2.credentials.get('@t/ch-step-s').get(ORIGIN).get('API_KEY'), ep);
     });
 
     it('refused: an environment name that is not a slot, a slot the start did not name, a module not in dirs', () => {
-      refusedWith(msg({credentials: {'@t/ch-step-s': {[ORIGIN]: {API_KEY: 'PATH'}}}}), /slot/);
-      refusedWith(msg({credentials: {'@t/ch-step-s': {[ORIGIN]: {API_KEY: 'COUNTINGHOUSE_CREDENTIAL_2'}}}}), /not named by the start's file/);
-      refusedWith(msg({credentials: {'@t/ch-step-x': {[ORIGIN]: {API_KEY: 'COUNTINGHOUSE_CREDENTIAL_1'}}}}), /which dirs does not/);
+      refusedWith(msg({credentials: {'@t/ch-step-s': {[ORIGIN]: {API_KEY: bind('PATH')}}}}), /slot/);
+      refusedWith(msg({credentials: {'@t/ch-step-s': {[ORIGIN]: {API_KEY: bind('COUNTINGHOUSE_CREDENTIAL_2')}}}}), /not named by the start's file/);
+      refusedWith(msg({credentials: {'@t/ch-step-x': {[ORIGIN]: {API_KEY: bind('COUNTINGHOUSE_CREDENTIAL_1')}}}}), /which dirs does not/);
       refusedWith(msg({credentials: []}), /credentials is an object/);
+    });
+
+    it('refused: a bare slot, or a binding with no tool list, though the start\'s slot -- a key always names what it is for', () => {
+      const shape = /each credential is \{slot, url, headers, tools\}/;
+      refusedWith(msg({credentials: {'@t/ch-step-s': {[ORIGIN]: {API_KEY: 'COUNTINGHOUSE_CREDENTIAL_1'}}}}), shape);
+      refusedWith(msg({credentials: {'@t/ch-step-s': {[ORIGIN]: {API_KEY: {...bind('COUNTINGHOUSE_CREDENTIAL_1'), tools: null}}}}}), shape);
+      // (and past the shape check, by the request itself, as the start's file is checked)
+      assert.throws(() => mip.readModuleRequest(msg({credentials: {'@t/ch-step-s': {[ORIGIN]: {API_KEY: 'COUNTINGHOUSE_CREDENTIAL_1'}}}}), {needsDirs: true}),
+        /API_KEY must be exactly \{"slot", "url", "headers", "tools"\}/);
     });
   });
 
@@ -218,6 +238,11 @@ describe('stdio 38: modules in place, server-free (M4 Task 2)', () => {
     it('an untrusted ceiling refuses', () => {
       settingsTool.ceilingForControl(() => ({state: 'untrusted', file: '/etc/countinghouse/ceiling.json', problem: 'writable by others'}));
       assert.strictEqual(mip.moduleCeilingRefusal(names).code, 'SETTING_CEILING_UNTRUSTED');
+    });
+
+    it('a ceiling --hardened can\'t read refuses, said as --hardened\'s', () => {
+      settingsTool.ceilingForControl(() => ({state: 'untrusted', file: '/etc/countinghouse/ceiling.json', problem: 'it cannot be examined under --hardened (ERR_ACCESS_DENIED)', hardened: true}));
+      assert.strictEqual(mip.moduleCeilingRefusal(names).code, 'SETTING_CEILING_HARDENED');
     });
   });
 });

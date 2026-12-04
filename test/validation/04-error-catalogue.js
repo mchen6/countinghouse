@@ -27,16 +27,45 @@ describe('validation 04: the error catalogue (logger-design §5.3)', () => {
   const {CODES} = require('../../lib/error-catalogue');
   const text = sources().map((f) => fs.readFileSync(f, 'utf8')).join('\n');
 
+  // A notice told before a session joined, as that session reads it, and the
+  // one line saying how many were let go (lib/notices.js, standing notices):
+  // word for word (test/sessions/38)
+  it('the standing notices\' words', () => {
+    const {standingWords} = require('../../lib/notices');
+    assert.strictEqual(standingWords.earlier(Date.parse('2026-11-28T12:00:00.000Z'), 'a notice'), 'Earlier, before this session joined (2026-11-28T12:00:00.000Z): a notice');
+    assert.strictEqual(standingWords.resumed(Date.parse('2026-11-28T12:00:00.000Z'), 'a notice'), 'After a runtime restart, before this session resumed (2026-11-28T12:00:00.000Z): a notice');
+    assert.strictEqual(standingWords.dropped(1), '1 earlier notice from this run is not shown here: a session that joins later is given only the newest (5 of each kind, up to 64 kinds, from the last 24 hours)');
+    assert.strictEqual(standingWords.dropped(3), '3 earlier notices from this run are not shown here: a session that joins later is given only the newest (5 of each kind, up to 64 kinds, from the last 24 hours)');
+  });
+
+  // The sentence a no-form settings answer gains when the asking session's own lower value is why the terminal
+  // command it names would not move it (lib/settings-tool.js withOwnLower): business's words, word for word. The
+  // answers' codes and catalogue texts are unchanged; this is appended only in that case (test/sessions/10).
+  it('the own-lower sentence: business\'s words', () => {
+    assert.deepStrictEqual(require('../../lib/settings-tool').OWN_LOWER, {
+      lead: 'This session keeps its own lower value ({current}), so that command alone won\'t change {name} here: ',
+      restart: 'after it, restart your client to get a session with the new value.',
+      ask: 'after it, ask again here to raise this session\'s value too.',
+      paused: 'after it, ask again here once the pause on new questions ends (at most 30 minutes), or restart your client.',
+      restartRuntime: 'after it, run `{restart}` so the shared runtime starts with the new value, then restart your client: this session keeps its own lower value across that restart.',
+      restartRuntimeShort: 'after it, run `{restart}`, then restart your client: this session keeps its own lower value across that restart.'
+    });
+  });
+
   // M6 (#413 rev 3 section 11): a module, never a pack, in the texts
   it('names a module, never a pack: the section 11 texts', () => {
     assert.strictEqual(CODES.PART_MISSING.en, 'A module this one calls is not installed or not available, so it was not loaded');
-    assert.strictEqual(CODES.PART_MISSING.zh, '此模块调用的某个模块未安装或不可用，因此未加载');
     assert.strictEqual(CODES.TOOL_NAME_TAKEN.en, 'A module\'s tool name is already taken by another tool, so the module was not loaded');
-    assert.strictEqual(CODES.TOOL_NAME_TAKEN.zh, '该模块的工具名已被其他工具占用，因此未加载该模块');
     assert.strictEqual(CODES.PROMPT_NAME_TAKEN.en, 'A module\'s prompt name is already taken by another prompt, so the module was not loaded');
-    assert.strictEqual(CODES.PROMPT_NAME_TAKEN.zh, '该模块的提示名已被其他提示占用，因此未加载该模块');
-    const saysPack = Object.entries(CODES).filter(([, e]) => /\bpacks?\b/i.test(e.en) || /工具包/.test(e.zh)).map(([c]) => c);
+    const saysPack = Object.entries(CODES).filter(([, e]) => /\bpacks?\b/i.test(e.en)).map(([c]) => c);
     assert.deepStrictEqual(saysPack, []);
+  });
+
+  // (the runtime's own subscription total: not its request limit, which
+  // RUNTIME_BUSY says; retried once one closes)
+  it('says the runtime\'s subscription total as it is', () => {
+    assert.deepStrictEqual(CODES.SUBSCRIPTIONS_FULL, {kind: 'runtime', retryable: true, httpStatus: 503, mcpCode: null,
+      en: 'The runtime has as many subscriptions open as it allows; retry once one closes'});
   });
 
   it('has every code lib/ constructs an error with', () => {
@@ -74,7 +103,7 @@ describe('validation 04: the error catalogue (logger-design §5.3)', () => {
     assert.deepStrictEqual(left, []);
   });
 
-  it('gives every entry a kind, retryable, httpStatus, mcpCode, and en and zh text', () => {
+  it('gives every entry a kind, retryable, httpStatus, mcpCode and its text, in English alone', () => {
     for (const [code, e] of Object.entries(CODES)) {
       assert.ok(/^[A-Z][A-Z0-9_]+$/.test(code), code);
       assert.ok(KINDS.includes(e.kind), `${code}: kind ${e.kind}`);
@@ -82,7 +111,7 @@ describe('validation 04: the error catalogue (logger-design §5.3)', () => {
       assert.ok(Number.isInteger(e.httpStatus) && e.httpStatus >= 400 && e.httpStatus <= 599, `${code}: httpStatus ${e.httpStatus}`);
       assert.strictEqual(e.mcpCode, null, code);
       assert.ok(typeof(e.en) === 'string' && e.en.length > 0, `${code}: en`);
-      assert.ok(typeof(e.zh) === 'string' && e.zh.length > 0, `${code}: zh`);
+      assert.deepStrictEqual(Object.keys(e).sort(), ['en', 'httpStatus', 'kind', 'mcpCode', 'retryable'], code);
     }
   });
 });

@@ -9,7 +9,8 @@
         "transport": "streamable-http",
         "url": "http://127.0.0.1:9688/mcp",
         "headers": {"X-MCP-Toolsets": "actions,repos"},
-        "credential": {"env": "CH_TEST_REMOTE_TOKEN"}
+        "credential": {"env": "CH_TEST_REMOTE_TOKEN"},
+        "tools": ["echo_text", "fails", "slow"]
       }
     ]
   }

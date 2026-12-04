@@ -10,7 +10,7 @@ cross-worker calls going forward (see "Retired numbers" at the end).
 
 All three benchmark tables below were re-measured together on 2026-10-26, on
 a 2-vCPU VMware guest (Intel Core i7-6600U @ 2.60 GHz, 7.2 GB), Node v24.21.0, at commit `3d9599d`, otherwise idle, with three independent runs per script (`--runs 3`).
-Raw output: [`perf/results/2026-10-26/`](https://github.com/mchen6/countinghouse/blob/master/perf/results/2026-10-26/README.md).
+Raw output: [`perf/results/2026-10-26/`](https://github.com/mchen6/countinghouse/blob/v8.0.0/perf/results/2026-10-26/README.md).
 
 ## The problem
 
@@ -48,10 +48,18 @@ which internal path a cross-worker call takes.
 Making this path the default (7.1.0) is a trade, not a free speed-up, and
 the two paths do not check the same things at the same moments:
 
-- **Authorization is checked when a channel opens, not on every hop.** On
-  the main-thread-routed path each hop passes `userAuth` before it is
-  routed. Here the same check runs once, at brokering time, and the channel
-  it grants is good for every device the callee worker hosts (D3).
+- **Authorization is checked when a channel opens, and on a hop only for an
+  identity the channel holds no grant for.** On the main-thread-routed path
+  each hop passes `userAuth` before it is routed. Here the same check runs
+  once, at brokering time, and the channel it grants is good for every
+  device the callee worker hosts (D3). A module can move to another identity
+  while the channel stays open, through a reloaded change to `auth.json` or
+  `bind-module` with sqlite, either taking effect at the next module load. A
+  call by an identity the channel holds no grant for runs that identity's
+  check at that call, within `--peerChannelAuthLookupTimeoutMs`. If not
+  granted, it is refused (`PEER_NOT_GRANTED`, or `SYSTEM_ERROR_USERDB_NA`
+  when the check can't be confirmed) and checked again at its next call;
+  once granted, the identity is recorded on the channel from then on.
 - **A grant revoked while the server runs closes the channel within
   seconds, not on the next hop.** Nothing tells the server about a
   revocation (the sqlite CLI writes the db file from another process), so
@@ -64,12 +72,15 @@ the two paths do not check the same things at the same moments:
   reaching a device for up to one interval; on the main-thread-routed path
   the revocation applies to the very next hop. Restoring the grant needs no
   restart. `0` turns the re-check off, and an open channel then outlives a
-  revocation until its worker restarts. With the file AuthProvider none of
-  this can arise, because the auth file is read once at startup. Test:
+  revocation until its worker restarts. With the file AuthProvider, a
+  revocation arises when `auth.json` is reloaded (`POST /reload-auth` or the
+  `countinghouse_reload_auth` tool). Test:
   `test/auth/19-peer-channel-revocation.js`, against sqlite and its real
   CLI.
-- **Module code can see four more error codes:** `PEER_GONE`,
-  `PEER_CHANNEL_TIMEOUT`, `PEER_SELF_TARGET`, `PEER_NO_HANDLER`.
+- **Module code can see five more error codes:** `PEER_GONE`,
+  `PEER_CHANNEL_TIMEOUT`, `PEER_SELF_TARGET`, `PEER_NO_HANDLER`, and
+  `PEER_CALLEE_BUSY` (the runtime refused the call because the called module
+  was busy; retryable).
 - **Billing is identical on both paths**, and per-hop rate limiting is
   enforced on neither; see `docs/cross-cutting-matrix.md`.
 
@@ -80,7 +91,7 @@ below say how little that costs for most workloads.
 ## Benchmark: main-thread-routed vs. direct peer channel
 
 Produced by `perf/direct-peer-channels-perf.js --runs 3` on a 2-vCPU VMware guest (Intel Core i7-6600U @ 2.60 GHz, 7.2 GB), Node v24.21.0, at commit `3d9599d`,
-module sandbox `audit` (the default). Two purpose-built
+module sandbox `audit` (the default then). Two purpose-built
 fixture modules (`pre-installed-packages/perf-caller-demo`,
 `perf-callee-demo`) round-trip a payload of a given size through
 `ServiceClient.invoke()`; "hop latency" below is measured server-side
@@ -130,7 +141,7 @@ single configuration across the three runs, printed by the script under the
 table. Mid-concurrency cells move the most from run to run, which is why the
 summary only calls a difference when the ranges separate. A comparison of two
 single runs cannot resolve differences of that size; re-run
-`perf/direct-peer-channels-perf.js --runs 3` yourself — it prints its own
+`perf/direct-peer-channels-perf.js --runs 3 --moduleSandbox audit` yourself (the mode these tables were measured under) — it prints its own
 fresh summary — before relying on precise numbers for capacity planning.
 
 ## Backpressure
@@ -341,7 +352,7 @@ already, which is why the scripts generate their own.
 
 The tables and summaries below were the published figures until 2026-10-26.
 They were replaced because every script now runs three independent times and
-reports ranges, and because the code (the module sandbox, default `audit`),
+reports ranges, and because the code (the module sandbox, then defaulting to `audit`),
 the Node version and the machine all changed since they were taken. They are
 kept, unedited, so that older citations can be checked.
 
@@ -420,13 +431,13 @@ Fastest strategy per payload size: 1KB=structuredClone, 100KB=structuredClone, 1
 #### log-triage, 2026-10-26: withdrawn
 
 The 2026-10-26 log-triage run
-([`perf/results/2026-10-26/log-triage.md`](https://github.com/mchen6/countinghouse/blob/master/perf/results/2026-10-26/log-triage.md))
+([`perf/results/2026-10-26/log-triage.md`](https://github.com/mchen6/countinghouse/blob/v8.0.0/perf/results/2026-10-26/log-triage.md))
 measured "runtime adds" against an in-process baseline that ran the handlers
 one file after another, while the composite runs each file's chain
 concurrently; on two CPUs that baseline ran high and the runtime's share came
 out low. Its log-triage figures were replaced on 2026-10-27 by a run with a
 baseline scheduled like the composite
-([`perf/results/2026-10-27/`](https://github.com/mchen6/countinghouse/blob/master/perf/results/2026-10-27/README.md)).
+([`perf/results/2026-10-27/`](https://github.com/mchen6/countinghouse/blob/v8.0.0/perf/results/2026-10-27/README.md)).
 The raw output stays in the repository; its tables are not repeated here.
 
 #### log-triage, 2026-10-07, one vCPU, Node 24.21.0, countinghouse 7.1.0 (`cb68765`)

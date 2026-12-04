@@ -9,6 +9,7 @@
 const assert = require('assert');
 const options = require('../../lib/cli-options');
 const callTokens = require('../../lib/call-tokens');
+const {CountinghouseError} = require('../../lib/countinghouse-error');
 const ms = require('../../lib/module-settings');
 
 describe('validation 28: a peer match to a module whose required setting is unset runs no handler', () => {
@@ -29,15 +30,23 @@ describe('validation 28: a peer match to a module whose required setting is unse
     const replies = [];
     const callee = Object.assign(Object.create(require('../../lib/worker-message').prototype), {workerId: 86, hostModuleName: 'callee',
       settings: {settings: decl, values: ms.effective(decl, {}, {net: []}).values, version: 1},
+      // (its composition verdict decided, as every device's is once startup's verifications are: one without is answered not ready
+      // before its settings are read)
+      bindings: {'d-callee': {identity: null, module: 'callee', targets: new Set()}},
       sendPeerMeteringReplyToChild: (m) => replies.push(m)});
     const caller = {workerId: 85, bindings: {'d-caller': {identity: null, module: 'caller', targets: new Set(['d-callee|svc|act'])}}};
     const b = new PeerChannelBroker({deviceMap: {'d-callee': callee}});
-    b.channelRegistry['ch'] = {callerWM: caller, calleeWM: callee, grants: {}};
+    const pairKey = '85:86';
+    b.channelRegistry[pairKey] = {callerWM: caller, calleeWM: callee, grants: {}};
+    // (the token's identity granted the device, as a later request's open records it on a channel already open: the
+    // broker's own grant(), its messages to the workers taken by stand-ins)
+    b.grant('d-callee', 'id-k', {workerId: caller.workerId, sendPeerChannelGrantToChild: () => {}, sendPeerChannelDenyToChild: () => {}},
+      {workerId: callee.workerId, sendPeerChannelAllowToChild: (m, cb) => cb(null)}, []);
     const token = callTokens.issue({billingKey: 'k', identityKey: 'id-k', workerId: 85, deviceID: 'd-caller'});
     const now = Date.now();
-    b.announced.set('ch/1', {token, workerId: 85, channel: 'ch', at: now, deadline: now + 60000, epoch: 'e', invokeId: 1, bytes: 2, limits: null,
+    b.announced.set(`${pairKey}/1`, {token, workerId: 85, channel: pairKey, at: now, deadline: now + 60000, epoch: 'e', invokeId: 1, bytes: 2, limits: null,
       session: null, target: {deviceID: 'd-callee', serviceID: 'svc', actionName: 'act'}, inputBytes: inputBytes()});
-    b.serveMatched({channel: 'ch', invokeId: 1}, 'm1', callee, 'ch/1');
+    b.serveMatched({channel: pairKey, invokeId: 1}, 'm1', callee, `${pairKey}/1`);
     callTokens.drop(token);
     assert.strictEqual(replies.length, 1, JSON.stringify(replies));
     // as the claim (the setting's name), for the calling module to pass on:
@@ -92,8 +101,15 @@ describe('validation 28: a peer match to a module whose required setting is unse
     assert.strictEqual(forged[0].errCode, 'DEVICE_INVOKE_EXCEPTION', JSON.stringify(forged[0]));
   });
 
-  it('any other error goes on as the callee\'s own bytes', () => {
+  // (the re-check on #593, N3, moved on purpose: a code outside the catalogue with no module origin is the module's failure,
+  // as on a routed hop -- never its text crossing as the runtime's; a module's own error, origin module, still goes on as
+  // its bytes: composition 27)
+  it('a code outside the catalogue, with no module origin, is the module\'s failure: DEVICE_INVOKE_EXCEPTION', () => {
     const results = billWith('SOME_MODULE_CODE', 'its own');
-    assert.ok(results[0].errorBuffer instanceof ArrayBuffer);
+    assert.strictEqual(results[0].errCode, 'DEVICE_INVOKE_EXCEPTION', JSON.stringify(results[0]));
+    // (this path's answer, not another broker path's DEVICE_INVOKE_EXCEPTION: the handler's mark, and the catalogue's bare
+    // words -- the Reviewer's L3 on #593)
+    assert.strictEqual(results[0].errFromHandler, true, JSON.stringify(results[0]));
+    assert.strictEqual(results[0].errMsg, new CountinghouseError('DEVICE_INVOKE_EXCEPTION').message);
   });
 });

@@ -48,7 +48,7 @@ The maintainer wants one runtime per user in release 1, shared by every session.
 - **`ch-shim`, the shim: a native program (Rust, built by A), not Node.** It's what a client's config launches. It only:
   - relays the client's stdio to the runtime's session socket, byte for byte;
   - makes the handshake, and reconnects when the runtime goes away;
-  - records its session's tightenings, which it treats as opaque, and replays them after a daemon death;
+  - records its session's tightenings, which it treats as opaque, and replays them on every connection that settles (an empty list when it holds none, with `lost` when it lost one: its only record gone is the likeliest loss), so a new session after a daemon death gets them back. The runtime sends its snapshot of them again at every attach, so what the shim holds is never assumed across a lost connection;
   - starts the daemon when none is running.
 
   It doesn't reimplement the Claude Code client checks. Once per connection it runs `node ch-local conditions --for <client pid> --home <home>` as a short-lived child, and carries the child's verdict over its own connection (the `client` control frame, section 1). It knows nothing of settings, packs or MCP beyond a line's `id` and `method`.
@@ -96,7 +96,7 @@ This is the interface between A's Rust shim and the runtime's session listener (
 
 | Kind | Name | Direction | Payload | Cap |
 |---|---|---|---|---|
-| `H` | HELLO | shim → runtime | JSON `{protocol: 1, nc}` | 507 (the whole frame within the 512 bytes read before HELLO) |
+| `H` | HELLO | shim → runtime | JSON `{protocol: 2, nc}` | 507 (the whole frame within the 512 bytes read before HELLO) |
 | `P` | PROVE | runtime → shim | JSON `{ns, ms}` | 4096 |
 | `A` | AUTH | shim → runtime | JSON `{mc, resume?}` | 4096 |
 | `W` | WELCOME | runtime → shim | JSON `{session, resumeToken, runtimeVersion, maxToRuntime, maxToShim}` | 4096 |
@@ -122,20 +122,22 @@ This is the interface between A's Rust shim and the runtime's session listener (
   - A check that fails stops the attach, naming what and why. The vectors give the cases.
 
 **The handshake: each side proves the secret, and the secret is never sent.**
-1. **HELLO** `{protocol: 1, nc}`, where `nc` is 32 random bytes.
+1. **HELLO** `{protocol: 2, nc}`, where `nc` is 32 random bytes. Protocol 2 replaced `forget` with `replace`; a protocol-1
+   shim (from before) is refused PROTOCOL before any session, and counted in the run directory (`protocol-refusals.json`: refusals, never a number of
+   sessions, since an old shim retries) for ch-local's status.
 2. **PROVE** `{ns, ms}`, where `ns` is 32 random bytes and `ms = HMAC-SHA256(secret, "ch-server" ‖ p ‖ nc ‖ ns)`. The labels are their ASCII bytes, `p` is the HELLO's `protocol` as one byte, and `nc` and `ns` are their raw 32 bytes. So a MAC made for one protocol is never accepted for another.
 3. **The shim checks `ms`** in constant time. On a mismatch it closes and sends nothing more on that connection. A runtime that restarted between the shim's read of the secret and its connect has a new secret, so this can be a race, not an impostor. The shim re-reads `daemon.json` and the secret (with their checks) and tries again, within the 20 s of retries below. It relays no client byte until a PROVE checks.
 4. **AUTH** `{mc, resume?}`, where `mc = HMAC-SHA256(secret, "ch-client" ‖ p ‖ ns ‖ nc)` and `resume` is the last WELCOME's `resumeToken`, if the shim has one.
 5. **The runtime checks `mc`** in constant time, then answers WELCOME, or REFUSED and closes.
 
-A HELLO whose `protocol` the runtime doesn't speak gets REFUSED `{code: "PROTOCOL", supported: [1]}`.
+A HELLO whose `protocol` the runtime doesn't speak gets REFUSED `{code: "PROTOCOL", supported: [2]}`.
 
 **REFUSED codes:**
 
 | Code | When | The shim then |
 |---|---|---|
 | `BAD_PROOF` | `mc` didn't match | re-reads `daemon.json` and the secret and retries within the 20 s (a restart race); after that, says the runtime refused it |
-| `PROTOCOL` | unsupported `protocol` | stops; says the shim and the runtime are different releases |
+| `PROTOCOL` | unsupported `protocol` | before a checked PROVE (the peer proved nothing, so it may be a squatter): keeps retrying and answers each request meanwhile that the runtime and the session are different releases, naming the restart; never ends the session for it |
 
 **Before a PROVE checks, the shim trusts nothing from the runtime.** The only frame it accepts in place of PROVE is REFUSED with code `PROTOCOL`. It shows fixed text of its own for it ("this shim and the runtime are different releases") and never the frame's `message`, since an unproven peer could be anyone. Any other frame, or any other code, before a checked PROVE is treated as a wrong `ms`: re-read the files and retry.
 | `RESUME_REFUSED` | the token is unknown or used, or its session is still connected | opens a new session (AUTH without `resume`, on a new connection) and replays its records |
@@ -164,7 +166,7 @@ A HELLO whose `protocol` the runtime doesn't speak gets REFUSED `{code: "PROTOCO
     ```json
     {"jsonrpc":"2.0","id":<id>,"error":{"code":-32603,"message":"the answer is larger than this connection carries","data":{"countinghouse/code":"OUTPUT_TOO_LARGE","retryable":false}}}
     ```
-  - The shim streams an `M` payload to stdout as it reads it. It never has to hold one whole.
+  - The shim streams an `M` payload to stdout as it reads it. It never has to hold one whole, with one exception: the answer to its own replayed `initialize` (section 6), which it holds whole, at most 64 KiB, to read the lists it declares, and then drops.
 - **A malformed `M` closes the connection:**
   - a payload under 2 bytes;
   - a header length greater than the payload's remaining bytes;
@@ -190,20 +192,21 @@ A HELLO whose `protocol` the runtime doesn't speak gets REFUSED `{code: "PROTOCO
 - **Runtime to client.** The answer to a request or a batch has the header `{"seq": n}`, the `n` it came with. A notification, or a message the runtime sends of its own, has no header.
   - The shim writes the bytes after the header, then one newline. It never parses a result body, which can be up to 256 MiB.
   - **Ids are matched by `seq`, never by comparing ids.** So `7`, `7.0`, `1e2` and integers past 2^53 need no rule here. The reply's own `id` is what the runtime writes, as stdio does today.
-  - **A reply whose `seq` the shim doesn't hold** (already answered, or sent to an earlier connection) is written to the client anyway, and nothing is recorded. Since `seq` never repeats in a shim's life, it never clears a newer request. The exception is the shim's own initialize replay, whose answer it drops.
+  - **A reply whose `seq` the shim doesn't hold** (already answered, or sent to an earlier connection) is written to the client anyway, and nothing is recorded. Since `seq` never repeats in a shim's life, it never clears a newer request. The exception is the shim's own initialize replay, whose answer it drops (after reading it, section 6).
 - **So a client can't produce a `C` frame,** and traffic stays byte-exact: nothing is re-stringified or parsed twice.
 
 **Control (`C`).** An unknown `op` is ignored, so either side can add one within a contract version.
 
 | `op` | Direction | Fields | Meaning |
 |---|---|---|---|
-| `client` | shim → runtime | `seq`? (the `conditions?` it answers); `status`: `"ok"` or `"failed"`; and when ok: `conditions` (`"yes"` or `"no"`), `repo` (`"owner/name"` or null), `token` (base64 MAC, or null when the environment chooses none), and optionally `credentials` (an object of a pack credential's variable name to its base64 MAC); when failed: `why` | The child's line (section 5). Sent right after WELCOME, after each reconnect, and in answer to each `conditions?`. |
+| `client` | shim → runtime | `seq`? (the `conditions?` it answers); `status`: `"ok"` or `"failed"`; and when ok: `conditions` (`"yes"` or `"no"`), `repo` (`"owner/name"` or null), `token` (base64 MAC, or null when the environment chooses none), and optionally `credentials` (an object of a pack credential's variable name to its base64 MAC); when failed: `why` | The child's line (section 5). Sent right after WELCOME (the connection's first frame), after each reconnect, and in answer to each `conditions?`. With records held the order is `client`, then `settled`, then `replay`. |
 | `conditions?` | runtime → shim | `seq` | Run the child again and answer with `client` carrying this `seq`. The runtime sends it before each form and again at the confirmation. It waits **12 s**, longer than the shim's 10 s for the child, so a slow Windows ancestry read still answers. No answer by then counts as `"no"`: no form. |
 | `settled` | runtime → shim | | The first `client` frame is accepted. The shim forwards client lines from here. |
-| `replay` | shim → runtime | `entries`: array | After WELCOME on a new session: the records the shim kept, as it received them. |
+| `replay` | shim → runtime | `entries`: array; `lost`?: `true` | After `settled`, on **every** connection (protocol 2): the records the shim holds, or an empty list when it holds none. Until this replay is judged, the runtime only adds (`record`); the empty list is how the runtime learns it may replace. `lost: true` when the shim lost a record of its own (one it couldn't keep) since its last `replace` that fit, so the entries are not all it was sent; absent otherwise (any other value closes the connection; a runtime that predates it ignores the key). |
 | `bye` | shim → runtime | | The client's stdin ended. The runtime ends the session. |
 | `record` | runtime → shim | `entry`: an opaque JSON value | Keep this for replay. At most 64 entries and 16 KiB in all; the oldest goes first. |
-| `forget` | runtime → shim | | Drop every record (a terminal change ended them all). |
+| `replace` | runtime → shim | `entries`: the records, all | Hold exactly these records, at once (an empty list: none). One frame, so a cut leaves the old set or the new one, never less; one that can't be read keeps what was held, marked lost. Sent only after the session's replay is judged kept; before that the runtime only adds (`record`). |
+| `tightenings` | runtime → shim | `kept`: boolean; `after`: `"replay"` or `"restore"` | The answer to each `replay` (an empty one too), sent before the snapshot that follows it: `kept` when every entry applied or the session is already at least as tight (a value above a cap's max is looser than any the session may run at), not when one couldn't apply (malformed, not a cap, below the cap's min). Not kept either for a replay with `lost` before the runtime has kept a replay of that session: what the session held came from elsewhere (the daemon's row, which may predate the tightening the shim lost, or nothing), so nothing shows it complete. Its entries are still applied, tighter only. Once a replay is kept, the runtime holds every record the shim had and makes each later change itself, so a later `lost` is judged as any replay (its snapshot gives the record back). A session new to the runtime replays at its first settle, before anything is recorded: an empty replay, kept. Also sent, `kept: false` and `after: "restore"`, when a session resumed after a runtime restart has a tightening in the daemon's row that can't be applied: at its settle, before any wait in the restore, and again at every later attach, and to a second shim for the same session id; the shim refuses on it whenever it comes. The shim holds client lines from `settled` until the answer to its replay (at most 10 s; none counts as not kept), forwards them on `kept`, and on not kept refuses the session, as for a record it lost. Not kept also refuses the session in the runtime itself: every request it sends is answered `SESSION_TIGHTENINGS_LOST` and a notification is dropped, so a shim that ignores this op runs nothing either. |
 | `cancelled` | runtime → shim | `seq`: the request's | The client cancelled that call, which will have no answer: forget its seq, so no crash answer is made for it, and a close waiting on it ends once nothing is left (MCP completeness section 13). Optional: an older shim ignores it, as it ignores any op it doesn't know. |
 | `drain` | runtime → shim | | Forward no new request; relay answers until the runtime closes, then reconnect. |
 | `own-runtime` | runtime → shim | `reason`: `"token"`, `"credential"` or `"conditions-failed"` | This session can't be shared. The runtime closes; the shim runs the per-session mode (section 5). |
@@ -464,7 +467,9 @@ Nothing of a session is ever written to a file.
 
 **A daemon death** loses the table:
 - Each session's **loosenings are gone**, and the reconnect announces it: "your this-session loosenings were reset; ask again".
-- Its **tightenings are kept by the shim.** For each tightening its session makes, the runtime sends `record` with an opaque entry. The shim keeps the entries and sends them back in `replay` after a new session's WELCOME.
+- Its **tightenings are kept by the shim.** For each tightening its session makes, the runtime sends `record` with an opaque entry. The shim keeps the entries and sends them back in `replay` once a connection is `settled`, on every connection, before any client line it held: an empty list when it holds none, and `lost: true` when it lost one since its last `replace` that fit, even with none left (`control.replayLostNone`). A value already in effect is skipped, so a replay to a session that has it changes nothing. The runtime answers each replay with `tightenings` (kept or not), and the shim holds the client's lines until it does. A tightening that couldn't be kept, given back in a replay or restored from the daemon's table after a runtime restart, ends the session with a refusal rather than letting it run looser in silence. Refusing doesn't bring the tightening back (the client's next start runs at the default), but it makes the reset visible, as the shim already does for a record it lost. The shim answers each held and later request of a session it refuses because it lost one of its tightenings (a record it couldn't keep, so a new session can't be given it back) with `sessionTighteningsLostAnswer` (SESSION_TIGHTENINGS_LOST, exact apart from the id), not `sessionCantFallBackAnswer`, which says the shared runtime failed. The runtime answers a session it refuses with the same bytes, built from its error catalogue's row, so one cause has one answer whichever side refuses.
+- **An entry is held, never dropped, when it can't apply as it stands.** One above the session's value now (a default lowered since, or above the cap's max) is kept and held *dormant*: the snapshot still carries it, so the shim keeps it, and once a default moves so that it tightens again, it is applied, never the risen default. One below the cap's least value now can't be given back: not kept, and held *lost*, so the snapshot carries it too and every later replay is judged not kept again. A dormant entry goes only with the session's own confirmed change of that cap (a tightening, or a loosening its user confirmed at the terminal), never with a replay, a restore or a default. Held entries are at most one a cap, inside the record's bounds.
+- **What ends a refused session for good** is the client's own restart: it starts a new shim with no records, and so a new session at the defaults. A replay never loosens one. After a runtime restart, a refused session's shim replays what it holds, and the lost entry in it is judged not kept again. What a restart can't see yet is a lost entry known only from the daemon's row that the shim doesn't hold (a later release carries the mark in the row).
 - The runtime applies a replayed value only if it is **at least as tight** as both the global default and the ceiling. So a forged replay can only tighten. No file is involved, so nothing a same-user process could plant becomes a loosening.
 
 **The resume token is single-use and rotated:**
@@ -582,9 +587,9 @@ The handoff goes on the new daemon's fd 3, as a 4-byte length and `{v: 1, sessio
 
 **Then, in both cases**, the shim:
 1. reattaches, starting the daemon if needed;
-2. resumes with its resume token, or, on `RESUME_REFUSED`, opens a new session and sends `replay`;
-3. sends the `client` frame again, from a fresh run of the `conditions` child;
-4. on a legacy session only (the client sent `initialize`): replays that line with the id `"ch-shim-replay-<n>"`, drops its answer (the client already has one), sends `notifications/initialized`, then sends the client `notifications/tools/list_changed`;
+2. resumes with its resume token, or, on `RESUME_REFUSED`, opens a new session;
+3. sends the `client` frame again, from a fresh run of the `conditions` child, and, while it holds records, once `settled` comes, sends `replay` before any client line it held (a resumed session too: one lost after its settle may never have read the replay);
+4. on a legacy session only (the client sent `initialize`), when it replays that line: sends the client `notifications/tools/list_changed`, then replays the line with the id `"ch-shim-replay-<n>"` and sends `notifications/initialized`. The replay's answer is dropped (the client already has one), but read first, at most 64 KiB: for each of `prompts` and `resources` whose `result.capabilities.<list>.listChanged` is `true`, the client is sent `notifications/prompts/list_changed` or `notifications/resources/list_changed`. (A 2025-11-25 client is told when its prompts and resources lists change, as its tools; a runtime that doesn't declare it is told nothing more for them.) An answer past that size, one that doesn't parse, an error answer, or one without an object `result` or without the field tells nothing more, silently; nothing is told once the session has closed or been handed on; an answer cut short ends the connection, as any cut message does;
 5. on a modern session, sends nothing of its own. The client's listen stream ended, and the client opens it again.
 
 ### Crash of the runtime or the daemon
@@ -605,8 +610,8 @@ A daemon that gave up says so in `<home>/run/daemon/failed.json`, so the shims f
   - `v` is exactly 1; `at` is a positive safe integer; `exit` is a safe integer or null; `signal` matches `^SIG[A-Z0-9]+$` or is null; `reason` is one of the two strings.
   - The key set is exact: none extra, none missing, none twice. It holds no path, environment or stderr text.
 - **Read** by the shim with `daemon.json`'s trust checks (the 0700 directory, 0600, the euid's, no links, at most 512 bytes; on Windows the owner and DACL equivalents). It's read at two points: after the `daemon.json` check fails, and again under the start lock, immediately before a spawn. So a daemon that gives up between the two never gets a fresh daemon started behind it.
-- **Fresh** means `now − 600 000 ≤ at ≤ now + 60 000` (ms). A fresh, valid file means no daemon is spawned, and the session runs its own runtime. Anything else (stale, from the future, unreadable or invalid) is ignored, and the shim goes on as before.
-- **Cleared** by the next daemon whose runtime listens. So the shared mode comes back after 10 minutes, or as soon as a new daemon succeeds.
+- **Fresh** means `now − 120 000 ≤ at ≤ now + 60 000` (ms). A fresh, valid file means no daemon is spawned, and the session runs its own runtime. Anything else (stale, from the future, unreadable or invalid) is ignored, and the shim goes on as before.
+- **Cleared** by the next daemon whose runtime listens, or by ch-local's `restart` before it starts one. So the shared mode comes back after 2 minutes, or as soon as a new daemon succeeds.
 - **The fallback at startup:** before the shim has read anything from stdin, it runs `start --stdio --own-runtime --home <home> <its arguments>` with the shim's stdin, waits, and exits with its code. That's today's pass-through path (on Windows, a spawn, since there's no exec). It says on stderr only: `the shared runtime failed (<reason>); this session runs its own`, with `reason` the enum alone.
 - **The fallback mid-session:** a session that was live loses the daemon, reattaches, and finds a fresh `failed.json`. Its in-flight requests already had their crash answers (section 1).
   - **Never looser.** A session's tightenings live only in the runtime's memory and the shim's records, never in `settings.json`. A per-session runtime starts at the file's values and takes no `replay` (it speaks MCP on stdio, with no `C` frames). So **a shim holding any record refuses the mid-session fallback**:
@@ -614,11 +619,11 @@ A daemon that gave up says so in `<home>/run/daemon/failed.json`, so the shims f
     - it says on stderr: `the shared runtime failed (<reason>), and this session's tightened settings can't move to a runtime of its own: restart the session`;
     - then it exits non-zero.
   - **With no record**, the per-session runtime it starts has never seen this client's `initialize`, so the shim:
-    1. replays its recorded `initialize` line, then `notifications/initialized`, and drops that `initialize`'s answer, since the client already has one;
+    1. replays its recorded `initialize` line, then `notifications/initialized`, and drops that `initialize`'s answer, since the client already has one. Once that answer comes with an object `result`, the client is sent `notifications/tools/list_changed`, and `notifications/prompts/list_changed` and `notifications/resources/list_changed` for each list whose `result.capabilities.<list>.listChanged` is `true` (its lists may be others than the shared runtime's); the answer is looked for among at most 64 lines of the runtime's output, each held only up to 1 MiB;
     2. then sends the lines it held, then relays stdin as it comes.
 
     The per-session runtime needs nothing new. The replay, and dropping its answer, are the shim's.
-- **Vectors** (`failedJson` and `sessionCantFallBackAnswer` in `shared-runtime-wire/make-vectors.js`): valid at both edges (`at` = now − 600 000 and now + 60 000); stale (now − 600 001); future (now + 60 001); an extra key; a missing key; `at` as a string; `at` as a float; `signal` `"KILL"` without `SIG`; a duplicate key. Plus the cases: a mid-session fallback with a record is refused; one without replays `initialize` first.
+- **Vectors** (`failedJson`, `sessionCantFallBackAnswer` and, for a lost tightening (the shim's refusal or the runtime's, the same bytes), `sessionTighteningsLostAnswer` in `shared-runtime-wire/make-vectors.js`): valid at both edges (`at` = now − 120 000 and now + 60 000); stale (now − 120 001); future (now + 60 001); an extra key; a missing key; `at` as a string; `at` as a float; `signal` `"KILL"` without `SIG`; a duplicate key. Plus the cases: a mid-session fallback with a record is refused; one without replays `initialize` first.
 
 ## 7. Windows and macOS
 

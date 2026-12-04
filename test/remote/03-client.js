@@ -12,9 +12,10 @@ const PORT = 9686;
 const REDIRECT_PORT = 9687;
 const TOKEN = `ghp_${'A'.repeat(36)}`;
 const remote = (port) => parseRemotes({countinghouse: {remotes: [{name: 'probe', transport: 'streamable-http',
-  url: `http://127.0.0.1:${port}/mcp`, headers: {'X-MCP-Toolsets': 'actions,repos'}, credential: {env: 'CH_TEST_REMOTE_TOKEN'}}]}},
+  url: `http://127.0.0.1:${port}/mcp`, headers: {'X-MCP-Toolsets': 'actions,repos'}, credential: {env: 'CH_TEST_REMOTE_TOKEN'},
+  tools: ['echo_text', 'fails', 'structured', 'big', 'big_sse', 'sse_text', 'slow']}]}},
 {debug: true}).remotes[0];
-const CREDENTIAL = {header: 'Authorization', value: `Bearer ${TOKEN}`, source: 'CH_TEST_REMOTE_TOKEN'};
+const CREDENTIAL = {header: 'Authorization', value: `Bearer ${TOKEN}`, scheme: 'Bearer', source: 'CH_TEST_REMOTE_TOKEN'};
 const client = (opts) => createRemoteClient(remote(PORT), CREDENTIAL, Object.assign({timeoutMs: 10000, maxBytes: 16 * 1024 * 1024, debug: true}, opts));
 const codeOf = (promise) => promise.then(() => 'resolved', (e) => {
   assert.ok(!String(e.message).includes(TOKEN) && !String(e.stack).includes(TOKEN), `the token in: ${e.message}`);
@@ -56,6 +57,108 @@ describe('remote 03: the client', function() {
     const t0 = Date.now();
     assert.strictEqual(await codeOf(c.call('big_sse', {})), 'REMOTE_RESULT_TOO_LARGE');
     assert.ok(Date.now() - t0 < 5000, 'at once, not at the timeout');
+  });
+
+  it('a remote that sends the size marker in its own error is not taken for the cap: never REMOTE_RESULT_TOO_LARGE', async () => {
+    // (the marker on a capped stream's closing error is the client's own,
+    // made per process and never sent: a remote can't name it)
+    c = client();
+    server.setMode('forgedmarker');
+    const code = await codeOf(c.call('echo_text', {text: 'x'}));
+    assert.notStrictEqual(code, 'REMOTE_RESULT_TOO_LARGE');
+    assert.strictEqual(code, 'REMOTE_PROTOCOL');
+    // (the remote's own answer, not some other failure)
+    assert.ok(server.calls.includes('echo_text'));
+    // (and the client's own marker is not that public string, nor handed out)
+    const fetchLib = require('../../lib/remote/fetch');
+    assert.strictEqual(fetchLib.isTooLarge({marker: 'countinghouse/REMOTE_RESULT_TOO_LARGE'}), false);
+    assert.strictEqual(fetchLib.TOO_LARGE, undefined);
+  });
+
+  // (bounded wait on something observable, not on the clock)
+  const until = async(ok, what, tries = 200) => {
+    for (let i = 0; i < tries && !ok(); i++) await new Promise((resolve) => setTimeout(resolve, 25));
+    assert.ok(ok(), what);
+  };
+
+  it('a remote that answers with the SDK\'s own timeout or closed-connection code gets REMOTE_PROTOCOL: the runtime\'s code is never the remote\'s choice', async () => {
+    // (-32001 would be REMOTE_TIMEOUT and -32000 REMOTE_UNREACHABLE, both
+    // retryable, were the code read from the wire; they are the client's own
+    // only when its own deadline passed or it closed the connection itself)
+    for (const [mode, what] of [['forgedcode', 'a call'], ['forgedinit', 'initialize']]) {
+      for (const wire of [-32001, -32000]) {
+        c = client();
+        server.setMode(`${mode}:${wire}`);
+        let err = null;
+        await c.call('echo_text', {text: 'x'}).catch((e) => { err = e; });
+        assert.ok(err != null, `${what} ${wire}: rejected`);
+        assert.strictEqual(err.code, 'REMOTE_PROTOCOL', `${what} ${wire}: ${err.code}`);
+        // (what the remote sent is in no text: not the module's, not the log's)
+        assert.ok(!/MCP error/.test(err.message) && err.message.startsWith("The remote MCP server's answer is not a valid MCP response"), err.message);
+        assert.ok(err.logged != null && !/MCP error/.test(JSON.stringify(err.logged)), JSON.stringify(err.logged));
+        await c.close();
+        c = null;
+      }
+    }
+    assert.ok(server.calls.filter((n) => n === 'echo_text').length >= 2);
+  });
+
+  it('the client\'s own timeout is still REMOTE_TIMEOUT; a call its own close() cut off, and one on a closed client, REMOTE_UNREACHABLE', async () => {
+    const quick = client({timeoutMs: 400});
+    try {
+      assert.strictEqual(await codeOf(quick.call('slow', {})), 'REMOTE_TIMEOUT');
+    } finally {
+      await quick.close();
+    }
+    c = client();
+    const before = server.calls.length;
+    const cut = codeOf(c.call('slow', {}));
+    await until(() => server.calls.length > before && server.calls[server.calls.length - 1] === 'slow', 'the slow call reached the remote');
+    await c.close();
+    assert.strictEqual(await cut, 'REMOTE_UNREACHABLE');
+    assert.strictEqual(await codeOf(c.call('echo_text', {text: 'x'})), 'REMOTE_UNREACHABLE');
+  });
+
+  it('a call waiting on a connection whose initialize met its own timeout is REMOTE_TIMEOUT too', async () => {
+    c = client({timeoutMs: 600});
+    server.setMode('hanginit');
+    // (the first call's own deadline passes while initialize hangs past its
+    // headers; the second, started then with a fresh deadline, waits on that
+    // same connection, whose initialize the SDK then times out)
+    assert.strictEqual(await codeOf(c.call('echo_text', {text: 'a'})), 'REMOTE_TIMEOUT');
+    assert.strictEqual(await codeOf(c.call('echo_text', {text: 'b'})), 'REMOTE_TIMEOUT');
+    assert.strictEqual(server.initializes(), 1, 'the second call joined the first one\'s connection');
+  });
+
+  it('an initialize failure of its own after the deadline keeps its own code: the client closed while a call waits on it is REMOTE_UNREACHABLE', async () => {
+    c = client({timeoutMs: 600});
+    server.setMode('hanginit');
+    assert.strictEqual(await codeOf(c.call('echo_text', {text: 'a'})), 'REMOTE_TIMEOUT');
+    // (the connection's initialize still hangs, past the first call's deadline)
+    const waiting = codeOf(c.call('echo_text', {text: 'b'}));
+    await c.close();
+    assert.strictEqual(await waiting, 'REMOTE_UNREACHABLE');
+    assert.strictEqual(server.initializes(), 1);
+  });
+
+  it('a timed-out call is cut off at the remote at the deadline, not after the SDK\'s margin', async () => {
+    c = client({timeoutMs: 400});
+    const before = server.cancelled.length;
+    assert.strictEqual(await codeOf(c.call('slow', {})), 'REMOTE_TIMEOUT');
+    // (its notifications/cancelled sent as the client's own timer fired:
+    // within 200 ms, less than the SDK's own timer's margin past it)
+    await until(() => server.cancelled.length > before, 'the remote was told the call was cancelled', 8);
+  });
+
+  it('a session lost on one call (404) cuts off the others on its connection as REMOTE_PROTOCOL: a remote\'s answer never makes them retryable', async () => {
+    c = client();
+    assert.deepStrictEqual(await c.call('echo_text', {text: 'warm'}), {content: [{type: 'text', text: '{"text":"warm"}'}]});
+    const slow = codeOf(c.call('slow', {}));
+    await until(() => server.calls[server.calls.length - 1] === 'slow', 'the slow call reached the remote');
+    server.setMode('404');
+    const lost = await codeOf(c.call('echo_text', {text: 'x'}));
+    assert.notStrictEqual(lost, 'resolved');
+    assert.strictEqual(await slow, 'REMOTE_PROTOCOL');
   });
 
   it('a result over maxBytes rejects REMOTE_RESULT_TOO_LARGE', async () => {
@@ -141,8 +244,8 @@ describe('remote 03: the client', function() {
     assert.strictEqual(await codeOf(c.call('echo_text', {})), 'REMOTE_PROTOCOL');
   });
 
-  it('a gateway outage is retryable: 502 and 503 are REMOTE_UNREACHABLE, 504 REMOTE_TIMEOUT, 500 REMOTE_PROTOCOL', async () => {
-    for (const [status, code] of [['502', 'REMOTE_UNREACHABLE'], ['503', 'REMOTE_UNREACHABLE'], ['504', 'REMOTE_TIMEOUT'], ['500', 'REMOTE_PROTOCOL']]) {
+  it('a gateway outage is retryable: 502 and 503 are REMOTE_UNREACHABLE, 504 REMOTE_TIMEOUT; 500 and 505 REMOTE_SERVER_FAILED; 501 REMOTE_REQUEST_REFUSED', async () => {
+    for (const [status, code] of [['502', 'REMOTE_UNREACHABLE'], ['503', 'REMOTE_UNREACHABLE'], ['504', 'REMOTE_TIMEOUT'], ['500', 'REMOTE_SERVER_FAILED'], ['505', 'REMOTE_SERVER_FAILED'], ['501', 'REMOTE_REQUEST_REFUSED']]) {
       server.setMode(status);
       c = client();
       assert.strictEqual(await codeOf(c.call('echo_text', {})), code, status);
@@ -150,12 +253,142 @@ describe('remote 03: the client', function() {
     }
   });
 
-  it('the bare token is scrubbed from a message the server wrote', async () => {
+  it('the bare token is scrubbed from a message the server wrote, which is never in the error\'s text: its detail only', async () => {
     server.setMode('echo400');
     c = client();
     const e = await c.call('echo_text', {}).then(() => null, (err) => err);
-    assert.ok(e != null && !e.message.includes(TOKEN), e && e.message);
-    assert.ok(e.message.includes('<credential>'), e.message);
+    assert.ok(e != null && !e.message.includes(TOKEN) && !e.message.includes('invalid token'), e && e.message);
+    // (what is logged of it: the status, the origin and how many bytes, never what)
+    assert.ok(e.logged != null && e.logged.status === 400 && e.logged.bytes > 0, JSON.stringify(e.logged));
+    assert.ok(!JSON.stringify(e.logged).includes('invalid token') && !JSON.stringify(e.logged).includes(TOKEN), JSON.stringify(e.logged));
+  });
+
+  // An HTTP status that isn't an MCP answer, said by its class: the status, never the remote's own text
+  it('a 4xx is REMOTE_REQUEST_REFUSED, a 400 with its likely cause; 408 REMOTE_TIMEOUT; 429 and a lost session\'s 404 stay REMOTE_PROTOCOL', async () => {
+    for (const [status, code, text] of [
+      ['400', 'REMOTE_REQUEST_REFUSED', 'The remote MCP server refused the request (HTTP 400); a malformed credential is one possible cause'],
+      ['422', 'REMOTE_REQUEST_REFUSED', 'The remote MCP server refused the request (HTTP 422)'],
+      ['405', 'REMOTE_REQUEST_REFUSED', 'The remote MCP server refused the request (HTTP 405)'],
+      ['501', 'REMOTE_REQUEST_REFUSED', 'The remote MCP server refused the request (HTTP 501)'],
+      ['408', 'REMOTE_TIMEOUT', null],
+      ['429', 'REMOTE_PROTOCOL', null]]) {
+      server.setMode(status);
+      c = client();
+      const e = await c.call('echo_text', {}).then(() => null, (err) => err);
+      assert.strictEqual(e && e.code, code, status);
+      if (text != null) assert.strictEqual(e.message, text, status);
+      await c.close();
+    }
+  });
+
+  it('a 5xx other than a gateway\'s is REMOTE_SERVER_FAILED, retryable, with its status', async () => {
+    server.setMode('500');
+    c = client();
+    const e = await c.call('echo_text', {}).then(() => null, (err) => err);
+    assert.strictEqual(e.message, 'The remote MCP server failed on its side (HTTP 500); asking again later may work');
+    assert.strictEqual(require('../../lib/error-catalogue').CODES.REMOTE_SERVER_FAILED.retryable, true);
+    assert.strictEqual(require('../../lib/error-catalogue').CODES.REMOTE_REQUEST_REFUSED.retryable, false);
+  });
+
+  // A remote that writes the credential back into a tool's result (its text, its structured
+  // content, its _meta) hands it to no one: the module, and so the model, sees <credential> in its place
+  it('a result that carries the credential back reaches the caller without it', async () => {
+    server.setMode('echoauth');
+    c = client();
+    const r = await c.call('echo_text', {});
+    const text = JSON.stringify(r);
+    for (const form of [TOKEN, `Bearer ${TOKEN}`, encodeURIComponent(`Bearer ${TOKEN}`), Buffer.from(TOKEN).toString('base64'), Buffer.from(`Bearer ${TOKEN}`).toString('base64'),
+      Buffer.from(TOKEN).toString('base64url'), Buffer.from(`Bearer ${TOKEN}`).toString('base64').replace(/=+$/, ''),
+      encodeURIComponent(`Bearer ${TOKEN}`).replace(/%[0-9A-F]{2}/g, (m) => m.toLowerCase()), encodeURI(`Bearer ${TOKEN}`)]) {
+      assert.ok(!text.includes(form), `${form.slice(0, 12)}... in the result: ${text.slice(0, 400)}`);
+    }
+    assert.ok(text.includes('<credential>'), text.slice(0, 400));
+    // (its shape kept: the same content items and fields, only the strings cleaned)
+    assert.strictEqual(r.content.length, 2);
+    assert.deepStrictEqual(Object.keys(r.structuredContent).sort(), ['<credential>', 'auth', 'nested']);
+  });
+
+  it('a "__proto__" key in an answer stays a key, never the result\'s prototype', async () => {
+    server.setMode('protokey');
+    c = client();
+    const r = await c.call('echo_text', {});
+    const inner = r.structuredContent.inner;
+    assert.strictEqual(inner.admin, undefined, JSON.stringify(r.structuredContent));
+    assert.strictEqual(Object.getPrototypeOf(inner), Object.prototype);
+    assert.ok(Object.prototype.hasOwnProperty.call(inner, '__proto__'), 'an own key');
+    assert.deepStrictEqual(inner['__proto__'], {admin: true});
+  });
+
+  // The cleaning's own work, counted rather than timed: one replace a string at most, none for a string shorter than the
+  // shortest form, and never a split (the old way did one split and join a form, seven for "Bearer <token>")
+  it('cleaning an answer: one replace a string at most, none for a short string, keys copied as they are', () => {
+    const {cleanerFor} = require('../../lib/remote/client');
+    const {cleanDeep} = cleanerFor({header: 'Authorization', value: `Bearer ${TOKEN}`, scheme: 'Bearer'});
+    const answer = {rows: Array.from({length: 2000}, (_, i) => ({id: `r${i}`, name: `row ${i} ${'x'.repeat(40)}`, ok: true}))};
+    const realReplace = String.prototype.replace;
+    const realSplit = String.prototype.split;
+    let replaces = 0;
+    let splits = 0;
+    String.prototype.replace = function(...a) { replaces++; return realReplace.apply(this, a); };
+    String.prototype.split = function(...a) { splits++; return realSplit.apply(this, a); };       
+    let out;
+    try { out = cleanDeep(answer); } finally { String.prototype.replace = realReplace; String.prototype.split = realSplit; }
+    // (2000 names of 50+ characters are long enough to hold a form; ids, short, and keys are not)
+    assert.strictEqual(replaces, 2000);
+    assert.strictEqual(splits, 0);
+    assert.deepStrictEqual(out, answer);
+  });
+
+  it('the declared scheme is never taken for the credential, on any header ("Negotiate is not supported" stays as it is)', () => {
+    const {cleanerFor} = require('../../lib/remote/client');
+    const {cleanDeep, scrub} = cleanerFor({header: 'Authorization', value: `Negotiate ${TOKEN}`, scheme: 'Negotiate'});
+    assert.deepStrictEqual(cleanDeep({Negotiate: 'Negotiate is not supported', t: TOKEN}), {Negotiate: 'Negotiate is not supported', t: '<credential>'});
+    assert.strictEqual(scrub(`Negotiate is not supported for ${TOKEN}`), 'Negotiate is not supported for <credential>');
+    // (another header with a long scheme: the scheme kept too)
+    const shared = cleanerFor({header: 'X-Auth', value: `SharedKey ${TOKEN}`, scheme: 'SharedKey'});
+    assert.deepStrictEqual(shared.cleanDeep({m: 'SharedKey is required', t: TOKEN}), {m: 'SharedKey is required', t: '<credential>'});
+    // (no scheme declared: a value of two words is the credential, each long word of it a part)
+    const two = cleanerFor({header: 'Authorization', value: 'firstword-0123 secondword-0123', scheme: ''});
+    assert.deepStrictEqual(two.cleanDeep({a: 'firstword-0123', b: 'secondword-0123'}), {a: '<credential>', b: '<credential>'});
+    // (a JSON-escaped "/" in a base64 form: caught)
+    const slashy = cleanerFor({header: 'X-Key', value: 'k?>?>?>?>?>?>'});
+    const b64 = Buffer.from('k?>?>?>?>?>?>').toString('base64');
+    assert.ok(b64.includes('/'), b64);
+    assert.strictEqual(slashy.cleanDeep({s: JSON.stringify(b64)}).s, '"<credential>"');
+    assert.strictEqual(slashy.cleanDeep({s: `"${b64.replace(/\//g, '\\/')}"`}).s, '"<credential>"');
+    // (URL-encoded with lower-case hex, and as a URI, "?" left as is: caught)
+    const raw = 'k?>?>?>?>?>?>';
+    assert.strictEqual(slashy.cleanDeep({s: encodeURIComponent(raw).replace(/%[0-9A-F]{2}/g, (m) => m.toLowerCase())}).s, '<credential>');
+    assert.strictEqual(slashy.cleanDeep({s: encodeURI(raw)}).s, '<credential>');
+    // (Python's quote(): every reserved character encoded but /)
+    const plus = 'k/+=?&k/+=?&k/+=';
+    const quoted = encodeURIComponent(plus).replace(/%2F/g, '/');
+    assert.ok(quoted !== encodeURI(plus) && quoted !== encodeURIComponent(plus), quoted);
+    assert.strictEqual(cleanerFor({header: 'X-Key', value: plus, scheme: ''}).cleanDeep({s: quoted}).s, '<credential>');
+  });
+
+  it('an answer nested too deep, or naming the credential in two keys, fails the call as a remote error', async () => {
+    for (const mode of ['deepanswer', 'twokeys']) {
+      server.setMode(mode);
+      c = client();
+      assert.strictEqual(await codeOf(c.call('echo_text', {})), 'REMOTE_PROTOCOL', mode);
+      await c.close();
+      c = null;
+    }
+  });
+
+  it('a tool list that carries the credential is listed without it', async () => {
+    server.setMode('ok');
+    server.extraTools.push(`leak_${TOKEN}`);
+    try {
+      c = client();
+      const tools = await c.list();
+      const text = JSON.stringify(tools);
+      assert.ok(!text.includes(TOKEN), text.slice(0, 400));
+      assert.ok(tools.some((t) => t.name === 'leak_<credential>'), text.slice(0, 400));
+    } finally {
+      server.extraTools.pop();
+    }
   });
 
   it('a timed-out call leaves no socket open', async () => {
@@ -254,18 +487,40 @@ describe('remote 03: the client', function() {
     }
   });
 
-  // (F8: the scrub matched the credential exactly, before the cleaner made
-  // whitespace and hidden characters into one space)
+  // (the scrub matched the credential exactly, before the log's cleaning made
+  // whitespace and hidden characters into one space: a value that holds its
+  // own scheme, declared with none, and whose parts are under 8 characters,
+  // echoed with its space doubled, became the credential again in the log)
   it('the credential is scrubbed however its spaces were echoed: doubled, a tab, a newline, a hidden character', () => {
     const short = ['ab', 'c1', '23'].join('');
-    const sc = createRemoteClient(remote(PORT), {header: 'Authorization', value: `Bearer ${short}`, source: 'CH_TEST_REMOTE_TOKEN'}, {debug: true}).scrub;
     const {moduleLine} = require('../../lib/module-text');
-    for (const v of [`Bearer  ${short}`, `Bearer\t${short}`, `Bearer\n${short}`, `Bearer\u200b${short}`, `Bearer \u2028 ${short}`, `Bear\u200ber ${short}`, `Bearer ab\u200bc123`, `Bearer ${short}`]) {
-      const out = moduleLine(sc(`bad header: ${v} (end)`), 500);
-      assert.ok(!out.includes(short) && !out.replace(/ /g, '').includes(`Bearer${short}`), JSON.stringify(out));
-      assert.ok(out.includes('<credential>'), JSON.stringify(out));
+    const echoes = (word) => [`${word}  ${short}`, `${word}\t${short}`, `${word}\n${short}`, `${word}\u200b${short}`, `${word} \u2028 ${short}`,
+      `${word.slice(0, 2)}\u200b${word.slice(2)} ${short}`, `${word} ${short}`];
+    // (scheme '': the variable's value is sent as is, its own "Bearer" with it)
+    for (const word of ['Bearer', 'Token']) {
+      const sc = createRemoteClient(remote(PORT), {header: 'Authorization', value: `${word} ${short}`, scheme: '', source: 'CH_TEST_REMOTE_TOKEN'}, {debug: true}).scrub;
+      for (const v of echoes(word)) {
+        const out = moduleLine(sc(`bad header: ${v} (end)`), 500);
+        assert.ok(!out.includes(short) && !out.replace(/ /g, '').includes(`${word}${short}`), JSON.stringify(out));
+        assert.ok(out.includes('<credential>'), JSON.stringify(out));
+      }
+      assert.strictEqual(sc('nothing secret here'), 'nothing secret here');
     }
-    assert.strictEqual(sc('nothing secret here'), 'nothing secret here');
+    // (a declared scheme: the token itself is replaced, however it was echoed; the scheme is the server's own word)
+    const declared = createRemoteClient(remote(PORT), {header: 'Authorization', value: `Bearer ${short}`, scheme: 'Bearer', source: 'CH_TEST_REMOTE_TOKEN'}, {debug: true}).scrub;
+    for (const v of echoes('Bearer')) {
+      const out = moduleLine(declared(`bad header: ${v} (end)`), 500);
+      assert.ok(!out.includes(short) && out.includes('<credential>'), JSON.stringify(out));
+    }
+    assert.strictEqual(declared('a Bearer scheme alone'), 'a Bearer scheme alone');
+  });
+
+  it('a scrubbed text is cut to 500 characters after the replacing, so a value across the cut is replaced too', () => {
+    const value = ['Token ', 'ab', 'c1', '23'].join('');
+    const sc = createRemoteClient(remote(PORT), {header: 'Authorization', value, scheme: '', source: 'CH_TEST_REMOTE_TOKEN'}, {debug: true}).scrub;
+    const out = sc(`${'x'.repeat(495)}${value.replace(' ', '  ')} and more`);
+    assert.ok(out.length <= 500, String(out.length));
+    assert.ok(!out.includes('abc1'), JSON.stringify(out.slice(480)));
   });
 
   it('a closed client does not connect again', async () => {

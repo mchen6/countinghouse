@@ -18,12 +18,14 @@ const REMOTE = testPort(9728);
 const KEY = 'remote-counting-key';
 const TOKEN = `ghp_${'A'.repeat(36)}`;
 
+// remote-probe at this port, declaring too the tool this file calls that the remote serves unlisted (mixed)
 function probeAt(port) {
   const dir = path.join(tmpDirs.mkdtemp('ch-remote-07-'), 'remote-probe');
   fs.cpSync(path.join(ROOT, 'test', 'fixtures', 'remote-probe'), dir, {recursive: true});
   const pkgPath = path.join(dir, 'package.json');
   const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
   pkg.countinghouse.remotes[0].url = `http://127.0.0.1:${port}/mcp`;
+  pkg.countinghouse.remotes[0].tools = pkg.countinghouse.remotes[0].tools.concat(['mixed']);
   fs.writeFileSync(pkgPath, JSON.stringify(pkg));
   return dir;
 }
@@ -74,8 +76,8 @@ describe('remote 07: usage records for remote calls, and the call id across ever
     const records = ins();
     assert.strictEqual(records.length, 1);
     const r = records[0];
-    assert.deepStrictEqual([r.call, r.server, r.module, r.tool, r.bytesIn, r.linesIn, r.outcome, r.credential, r.caller],
-      [id, 'probe', 'count-probe', 'echo_text', Buffer.byteLength(text), 1, 'ok', 'CH_TEST_REMOTE_TOKEN', 'u_test']);
+    assert.deepStrictEqual([r.call, r.server, r.module, r.tool, r.bytesIn, r.outcome, r.credential, r.caller],
+      [id, 'probe', 'count-probe', 'echo_text', Buffer.byteLength(text), 'ok', 'CH_TEST_REMOTE_TOKEN', 'u_test']);
     assert.ok(Number.isInteger(r.ms) && r.ms >= 0);
     assert.ok(!JSON.stringify(r).includes(text), 'no content is recorded');
   });
@@ -112,7 +114,7 @@ describe('remote 07: usage records for remote calls, and the call id across ever
     const id = u.beginCall({tool: 'outer'});
     const r = await call('mixed', {}, {usageCall: id});
     assert.deepStrictEqual(r.content.map((c) => c.type), ['text', 'image'], 'passed as the server sent it');
-    assert.deepStrictEqual(ins().map((x) => [x.bytesIn, x.linesIn]), [[Buffer.byteLength('ab\ncd'), 2]]);
+    assert.deepStrictEqual(ins().map((x) => x.bytesIn), [Buffer.byteLength('ab\ncd')]);
   });
 
   it('no record holds the token', async () => {
@@ -230,10 +232,73 @@ describe('remote 07: usage records for remote calls, and the call id across ever
 
     it('a finished id goes on and records nothing', async () => {
       const id = u.beginCall({tool: 'outer'});
-      u.recordOut(id, {tool: 'outer', bytes: 0, lines: 0, ms: 0, outcome: 'ok'});
+      u.recordOut(id, {tool: 'outer', bytes: 0, ms: 0, outcome: 'ok'});
       const r = await registry.answerRemoteMessage('count-probe', {remote: 'probe', tool: 'echo_text', args: {n: 5}, billingKey: KEY, usageCall: id, token: tokenFor(W)}, W);
       assert.deepStrictEqual(r.content, [{type: 'text', text: JSON.stringify({n: 5})}]);
       assert.deepStrictEqual(ins(), []);
+    });
+  });
+
+  // A server call is counted as running under its tools/call from the moment
+  // it goes out (every refusal past, the id main's own) until it ends,
+  // however it ends, so the call's receipt knows whether every server call
+  // had ended when it answered (a floor, lib/usage/receipt.js).
+  describe('a server call counted as running until it ends', () => {
+    const W = 43;
+    const callTokens = require('../../lib/call-tokens');
+    // (each token issued is dropped after its test: the token table is the process's)
+    const issued = [];
+    const tokenFor = (workerId) => { const t = callTokens.issue({billingKey: KEY, module: 'count-probe', workerId: workerId, deviceID: 'd-count'}); issued.push(t); return t; };
+    afterEach(() => { for (const t of issued.splice(0)) callTokens.drop(t); });
+    // the recorder's begin, watched: how many began, and the count while each ran
+    const watch = () => {
+      const seen = {begun: 0, whileRunning: []};
+      const begin = u.serverCallBegun.bind(u);
+      u.serverCallBegun = (id) => {
+        seen.begun += 1;
+        const release = begin(id);
+        seen.whileRunning.push(u.serverCallsRunning(id));
+        return release;
+      };
+      return seen;
+    };
+    const message = (id, tool, token) => registry.answerRemoteMessage('count-probe', {remote: 'probe', tool, args: {}, usageCall: id, token}, W);
+
+    it('counted while it runs and not once it has answered, an isError answer too', async () => {
+      for (const tool of ['echo_text', 'fails']) {
+        const id = u.beginCall({tool: 'outer'});
+        const release = u.grantCall(id, W);
+        const seen = watch();
+        await message(id, tool, tokenFor(W));
+        release();
+        assert.deepStrictEqual([seen.begun, seen.whileRunning[0], u.serverCallsRunning(id)], [1, 1, 0], tool);
+      }
+    });
+
+    it('a call aborted while it runs ends uncounted', async () => {
+      const id = u.beginCall({tool: 'outer'});
+      const release = u.grantCall(id, W);
+      const seen = watch();
+      const token = tokenFor(W);
+      const pending = message(id, 'slow', token);
+      // (it goes out after the token's and the charge's checks: wait, bounded, until it has)
+      for (let i = 0; i < 200 && seen.begun === 0; i++) await new Promise((resolve) => setTimeout(resolve, 10));
+      assert.strictEqual(u.serverCallsRunning(id), 1);
+      callTokens.drop(token, {abort: true});
+      await assert.rejects(pending, {code: 'CALL_TOKEN_INVALID'});
+      release();
+      assert.strictEqual(u.serverCallsRunning(id), 0);
+    });
+
+    it('a refusal before the call goes out counts nothing', async () => {
+      const id = u.beginCall({tool: 'outer'});
+      const release = u.grantCall(id, W);
+      const seen = watch();
+      await assert.rejects(message(id, 'echo_text', tokenFor(W + 1)), {code: 'CALL_TOKEN_INVALID'});
+      await assert.rejects(registry.answerRemoteMessage('count-probe', {remote: 'probe', tool: 'echo_text', args: {}, usageCall: id + 1000, token: tokenFor(W)}, W), {code: 'USAGE_CALL_FOREIGN'});
+      await assert.rejects(message(id, 'not_declared', tokenFor(W)), {code: 'REMOTE_TOOL_UNDECLARED'});
+      release();
+      assert.deepStrictEqual([seen.begun, u.serverCallsRunning(id)], [0, 0]);
     });
   });
   tmpDirs.hooks();

@@ -13,7 +13,8 @@ describe('auth 04: CouchDBAuthProvider (skips without a reachable CouchDB instan
   let provider;
 
   before(function(done) {
-    const dbUrl = process.env.COUCHDB_TEST_URL || 'http://admin:12345678@127.0.0.1:5984';
+    // (no fixed password anywhere: a run's own, made now; a real run gives COUCHDB_TEST_URL)
+    const dbUrl = process.env.COUCHDB_TEST_URL || `http://admin:${require('crypto').randomBytes(12).toString('hex')}@127.0.0.1:5984`;
 
     try {
       provider = new CouchDBAuthProvider({dbUrl: dbUrl});
@@ -22,12 +23,10 @@ describe('auth 04: CouchDBAuthProvider (skips without a reachable CouchDB instan
       return this.skip();
     }
 
-    provider.usersDB.info((err) => {
-      if (err) {
-        console.log(`auth 04: skipping, CouchDB not reachable at ${dbUrl}: ${err.message}`);
-        return this.skip();
-      }
-      return done();
+    // (nano's promise API: nano 11 has no callbacks)
+    provider.usersDB.info().then(() => done(), (err) => {
+      console.log(`auth 04: skipping, CouchDB not reachable: ${err.message}`);
+      this.skip();
     });
   });
 
@@ -59,36 +58,34 @@ describe('auth 04: CouchDBAuthProvider (skips without a reachable CouchDB instan
   // independent of device access (an admin key still gets ok:false for a
   // device it isn't granted, but isAdmin stays true).
   it('authenticate() sets isAdmin from the admin field, independent of device access', (done) => {
+    // (this run's own ids: a run again on the same CouchDB never meets the last run's documents)
+    const run = `${Date.now()}-${require('crypto').randomBytes(4).toString('hex')}`;
     const plainDoc = {
-      _id: `org.couchdb.user:test-plain-${Date.now()}`,
-      type: 'user', name: `test-plain-${Date.now()}`, roles: [],
-      appKey: `test-plain-${Date.now()}`, userName: 'plain-user',
+      _id: `org.couchdb.user:test-plain-${run}`,
+      type: 'user', name: `test-plain-${run}`, roles: [],
+      appKey: `test-plain-${run}`, userName: 'plain-user',
       balance: 0, devices: [{deviceID: '*'}]
     };
     const adminDoc = {
-      _id: `org.couchdb.user:test-admin-${Date.now()}`,
-      type: 'user', name: `test-admin-${Date.now()}`, roles: [],
-      appKey: `test-admin-${Date.now()}`, userName: 'admin-user',
+      _id: `org.couchdb.user:test-admin-${run}`,
+      type: 'user', name: `test-admin-${run}`, roles: [],
+      appKey: `test-admin-${run}`, userName: 'admin-user',
       balance: 0, devices: [{deviceID: 'granted-device'}], admin: true
     };
 
-    provider.usersDB.insert(plainDoc, (err) => {
-      if (err) return done(err);
-      provider.usersDB.insert(adminDoc, (err) => {
+    // (nano's promise API: nano 11 has no callbacks)
+    Promise.all([provider.usersDB.insert(plainDoc), provider.usersDB.insert(adminDoc)]).then(() => {
+      provider.authenticate(plainDoc.appKey, null, null, null, (err, result) => {
         if (err) return done(err);
+        if (result.isAdmin !== false) return done(new Error(`a doc with no admin field must default to isAdmin:false, got: ${JSON.stringify(result)}`));
 
-        provider.authenticate(plainDoc.appKey, null, null, null, (err, result) => {
+        provider.authenticate(adminDoc.appKey, 'ungranted-device', null, null, (err, result) => {
           if (err) return done(err);
-          if (result.isAdmin !== false) return done(new Error(`a doc with no admin field must default to isAdmin:false, got: ${JSON.stringify(result)}`));
-
-          provider.authenticate(adminDoc.appKey, 'ungranted-device', null, null, (err, result) => {
-            if (err) return done(err);
-            if (result.ok !== false) return done(new Error(`admin-key should still be denied a device it is not granted, got: ${JSON.stringify(result)}`));
-            if (result.isAdmin !== true) return done(new Error(`admin:true must set isAdmin:true even when the device-ownership check itself fails, got: ${JSON.stringify(result)}`));
-            done();
-          });
+          if (result.ok !== false) return done(new Error(`admin-key should still be denied a device it is not granted, got: ${JSON.stringify(result)}`));
+          if (result.isAdmin !== true) return done(new Error(`admin:true must set isAdmin:true even when the device-ownership check itself fails, got: ${JSON.stringify(result)}`));
+          done();
         });
       });
-    });
+    }, done);
   });
 });

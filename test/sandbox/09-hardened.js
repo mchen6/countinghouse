@@ -84,6 +84,45 @@ describe('sandbox 09: --hardened', function() {
     assert.match(r.stderr, /--testLateLoads is a test-only probe: it cannot be used with --hardened/);
   });
 
+  // The relaunched server reads its parent's hand-over on fd 3 before it
+  // does anything else; one that is not a hand-over (empty, not JSON, or
+  // JSON without its links) stops it with exit 2 and one line, which the
+  // parent passes on as its own exit. Before, the throw reached the
+  // process's uncaughtException handler, which only logs: the server exited 0.
+  // (no descriptor 3 at all: its read's error code, in the same one line)
+  for (const [what, sent] of [['empty', ''], ['not JSON', 'not a hand-over'], ['JSON without its links', '{}'], ['no descriptor', null]]) {
+    it(`a hand-over that is not one (${what}) stops the relaunched server with exit 2`, async () => {
+      const {spawn} = require('child_process');
+      const r = await new Promise((resolve, reject) => {
+        const child = spawn(process.execPath, ['--permission', `--allow-fs-read=${ROOT}`, path.join(ROOT, 'framework.js'), '--stdio=true', '--workerThread', '--moduleSandbox', 'enforce'],
+          {cwd: ROOT, env: Object.assign({}, process.env, require('../../lib/hardened-realpaths').childEnv()),
+            stdio: sent === null ? ['pipe', 'pipe', 'pipe'] : ['pipe', 'pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32'});
+        let stderr = '';
+        child.stderr.on('data', (c) => { stderr += c; });
+        // (a server that started anyway is stopped, its whole group)
+        const bound = setTimeout(() => {
+          try { if (process.platform === 'win32') child.kill('SIGKILL'); else process.kill(-child.pid, 'SIGKILL'); } catch (e) { /* gone */ }
+          reject(new Error(`still running after 30 s: ${stderr}`));
+        }, 30000);
+        child.on('error', (e) => { clearTimeout(bound); reject(e); });
+        child.on('exit', (status) => { clearTimeout(bound); resolve({status, stderr}); });
+        // (a child that ended before reading is its exit's to say, not the write's)
+        if (sent !== null) {
+          child.stdio[3].on('error', () => {});
+          child.stdio[3].end(sent);
+        }
+      });
+      assert.strictEqual(r.status, 2, r.stderr);
+      // (the one line, once, and no stack: a warning Node prints may stand beside it)
+      const said = r.stderr.split('\n').filter((l) => l.includes('hand-over'));
+      assert.strictEqual(said.length, 1, r.stderr);
+      assert.match(said[0], sent === null ?
+        /^--hardened: the hand-over from the relaunching process (?:could not be read \([\w ]+\)|is not one); the server does not start$/ :
+        /^--hardened: the hand-over from the relaunching process is not one; the server does not start$/);
+      assert.ok(!/^\s+at /m.test(r.stderr), r.stderr);
+    });
+  }
+
   // in-place loading isn't available under --hardened in this release: its
   // roots are not granted, so it is refused at the start with that reason,
   // never half-supported
@@ -112,8 +151,11 @@ describe('sandbox 09: --hardened', function() {
     });
   }
 
+  // (under audit, whose broker lets a read through: the permission model's
+  // own block, beneath it; under enforce the broker answers the file as
+  // missing first -- the next case)
   it('runs under the permission model and blocks /proc/self/environ and /proc/self/mem', async () => {
-    server = await startServer(testPort(9614), ['--debug', '--debugKey', KEY, '--workerThread', '--hardened',
+    server = await startServer(testPort(9614), ['--debug', '--debugKey', KEY, '--workerThread', '--hardened', '--moduleSandbox', 'audit',
       '--modulePath', root, '--loadModule', path.join(root, 'sandbox-probe')]);
     assert.ok(server.output.includes('module sandbox: hardened -- running under --permission'), server.output.slice(-2000));
     for (const file of ['/proc/self/environ', '/proc/self/mem']) {

@@ -4,7 +4,7 @@
 
 [Follow-up: One call instead of eighteen — what a composite MCP tool costs](https://mchen6.github.io/countinghouse/performance/)
 
-*Updated 2026-10-26: the transport figures below were re-measured on a 2-vCPU machine at commit 3d9599d; the original figures are in [docs/direct-peer-channels.md#retired-numbers](https://github.com/mchen6/countinghouse/blob/master/docs/direct-peer-channels.md#retired-numbers).*
+*Updated 2026-10-26: the transport figures below were re-measured on a 2-vCPU machine at commit 3d9599d; the original figures are in [docs/direct-peer-channels.md#retired-numbers](https://github.com/mchen6/countinghouse/blob/v8.0.0/docs/direct-peer-channels.md#retired-numbers).*
 
 In 2015 I wrote a Node.js framework for a problem nobody framed this way back then: let a client that has never seen your service discover it, understand it, and call it — without integrating an SDK. It was called CDIF, the setting was the early IoT wave, and everything in it was a *device* exposing *services* containing *actions*. A client's whole lifecycle was four HTTP calls: list what's here, fetch a thing's description, fetch its JSON Schema, invoke an action with a JSON payload. The server validated every call before implementation code saw it.
 
@@ -50,7 +50,7 @@ At 1KB the gap against stdio closes to within noise: 0.254 ms in-process versus 
 
 Now the honest part, which the benchmark script computes rather than asserts. The largest per-hop saving it measured is 13.9 ms, so a tool whose own execution takes more than about 139 ms would see even that as under 10% of the call. Anything hitting a database, an API or a model is far past that line. **Per call, the transport rounds to nothing.**
 
-Per session it doesn't, and the arithmetic is just multiplication. Agent runs are hundreds of calls over hours; that 4.39-second-versus-400-millisecond row is one chain. The workload where this shows up is composition-heavy, large-payload and fast-tooled — parse, chunk, embed, retrieve, rerank — and the CPU column matters more than the clock. 91.5 seconds against 7.72 is not latency you wait out. It is capacity you buy. [Full tables, methodology and caveats.](https://github.com/mchen6/countinghouse/blob/master/docs/direct-peer-channels.md#benchmark-transport-overhead-vs-other-tool-to-tool-mechanisms)
+Per session it doesn't, and the arithmetic is just multiplication. Agent runs are hundreds of calls over hours; that 4.39-second-versus-400-millisecond row is one chain. The workload where this shows up is composition-heavy, large-payload and fast-tooled — parse, chunk, embed, retrieve, rerank — and the CPU column matters more than the clock. 91.5 seconds against 7.72 is not latency you wait out. It is capacity you buy. [Full tables, methodology and caveats.](https://github.com/mchen6/countinghouse/blob/v8.0.0/docs/direct-peer-channels.md#benchmark-transport-overhead-vs-other-tool-to-tool-mechanisms)
 
 ## Why the 2015 part matters at all
 
@@ -86,6 +86,6 @@ Then point it at a repository you wouldn't paste into a chat window, and watch w
 
 Repo: [github.com/mchen6/countinghouse](https://github.com/mchen6/countinghouse) (Apache-2.0). The original 2015 repo is archived [here](https://github.com/mchen6/cdif) with history intact — the `allowSimpleType` commit included, for anyone who wants to check the receipts.
 
-Two limits worth stating plainly. In-process composition works only between modules on the same runtime. And module isolation is `worker_threads` — separate V8 heap, shared process, filesystem and network — which is a reasonable boundary for modules from developers you have a relationship with, and is not comparable to containers or micro-VMs; [`docs/security-model.md`](https://github.com/mchen6/countinghouse/blob/master/docs/security-model.md) says so at length, and [`docs/deployment.md`](https://github.com/mchen6/countinghouse/blob/master/docs/deployment.md) says how to run it inside a container, which it needs. I'm one person and this codebase is ten years old in the best and worst senses. If you're building agent infrastructure and this is your missing layer too — issues and email are open.
+Two limits worth stating plainly. In-process composition works only between modules on the same runtime. And module isolation is `worker_threads` — separate V8 heap, shared process, filesystem and network — which is meant for modules from developers you have a relationship with, is not a security boundary, and is not comparable to containers or micro-VMs; [`docs/security-model.md`](https://github.com/mchen6/countinghouse/blob/v8.0.0/docs/security-model.md) says so at length, and [`docs/deployment.md`](https://github.com/mchen6/countinghouse/blob/v8.0.0/docs/deployment.md) says how to run it inside a container, which it needs. I'm one person and this codebase is ten years old in the best and worst senses. If you're building agent infrastructure and this is your missing layer too — issues and email are open.
 
 [Follow-up: One call instead of eighteen — what a composite MCP tool costs](https://mchen6.github.io/countinghouse/performance/)

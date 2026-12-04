@@ -427,7 +427,7 @@ describe('auth 63: no raw API key in the main thread\'s structures (C-meter-keys
     const provider = (asked) => {
       const p = Object.create(CouchDBAuthProvider.prototype);
       p._cache = new Map();
-      p.usersDB = {view: (d, v, q, cb) => { asked.push(q.key); cb(null, {rows: [{key: q.key, value: ['someone', null, [{deviceID: 'd'}], false]}]}); }};
+      p.usersDB = {view: (d, v, q) => { asked.push(q.key); return Promise.resolve({rows: [{key: q.key, value: ['someone', null, [{deviceID: 'd'}], false]}]}); }};   // (nano's promise API)
       return p;
     };
 

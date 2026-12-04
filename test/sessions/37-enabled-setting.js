@@ -28,7 +28,6 @@ const DECLINE = {approve: {action: 'decline'}};
 describe('sessions 37: enabled.<module> in the settings tool (M5b)', () => {
   let dir;
   let file;
-  let savedLocale;
   const history = () => { try { return fs.readFileSync(path.join(dir, 'history.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch (e) { return []; } };
   const stored = () => JSON.parse(fs.readFileSync(file, 'utf8')).values;
   // ch-local's record: by default each module that is no part is a pack of
@@ -53,13 +52,10 @@ describe('sessions 37: enabled.<module> in the settings tool (M5b)', () => {
     file = path.join(dir, 'settings.json');
     fs.writeFileSync(file, JSON.stringify({version: 1, values: {'pack.ci-failure-triage': false}}));
     record({[SCENARIO]: {version: '0.5.0', role: 'scenario'}, [PART]: {version: '0.2.0', role: 'part'}, [TOOL]: {version: '1.2.0', role: null}, [CALLER]: {version: '2.0.0', role: 'scenario'}});
-    savedLocale = options.locale;
-    options.locale = 'en-US';
     confirm.resetForTests();
     settingsTool.resetForTests();
   });
   afterEach(() => {
-    options.locale = savedLocale;
     fs.rmSync(dir, {recursive: true, force: true});
   });
 
@@ -69,7 +65,7 @@ describe('sessions 37: enabled.<module> in the settings tool (M5b)', () => {
     assert.deepStrictEqual(rows.map((r) => r.name), [`enabled.${SCENARIO}`, `enabled.${CALLER}`, `enabled.${TOOL}`]);
     const w = rows.find((r) => r.module === TOOL);
     assert.deepStrictEqual(w, {name: `enabled.${TOOL}`, module: TOOL, value: 'on', default: 'on', bounds: {enum: ['on', 'off']}, guarding: true, applies: 'now',
-      loaded: true, version: '1.2.0', tools: ['weather_tool_forecast_get']});
+      loaded: true, version: '1.2.0', tools: ['weather_tool_forecast_get'], changes: 'at a terminal only'});
     assert.strictEqual(rows.find((r) => r.module === SCENARIO).loaded, false);
     assert.ok(!got.settings.some((r) => r.name.startsWith('pack.')), 'no pack row');
   });
@@ -157,7 +153,7 @@ describe('sessions 37: enabled.<module> in the settings tool (M5b)', () => {
   });
 
   // the medium review of round 3, 7: the notice fits its bound whatever the
-  // names' length, the ways back always whole
+  // names' length, the way back always whole
   it('offNotice fits OWN_NOTICE_MAX: fewer callers named as the names grow, the command always whole', () => {
     const {OWN_NOTICE_MAX} = require('../../lib/notices');
     const pkg = `@${'s'.repeat(40)}/${'p'.repeat(172)}`;   // 214 characters
@@ -210,11 +206,11 @@ describe('sessions 37: enabled.<module> in the settings tool (M5b)', () => {
     // (the medium review of round 3, 6) one not loaded: no unload comes, so
     // none is promised
     assert.strictEqual((await tool().set(`enabled.${SCENARIO}`, 'off')).said, `${SCENARIO} off is written; it is not loaded now, so nothing else changes.`);
-    // the text the unload tells (#449's high review, 7: the two ways back)
+    // the text the unload tells (the one way back where no form is shown: runtime-claims 1)
     assert.strictEqual(settingsTool.offNotice(TOOL, [CALLER]),
-      `${TOOL} is turned off for all your sessions. ${CALLER} calls it, so ${CALLER} is off too. They stay off until ${TOOL} is turned on again: here (you'll be asked to confirm) or at a terminal: \`ch-local settings set enabled.${TOOL} on\`.`);
+      `${TOOL} is turned off for all your sessions. ${CALLER} calls it, so ${CALLER} is off too. They stay off until ${TOOL} is turned on again at a terminal: \`ch-local settings set enabled.${TOOL} on\`.`);
     assert.strictEqual(settingsTool.offNotice(CALLER, []),
-      `${CALLER} is turned off for all your sessions. It stays off until it is turned on again: here (you'll be asked to confirm) or at a terminal: \`ch-local settings set enabled.${CALLER} on\`.`);
+      `${CALLER} is turned off for all your sessions. It stays off until it is turned on again at a terminal: \`ch-local settings set enabled.${CALLER} on\`.`);
     // the same again changes nothing and records nothing
     const n = history().length;
     assert.strictEqual((await tool().set(`enabled.${TOOL}`, 'off')).new, 'off');
@@ -238,10 +234,9 @@ describe('sessions 37: enabled.<module> in the settings tool (M5b)', () => {
     assert.deepStrictEqual({old: done.old, new: done.new, applies: done.applies}, {old: 'off', new: 'on', applies: 'now'});
     assert.strictEqual(stored()[`enabled.${TOOL}`], true);
     assert.match(history().filter((l) => l.setting === `enabled.${TOOL}`).pop().confirmed, /^1\.2\.0 \(elicitation, claude-code 2\.1\.323\)$/);
-    options.locale = 'zh-CN';
     fs.writeFileSync(file, JSON.stringify({version: 1, values: {[`enabled.${CALLER}`]: false}}));
-    const zh = await tool().set(`enabled.${CALLER}`, 'on', 'settings tool', CLIENT);
-    assert.strictEqual(zh.inputRequired.inputRequests.approve.params.message, `要在 countinghouse 中为你的所有会话启用模块 ${CALLER}（2.0.0）吗？启用后一直有效，重启后仍然有效，直到被关闭。`);
+    const other = await tool().set(`enabled.${CALLER}`, 'on', 'settings tool', CLIENT);
+    assert.strictEqual(other.inputRequired.inputRequests.approve.params.message, `Turn on ${CALLER} 2.0.0 in countinghouse for all your sessions? It stays on, now and after a restart, until it is turned off.`);
   });
 
   it('on: a version that changed while the user was asked writes nothing (SETTING_CHANGED_MEANWHILE); a decline locks the kind', async () => {

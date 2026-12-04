@@ -25,8 +25,65 @@ if (process.env.COUNTINGHOUSE_TEST_REQUIRE_THREAD_FLAG === '1' &&
   process.exit(3);
 }
 
+// A reader gone -- the process holding this one's stdout or stderr ended
+// first (the shell or test runner that started it): its EPIPE is no fault
+// of the runtime's, and is ignored here, on these two streams only. Left
+// uncaught, the uncaughtException handler below would write it to that
+// same broken stderr, raise it again, and loop for good, the event loop
+// starved: a stop under way (lib/shutdown.js) would never reach its exit.
+// Any other stream's EPIPE still reaches that handler and is logged.
+// (--stdio's own listener on its output still ends it: lib/mcp/stdio.js.)
+const brokenPipe = (e) => e != null && e.code === 'EPIPE';
+process.stdout.on('error', (e) => { if (!brokenPipe(e)) throw e; });
+process.stderr.on('error', (e) => { if (!brokenPipe(e)) throw e; });
+
+// A throw while the top level below runs -- before anything is served --
+// ends the start, exit 1 and one line: only logged, the process would end 0,
+// and whoever started it (a shell, ch-local, the --hardened parent, which
+// exits with its child's code) would see a start that worked. So does one
+// in serve(), once the id index is built (couldNotStart, at its call below).
+// Once the top level has run, any other throw is logged and the server
+// serves on; so too, once a --hardened first process has relaunched the
+// server (its top level ends there, below). (A refusal at the start is exit 2
+// and its own line, above and below.)
+var topLevelRan = false;
+// (the error's first line, cleaned of control and bidi characters as text a
+// module supplies is, and cut at 500: no module has run yet -- modules load
+// once serving starts -- but a message can quote an operator's file or a
+// path; if module-text itself is what failed to load, the same characters
+// are made spaces here, and the cut keeps a surrogate pair whole, as there;
+// a value with no text to show, or an empty first line, says so)
+function couldNotStart(e) {
+  var said = '';
+  try {
+    said = String((e != null && typeof(e.message) === 'string') ? e.message : e).split(/\r?\n/)[0];
+  } catch (x) {
+    said = '';
+  }
+  var shown;
+  try {
+    shown = require('./lib/module-text').moduleLine(said, 500);
+  } catch (x) {
+    shown = said.replace(/[\u0000-\u001f\u007f-\u009f\u2028-\u202e\u2066-\u2069\u200e\u200f\u061c]/g, ' ').replace(/ {2,}/g, ' ').trim().slice(0, 500).replace(/[\ud800-\udbff]$/, '').trimEnd();
+  }
+  console.error('countinghouse could not start: ' + (shown !== '' ? shown : 'an error with no message'));
+  process.exit(1);
+}
+// A throw logged, the server serving on: its stack, or its text for a value
+// with none (a thrown null too: never a throw inside the handler, whose
+// stack Node would print, exit 7)
+function logged(e) {
+  var said;
+  try {
+    said = (e != null && typeof(e.stack) === 'string') ? e.stack : String(e);
+  } catch (x) {
+    said = 'an error with no message';
+  }
+  console.error('Error: ' + said);
+}
 process.on('uncaughtException', function(e) {
-  console.error('Error: ' + e.stack);
+  if (topLevelRan !== true) couldNotStart(e);
+  logged(e);
 });
 
 process.on('warning', function(e) {
@@ -118,6 +175,28 @@ if (options.moduleLoadTimeoutInvalid != null) {
     (typeof(badLoad) === 'boolean' || badLoad === '' ? 'no value' : JSON.stringify(String(badLoad))) + ')');
   process.exit(2);
 }
+// --authProvider couchdb needs --dbUrl (no built-in URL or admin credential), refused here whatever the mode: under
+// --debug the provider is made only at the first reload, which must never be where this is first said
+if (options.authProvider === 'couchdb' && (typeof(options.dbUrl) !== 'string' || options.dbUrl === '')) {
+  console.error('--authProvider couchdb needs --dbUrl <url>: the CouchDB holding the users, with its user and password; there is no default');
+  process.exit(2);
+}
+if (options.authProvider === 'couchdb') {
+  // (checked before anything uses or logs it: Node's own dump of a URL it can't parse prints it whole, and the start line
+  // logs one that parses with no user as it is; lib/couchdb-adapter/db-url.js)
+  const dbUrlProblem = require('./lib/couchdb-adapter/db-url').dbUrlProblem(options.dbUrl);
+  if (dbUrlProblem != null) {
+    console.error(dbUrlProblem);
+    process.exit(2);
+  }
+}
+// --apiKeyRateLimit, --globalRateLimit: a positive integer each (A6)
+if (options.rateLimitInvalid != null) {
+  const v = options.rateLimitInvalid.value;
+  console.error('--' + options.rateLimitInvalid.name + ' must be a positive integer, calls a second (got ' +
+    (v === true ? 'no value' : JSON.stringify(String(v))) + ')');
+  process.exit(2);
+}
 // RC1-min: a module cannot choose where a credential goes; the operator's
 // file does. One that cannot be read as {origin: [variable]} stops the start.
 if (options.remoteLimitInvalid != null) {
@@ -131,10 +210,31 @@ if (options.validatorLimitInvalid != null) {
     JSON.stringify(String(options.validatorLimitInvalid.value)) + ')');
   process.exit(2);
 }
+// --requestTimeout: a number of seconds, in every profile; one that isn't
+// (`soon`, '', a bare flag, one repeated) is never read as none given
+if (options.requestTimeoutInvalid != null) {
+  const v = options.requestTimeoutInvalid.value;
+  console.error('--requestTimeout must be ' + options.requestTimeoutInvalid.what + ' (got ' +
+    (typeof(v) === 'boolean' ? 'no value' : JSON.stringify(String(v))) + ')');
+  process.exit(2);
+}
 // --moduleQuestions (ctx.ask): on or off, and nothing else
 if (options.moduleQuestionsInvalid != null) {
   console.error('--' + options.moduleQuestionsInvalid.name + ' must be ' + options.moduleQuestionsInvalid.what + ' (got ' +
     JSON.stringify(String(options.moduleQuestionsInvalid.value)) + ')');
+  process.exit(2);
+}
+// --autoUpgrade (what ch-local runs; the settings tool shows it): on or off, and nothing else; its raw tokens judged
+// too, since minimist lets a later value overwrite a bare one (lib/cli-options.js autoUpgradeTokensProblem)
+const autoUpgradeTokens = require('./lib/cli-options').autoUpgradeTokensProblem(process.argv.slice(1), argv.autoUpgrade);
+if (autoUpgradeTokens != null) {
+  console.error('--autoUpgrade must be on or off, with a value each time it is given (' + autoUpgradeTokens + ')');
+  process.exit(2);
+}
+if (options.autoUpgradeInvalid != null) {
+  // (a bare flag, which minimist gives as true: said as no value)
+  console.error('--' + options.autoUpgradeInvalid.name + ' must be ' + options.autoUpgradeInvalid.what + ' (got ' +
+    (options.autoUpgradeInvalid.value === true ? 'no value' : JSON.stringify(String(options.autoUpgradeInvalid.value))) + ')');
   process.exit(2);
 }
 // MCP completeness M5: the result store's limits.
@@ -203,6 +303,89 @@ if (options.settingsFile != null && options.singleIdentity !== true) {
     JSON.stringify(String(options.settingsFile)) + ')');
   process.exit(2);
 }
+// The relaunched --hardened server: the parent's real paths, before anything
+// here resolves a path (lib/hardened-realpaths.js), and before the start's
+// ceiling (below), which needs to know whether a parent read it. Nothing
+// above uses the real paths, and no process is spawned before here.
+// One that is not a hand-over stops the start, exit 2 and one line (the
+// parent exits with the child's code): never the uncaughtException handler
+// above, which only logs, so the process would end 0.
+if (process.permission != null) {
+  try {
+    require('./lib/hardened-realpaths').receive();
+  } catch (e) {
+    console.error(e.message);
+    process.exit(2);
+  }
+}
+// Under the permission model without that hand-over (node --permission by
+// hand, not --hardened): the links the install is reached through cannot be
+// looked for, and the start is refused rather than served without them
+// (before the ceiling's line: never "starting anyway", then refused).
+if (process.permission != null) {
+  var startProblem = require('./lib/hardened-launch').startProblem();
+  if (startProblem != null) {
+    console.error(startProblem);
+    process.exit(2);
+  }
+}
+// A start that serves countinghouse_settings, by hand, under the operator's
+// ceiling (lib/settings-tool.js startLimits): each cap not given starts at its
+// default under a trusted ceiling's bound (and at the runtime's own, 30 s and
+// 16 MiB, when the ceiling can't be trusted or read); a given value above a
+// trusted bound, or a loosening of the sandbox a trusted ceiling forbids,
+// stops the start with one line; under a ceiling that can't be trusted or
+// read, a given value runs, and one line says the ceiling was not applied.
+// Here, on the main thread, before any worker spawns (each is given these
+// values), before the validator pool is made (its heap follows
+// maxOutputBytes) and before the start value is recorded (captureAtStart).
+// Under --hardened the parent, which only relaunches, refuses as any start
+// does (it can read the ceiling, and adding --hardened, a tightening, is never
+// a way past a trusted ceiling's refusal). The child, which serves, can't
+// examine the ceiling under --permission, so it starts each cap not given at
+// the runtime's own default; where a trusted bound is below that, the parent
+// passes the bound on as the flag (startLimits' childArgs), and the child runs
+// at it, as a start without --hardened does. The parent's line about a
+// ceiling not applied is the only one, with the ceiling's true state: the
+// child's read would always blame the permission model.
+if (options.settingsTool === true) {
+  var hardenedParent = (options.hardened === true && process.permission == null);
+  // The relaunched child is the process that took the parent's hand-over,
+  // validated (receive read and parsed it), not any start under --permission:
+  // one by hand has no parent, reads the ceiling itself and says its own
+  // line. The hand-over's marker is an environment variable, and it decides
+  // only whether this duplicate line prints: the values applied are the same
+  // either way, so it is no loosening by environment. A forged hand-over
+  // hides only that start's own line, and whoever can set it can already run
+  // anything (the threat baseline).
+  var hardenedChild = (options.hardened === true && process.permission != null && require('./lib/hardened-realpaths').received());
+  var startSettings = require('./lib/settings-tool');
+  var startCeiling;
+  try {
+    startCeiling = startSettings.cachedCeiling(() => require('./lib/settings-ceiling').readCeiling());
+  } catch (e) {
+    // the file and the fault only: an error's code, never its text
+    var unreadableFile = null;
+    try { unreadableFile = require('./lib/settings-ceiling').ceilingFile(); } catch (e2) { unreadableFile = null; }
+    startCeiling = {state: 'unreadable', file: unreadableFile,
+      problem: (e != null && typeof(e.code) === 'string' && /^[A-Z0-9_]{1,40}$/.test(e.code)) ? e.code : 'an unexpected error'};
+  }
+  var startLimits = startSettings.startLimits(startCeiling, options, {hardenedParent: hardenedParent});
+  if (startLimits.refusal != null) {
+    console.error(startLimits.refusal);
+    process.exit(2);
+  }
+  // The line about a ceiling not applied waits until the start's own
+  // refusals have run, never "starting anyway" before one: the parent's once
+  // it has relaunched the server, any other start's before the validators
+  // boot (below). The relaunched child says none (its parent did).
+  var startNotice = hardenedChild ? null : startLimits.notice;
+  var hardenedChildArgs = hardenedParent ? startLimits.childArgs : [];
+  if (!hardenedParent) {
+    options.requestTimeout = startLimits.requestTimeout;
+    options.maxOutputBytes = startLimits.maxOutputBytes;
+  }
+}
 // --heldBackFile (B-firstrun): ch-local's held-back modules, read by
 // countinghouse_overview, only beside --settingsFile (refused elsewhere, not
 // ignored: an ignored flag would read as working)
@@ -269,6 +452,11 @@ if (options.store !== 'redis' && options.store !== 'local') {
 }
 if (options.store === 'local' && options.redisUrlExplicit === true) {
   console.error('--store local keeps no Redis, and --redisUrl names one: choose one');
+  process.exit(2);
+}
+// a --redisUrl that isn't a Redis URL: refused, naming the option, never its value (lib/redis-url.js)
+if (options.store === 'redis' && require('./lib/redis-url').redisUrlOf(options.redisUrl) == null) {
+  console.error(require('./lib/redis-url').NOT_A_REDIS_URL);
   process.exit(2);
 }
 var bindAddress = require('./lib/bind-address');
@@ -363,28 +551,24 @@ if (options.hardened === true && process.permission == null) {
       process.exit(2);
     }
   }
-  hardenedLaunch.relaunch(hardenedFlags, realpathRecorder.known());
+  hardenedLaunch.relaunch(hardenedFlags, realpathRecorder.known(), hardenedChildArgs);
+  // (a refusal only the child can make comes after it: the parent can't know it)
+  if (startNotice != null) console.error(startNotice);
+  // (this process's top level ends here: it waits for the server it started,
+  // whose exit is its own; a throw from now on is logged, never an exit that
+  // would leave that server running alone)
+  topLevelRan = true;
   return;
-}
-// The relaunched --hardened server: the parent's real paths, before anything
-// here resolves a path (lib/hardened-realpaths.js).
-if (process.permission != null) require('./lib/hardened-realpaths').receive();
-// Under the permission model without that hand-over (node --permission by
-// hand, not --hardened): the links the install is reached through cannot be
-// looked for, and the start is refused rather than served without them.
-if (process.permission != null) {
-  var startProblem = require('./lib/hardened-launch').startProblem();
-  if (startProblem != null) {
-    console.error(startProblem);
-    process.exit(2);
-  }
 }
 
 var logger = require('./lib/logger');
 logger.createLogger();
 
-// Module sandbox mode checks. An explicit mode that cannot work is a startup
-// error; the default quietly downgrades (lib/cli-options.js).
+// Module sandbox mode checks. A mode that cannot work is a startup error,
+// the default enforce included: the runtime never loosens to audit by itself
+// (an operator chooses it, --moduleSandbox audit). Without workers the
+// default is off, as the sandbox applies only to module workers, and that is
+// said at every start (lib/cli-options.js).
 if (['off', 'audit', 'enforce'].indexOf(options.moduleSandbox) === -1) {
   console.error('--moduleSandbox must be one of off, audit, enforce (got "' + options.moduleSandbox + '")');
   process.exit(2);
@@ -392,7 +576,7 @@ if (['off', 'audit', 'enforce'].indexOf(options.moduleSandbox) === -1) {
 // enforce on Windows needs a drive letter for a module's files (#195,
 // lib/fs-broker/virtual-drive.js): with none free it refuses to start.
 if (options.moduleSandbox === 'enforce' && process.platform === 'win32' && require('./lib/fs-broker/virtual-drive').pick() == null) {
-  console.error('--moduleSandbox enforce needs a free drive letter on Windows for the modules\' files (none of D: to Z: is free); free one, or use --moduleSandbox audit');
+  console.error(`--moduleSandbox enforce${options.moduleSandboxExplicit ? '' : ' (the default)'} needs a free drive letter on Windows for the modules' files, and none of D: to Z: is free: free one, or start with --moduleSandbox audit`);
   process.exit(2);
 }
 if (options.moduleSandbox !== 'off' && options.workerThread !== true) {
@@ -402,7 +586,7 @@ if (options.moduleSandbox !== 'off' && options.workerThread !== true) {
 if (options.moduleSandbox === 'off') {
   logger.W(options.moduleSandboxExplicit
     ? 'module sandbox: off (--moduleSandbox off) -- module code runs with the full privileges of this process'
-    : 'module sandbox: off -- it needs --workerThread; module code runs with the full privileges of this process');
+    : 'no module sandbox: --no-workerThread runs modules in this process, with its full privileges');
 } else {
   logger.I('module sandbox: mode ' + options.moduleSandbox);
 }
@@ -500,7 +684,7 @@ if (options.debug === true && require('./lib/auth').identitySource(options) != n
   // --debug bypasses auth, but the single-identity profile still indexes its
   // one stable entry, so its caller id comes from the secret and "local",
   // not from the key, under --debug too (review of B4).
-  identityReady = identity.rebuild(require('./lib/auth').identitySource(options));
+  identityReady = identity.rebuildAtStart(require('./lib/auth').identitySource(options));
 } else if (options.debug !== true) {
   var authProvider = null;
   try {
@@ -519,7 +703,7 @@ if (options.debug === true && require('./lib/auth').identitySource(options) != n
   // The id index, from the provider's entries: built before the server
   // listens (below), so a user with a stable id never gets a key-based id
   // from an early call; rebuilt again on every reload.
-  identityReady = identity.rebuild(authProvider);
+  identityReady = identity.rebuildAtStart(authProvider);
 } else if (options.debugKey != null) {
   identity.addKey(options.debugKey, 'debug', true);
 }
@@ -537,6 +721,8 @@ try {
 // thread's boot, not when the first module's spec is checked
 // (lib/validator-pool.js startEarly). Every synchronous refusal of the start
 // has run by here; the id index's (identityReady, below) is the one left.
+// So the line about a ceiling not applied is said here (startNotice, above).
+if (startNotice != null) console.error(startNotice);
 require('./lib/validator-pool').startEarly();
 
 // deviceDB (lib/device-db.js, sqlite3-backed) is only ever consulted by
@@ -562,6 +748,23 @@ var mm = new ModuleManager();
 // Throwaway directories of validations a crash interrupted (review R1-4).
 if (options.workerThread === true) mm.sweepValidateRoot();
 
+// The billing journal (lib/metering/journal.js): a charge lost after its call
+// ran is kept in <own dir>/.billing-journal and settled once the ledger takes
+// it (lib/metering/settler.js). Only where charges are recorded (Redis, or
+// --store local --meter) and a call is charged (--mcpToolCallCost): a
+// runtime that charges nothing has nothing to keep, and makes no directory.
+function startBillingJournal() {
+  if (!(options.mcpToolCallCost > 0)) return;
+  if (options.store === 'local' && options.meter !== true) return;
+  const provider = require('./lib/store').getStore().metering;
+  require('./lib/metering/journal').configure({
+    dir: require('path').join(require('./lib/private-file').ownDir(options), require('./lib/metering/journal').DIR),
+    serverId: require('./lib/server-id').get(),
+    provider: provider
+  });
+  require('./lib/metering/settler').start(provider);
+}
+
 // Serving starts once the id index is built (identityReady above): the
 // RouteManager listens from its constructor. A provider that cannot answer
 // at startup is a configuration error, like AUTH_CONFIG_INVALID: exit 2.
@@ -569,6 +772,7 @@ function serve() {
   // The store's clients that used to be made when their files loaded (the
   // device log, the API log), made at start as before (lib/store.js).
   require('./lib/store').getStore().open();
+  startBillingJournal();
 
   var routeManager = new RouteManager(mm);
 
@@ -611,8 +815,18 @@ function serve() {
   // whenServing): over HTTP, listen() with a host binds only after resolving
   // it, and a start with nothing to load finishes discovery at once, so
   // "countinghouse ready" (which every waiter waits for) would otherwise come
-  // before the port is bound.
-  routeManager.whenServing(function() { mm.loadAllModules(); });
+  // before the port is bound. A port that can't be bound (taken, or not
+  // allowed) is a failed start: nothing is served. A throw while modules load
+  // is a module's failure, never the runtime's: logged, the built-ins served
+  // on, on every transport (--stdio and a session socket load at once, inside
+  // serve(), which is a failed start's scope).
+  routeManager.whenServing(function() {
+    try {
+      mm.loadAllModules();
+    } catch (e) {
+      logged(e);
+    }
+  }, couldNotStart);
 }
 
 // The Redis host name a module worker is denied is resolved before any module
@@ -631,7 +845,10 @@ var denied = deniedResolved();
 // the job queue's server id claimed, or refused (exit 2) before anything is
 // served (lib/server-claim.js; the Redis runner's only)
 var claimDecided = (options.workerThread === true && options.store !== 'local') ? require('./lib/store').jobs.claimServerId().decided : Promise.resolve();
-identityReady.then(function() { return Promise.all([denied, claimDecided]).then(serve); }, function(e) {
+// (a throw in serve() is a failed start too: nothing is served yet, and its
+// rejection would otherwise reach the handler above only once the top level
+// has run, to be logged)
+identityReady.then(function() { return Promise.all([denied, claimDecided]).then(serve).then(null, couldNotStart); }, function(e) {
   // (the provider's own reason, when this is lib/auth's guard answering in
   // the catalogue's words with the provider's error as its cause; else the
   // error's own message: the Reviewer's high review of #448, 8)
@@ -642,6 +859,9 @@ identityReady.then(function() { return Promise.all([denied, claimDecided]).then(
   console.error('identity: the id index could not be built from --authProvider ' + options.authProvider + ': ' + why);
   process.exit(2);
 });
+
+// (the top level has run: a throw from here on is logged, not a failed start)
+topLevelRan = true;
 
 
 // forever to restart on crash?

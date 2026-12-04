@@ -87,7 +87,7 @@ for the full list.
   - a read-only root file system, with volumes only for the module directory
     and module data.
 - **countinghouse's own layer on top:** `--moduleSandbox enforce` (the
-  default mode is `audit`, which only logs), and
+  default; `audit`, which only logs, is an explicit choice), and
   optionally `--hardened`, Node's permission model, as a second in-process
   layer. Never `--debug` in production.
 - **Redis reachable from countinghouse only.** Redis holds the balance
@@ -97,8 +97,8 @@ for the full list.
   NetworkPolicy in Kubernetes.
 - **The auth config as a secret,** mounted read-only. With the file provider
   (the default), the file must exist: if it's missing, the provider tries to
-  write a demo key to that path, which fails on a read-only mount and logs an
-  error.
+  write a demo key to that path, which fails on a read-only mount, and the
+  start stops with exit 2 (`AUTH_CONFIG_INVALID`, naming the path).
 - **Behind an ingress.** countinghouse binds `127.0.0.1` unless `--bindAddr`
   is given. A loopback bind inside a container is reachable only from the
   same network namespace (a proxy sidecar in the same Kubernetes pod). With
@@ -168,6 +168,10 @@ services:
     security_opt: [no-new-privileges:true]
     mem_limit: 2g
     cpus: 2
+    # a stop drains first: the calls running, up to --requestTimeout and a
+    # second, then their charges, up to about 11 s (42 s in all with the
+    # defaults); Docker's default 10 s would kill it mid-drain
+    stop_grace_period: 45s
     networks: [front, back]
     # no `ports:`: only the ingress, on `front`, reaches it
   redis:
@@ -235,6 +239,11 @@ The same posture, in outline:
     `allowPrivilegeEscalation: false`, `readOnlyRootFilesystem: true`,
     `capabilities: {drop: [ALL]}`, `seccompProfile: {type: RuntimeDefault}`;
   - `resources.limits` for memory and CPU;
+  - `terminationGracePeriodSeconds: 45` or more: a stop drains first (the
+    calls running, up to `--requestTimeout` and a second, then their
+    charges, up to about 11 s: 42 s in all with the defaults), and the
+    default 30 s would kill it mid-drain, cutting a call running past it.
+    Raise it with `--requestTimeout`;
   - the auth config from a **Secret**. A Secret volume's files are owned by
     root, and the runtime reads the auth file only when it is its own user's
     and owner-only (it holds keys), so an initContainer, running as the same
@@ -264,7 +273,11 @@ metering (`metering.json` with `--meter`; without it calls are counted in
 memory and none is refused), a module's `ctx.redis` data (`kv.json`), and
 jobs and MCP tasks in an in-process runner. `--redisUrl` with
 `--store local` is refused ("choose one"). Several runtime processes may
-share one store directory: every write is locked and merged by key.
+share one store directory: every write is locked and merged by key. They
+must run on one host and in one PID namespace: the lock judges whether its
+holder is alive by its process id and start time, so a store shared across
+hosts (a network filesystem) or across PID namespaces (containers sharing a
+volume) can take a live holder's lock for a dead one's.
 
 What local mode does not keep: jobs and tasks live in memory only, so a
 restart forgets them (`tasks/get` for a task from an earlier process
@@ -289,20 +302,51 @@ it), SIGINT (Ctrl-C), or SIGTERM on Linux and macOS. On Windows a kill
 the writes since the last scheduled one are lost there: up to about half a
 second of metering and five seconds of `ctx.redis` data.
 
-A clean stop also ends, in the usage records, every call still running: a
-tools/call not yet answered and a task's pass its job runner was running
-are each recorded as a cancelled call (nothing sent, the time it had run).
+A clean stop drains first. SIGINT, SIGTERM, Ctrl+Break (SIGBREAK) on
+Windows, `POST /shutdown` (answered `202 {"ok": true, "draining": true}`
+first) and stdin closing each begin it. The runtime keeps accepting
+connections, but refuses new work: a new call, task, job or stored result's read is answered
+`RUNTIME_BUSY` (retryable), after it is counted against its key's rate
+limit, and never runs; a job runner takes no new job (under Redis a job
+fetched as the stop began goes back to waiting, for the next start). The stop
+then waits for the calls and task passes already running to answer, up to
+`--requestTimeout` and a second, and for their charges to be written, up
+to the local store's ten-second wait for its lock and a second. Then the
+process exits. What is still running or pending at a bound is logged (a
+charge by its key's fingerprint, never the key). A call still running is
+cut there: a task's pass longer than that bound (a `--jobTimeout` longer
+than `--requestTimeout`) is cut, and under Redis BullMQ runs it again
+later. A charge still pending is kept in the billing journal, owed or
+unsure, and its line says which; one the journal can't take is unbilled if
+never written. A second signal exits at once, first writing to stderr what
+it leaves: the calls still running and each charge not yet written (by its
+key's fingerprint and the tool, with what the journal kept). A repeat within two seconds is the same
+stop, not a second signal: `--hardened`'s launcher forwards the signal to
+the runtime in its process group, so a terminal's Ctrl-C or a service
+manager's stop reaches it twice. A stop begun without a signal (stdin's
+end, `/shutdown`) is joined by the first. SIGHUP keeps its default and ends
+the process without a drain, so a server under `nohup` survives its
+terminal; send SIGTERM instead. On Windows, closing the console begins a
+drain, but Windows ends the process about ten seconds later whatever it
+does, so `POST /shutdown` is the clean stop there. Under `--hardened` on
+Windows the launcher forwards no signal (Windows has no way to deliver one
+without ending the process): the runtime takes the console's Ctrl+C or
+Ctrl+Break itself and drains, and the launcher waits for it. With the default `--requestTimeout`, a stop takes at
+most about 42 seconds, within systemd's default `TimeoutStopSec` of 90.
+
+A clean stop also ends, in the usage records, every call still running at
+the exit (after the bound, or a second signal): a tools/call not yet
+answered and a task's pass its job runner was running are each recorded as
+a cancelled call (nothing sent, the time it had run).
 A stopped task's job, under Redis, is BullMQ's to run again: its lock runs
 out (30 seconds) and a worker's stall check (every 30 seconds) runs it again
 as a call of its own, charged again if it succeeds. A job stopped twice in
 its life is failed (BullMQ's `maxStalledCount` of 1, kept so a job is not
 charged again and again). Under `--store local` the queue is in memory and
-ends with the process. SIGTERM ends the process with status
-143 (SIGINT with 0, as before; under systemd, `SuccessExitStatus=143` makes
-it a clean stop, as the unit in the security model has it); work that was waiting on something
-asynchronous when the signal came (a charge still waiting for the store's
-lock, a result not yet written back to Redis) is lost, as it was when the
-signal ended the process outright.
+ends with the process: a job waiting when it stops is lost. SIGTERM ends
+the process with status 143 (SIGINT with 0, as before; under systemd,
+`SuccessExitStatus=143` makes it a clean stop, as the unit in the security
+model has it).
 
 ## Without a container
 

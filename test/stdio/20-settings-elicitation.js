@@ -30,7 +30,11 @@ const SC = '@countinghouse/ch-pack-ci-failure-triage';
 const EN = `enabled.${SC}`;
 const ON_TEXT = (v) => `Turn on ${SC} ${v} in countinghouse for all your sessions? It stays on, now and after a restart, until it is turned off.`;
 
-describe('stdio 20: the settings tool asks the user in a dialog, and applies a confirmed change for this start only (part 3 P2)', () => {
+describe('stdio 20: the settings tool asks the user in a dialog, and applies a confirmed change for this start only (part 3 P2)', function() {
+  // (each case's work -- stages, confirms, history lines on disk -- ends
+  // with itself; a slow Windows runner took over mocha's 2 s default on one,
+  // master's run 46040609989: 20 s at most, as stdio 01's)
+  this.timeout(20000);
   let dir;
   let file;
   let saved;
@@ -50,8 +54,8 @@ describe('stdio 20: the settings tool asks the user in a dialog, and applies a c
   beforeEach(() => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-s20-'));
     file = path.join(dir, 'settings.json');
-    saved = {maxOutputBytes: options.maxOutputBytes, requestTimeout: options.requestTimeout, locale: options.locale};
-    Object.assign(options, {maxOutputBytes: 16 * MiB, requestTimeout: 30000, locale: 'en-US'});
+    saved = {maxOutputBytes: options.maxOutputBytes, requestTimeout: options.requestTimeout};
+    Object.assign(options, {maxOutputBytes: 16 * MiB, requestTimeout: 30000});
     applied = [];
     confirmModule.resetForTests();
     settingsTool.resetForTests();
@@ -101,11 +105,11 @@ describe('stdio 20: the settings tool asks the user in a dialog, and applies a c
       {action: 'accept', content: {approve: 'true'}}, {action: 'accept', content: {approve: 1}}, {action: 'accept'}].entries()) {
       confirmModule.resetForTests();
       const t = tool();
-      const a = await t.set('requestTimeout', '60s', 'settings tool', CLIENT);
-      const r = await t.confirm('requestTimeout', '60s', {requestState: a.inputRequired.requestState, inputResponses: {approve: answer}}, CLIENT);
+      const a = await t.set('requestTimeout', '90s', 'settings tool', CLIENT);
+      const r = await t.confirm('requestTimeout', '90s', {requestState: a.inputRequired.requestState, inputResponses: {approve: answer}}, CLIENT);
       assert.strictEqual(r.applies, 'declined', `${i}: ${JSON.stringify(answer)}`);
       assert.strictEqual(options.requestTimeout, 30000);
-      await refused(t.set('requestTimeout', '45s', 'settings tool', CLIENT), 'SETTING_DECLINED_THIS_START');
+      await refused(t.set('requestTimeout', '75s', 'settings tool', CLIENT), 'SETTING_DECLINED_THIS_START');
     }
     assert.deepStrictEqual(applied, []);
     assert.ok(history().some((h) => h.setting === 'requestTimeout' && h.change === 'declined'));
@@ -251,7 +255,11 @@ describe('stdio 20: the settings tool asks the user in a dialog, and applies a c
   });
 });
 
-describe('stdio 20b: the review of Tasks 1-3 (part 3 P2)', () => {
+describe('stdio 20b: the review of Tasks 1-3 (part 3 P2)', function() {
+  // (each case's work -- stages, confirms, history lines on disk -- ends
+  // with itself; a slow Windows runner took over mocha's 2 s default on one,
+  // master's run 46040609989: 20 s at most, as stdio 01's)
+  this.timeout(20000);
   const MiB2 = 1024 * 1024;
   let dir;
   let file;
@@ -275,8 +283,8 @@ describe('stdio 20b: the review of Tasks 1-3 (part 3 P2)', () => {
   beforeEach(() => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-s20b-'));
     file = path.join(dir, 'settings.json');
-    saved = {maxOutputBytes: options.maxOutputBytes, requestTimeout: options.requestTimeout, locale: options.locale};
-    Object.assign(options, {maxOutputBytes: 16 * MiB2, requestTimeout: 30000, locale: 'en-US'});
+    saved = {maxOutputBytes: options.maxOutputBytes, requestTimeout: options.requestTimeout};
+    Object.assign(options, {maxOutputBytes: 16 * MiB2, requestTimeout: 30000});
     applied = [];
     confirmModule.resetForTests();
     settingsTool.resetForTests();
@@ -365,7 +373,11 @@ describe('stdio 20b: the review of Tasks 1-3 (part 3 P2)', () => {
   });
 });
 
-describe('stdio 20c: the security review of #213 (part 3 P2)', () => {
+describe('stdio 20c: the security review of #213 (part 3 P2)', function() {
+  // (each case's work -- stages, confirms, history lines on disk -- ends
+  // with itself; a slow Windows runner took over mocha's 2 s default on one,
+  // master's run 46040609989: 20 s at most, as stdio 01's)
+  this.timeout(20000);
   const M = 1024 * 1024;
   let dir;
   let file;
@@ -478,7 +490,11 @@ describe('stdio 20c: the security review of #213 (part 3 P2)', () => {
   });
 });
 
-describe('stdio 20d: #213\'s nits (part 3 P2, Task 4)', () => {
+describe('stdio 20d: #213\'s nits (part 3 P2, Task 4)', function() {
+  // (each case's work -- stages, confirms, history lines on disk -- ends
+  // with itself; a slow Windows runner took over mocha's 2 s default on one,
+  // master's run 46040609989: 20 s at most, as stdio 01's)
+  this.timeout(20000);
   const M = 1024 * 1024;
   let dir;
   let file;
@@ -550,7 +566,11 @@ describe('stdio 20d: #213\'s nits (part 3 P2, Task 4)', () => {
   });
 });
 
-describe('stdio 20e: Task 4\'s review (part 3 P2)', () => {
+describe('stdio 20e: Task 4\'s review (part 3 P2)', function() {
+  // (each case's work -- stages, confirms, history lines on disk -- ends
+  // with itself; a slow Windows runner took over mocha's 2 s default on one,
+  // master's run 46040609989: 20 s at most, as stdio 01's)
+  this.timeout(20000);
   const M = 1024 * 1024;
   let dir;
   let file;
@@ -590,7 +610,11 @@ describe('stdio 20e: Task 4\'s review (part 3 P2)', () => {
   });
 });
 
-describe('stdio 20f: #216\'s review (part 3 P2)', () => {
+describe('stdio 20f: #216\'s review (part 3 P2)', function() {
+  // (each case's work -- stages, confirms, history lines on disk -- ends
+  // with itself; a slow Windows runner took over mocha's 2 s default on one,
+  // master's run 46040609989: 20 s at most, as stdio 01's)
+  this.timeout(20000);
   it('cacheOnly compares the key only: the Windows 5-minute re-read never makes a fresh pre-lock read look changed', () => {
     settingsTool.resetForTests();
     let t = 1000;
@@ -606,7 +630,11 @@ describe('stdio 20f: #216\'s review (part 3 P2)', () => {
   });
 });
 
-describe('stdio 20g: the confirmed change applied, this start only (part 3 P2, Task 5)', () => {
+describe('stdio 20g: the confirmed change applied, this start only (part 3 P2, Task 5)', function() {
+  // (each case's work -- stages, confirms, history lines on disk -- ends
+  // with itself; a slow Windows runner took over mocha's 2 s default on one,
+  // master's run 46040609989: 20 s at most, as stdio 01's)
+  this.timeout(20000);
   const M = 1024 * 1024;
   let saved;
   beforeEach(() => {
@@ -674,7 +702,11 @@ describe('stdio 20g: the confirmed change applied, this start only (part 3 P2, T
   });
 });
 
-describe('stdio 20h: never silent, for confirmed changes (part 3 P2, Task 6)', () => {
+describe('stdio 20h: never silent, for confirmed changes (part 3 P2, Task 6)', function() {
+  // (each case's work -- stages, confirms, history lines on disk -- ends
+  // with itself; a slow Windows runner took over mocha's 2 s default on one,
+  // master's run 46040609989: 20 s at most, as stdio 01's)
+  this.timeout(20000);
   const M = 1024 * 1024;
   const notices = require('../../lib/notices');
   const LOG = require('../../lib/logger');
@@ -709,8 +741,8 @@ describe('stdio 20h: never silent, for confirmed changes (part 3 P2, Task 6)', (
     confirmModule.resetForTests();
     settingsTool.resetForTests();
     const t2 = tool();
-    const b = await t2.set('requestTimeout', '60s', 'settings tool', CLIENT);
-    await t2.confirm('requestTimeout', '60s', {requestState: b.inputRequired.requestState, inputResponses: {approve: {action: 'decline'}}}, CLIENT);
+    const b = await t2.set('requestTimeout', '90s', 'settings tool', CLIENT);
+    await t2.confirm('requestTimeout', '90s', {requestState: b.inputRequired.requestState, inputResponses: {approve: {action: 'decline'}}}, CLIENT);
     assert.deepStrictEqual(notices.take(null), []);
   });
 
@@ -722,7 +754,11 @@ describe('stdio 20h: never silent, for confirmed changes (part 3 P2, Task 6)', (
   });
 });
 
-describe('stdio 20i: Task 5\'s review (part 3 P2)', () => {
+describe('stdio 20i: Task 5\'s review (part 3 P2)', function() {
+  // (each case's work -- stages, confirms, history lines on disk -- ends
+  // with itself; a slow Windows runner took over mocha's 2 s default on one,
+  // master's run 46040609989: 20 s at most, as stdio 01's)
+  this.timeout(20000);
   const M = 1024 * 1024;
   let saved;
   beforeEach(() => {
@@ -784,7 +820,11 @@ describe('stdio 20i: Task 5\'s review (part 3 P2)', () => {
   });
 });
 
-describe('stdio 20j: #222\'s review (part 3 P2)', () => {
+describe('stdio 20j: #222\'s review (part 3 P2)', function() {
+  // (each case's work -- stages, confirms, history lines on disk -- ends
+  // with itself; a slow Windows runner took over mocha's 2 s default on one,
+  // master's run 46040609989: 20 s at most, as stdio 01's)
+  this.timeout(20000);
   const M = 1024 * 1024;
   const notices = require('../../lib/notices');
   let dir;

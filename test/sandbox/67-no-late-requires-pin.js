@@ -72,7 +72,6 @@ const REVIEWED = [
   [/^lib\/cli-options\.js$/, /^(crypto|os|\.\/store\/resources-path|\.\/win-acl)$/, 'option parsing: the main thread\'s, and a worker\'s at boot and set-options', FOLLOW, 5],
   [/^lib\/call-limits\.js$/, /^(\.\/session-settings|\.\/settings-ceiling|\.\/settings-tool)$/, MAIN, NOT_IN_WORKER, 3],
   [/^lib\/countinghouse-util\.js$/, /^\.\/single-thread-facade$/, MAIN, NOT_IN_WORKER, 1],
-  [/^lib\/countinghouse-device\.js$/, /^\.\/tool-generation$/, 'a device\'s spec replaced: the main thread\'s', NOT_IN_WORKER, 1],
   [/^lib\/handler-ctx\.js$/, /^(\.\/identity|\.\/module-ask|\.\/redis-api|\.\/remote|\.\/usage\/query)$/, MAIN, NOT_IN_WORKER, 5],
   [/^lib\/logger\.js$/, /^bunyan$/, 'createLogger: the main thread\'s logger', NOT_IN_WORKER, 1],
   [/^lib\/logger\.js$/, /^(\.\/thread-info|\.\/worker-logger)$/, 'ready(): a worker\'s logger is made at boot, so it never runs there', FOLLOW, 1],
@@ -81,10 +80,12 @@ const REVIEWED = [
   [/^lib\/redis-api\.js$/, /^(\.\/redis-namespace|\.\/store)$/, 'single-thread mode and the main thread\'s client', NOT_IN_WORKER, 2],
   [/^lib\/service-client\.js$/, /^\.\/user-auth$/, MAIN, NOT_IN_WORKER, 1],
   [/^lib\/session\.js$/, /^\.\/countinghouse-util$/, 'recordMeteredCall: a worker returns before (thread-info)', NOT_IN_WORKER, 1],
+  [/^lib\/session\.js$/, /^\.\/failed-call-log$/, 'logAPICall\'s failure log: main thread only (thread-info)', NOT_IN_WORKER, 1],
   [/^lib\/store\.js$/, /^(\.\/countinghouse-error|crypto|\.\/job-control|\.\/job-control-local|\.\/local-kv|\.\/logger|\.\/metering\/local-provider|\.\/metering\/redis-provider|path|redis|\.\/redis-resilient|\.\/store\/blobs|\.\/store\/json-file)$/,
     // (+1, B-j1: jobClients, the Redis job runner's own clients, main thread only)
     'the store is made on the main thread; a worker reaches it over its channel', NOT_IN_WORKER, 22],
-  [/^lib\/worker-message\.js$/, /^(\.\/logger|\.\/worker-output)$/, 'the main thread\'s end of a worker', NOT_IN_WORKER, 5],
+  // (+1: ./call-tokens, a device query's answer noting the call's refusal, under isMainThread === true)
+  [/^lib\/worker-message\.js$/, /^(\.\/logger|\.\/worker-output|\.\/call-tokens)$/, 'the main thread\'s end of a worker', NOT_IN_WORKER, 6],
   // the settings file's, through the settings tool: guarded by the thread
   // the file loaded on (mainThreadAtLoad); a validation worker loads
   // module-settings for the declaration's rules only (#426)

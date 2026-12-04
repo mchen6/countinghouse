@@ -38,11 +38,64 @@ describe('sessions 01: the wire (contract 2)', () => {
     }
   });
 
+  // (a module's directory in the control answers' examples is the one ch-local names a placed version by,
+  // <store>/<name>/<version> -- a scoped name two directories -- whose real path the runtime answers: never a path
+  // inside it, which a reader would take for the store's layout)
+  it('the control answers\' example directories are a store version\'s own: <store>/<name>/<version>', () => {
+    // (every absolute dir an example gives, accepted or not: each is a version's own directory, of the module it names
+    // where that is a package name, a deliberate fault -- a character appended -- at most after it)
+    const STORE = /^\/home\/example\/\.countinghouse\/module-store\/((?:@[a-z0-9-]+\/)?[a-z0-9-]+)\/\d+\.\d+\.\d+/;
+    const dirs = [];
+    const from = (named, dir) => { if (typeof dir === 'string' && dir.startsWith('/')) dirs.push([named, dir]); };
+    for (const v of V.controlAnswers.accepted) {
+      for (const k of v.answer.kept || []) from(k.name, k.dir);
+      for (const [name, dir] of Object.entries(v.answer.modules || {})) from(name, dir);
+    }
+    for (const v of V.controlAnswers.unvouched) {
+      for (const k of (v.fields || {}).kept || []) from(k.name, k.dir);
+      for (const [name, dir] of Object.entries(v.modules || (v.fields || {}).modules || {})) from(name, dir);
+    }
+    assert.ok(dirs.length >= 5, JSON.stringify(dirs));
+    for (const [named, dir] of dirs) {
+      const m = STORE.exec(dir);
+      assert.ok(m != null, `${named}: ${dir} is not <store>/<name>/<version>`);
+      // (of the module named, where the example names a package; nothing after the version but a deliberate fault)
+      if (/^[@a-z]/.test(named)) assert.strictEqual(m[1], named, `${dir} names ${named}`);
+      if (/^[\x20-\x7e]*$/.test(dir)) assert.strictEqual(dir, m[0], `${named}: nothing after the version`);
+    }
+    assert.ok(!JSON.stringify(V.controlAnswers).includes('node_modules'), 'no example names a path inside a version');
+  });
+
+  // (the answer to a session refused because it lost one of its
+  // tightenings, from the shim or the runtime alike: not
+  // SESSION_CANT_FALL_BACK's, which say the shared runtime failed)
+  it('the answer to a session that lost its tightenings is in these words, exact apart from the id', () => {
+    const v = V.sessionTighteningsLostAnswer;
+    assert.ok(v != null, 'the vector is there');
+    // (the runtime's error catalogue's row, word for word: one cause, one
+    // answer, whichever side refuses; sessions 09 pins the runtime's bytes)
+    assert.strictEqual(v.json, '{"jsonrpc":"2.0","id":7,"error":{"code":-32603,"message":"this session\'s own limits (a lower output cap or timeout it set) can no longer be kept, so its requests are refused rather than run with looser limits; start a new session (restart your client, or open a new conversation)","data":{"countinghouse/code":"SESSION_TIGHTENINGS_LOST","countinghouse/kind":"runtime"}}}');
+    const {CODES} = require('../../lib/error-catalogue');
+    assert.strictEqual(JSON.parse(v.json).error.message, CODES.SESSION_TIGHTENINGS_LOST.en);
+    assert.strictEqual(JSON.parse(v.json).error.data['countinghouse/kind'], CODES.SESSION_TIGHTENINGS_LOST.kind);
+    assert.strictEqual(JSON.parse(v.json).error.data['countinghouse/code'], 'SESSION_TIGHTENINGS_LOST');
+    assert.strictEqual(v.stderr, 'ch-shim: a setting this session tightened can no longer be kept, so its requests are refused: start a new session');
+    // (SESSION_CANT_FALL_BACK stays for a mid-session failure and a session
+    // that can't share)
+    assert.match(V.sessionCantFallBackAnswer.json, /SESSION_CANT_FALL_BACK/);
+  });
+
   it('runs vectors of the contract this code speaks', () => {
     assert.strictEqual(V.contract, frames.CONTRACT);
   });
 
   describe('frames', () => {
+    // (the runtime's replay bound is the shim's record bound: the vectors' recordsBounds -- the re-check of #634)
+    it('the listener\'s and the sessions\' replay bounds are the vectors\' recordsBounds.maxEntries', () => {
+      assert.strictEqual(require('../../lib/session-transport/listener').MAX_REPLAY, V.recordsBounds.maxEntries);
+      assert.strictEqual(require('../../lib/sessions').MAX_REPLAYED, V.recordsBounds.maxEntries);
+    });
+
     it('encodes every handshake and control vector byte for byte', () => {
       const kinds = {hello: 'H', prove: 'P', auth: 'A', authResume: 'A', welcome: 'W', refused: 'R'};
       for (const [name, kind] of Object.entries(kinds)) {
@@ -111,9 +164,9 @@ describe('sessions 01: the wire (contract 2)', () => {
     const ns = fromHex(V.handshake.nsHex);
 
     it('makes ms and mc as the vectors have them, with the protocol inside both', () => {
-      assert.strictEqual(hexOf(handshake.serverMac(secret, 1, nc, ns)), V.handshake.msHex);
-      assert.strictEqual(hexOf(handshake.clientMac(secret, 1, ns, nc)), V.handshake.mcHex);
-      assert.notStrictEqual(hexOf(handshake.serverMac(secret, 2, nc, ns)), V.handshake.msHex);
+      assert.strictEqual(hexOf(handshake.serverMac(secret, 2, nc, ns)), V.handshake.msHex);
+      assert.strictEqual(hexOf(handshake.clientMac(secret, 2, ns, nc)), V.handshake.mcHex);
+      assert.notStrictEqual(hexOf(handshake.serverMac(secret, 1, nc, ns)), V.handshake.msHex);
     });
 
     it('checks a MAC in constant time, refusing a one-bit change and a wrong length', () => {
@@ -157,7 +210,7 @@ describe('sessions 01: the wire (contract 2)', () => {
         const control = require('../../lib/module-control').createModuleControl({
           shared: () => shared, mm: {}, dm: {}, toolsOf: async () => [],
           packs: {loadPack: async () => assert.fail('loaded'), reloadPack: async () => assert.fail('reloaded'), unloadPack: async () => assert.fail('unloaded')},
-          notices: {add: () => {}}});
+          notices: {add: () => {}, keep: () => {}, clearAbout: () => {}}});
         const scenario = '/home/example/.countinghouse/packs/example/node_modules/@countinghouse/ch-pack-example';
         for (const m of [{type: 'load', name: '@countinghouse/ch-pack-example', scenario, pack: 'example', global: true},
           {type: 'reload', name: '@countinghouse/ch-pack-example', scenario, pack: 'example'},
@@ -186,6 +239,30 @@ describe('sessions 01: the wire (contract 2)', () => {
         assert.strictEqual(p.reason, reason, `${why}: ${p.message}`);
       }
       assert.deepStrictEqual([...new Set(M.refused.map((r) => r.reason))].sort(), ['credentials', 'dirs', 'name', 'names', 'old-field']);
+    });
+
+    // (an accepted message's credentials are ones the runtime takes past the shape check too: each binding, under a
+    // start's file that gave its slot that same binding, passes checkEntry -- the medium on the per-tool binding)
+    it('the module messages\' accepted credentials pass the runtime\'s own binding check', () => {
+      const fs = require('fs');
+      const os = require('os');
+      const path = require('path');
+      const credentials = require('../../lib/remote/credentials');
+      const saved = credentials.snapshot();
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-wire-creds-'));
+      try {
+        const withCreds = V.moduleMessages.accepted.filter((a) => a.message.credentials != null);
+        assert.ok(withCreds.length >= 1, 'the endpoint form');
+        for (const {why, message} of withCreds) {
+          const file = path.join(dir, 'remote-credentials.json');
+          fs.writeFileSync(file, JSON.stringify({version: 2, modules: message.credentials}));
+          credentials.configure(file);
+          for (const [name, entry] of Object.entries(message.credentials)) assert.doesNotThrow(() => credentials.checkEntry(name, entry), why);
+        }
+      } finally {
+        credentials.restore(saved);
+        fs.rmSync(dir, {recursive: true, force: true});
+      }
     });
 
     it('makes the token MAC as the vectors have it', () => {

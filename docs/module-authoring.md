@@ -196,24 +196,55 @@ a module is listed as it always was.
 ## The receipt and the usage report
 
 Every `tools/call` on a listed module is counted at the runtime's boundary.
-- **In:** each call to a declared server, as lines and bytes read.
-- **Out:** the lines and bytes of the tool's own text result, and the
-  decoded bytes of its image, audio and inline resource blocks (`inlineBytesOut`),
-  and the bytes behind its resource links (`linkedBytesOut`).
+- **In:** each call to a declared server, as bytes of text read.
+- **Out:** the bytes of the tool's own text result, the decoded bytes of its
+  image, audio and inline resource blocks (`inlineBytesOut`), and the bytes
+  behind its resource links (`linkedBytesOut`).
 
 A scenario's result also carries a receipt. `_meta['countinghouse/receipt']`
-holds `{calls, linesIn, bytesIn, linesOut, bytesOut, servers}`, and a second
-text block holds its sentence, for example `read 48,210 lines (3.1 MB) in 14
-calls to github; 35 lines (2.4 KB) reached the model.`. `structuredContent` is
-your output exactly as validated, except that an image or audio value is
-replaced by its reference (see module-development), so a closed output schema
-stays the guarantee. A scenario's top-level output field named `receipt` is refused
-`RECEIPT_RESERVED`, because there the name is the runtime's. Any other module's
+holds `{calls, bytesIn, bytesOut, servers}`, and a second text block holds its
+sentence, for example `read 3.1 MB in 14 calls to github; 2.4 KB reached the
+model.`. `structuredContent` is your output exactly as validated, except that
+an image or audio value is replaced by its reference (see module-development),
+so a closed output schema stays the guarantee. A scenario's top-level output
+field named `receipt` is refused `RECEIPT_RESERVED`, because there the name is the runtime's. Any other module's
 `receipt` field (a payments receipt, say) passes through untouched: the
 runtime adds no receipt to it.
+
+A scenario's error or refusal that reached a server carries the same receipt,
+and a sentence of its own after your error text: what was read, how the call
+ended, and that only this answer reached the model. It names a code
+only when it is one of the runtime's own codes (a timeout's
+`DEVICE_NOT_RESPONDING`, say). Your own codes are never named, and a refusal
+you raised with `ctx.error(code, message, null, {kind: 'caller'})` reads as
+the module refusing the request. An error or refusal that read nothing carries
+no receipt.
+
+If a server call was still running when the call answered (it timed out
+while one was out, say), the receipt holds `complete: false` and its sentence
+says the figures are the least that was read: `read at least 7 B in 1 call to
+github (some calls were still running)`. A server call that ends after the
+answer is never recorded. Counting starts when a server call goes out, so a
+hop to a part that hasn't made its server call yet doesn't count. A cancelled
+call gets no receipt, because a cancelled request is sent no answer.
+
+When hosting with direct peer channels on (the default outside the
+single-identity profile), a receipt doesn't count the server calls a part
+makes over a direct peer channel, because such a hop carries no usage call
+id. A call that took one while it was still open says so: its receipt holds
+`directHops: true` (a fact, not a count), and its sentence says that server
+calls made through direct channels are not counted, beside whatever was
+counted, instead of "no server was called". A failure or refusal that took
+one gets its receipt too. A hop matched after the call answered (one the
+call didn't wait for) is not seen.
+`ctx.usage()` says the same while the call runs.
+In the single-identity profile, which ch-local starts, peer channels are off
+and every server call is counted.
+
 A task-augmented call (`tools/call` with `task`) is counted the same way: the
 run's server calls under its own call id, and its result when the task
-finishes. `tasks/result` carries the same receipt.
+finishes. `tasks/result` carries the same receipt for a task that succeeded;
+a failed task's result carries none.
 
 The call id that ties a call's server calls to it belongs to the runtime. A
 hop that states one its worker was not given is refused with
@@ -236,24 +267,36 @@ tool, server, scenario (the top-level module a call was made to) or module. A ke
 caller by opaque id. `since` and `until` set the window (`since: "all"`: from
 the first record; with no `since`, a plain key's window is the last 31 days
 and an admin's is everything). The headline is the period's totals, with the
-tokens kept out of the model's context: an upper-bound estimate, `{estimate,
-method, bound: "upper"}`, per tool call `max(0, bytes its server calls read -
+tokens of what the tools read that did not reach the model: an estimate,
+`{estimate, method}`, per tool call `max(0, bytes its server calls read -
 bytes its result returned) / 4`, rounded per tool call so that the day rows
-add up to the total. It is an upper bound because it takes the model to have
-read, without the tool, every byte the tool read. Below it come one row
-per day with activity (at most 366) and a profile: call and server-call time,
+add up to the total. It counts all of what the tools read as if the model
+would have read it. Below it come one row per day with activity (at most 366) and a profile: call and server-call time,
 errors by code, and server calls per call.
 
-## Why `tools/list` does not update by itself
+## When `tools/list` changes
 
-The server is already correct — `tools/list` is recomputed from live device
-specs on every request, so a loaded module appears on the next call. What is
-missing is the `notifications/tools/list_changed` push, and sending one would
-require a server→client channel that stateless Streamable HTTP does not have.
-Advertising the capability without being able to deliver it would be a lie in
-`capabilities`.
+`tools/list` is recomputed from live device specs on every request, so a
+loaded module's tools appear on the next call. The server also says when a
+client's list changed (a module loaded, unloaded, reloaded, or turned on or
+off, or a reload of the auth config that changes the key's grants), where
+the client can hear it:
 
-So the loop routes around it: `load_module` returns the names it made
+- a 2026-07-28 client opens a `subscriptions/listen` stream with
+  `notifications.toolsListChanged`, and gets
+  `notifications/tools/list_changed` on it;
+- a 2025-11-25 client of a `--stdio` runtime, or of a shared runtime's
+  session, gets it unasked, once it has listed
+  (`capabilities.tools.listChanged`); its prompts and resources are told the
+  same way, with `notifications/prompts/list_changed` and
+  `notifications/resources/list_changed`, once it has listed them
+  (`capabilities.prompts.listChanged`, `capabilities.resources.listChanged`);
+  a session is told of any change to the module set, which may leave its own
+  lists the same; a client that goes on in 2026-07-28 after its initialize is
+  told nothing unasked;
+- a 2025-11-25 client over HTTP has no stream to hear it on, and lists again.
+
+The loop does not wait for the notice: `load_module` returns the names it made
 callable, and `call_tool` invokes them.
 
 ## Security boundary

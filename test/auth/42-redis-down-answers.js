@@ -16,7 +16,7 @@ const fs     = require('fs');
 const net    = require('net');
 const path   = require('path');
 const redis  = require('redis');
-const {ROOT, startServer, stopServer, mcpCall} = require('../helpers/sandbox-server');
+const {ROOT, startServer, stopServer, stopOn, mcpCall} = require('../helpers/sandbox-server');
 const {testPort} = require('../helpers/test-env');
 const {mkdtemp} = require('../helpers/test-tmp');
 const {redisUrlFor} = require('../helpers/test-env');
@@ -107,6 +107,9 @@ describe('auth 42: with Redis down a call still answers, and billing resumes whe
   });
   after(async () => {
     stopServer(server);
+    // (and a server on this file's port whose start was still pending when
+    // before() failed: with Redis unreachable it did, and outlived the file)
+    await stopOn(PORT);
     if (proxyUp) await proxy.down();
     if (dir != null) fs.rmSync(dir, {recursive: true, force: true});
     if (direct != null) { await redisCmd('del', CALLER_LEDGER).catch(() => {}); direct.quit(); }
@@ -119,15 +122,45 @@ describe('auth 42: with Redis down a call still answers, and billing resumes whe
     assert.strictEqual(await settledBalance(), '99');
   });
 
-  it(`answers a tools/call within ${ANSWER_MS} ms once Redis is down, and does not charge it later`, async () => {
+  // A billed call runs only while its charge can be recorded (the owner's
+  // decision, 11-27): with the ledger unreachable it is refused at once,
+  // retryably, and never charged later.
+  it(`refuses a billed tools/call within ${ANSWER_MS} ms once Redis is down: LEDGER_UNREACHABLE, retry shortly`, async () => {
     await proxy.down();
     proxyUp = false;
     await new Promise((r) => setTimeout(r, 300));   // the server's clients see the connection drop
     const c = await timedCall(ANSWER_MS);
     assert.notStrictEqual(c, null, `no answer within ${ANSWER_MS} ms with Redis down\n${server.output.slice(-1500)}`);
+    // (over MCP a refused tools/call is a tool error result carrying the
+    // code, the CHANGELOG's words: never a JSON-RPC error)
+    const answer = c.r || {};
+    assert.strictEqual(answer.isError, true, JSON.stringify(c));
+    assert.strictEqual((answer._meta || {})['countinghouse/code'], 'LEDGER_UNREACHABLE', JSON.stringify(c));
+    // (when to retry, the value HTTP's Retry-After carries below: 5 s, in
+    // _meta over MCP)
+    assert.strictEqual((answer._meta || {})['countinghouse/retryAfter'], 5, JSON.stringify(c));
+    assert.ok(Array.isArray(answer.content) && /retry shortly$/.test(String(answer.content[0] && answer.content[0].text)), JSON.stringify(c));
   });
 
-  it('bills again once Redis is back, once per call (the outage call was not queued)', async () => {
+  it('a billed HTTP invoke-action with Redis down is refused the same way, before it runs: 503 LEDGER_UNREACHABLE', async () => {
+    const {deviceIDForName} = require('../../lib/call-address');
+    const res = await require('supertest')(`http://127.0.0.1:${PORT}`).post(`/devices/${deviceIDForName('echo-device')}/invoke-action`)
+      .set('X-CH-Key', CALLER).send({serviceID: 'urn:countinghouse-com:serviceID:echoService', actionName: 'echo', input: {foo: [], bar: 'x'}});
+    assert.strictEqual(res.status, 503, JSON.stringify(res.body));
+    assert.strictEqual(res.body.code, 'LEDGER_UNREACHABLE');
+    // (an HTTP answer says when to retry: 5 s, the CHANGELOG's and the reference's words)
+    assert.strictEqual(res.headers['retry-after'], '5');
+  });
+
+  it('a balance asked with Redis down: 503 LEDGER_UNREACHABLE with Retry-After, never node_redis\'s message', async () => {
+    const res = await require('supertest')(`http://127.0.0.1:${PORT}`).get('/balance').set('X-CH-Key', CALLER);
+    assert.strictEqual(res.status, 503, JSON.stringify(res.body));
+    assert.strictEqual(res.body.code, 'LEDGER_UNREACHABLE');
+    assert.strictEqual(res.headers['retry-after'], '5');
+    assert.ok(!/NR_CLOSED|connection/i.test(res.body.message), res.body.message);
+  });
+
+  it('bills again once Redis is back, once per call (the refused call was never charged)', async () => {
     await proxy.up();
     proxyUp = true;
     await new Promise((r) => setTimeout(r, 3000));   // longer than the capped reconnect delay

@@ -442,7 +442,7 @@ describe('mcp-contract 26: module resources (M7)', function() {
     const off = await run(false);
     const on = await run(true);
     assert.deepStrictEqual(on, off);
-    assert.deepStrictEqual(off.r.error, {code: -32602, message: 'unknown tool: countinghouse_validate_module'});
+    assert.deepStrictEqual(off.r.error, {code: -32602, message: 'unknown tool: countinghouse_validate_module; countinghouse_overview shows what is installed here and which tools you can use'});
   });
 
   // #458's third high round: ONE cancellation for every name and one
@@ -678,8 +678,8 @@ describe('mcp-contract 26: module resources (M7)', function() {
     assert.match(about[0], /neither's resources are served; rename one of them/);
   });
 
-  // the review of #327: updateDeviceSpec mutates a spec in place, so a
-  // template compiled once per declaration object went stale: the list showed
+  // the review of #327: a spec mutated in place left a template compiled once
+  // per declaration object stale: the list showed
   // the new template while reads matched the old one
   it('a declaration whose template changed in place is read by its new template, never its old one', async () => {
     const csv = DEVICES.notes.actions.find((a) => a.name === 'readCsv').resource;

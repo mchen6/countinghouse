@@ -40,12 +40,28 @@ describe('sessions 23: the latch says why (conditionsWhy)', () => {
     assert.strictEqual(conditionsWhy.check(undefined), null);
   });
 
-  it('as a sentence, in each language: the reason, and its place when there is one', () => {
-    assert.deepStrictEqual(conditionsWhy.said({reason: 'project plugin or marketplace', at: '~/.claude/settings.json'}), {
-      en: 'this client\'s configuration could answer forms by itself (project plugin or marketplace: ~/.claude/settings.json)',
-      zh: '此客户端的配置可能代你作答（project plugin or marketplace：~/.claude/settings.json）'});
-    assert.deepStrictEqual(conditionsWhy.said({reason: 'not an interactive session'}).zh, '此客户端的配置可能代你作答（not an interactive session）');
-    assert.deepStrictEqual(conditionsWhy.said(null), {en: 'this client could not be confirmed', zh: '无法确认此客户端'});
+  it('as a sentence: the reason, and its place when there is one', () => {
+    assert.strictEqual(conditionsWhy.said({reason: 'project plugin or marketplace', at: '~/.claude/settings.json'}),
+      'this client\'s configuration could answer forms by itself (project plugin or marketplace: ~/.claude/settings.json)');
+    assert.strictEqual(conditionsWhy.said(null), 'this client could not be confirmed');
+  });
+
+  // (only a finding -- a hook, a plugin's hook, a project's plugin or marketplace -- says it could answer forms by itself;
+  // every other reason, one added later too, says the configuration could not be checked)
+  it('as a sentence: only a finding could answer forms by itself; every other reason could not be checked', () => {
+    const found = ['client hook present', 'plugin hook present', 'project plugin or marketplace'];
+    // (each finding a reason of the closed set, and exactly these three said as found)
+    assert.deepStrictEqual(found.filter((r) => !conditionsWhy.REASONS.includes(r)), []);
+    assert.strictEqual(conditionsWhy.REASONS.filter((r) => /could answer forms by itself/.test(conditionsWhy.said({reason: r}))).length, 3);
+    for (const reason of conditionsWhy.REASONS) {
+      const by = found.includes(reason) ? 'could answer forms by itself' : 'could not be checked';
+      assert.strictEqual(conditionsWhy.said({reason}), `this client's configuration ${by} (${reason})`, reason);
+    }
+    assert.strictEqual(conditionsWhy.said({reason: 'not an interactive session'}), 'this client\'s configuration could not be checked (not an interactive session)');
+    assert.ok(conditionsWhy.REASONS.includes('client settings took too long to check'));
+    assert.strictEqual(conditionsWhy.said({reason: 'client settings unreadable'}), 'this client\'s configuration could not be checked (client settings unreadable)');
+    assert.strictEqual(conditionsWhy.said({reason: 'client settings took too long to check'}), 'this client\'s configuration could not be checked (client settings took too long to check)');
+    assert.strictEqual(conditionsWhy.said({reason: 'client settings unreadable', at: '~/.claude/settings.json'}), 'this client\'s configuration could not be checked (client settings unreadable: ~/.claude/settings.json)');
   });
 
   // /code-review of #337, 1: the rule the runtime holds is in lib/ (docs/ is not in the package), and it is

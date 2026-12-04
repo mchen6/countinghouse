@@ -1,8 +1,8 @@
 {
-  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-09-29/server.schema.json",
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.mchen6/countinghouse",
   "description": "Multi-tenant runtime for MCP tools, with metering and per-key access control",
-  "version": "7.1.2",
+  "version": "8.0.0",
   "repository": {
     "url": "https://github.com/mchen6/countinghouse.git",
     "source": "github"
@@ -11,7 +11,7 @@
     {
       "registryType": "npm",
       "identifier": "countinghouse",
-      "version": "7.1.2",
+      "version": "8.0.0",
       "runtimeHint": "npx",
       "transport": {
         "type": "streamable-http",
@@ -25,12 +25,7 @@
           "isRequired": false,
           "format": "number",
           "default": "9527",
-          "variables": {
-            "port": {
-              "description": "Port the /mcp endpoint is served on",
-              "default": "9527"
-            }
-          }
+          "valueHint": "port"
         },
         {
           "type": "named",
@@ -38,12 +33,8 @@
           "description": "Address to bind to",
           "isRequired": false,
           "format": "string",
-          "variables": {
-            "host": {
-              "description": "Host the /mcp endpoint is served on",
-              "default": "127.0.0.1"
-            }
-          }
+          "default": "127.0.0.1",
+          "valueHint": "host"
         },
         {
           "type": "named",

@@ -38,7 +38,7 @@ const HIDDEN_CLASS = '\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u034f\\u061c\\u115f
 const secret = Buffer.alloc(32, 0x5a);
 const nc = Buffer.alloc(32, 0x6e);
 const ns = Buffer.alloc(32, 0x73);
-const P = Buffer.from([1]);   // HELLO's protocol, one byte
+const P = Buffer.from([2]);   // HELLO's protocol, one byte (2: replace, no forget)
 const ms = hmac(secret, 'ch-server', P, nc, ns);
 const mc = hmac(secret, 'ch-client', P, ns, nc);
 const token = 'example-token-not-a-real-one';
@@ -48,7 +48,7 @@ const credName = 'PACK_VAR_ALPHA';
 const credValue = 'example-value-not-a-real-one';
 const credMac = hmac(secret, 'ch-cred', Buffer.from(credName, 'utf8'), Buffer.from([0]), Buffer.from(credValue, 'utf8'));
 
-const hello = json({protocol: 1, nc: b64(nc)});
+const hello = json({protocol: 2, nc: b64(nc)});
 const prove = json({ns: b64(ns), ms: b64(ms)});
 const auth = json({mc: b64(mc)});
 const authResume = json({mc: b64(mc), resume: 'rt_example_resume_value'});
@@ -76,7 +76,7 @@ const out = {
   secretFile: {contents: `${hex(secret)}\n`, secretHex: hex(secret), rule: '64 lowercase hex characters, optionally one trailing newline; the secret is the 32 bytes they encode'},
   handshake: {
     secretHex: hex(secret), ncHex: hex(nc), nsHex: hex(ns),
-    protocol: 1,
+    protocol: 2,
     msHex: hex(ms), msRule: 'HMAC-SHA256(secret, "ch-server" || p || nc || ns): the label as ASCII bytes, p the HELLO protocol as one byte, nc and ns as their 32 raw bytes',
     mcHex: hex(mc), mcRule: 'HMAC-SHA256(secret, "ch-client" || p || ns || nc)',
     frames: {
@@ -89,7 +89,7 @@ const out = {
     },
     refusedCodes: {
       BAD_PROOF: R('BAD_PROOF', 'the client\'s proof did not match'),
-      PROTOCOL: {json: json({code: 'PROTOCOL', message: 'this runtime speaks protocol 1', supported: [1]}), hex: hex(frame('R', json({code: 'PROTOCOL', message: 'this runtime speaks protocol 1', supported: [1]})))},
+      PROTOCOL: {json: json({code: 'PROTOCOL', message: 'this runtime speaks protocol 2', supported: [2]}), hex: hex(frame('R', json({code: 'PROTOCOL', message: 'this runtime speaks protocol 2', supported: [2]})))},
       RESUME_REFUSED: R('RESUME_REFUSED', 'that session cannot be resumed'),
       BUSY: R('BUSY', 'the session limit is reached'),
       SHUTTING_DOWN: R('SHUTTING_DOWN', 'the runtime is draining')
@@ -136,8 +136,26 @@ const out = {
     bye: C({op: 'bye'}),
     drain: C({op: 'drain'}),
     record: C({op: 'record', entry: {kind: 'value', name: 'maxOutputBytes', value: 1048576}}),
-    forget: C({op: 'forget'}),
-    replay: C({op: 'replay', entries: [{kind: 'value', name: 'maxOutputBytes', value: 1048576}]}),
+    // what the shim holds replaced whole, in one frame: the old set or the new one, never less (an empty list: none). A
+    // replace the shim can't read keeps what it held and marks it lost (never looser)
+    replace: Object.assign(C({op: 'replace', entries: [{kind: 'value', name: 'maxOutputBytes', value: 1048576}]}), {rule: 'the shim\'s records become exactly these entries, at once; an unreadable replace keeps what it held, marked lost'}),
+    replaceNone: C({op: 'replace', entries: []}),
+    replay: Object.assign(C({op: 'replay', entries: [{kind: 'value', name: 'maxOutputBytes', value: 1048576}]}), {rule: 'sent after every settle (protocol 2): the records the shim holds'}),
+    // (and when it holds none: the runtime only adds until a replay is judged, so this is how it learns it may replace)
+    replayNone: Object.assign(C({op: 'replay', entries: []}), {rule: 'sent after every settle when the shim holds no record: answered tighteningsKept, then a replace'}),
+    // (and when it lost a record of its own since its last replace that fit: its entries are not all it was sent)
+    replayLostNone: Object.assign(C({op: 'replay', entries: [], lost: true}), {rule: 'a shim whose only record was lost replays none, saying so (an empty list never drops lost): judged as replayLost'}),
+    replayLost: Object.assign(C({op: 'replay', entries: [{kind: 'value', name: 'maxOutputBytes', value: 1048576}], lost: true}), {rule: 'lost is true, or absent (any other value closes the connection): the shim lost a record of its own since its last replace that fit. Before the runtime has kept a replay of the session, answered tighteningsLostReplay (its entries still applied, tighter only); after, judged as any replay'}),
+    // a session's record as the runtime sends it, with its decline state beside the caps
+    recordDeclines: Object.assign(C({op: 'record', entry: {requestTimeout: 20000, declines: {locks: ['enabled'], formsLeft: 2, unanswered: []}}}), {rule: 'opaque to the shim: kept and replayed as sent, byte for byte, within its record bounds; the runtime alone reads declines'}),
+    // the runtime's answer to a replay, or after a restore: kept, every
+    // tightening given back (or already at least as tight); not kept, one
+    // that can't be: the shim refuses the session, and the runtime refuses
+    // its requests itself (SESSION_TIGHTENINGS_LOST) and says it again at
+    // every attach
+    tighteningsKept: Object.assign(C({op: 'tightenings', kept: true, after: 'replay'}), {rule: 'sent before the snapshot (a replace) that replaces what the shim holds; after is "replay" or "restore"'}),
+    tighteningsLostReplay: Object.assign(C({op: 'tightenings', kept: false, after: 'replay'}), {rule: 'the shim answers every held and later request SESSION_TIGHTENINGS_LOST and never attaches again; repeated at each attach of the session'}),
+    tighteningsLostRestore: Object.assign(C({op: 'tightenings', kept: false, after: 'restore'}), {rule: 'as after a replay: an override the daemon gave back that the runtime could not apply'}),
     ownRuntimeToken: C({op: 'own-runtime', reason: 'token'}),
     ownRuntimeConditions: C({op: 'own-runtime', reason: 'conditions-failed'}),
     ownRuntimeCredential: C({op: 'own-runtime', reason: 'credential'}),
@@ -169,16 +187,16 @@ const out = {
   // from the reader's now, in ms; a `text` case is raw bytes, its "<at>"
   // replaced by now + atOffsetMs.
   failedJson: {
-    rule: 'exactly {v, at, exit, signal, reason}: v 1; at a positive safe integer; exit a safe integer or null; signal ^SIG[A-Z0-9]+$ or null; reason "restarts-exhausted" or "never-listened"; no key extra, missing or twice; read with daemon.json\'s trust checks, at most 512 bytes; fresh when now - 600000 <= at <= now + 60000; a fresh valid file means no daemon is spawned and the session runs its own runtime; anything else is ignored',
-    freshPastMs: 600000,
+    rule: 'exactly {v, at, exit, signal, reason}: v 1; at a positive safe integer; exit a safe integer or null; signal ^SIG[A-Z0-9]+$ or null; reason "restarts-exhausted" or "never-listened"; no key extra, missing or twice; read with daemon.json\'s trust checks, at most 512 bytes; fresh when now - 120000 <= at <= now + 60000; a fresh valid file means no daemon is spawned and the session runs its own runtime; anything else is ignored',
+    freshPastMs: 120000,
     freshFutureMs: 60000,
     accepted: [
       {why: 'now', atOffsetMs: 0, value: {v: 1, exit: 1, signal: null, reason: 'restarts-exhausted'}},
-      {why: 'the past edge', atOffsetMs: -600000, value: {v: 1, exit: null, signal: 'SIGKILL', reason: 'restarts-exhausted'}},
+      {why: 'the past edge', atOffsetMs: -120000, value: {v: 1, exit: null, signal: 'SIGKILL', reason: 'restarts-exhausted'}},
       {why: 'the future edge', atOffsetMs: 60000, value: {v: 1, exit: null, signal: null, reason: 'never-listened'}}
     ],
     ignored: [
-      {why: 'stale', atOffsetMs: -600001, value: {v: 1, exit: 1, signal: null, reason: 'restarts-exhausted'}},
+      {why: 'stale', atOffsetMs: -120001, value: {v: 1, exit: 1, signal: null, reason: 'restarts-exhausted'}},
       {why: 'from the future', atOffsetMs: 60001, value: {v: 1, exit: 1, signal: null, reason: 'restarts-exhausted'}},
       {why: 'an extra key', atOffsetMs: 0, value: {v: 1, exit: 1, signal: null, reason: 'restarts-exhausted', path: '/tmp/x'}},
       {why: 'a missing key (signal)', atOffsetMs: 0, value: {v: 1, exit: 1, reason: 'restarts-exhausted'}},
@@ -195,6 +213,17 @@ const out = {
     rule: 'exact apart from the id: a mid-session fallback refused because the shim holds a record (its session\'s tightenings would be lost); each held and later request gets it, then the shim exits non-zero',
     json: '{"jsonrpc":"2.0","id":7,"error":{"code":-32603,"message":"countinghouse\'s shared runtime failed, and this session\'s tightened settings can\'t move to a runtime of its own: restart the session","data":{"countinghouse/code":"SESSION_CANT_FALL_BACK","retryable":false}}}',
     stderr: 'the shared runtime failed (<reason>), and this session\'s tightened settings can\'t move to a runtime of its own: restart the session'
+  },
+  sessionTighteningsLostAnswer: {
+    // (countinghouse's error catalogue row, word for word: the runtime's own
+    // refusal of such a session, lib/sessions.js refusedAnswer, gives these
+    // bytes too, one cause one answer; test/session-transport/01 and
+    // test/sessions/09 pin both)
+    rule: 'exact apart from the id, from either side: the shim gives it to a session it refuses because it lost one of its tightenings (a record it could not keep, so a new session cannot be given it back), each held and later request, then exits non-zero; the runtime gives it to every request of a session whose replay or restore it answered not kept. A mid-session failure, and a session told to run its own runtime, keep sessionCantFallBackAnswer (its words, the shared runtime failed, reused knowingly for the second: the action is the same)',
+    json: JSON.stringify({jsonrpc: '2.0', id: 7, error: {code: -32603,
+      message: 'this session\'s own limits (a lower output cap or timeout it set) can no longer be kept, so its requests are refused rather than run with looser limits; start a new session (restart your client, or open a new conversation)',
+      data: {'countinghouse/code': 'SESSION_TIGHTENINGS_LOST', 'countinghouse/kind': 'runtime'}}}),
+    stderr: 'ch-shim: a setting this session tightened can no longer be kept, so its requests are refused: start a new session'
   },
   secretFiles: {
     accepted: [`${hex(secret)}`, `${hex(secret)}\n`],
@@ -235,12 +264,13 @@ const out = {
     // the one definition of a hidden character (a RegExp class body, with
     // the u flag): ch-local's cleaner and each rule check use it
     hiddenClass: HIDDEN_CLASS,
-    reasons: ['client hook present', 'project plugin or marketplace', 'plugin hook present', 'client settings unreadable', 'no conditions known', 'not an interactive session', 'project directory unknown'],
+    reasons: ['client hook present', 'project plugin or marketplace', 'plugin hook present', 'client settings unreadable', 'client settings took too long to check', 'no conditions known', 'not an interactive session', 'project directory unknown'],
     accepted: [
       {why: 'a hook in the user\'s settings', value: {reason: 'client hook present', at: '~/.claude/settings.json'}},
       {why: 'a plugin with a hook', value: {reason: 'plugin hook present', at: '~/.claude/plugins/cache/example-market/example-plugin/1.0.0'}},
       {why: 'a directory whose name starts with two dots is still under the home', value: {reason: 'client hook present', at: '~/..dotfiles/.claude/settings.json'}},
-      {why: 'a reason with no place', value: {reason: 'not an interactive session'}}
+      {why: 'a reason with no place', value: {reason: 'not an interactive session'}},
+      {why: 'a check past its time', value: {reason: 'client settings took too long to check'}}
     ],
     refused: [
       {why: 'not an object', value: 'client hook present'},
@@ -289,21 +319,57 @@ const out = {
   // top-level modules by package name, with the directory of each module of
   // their closures; the runtime tells module-stopped unasked. The pack form
   // is gone (M6): its fields are refused (old-field).
+  // What the runtime answers a module operation with, read by both sides:
+  // ready's codes, and a load's or a reload's kept, a loaded-already refusal's modules and an
+  // ok answer's tools, each module named by the directory main spawned it
+  // from (its real path), never a version a module's package.json says.
+  controlAnswers: (() => {
+    const store = '/home/example/.countinghouse/module-store';
+    const scenario = '@countinghouse/ch-pack-example';
+    const part = '@countinghouse/ch-step-shared';
+    // (the directory ch-local names a module version by, in its store: <store>/<name>/<version>, a scoped name two
+    // directories; the runtime answers its real path)
+    const at = (name) => `${store}/${name}/1.0.0`;
+    const B = String.fromCharCode(92);
+    return {
+      rule: 'ready names the codes this runtime answers with (CONTROL_CODES, sorted); a code not among them is unconfirmed. A load or reload answers ok with exactly tools (tool names: [a-z0-9_]{1,128}, at most 4096) and kept ([{name, dir, heldBy}]: each module the load found running and did not load, or the reload found running outside the units it names (a part one of them shares with a unit it does not name included) and did not switch; dir the directory it runs from, heldBy a unit other than the loaded or reloaded ones holding it, or null for none); an unload with tools only. A loaded-already refusal carries modules ({name: dir}). A dir is an absolute path of at most 4096 characters with no control, line-separator, bidi or zero-width character; a name is a package name (moduleMessages.packagePattern). An answer whose field fails its check is CONTROL_NOT_KNOWN: nothing is taken as done.',
+      // (lib/control-channel.js CONTROL_CODES, those ready names; test/stdio/12 holds the two equal)
+      codes: ['CONTROL_APPLIES_AT_START', 'CONTROL_BAD_RESTORE', 'CONTROL_BUSY', 'CONTROL_FAILED', 'CONTROL_KEPT_UNKNOWN', 'CONTROL_LOADED_ALREADY', 'CONTROL_MODULE_UNCERTAIN', 'CONTROL_NOT_KNOWN', 'CONTROL_NOT_LIVE', 'CONTROL_NOT_LOADED', 'CONTROL_NOT_READY', 'CONTROL_OPERATION_UNDER_WAY', 'CONTROL_RESTORE_DONE', 'CONTROL_STILL_UNLOADING', 'CONTROL_UNKNOWN', 'CONTROL_UNKNOWN_SETTING'],
+      accepted: [
+        {why: 'a load that kept a part another unit holds', answer: {id: 1, ok: true, tools: ['ch_pack_example_run'], kept: [{name: part, dir: at(part), heldBy: '@countinghouse/ch-pack-other'}]}},
+        {why: 'a load that kept nothing', answer: {id: 2, ok: true, tools: [], kept: []}},
+        {why: 'an unload', answer: {id: 3, ok: true, tools: []}},
+        {why: 'loaded already, with what runs of it', answer: {id: 4, ok: false, code: 'CONTROL_LOADED_ALREADY', message: `${scenario} is loaded already; reload it`, modules: {[scenario]: at(scenario), [part]: at(part)}}},
+        // (a reload names a part from another directory than the one it runs from; another unit holds it, so it is kept
+        // where it runs: kept says that directory; the unit's own modules it leaves as they are are not listed)
+        {why: 'a reload that kept a part another unit holds, at the directory it runs from', answer: {id: 5, ok: true, tools: ['ch_pack_example_run'], kept: [{name: part, dir: at(part), heldBy: '@countinghouse/ch-pack-other'}]}},
+        {why: 'a reload that kept nothing outside its units', answer: {id: 6, ok: true, tools: ['ch_pack_example_run'], kept: []}}
+      ],
+      unvouched: [
+        {why: 'kept naming a version, not a dir', fields: {kept: [{name: part, version: '1.0.0', heldBy: null}]}},
+        {why: 'kept with a relative dir', fields: {kept: [{name: part, dir: 'module-store/x', heldBy: null}]}},
+        {why: 'kept with a hidden character in its dir', fields: {kept: [{name: part, dir: `${at(part)}${B}u202e`.replace(`${B}u202e`, String.fromCharCode(0x202e)), heldBy: null}]}},
+        {why: 'kept with a name that is no package name', fields: {kept: [{name: 'Not A Name', dir: at(part), heldBy: null}]}},
+        {why: 'tools that are no tool names', fields: {tools: ['Run Example']}},
+        {why: 'modules naming versions', modules: {[scenario]: '1.0.0'}}
+      ]
+    };
+  })(),
   moduleMessages: (() => {
     const store = '/home/example/.countinghouse/module-store';
     const dir = (name, version) => `${store}/${name}/${version}`;
     const scenario = '@countinghouse/ch-pack-example';
     const part = '@countinghouse/ch-step-shared';
     const slot = 'COUNTINGHOUSE_CREDENTIAL_1';
-    const creds = {'@countinghouse/ch-access-example': {'https://api.example.com': {EXAMPLE_TOKEN: slot}}};
     return {
-      rule: 'load names one top-level module (name) and reload one or more (names), each by its package name, with dirs: the absolute directory of each module of their closures, by package name, 1 to 64; credentials (optional) is the per-module allowance of the version 2 --remoteCredentials file, each environment name a slot, each package one dirs names. unload names one top-level module; its notice is told once, as given, on the next result of any tool, unless it carries reason: "off" (the module turned off), the runtime serves the settings tool (the single-identity profile with --settingsFile) and its settings file holds enabled.<name> false, when it tells every session its own off text instead: what went with it (the callers loaded at that unload; one unloaded before it is told by its own unload) and both ways back. With reason: "calls" and because: <the package it went with>, on such a runtime whose settings file holds enabled.<because> false, it tells "<name> unloaded: it calls <because>, which is turned off for all your sessions (turning <because> on brings it back)." reason and because are optional and not checked: any other value, or none, is the notice as given. A module-form message carries no scenario, pack, global or remoteCredentials. notice: module a package name or null, and text. reread: what is module-settings or held-back (the --heldBackFile list), and it carries nothing but id, type and what. module-stopped (the runtime to ch-local, unasked, no id): name, code, when start or restart',
+      rule: 'load names one top-level module (name) and reload one or more (names), each by its package name, with dirs: the absolute directory of each module of their closures, by package name, 1 to 64; credentials (optional) is the per-module allowance of the version 2 --remoteCredentials file, each binding {slot, url, headers, tools}: its slot, and the endpoint and tools (a list) the key was given for, each package one dirs names; a binding is the one the start\'s file gave that slot or narrower, never wider. unload names one top-level module; its notice is told once, as given, on the next result of any tool, unless it carries reason: "off" (the module turned off), the runtime serves the settings tool (the single-identity profile with --settingsFile) and its settings file holds enabled.<name> false, when it tells every session its own off text instead: what went with it (the callers loaded at that unload; one unloaded before it is told by its own unload) and the one way back, at a terminal. With reason: "calls" and because: <the package it went with>, on such a runtime whose settings file holds enabled.<because> false, it tells "<name> unloaded: it calls <because>, which is turned off for all your sessions (turning <because> on brings it back)." reason and because are optional and not checked: any other value, or none, is the notice as given. A module-form message carries no scenario, pack, global or remoteCredentials. notice: module a package name or null, and text. reread: what is module-settings or held-back (the --heldBackFile list), and it carries nothing but id, type and what. module-stopped (the runtime to ch-local, unasked, no id): name, code, when start or restart',
       packagePattern: '^(?:@[a-z0-9~-][a-z0-9._~-]*/)?[a-z0-9~-][a-z0-9._~-]*$',
       slotPattern: '^COUNTINGHOUSE_CREDENTIAL_[1-9][0-9]{0,3}$',
       accepted: [
         {why: 'a load', message: {id: 1, type: 'load', name: scenario, dirs: {[scenario]: dir(scenario, '1.0.0'), [part]: dir(part, '1.0.0')}, notice: 'example added 1.0.0'}},
-        {why: 'a load with credentials', message: {id: 2, type: 'load', name: '@countinghouse/ch-access-example',
-          dirs: {'@countinghouse/ch-access-example': dir('@countinghouse/ch-access-example', '0.2.0')}, credentials: creds}},
+        {why: 'a load with a credential bound to its endpoint and tools', message: {id: 23, type: 'load', name: '@countinghouse/ch-access-example',
+          dirs: {'@countinghouse/ch-access-example': dir('@countinghouse/ch-access-example', '0.2.0')},
+          credentials: {'@countinghouse/ch-access-example': {'https://api.example.com': {EXAMPLE_TOKEN: {slot, url: 'https://api.example.com/mcp/', headers: {'X-Readonly': 'true'}, tools: ['search']}}}}}},
         {why: 'a reload of two names that share a part', message: {id: 3, type: 'reload', names: [scenario, '@countinghouse/ch-pack-other'],
           dirs: {[scenario]: dir(scenario, '1.1.0'), '@countinghouse/ch-pack-other': dir('@countinghouse/ch-pack-other', '2.0.0'), [part]: dir(part, '1.1.0')}}},
         {why: 'a reload of three names over two shared parts', message: {id: 4, type: 'reload', names: ['@t/s1', '@t/s2', '@t/s3'],
@@ -322,9 +388,21 @@ const out = {
         {why: 'a directory that is not absolute', reason: 'dirs', message: {id: 12, type: 'load', name: scenario, dirs: {[scenario]: 'module-store/x'}}},
         {why: 'a name that is not a package name', reason: 'name', message: {id: 13, type: 'load', name: 'Example Pack', dirs: {'Example Pack': dir('x', '1.0.0')}}},
         {why: 'a reload with names empty', reason: 'names', message: {id: 14, type: 'reload', names: [], dirs: {[scenario]: dir(scenario, '1.0.0')}}},
-        {why: 'a credentials environment name that is not a slot', reason: 'credentials', message: {id: 15, type: 'load', name: '@countinghouse/ch-access-example',
+        {why: 'a credential bound to its endpoint whose slot is out of range (0)', reason: 'credentials', message: {id: 15, type: 'load', name: '@countinghouse/ch-access-example',
           dirs: {'@countinghouse/ch-access-example': dir('@countinghouse/ch-access-example', '0.2.0')},
-          credentials: {'@countinghouse/ch-access-example': {'https://api.example.com': {EXAMPLE_TOKEN: 'GITHUB_TOKEN'}}}}},
+          credentials: {'@countinghouse/ch-access-example': {'https://api.example.com': {EXAMPLE_TOKEN: {slot: 'COUNTINGHOUSE_CREDENTIAL_0', url: 'https://api.example.com/mcp/', headers: {}, tools: ['list_issues']}}}}}},
+        {why: 'a credential that is a bare slot, naming no endpoint or tools', reason: 'credentials', message: {id: 2, type: 'load', name: '@countinghouse/ch-access-example',
+          dirs: {'@countinghouse/ch-access-example': dir('@countinghouse/ch-access-example', '0.2.0')},
+          credentials: {'@countinghouse/ch-access-example': {'https://api.example.com': {EXAMPLE_TOKEN: slot}}}}},
+        {why: 'a credential bound to its endpoint with no tool list', reason: 'credentials', message: {id: 26, type: 'load', name: '@countinghouse/ch-access-example',
+          dirs: {'@countinghouse/ch-access-example': dir('@countinghouse/ch-access-example', '0.2.0')},
+          credentials: {'@countinghouse/ch-access-example': {'https://api.example.com': {EXAMPLE_TOKEN: {slot, url: 'https://api.example.com/mcp/', headers: {}, tools: null}}}}}},
+        {why: 'a credential bound to its endpoint whose slot is not a slot', reason: 'credentials', message: {id: 24, type: 'load', name: '@countinghouse/ch-access-example',
+          dirs: {'@countinghouse/ch-access-example': dir('@countinghouse/ch-access-example', '0.2.0')},
+          credentials: {'@countinghouse/ch-access-example': {'https://api.example.com': {EXAMPLE_TOKEN: {slot: 'GITHUB_TOKEN', url: 'https://api.example.com/mcp/', headers: {}, tools: ['list_issues']}}}}}},
+        {why: 'a credential bound to its endpoint with a field beside slot, url, headers and tools', reason: 'credentials', message: {id: 25, type: 'load', name: '@countinghouse/ch-access-example',
+          dirs: {'@countinghouse/ch-access-example': dir('@countinghouse/ch-access-example', '0.2.0')},
+          credentials: {'@countinghouse/ch-access-example': {'https://api.example.com': {EXAMPLE_TOKEN: {slot, url: 'https://api.example.com/mcp/', headers: {}, tools: ['list_issues'], scheme: 'Bearer'}}}}}},
         {why: 'a leftover pack field', reason: 'old-field', message: {id: 16, type: 'load', name: scenario, dirs: {[scenario]: dir(scenario, '1.0.0')}, pack: 'example'}},
         {why: 'a leftover global field', reason: 'old-field', message: {id: 17, type: 'reload', names: [scenario], dirs: {[scenario]: dir(scenario, '1.0.0')}, global: true}},
         {why: 'a leftover remoteCredentials field', reason: 'old-field', message: {id: 18, type: 'load', name: scenario, dirs: {[scenario]: dir(scenario, '1.0.0')},
@@ -345,11 +423,12 @@ const out = {
   // bin/ch-local.js path, so it is checked by path, not here: one that is not
   // the home's own, or not safe in a quoted command, is dropped alone.
   heldBackFile: {
-    rule: 'exactly {v: 1, modules: [...], launcher?}; at most 256 modules, none named twice; each exactly {name, reason, root?, via?}; name an npm package name not starting with - or ~; reason one of credential, off, ceiling, missing, pin, withdrawn, stopped, restart, changed, sandbox, collision, calls (changed, sandbox and collision are an own module\'s); root only on calls, one of credential, off, ceiling, missing, pin, withdrawn or not-installed; via exactly when root is, or on collision (the other module\'s package name): a package name (not starting with - or ~), or for not-installed the callee\'s declared name (1 to 64 characters, no / or . or control character). The file is a regular file, one name, no link, 0600 (or a private ACL on Windows), this user\'s own, at most 65536 bytes.',
+    rule: 'exactly {v: 1, modules: [...], launcher?}; at most 256 modules, none named twice; each exactly {name, reason, root?, via?, code?}; name an npm package name not starting with - or ~; reason one of credential, off, ceiling, missing, pin, withdrawn, stopped, restart, changed, gone, sandbox, collision, refused, calls (changed, gone, sandbox, collision and refused are an own module\'s); code exactly on refused, the runtime\'s code for its refusal, [A-Z][A-Z0-9_]{0,63}; root only on calls, one of credential, off, ceiling, missing, pin, withdrawn or not-installed; via exactly when root is, or on collision (the other module\'s package name): a package name (not starting with - or ~), or for not-installed the callee\'s declared name (1 to 64 characters, no / or . or control character). The file is a regular file, one name, no link, 0600 (or a private ACL on Windows), this user\'s own, at most 65536 bytes.',
     accepted: [
       {why: 'none held back', file: {v: 1, modules: []}},
-      {why: 'each reason', file: {v: 1, modules: ['credential', 'off', 'ceiling', 'missing', 'pin', 'withdrawn', 'stopped', 'restart', 'changed', 'sandbox'].map((reason, i) => ({name: `@countinghouse/ch-m${i}`, reason}))}},
+      {why: 'each reason', file: {v: 1, modules: ['credential', 'off', 'ceiling', 'missing', 'pin', 'withdrawn', 'stopped', 'restart', 'changed', 'sandbox', 'gone'].map((reason, i) => ({name: `@countinghouse/ch-m${i}`, reason}))}},
       {why: 'an own module whose name another module uses: via names it', file: {v: 1, modules: [{name: 'my-tool', reason: 'collision', via: 'ch-pack-other'}]}},
+      {why: 'an own module this release\'s runtime refuses, with its code', file: {v: 1, modules: [{name: 'my-tool', reason: 'refused', code: 'MODULE_INVALID'}]}},
       {why: 'a part blocked by a credential', file: {v: 1, modules: [{name: '@countinghouse/ch-pack-example', reason: 'calls', root: 'credential', via: '@countinghouse/ch-access-example'}]}},
       {why: 'a part turned off by the ceiling', file: {v: 1, modules: [{name: 'ch-pack-a', reason: 'calls', root: 'ceiling', via: 'ch-part-b'}]}},
       {why: 'a callee nothing installed, by its declared name', file: {v: 1, modules: [{name: 'ch-pack-a', reason: 'calls', root: 'not-installed', via: 'GitHub Access'}]}}
@@ -362,7 +441,7 @@ const out = {
       {why: 'a name read as an option', file: {v: 1, modules: [{name: '-x', reason: 'off'}]}},
       {why: 'a name read as a home', file: {v: 1, modules: [{name: '~x', reason: 'off'}]}},
       {why: 'a name twice', file: {v: 1, modules: [{name: 'a', reason: 'off'}, {name: 'a', reason: 'pin'}]}},
-      {why: 'a reason not known', file: {v: 1, modules: [{name: 'a', reason: 'gone'}]}},
+      {why: 'a reason not known', file: {v: 1, modules: [{name: 'a', reason: 'vanished'}]}},
       {why: 'not-installed as a reason', file: {v: 1, modules: [{name: 'a', reason: 'not-installed'}]}},
       {why: 'a root on an entry that is not calls', file: {v: 1, modules: [{name: 'a', reason: 'off', root: 'credential', via: 'b'}]}},
       {why: 'calls as a root', file: {v: 1, modules: [{name: 'a', reason: 'calls', root: 'calls', via: 'b'}]}},
@@ -371,7 +450,11 @@ const out = {
       {why: 'a not-installed via with a /', file: {v: 1, modules: [{name: 'a', reason: 'calls', root: 'not-installed', via: 'a/b'}]}},
       {why: 'a not-installed via over 64 characters', file: {v: 1, modules: [{name: 'a', reason: 'calls', root: 'not-installed', via: 'x'.repeat(65)}]}},
       {why: 'a collision without via', file: {v: 1, modules: [{name: 'my-tool', reason: 'collision'}]}},
+      {why: 'refused without its code', file: {v: 1, modules: [{name: 'my-tool', reason: 'refused'}]}},
+      {why: 'a code on another reason', file: {v: 1, modules: [{name: 'my-tool', reason: 'stopped', code: 'MODULE_INVALID'}]}},
+      {why: 'a code that is not one', file: {v: 1, modules: [{name: 'my-tool', reason: 'refused', code: 'not a code'}]}},
       {why: 'an own module\'s reason as a root', file: {v: 1, modules: [{name: 'a', reason: 'calls', root: 'changed', via: 'b'}]}},
+      {why: 'gone as a root (an own module\'s)', file: {v: 1, modules: [{name: 'a', reason: 'calls', root: 'gone', via: 'b'}]}},
       {why: 'via on a reason that takes none', file: {v: 1, modules: [{name: 'a', reason: 'sandbox', via: 'b'}]}},
       {why: 'more than 256 modules', file: {v: 1, modules: Array.from({length: 257}, (_, i) => ({name: `m${i}`, reason: 'off'}))}}
     ]
@@ -380,7 +463,7 @@ const out = {
   // countinghouse's restore.js, ch-local's session-table.js and B2's export,
   // which all read these cases
   restoreRows: {
-    rule: 'a row is exactly {session, resume, state}: session 32 lowercase hex, resume 64 lowercase hex (SHA-256 of the resume token), state exactly {overrides, locks, formsLeft}, or those and unanswered (the distinct kinds the session has left one form unanswered of: none of them locked, and only with a form spent, formsLeft under 3); overrides at most 2 (one per cap), one per name, each exactly {name, value, loosening, over, version}: a cap has an integer value within the settings tool\'s bounds (maxOutputBytes 1048576 to 268435456, requestTimeout 5000 to 120000), version null, and over a positive integer when loosening is true, else null; nothing else is overridden (a pack\'s or a module\'s on/off is never a session\'s own: a well-formed pack.<n> override from before M5a, with a boolean value, over null and a semver version, is dropped from its row, the rest of the row taken and its session told once; any other pack.<n> override refuses the restore); locks distinct kinds of maxOutputBytes, requestTimeout, enabled, module (every enabled.<module> is the one kind enabled, every module.<package>.<setting> the one kind module; the kind pack, from a runtime before M5b, is taken as enabled in locks, unanswered and declines, deduped, a kind both locked and unanswered after it staying locked, and said once (mapped); a kind this runtime has none of, of a kind\'s shape (a letter, then letters and digits, at most 64), in a row\'s locks or unanswered is dropped from it when nothing else in the row refuses, the rest of the row (its known locks, its forms) taken; a decline of such a kind is dropped (kindsDropped); anything else in a kind\'s place refuses the restore); formsLeft an integer 0 to 3; at most 64 KiB as JSON. The restore message is exactly {id, type: "restore", sessions, declines, reset}: reset lists the sessions (each a row\'s) that lost loosenings in a handoff, to be told so',
+    rule: 'a row is exactly {session, resume, state}: session 32 lowercase hex, resume 64 lowercase hex (SHA-256 of the resume token), state exactly {overrides, locks, formsLeft}, or those and unanswered (the distinct kinds the session has left one form unanswered of: none of them locked, and only with a form spent, formsLeft under 3); overrides at most 2 (one per cap), one per name, each exactly {name, value, loosening, over, version}: a cap has an integer value within the settings tool\'s bounds (maxOutputBytes 1048576 to 268435456, requestTimeout 5000 to 120000), version null, and over a positive integer when loosening is true, else null; nothing else is overridden (a pack\'s or a module\'s on/off is never a session\'s own: a well-formed pack.<n> override from before M5a, with a boolean value, over null and a semver version, is dropped from its row, the rest of the row taken and its session told once; any other pack.<n> override refuses the restore); locks distinct kinds of maxOutputBytes, requestTimeout, enabled, module (every enabled.<module> is the one kind enabled, every module.<package>.<setting> the one kind module; the kind pack, from a runtime before M5b, is taken as enabled in locks, unanswered and declines, deduped, a kind both locked and unanswered after it staying locked, and said once (mapped); a kind this runtime has none of, of a kind\'s shape (a letter, then letters and digits, at most 64), in a row\'s locks or unanswered is dropped from it when nothing else in the row refuses, the rest of the row (its known locks, its forms) taken; a decline of such a kind is dropped (kindsDropped); anything else in a kind\'s place refuses the restore); formsLeft an integer 0 to 3; at most 64 KiB as JSON. The restore message is exactly {id, type: "restore", sessions, declines, reset}, and tells when the daemon keeps an optional row key (lostMark): reset lists the sessions (each a row\'s) that lost loosenings in a handoff, to be told so',
     accepted: [
       {session: 'a'.repeat(32), resume: 'f'.repeat(64), state: {overrides: [], locks: [], formsLeft: 3}},
       {session: 'c'.repeat(32), resume: 'd'.repeat(64), state: {overrides: [], locks: ['enabled'], formsLeft: 1, unanswered: ['maxOutputBytes', 'requestTimeout']}},
@@ -451,7 +534,33 @@ const out = {
       {why: 'maxOutputBytes under its bound', reason: 'not within', row: {session: 'a'.repeat(32), resume: 'f'.repeat(64), state: {overrides: [{name: 'maxOutputBytes', value: 1048575, loosening: false, over: null, version: null}], locks: [], formsLeft: 3}}},
       {why: 'requestTimeout over its bound', reason: 'not within', row: {session: 'a'.repeat(32), resume: 'f'.repeat(64), state: {overrides: [{name: 'requestTimeout', value: 120001, loosening: true, over: 30000, version: null}], locks: [], formsLeft: 3}}},
       {why: 'a setting overridden twice', reason: 'a setting twice', row: {session: 'a'.repeat(32), resume: 'f'.repeat(64), state: {overrides: [{name: 'maxOutputBytes', value: 1048576, loosening: false, over: null, version: null}, {name: 'maxOutputBytes', value: 2097152, loosening: false, over: null, version: null}], locks: [], formsLeft: 3}}}
-    ]
+    ],
+    // a session the runtime refused because a tightening of its own could
+    // not be kept: its mark across a restart, and the capability each side
+    // states for it
+    lostMark: {
+      rule: 'Each refused case names its tells, or has no tells key for a restore without one. A session the runtime refused because a tightening of its own could not be kept carries tighteningsLost: true in its state. The runtime\'s ready names the optional row keys it reads (restoreReads); a daemon keeps the mark in a told state, and sends it, only to a runtime whose ready named it, saying so in its restore\'s tells (the names it keeps, each once). The runtime refuses the whole restore (CONTROL_BAD_RESTORE) for a mark tells did not name, a mark that is not exactly true, or tells naming what its ready did not; it refuses each marked session at its resume. A daemon that can\'t keep the mark is never sent it: such a runtime tells it session-gone for a refused session, once, and nothing of it after. A daemon ignores a restoreReads name it does not know.',
+      restoreReads: ['tighteningsLost'],
+      tells: ['tighteningsLost'],
+      accepted: [
+        {why: 'a marked state, with tells', row: {session: 'a'.repeat(32), resume: 'f'.repeat(64), state: {overrides: [], locks: [], formsLeft: 3, tighteningsLost: true}},
+          taken: {overrides: [], locks: [], formsLeft: 3}},
+        {why: 'a marked state with a tightening, locks and unanswered, with tells',
+          row: {session: 'a'.repeat(32), resume: 'f'.repeat(64), state: {overrides: [{name: 'requestTimeout', value: 20000, loosening: false, over: null, version: null}], locks: ['enabled'], formsLeft: 2, unanswered: ['module'], tighteningsLost: true}},
+          taken: {overrides: [{name: 'requestTimeout', value: 20000, loosening: false, over: null, version: null}], locks: ['enabled'], formsLeft: 2, unanswered: ['module']}},
+        // (the common case once a daemon keeps the mark: tells on every
+        // restore, few rows marked)
+        {why: 'an unmarked state, with tells', row: {session: 'a'.repeat(32), resume: 'f'.repeat(64), state: {overrides: [], locks: ['requestTimeout'], formsLeft: 3}},
+          taken: {overrides: [], locks: ['requestTimeout'], formsLeft: 3}}
+      ],
+      refused: [
+        {why: 'a marked state, without tells', reason: 'which tells did not name', row: {session: 'a'.repeat(32), resume: 'f'.repeat(64), state: {overrides: [], locks: [], formsLeft: 3, tighteningsLost: true}}},
+        {why: 'a mark that is not true', tells: ['tighteningsLost'], reason: 'is not true', row: {session: 'a'.repeat(32), resume: 'f'.repeat(64), state: {overrides: [], locks: [], formsLeft: 3, tighteningsLost: false}}},
+        {why: 'tells naming what the runtime never offered', tells: ['somethingElse'], reason: 'never offered', row: {session: 'a'.repeat(32), resume: 'f'.repeat(64), state: {overrides: [], locks: [], formsLeft: 3}}},
+        {why: 'tells naming a key twice', tells: ['tighteningsLost', 'tighteningsLost'], reason: 'a name twice', row: {session: 'a'.repeat(32), resume: 'f'.repeat(64), state: {overrides: [], locks: [], formsLeft: 3}}},
+        {why: 'tells that is no list', tells: 'tighteningsLost', reason: 'never offered', row: {session: 'a'.repeat(32), resume: 'f'.repeat(64), state: {overrides: [], locks: [], formsLeft: 3}}}
+      ]
+    }
   },
   // A module setting's value in the history (#413 rev 3 section 4.2): one
   // shape for the runtime's lines and ch-local's (lib/history-cut.js, and
@@ -510,7 +619,16 @@ const out = {
     rule: 'exact apart from the id, which is the request\'s own',
     json: '{"jsonrpc":"2.0","id":7,"error":{"code":-32603,"message":"countinghouse\'s runtime restarted before answering; the call may have run","data":{"countinghouse/code":"RUNTIME_RESTARTED","retryable":true,"mayHaveRun":true}}}'
   },
+  // the bounds the shim keeps its records within (control record, replace): a frame of its own kind is not one, so these
+  // sit beside the frames, never among them
+  recordsBounds: {maxEntries: 64, maxBytes: 16384, rule: 'the shim keeps at most maxEntries entries and maxBytes of them in all, the oldest going first; an entry, or a replace, past them keeps what was held and marks it lost (never looser)'},
   cases: [
+    {name: 'a replay answered not kept', given: 'the shim replays its record after a runtime restart; the runtime answers tighteningsLostReplay, and sends a refused session no snapshot', expect: 'the shim keeps the record it is sent (the lost entry is in it), answers every held and later request with SESSION_TIGHTENINGS_LOST, attaches no more, and exits non-zero when stdin ends; the runtime answers that session\'s requests SESSION_TIGHTENINGS_LOST too, and sends tighteningsLostReplay again at each attach and to a second shim for the same session id'},
+    {name: 'a shim that ignores the tightenings answer, across two runtime restarts', given: 'a shim from before the tightenings op replays its record at each restart; an entry in it is one the runtime\'s bounds refuse now', expect: 'each runtime answers not kept and refuses the session\'s requests; its snapshot keeps the lost entry in the shim\'s record, so the second restart judges it again and refuses again'},
+    {name: 'a replayed record holding declines', given: 'a session misses its reconnect window; its shim opens a new session and replays the record it holds, {requestTimeout, declines: {locks, formsLeft, unanswered}}', expect: 'the runtime answers tighteningsKept; the new session holds every lock and unanswered kind the record names, with its own beside them, and the fewer forms left of the two; a higher formsLeft gives no form back'},
+    {name: 'a replayed record whose declines is malformed', given: 'a replayed entry whose declines is not an object, has a key other than locks, formsLeft and unanswered, names an unknown kind, repeats a kind or names one in both lists, has a list that is not an array, or a formsLeft that is not a whole number from 0 to the forms a start has', expect: 'the runtime answers tighteningsLostReplay and refuses the session SESSION_TIGHTENINGS_LOST, its calls stopped, as for a malformed cap'},
+    {name: 'a shim of protocol 1 (before replace)', given: 'HELLO with protocol 1', expect: 'the runtime answers REFUSED PROTOCOL (handshake.refusedCodes.PROTOCOL) before any session, and counts it in protocol-refusals.json in its run directory; a protocol-2 shim refused PROTOCOL before a checked PROVE keeps retrying (the peer proved nothing, so it may be a squatter: never a reason to end the session) and answers each request meanwhile that the runtime and the session are different releases, naming the restart'},
+    {name: 'until a replay is judged, the runtime only adds', given: 'a new session, or one attached again, whose shim holds a record from before', expect: 'its first snapshot is a record (it adds); only after a kept replay is anything replaced, by a replace frame'},
     {name: 'a PROVE whose ms is wrong', given: 'HELLO sent; PROVE arrives with ms = msHex with its first byte xor 0x01', expect: 'the shim closes the connection, sends no AUTH and relays no client byte'},
     {name: 'a frame over its kind\'s cap', given: 'any frame whose length field exceeds the cap (handshake 4096, C 65536, M as WELCOME says)', expect: 'the receiver closes without reading the payload'},
     {name: 'an unknown kind byte', given: 'a frame of kind "Z"', expect: 'the receiver closes the connection'},
@@ -523,6 +641,9 @@ const out = {
     {name: 'a wrong ms after a restart', given: 'PROVE fails, then daemon.json and the secret are rewritten', expect: 'the shim re-reads both and attaches within its 20 s'},
     {name: 'a mid-session fallback holding a record', given: 'a live session with one record loses the daemon, reattaches and finds a fresh failed.json', expect: 'no per-session runtime is started; each held request is answered sessionCantFallBackAnswer, the stderr line is said, and the shim exits non-zero'},
     {name: 'a mid-session fallback with no record', given: 'a live legacy session with no record loses the daemon and finds a fresh failed.json', expect: 'the shim starts own-runtime, replays its initialize and notifications/initialized first, drops that answer, then sends the held lines'},
+    {name: 'a replay after a lost record, the session resumed on a restarted runtime', given: 'a session whose shim could not keep a record (one over the bounds, pushed out, or a record frame it could not read) since its last replace that fit loses the runtime; the restarted runtime accepts its resume', expect: 'at the settle the shim sends replay with lost: true (control.replayLost); the runtime, not having kept a replay of this session yet, answers tighteningsLostReplay; the shim answers every held and later request SESSION_TIGHTENINGS_LOST, attaches no more, and exits non-zero when stdin ends'},
+    {name: 'a replay after a lost record, on the same runtime', given: 'a session whose replay this runtime has kept loses its connection after its shim could not keep a record, and resumes on the same runtime', expect: 'the shim sends replay with lost: true; the runtime judges it as any replay and answers tighteningsKept, then a replace with every record it holds, which clears the shim\'s lost mark'},
+    {name: 'a new session after a lost record', given: 'a session whose record could not be kept loses the daemon and its resume is refused', expect: 'the shim attaches no new session; each held and later request gets sessionTighteningsLostAnswer, it says sessionTighteningsLostAnswer.stderr, and it exits non-zero'},
     {name: 'conditions? unanswered', given: 'the shim sends no client frame for 12 s after conditions? (it gives the child 10 s)', expect: 'the runtime counts it as no for that form: no form'}
   ]
 };

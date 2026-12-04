@@ -42,6 +42,23 @@ function childSees(grants, known, ask) {
     return out; })()`);
 }
 
+// A child under --permission given `text` on fd 3 under the marker, as a
+// forged or broken hand-over would be: what receive() did ({took: whether it
+// returned and received() says so, or the error it threw}).
+function childTakes(text) {
+  return new Promise((resolve, reject) => {
+    const code = `const r = require(${JSON.stringify(LIB)}); let out; try { r.receive(); out = {took: r.received()}; } catch (e) { out = {threw: String(e && e.message)}; } process.stdout.write(JSON.stringify(out));`;
+    const child = spawn(process.execPath, ['--permission', `--allow-fs-read=${path.dirname(LIB)}`, '-e', code],
+      {env: Object.assign({}, process.env, realpaths.childEnv()), stdio: ['ignore', 'pipe', 'pipe', 'pipe']});
+    let out = '';
+    let err = '';
+    child.stdout.on('data', (c) => { out += c; });
+    child.stderr.on('data', (c) => { err += c; });
+    child.on('close', () => { try { resolve(JSON.parse(out)); } catch (e) { reject(new Error(`the child printed ${JSON.stringify(out)}; stderr: ${err.slice(-2000)}`)); } });
+    child.stdio[3].end(text);
+  });
+}
+
 describe('sandbox 19: --hardened precomputed real paths', function() {
   this.timeout(30000);
   let base = null;
@@ -136,6 +153,47 @@ describe('sandbox 19: --hardened precomputed real paths', function() {
     assert.match(await childGives([ROOT, base], {}, undefined, problem), /--permission.*--hardened/);
   });
 
+  // The hand-over is what the parent sends: a plain object of real paths that
+  // carries the links (send always does, an empty map when it has none).
+  // Anything else is no hand-over, and receive refuses it, never taking it for
+  // an empty one (the focused review of #681's fold, N4); nothing on fd 3, or
+  // text that is not JSON, is refused with the same one line.
+  it('a hand-over that is not one is refused: not a plain object, or without its links', async () => {
+    for (const text of ['', 'not a hand-over', '{"\\u0000linkPlaces": {}', '0', '[]', 'null', '"x"', '{}', JSON.stringify({'/a': '/a'}), JSON.stringify({'\0linkPlaces': []}), JSON.stringify({'\0linkPlaces': null})]) {
+      const got = await childTakes(text);
+      assert.ok(typeof(got.threw) === 'string' && got.threw.includes('hand-over'), `${text}: ${JSON.stringify(got)}`);
+    }
+    assert.deepStrictEqual(await childTakes(JSON.stringify({'/a': '/a', '\0linkPlaces': {}})), {took: true});
+  });
+
+  // A start under --permission with the marker and no valid hand-over stops:
+  // it never serves as a relaunched child (its line silent) nor as a start by
+  // hand, and its exit is 2, through the stdio entry too
+  it('a start given the marker without a valid hand-over does not serve', async function() {
+    this.timeout(60000);
+    base = mkdtemp('realpaths-');
+    const {INITIALIZE} = require('../helpers/stdio-client');
+    const entry = path.join(ROOT, 'bin', 'countinghouse-stdio.js');
+    const child = spawn(process.execPath, ['--permission', '--allow-fs-read=*', `--allow-fs-write=${base}`, '--allow-worker', '--allow-child-process', entry,
+      '--workerThread', '--moduleSandbox', 'enforce', '--store', 'local', '--storePath', path.join(base, 'store'), '--modulePath', path.join(base, 'modules'),
+      '--moduleDataPath', path.join(base, 'module_data')],
+    {env: Object.assign({}, process.env, realpaths.childEnv()), stdio: ['pipe', 'pipe', 'pipe', 'pipe']});
+    let out = '';
+    let err = '';
+    child.stdout.on('data', (c) => { out += c; });
+    child.stderr.on('data', (c) => { err += c; });
+    const ended = new Promise((resolve) => child.on('close', (code) => resolve(code)));
+    child.stdio[3].end('[]');
+    child.stdin.write(`${JSON.stringify({...INITIALIZE, id: 1})}\n`);
+    const bound = new Promise((resolve) => setTimeout(() => resolve('still running'), 30000));
+    const got = await Promise.race([ended, bound]);
+    if (got === 'still running') { try { process.kill(child.pid, 'SIGKILL'); } catch (e) { /* gone */ } }
+    assert.notStrictEqual(got, 'still running', `it went on: ${out.slice(0, 500)}; ${err.slice(-1500)}`);
+    assert.ok(!out.includes('"result"'), `it served: ${out.slice(0, 500)}`);
+    assert.ok(err.includes('hand-over'), err.slice(-1500));
+    assert.strictEqual(got, 2, err.slice(-1500));
+  });
+
   it('without the marker it reads nothing (an ordinary start)', () => {
     const was = process.env[realpaths.ENV];
     delete process.env[realpaths.ENV];
@@ -145,5 +203,65 @@ describe('sandbox 19: --hardened precomputed real paths', function() {
     } finally {
       if (was != null) process.env[realpaths.ENV] = was;
     }
+  });
+
+  // A child that ends before it reads the hand-over (a start refused early, a
+  // crash) closes fd 3, and the parent's write still under way fails (EPIPE).
+  // That is the child's exit's to say, which the parent passes on: the
+  // write's error is no uncaught exception, whose stack the parent would
+  // print. Before, fd 3 had no 'error' listener. (A hand-over larger than the
+  // socket's buffer, as many links make: the write is still under way when the
+  // child, which never reads, ends.)
+  it('a child that ends before reading the hand-over: the write\'s error is not thrown in the parent', async () => {
+    let uncaught = null;
+    const onUncaught = (e) => { uncaught = e; };
+    // (mocha's own listener stays; this one records what reached the process)
+    process.on('uncaughtException', onUncaught);
+    // (and nothing said: a child that ended is its exit's to say)
+    const printed = [];
+    const own = console.error;
+    console.error = (...a) => { printed.push(a.join(' ')); };
+    try {
+      const child = spawn(process.execPath, ['-e', 'process.exit(3)'], {stdio: ['ignore', 'ignore', 'ignore', 'pipe']});
+      const exited = new Promise((resolve, reject) => { child.on('error', reject); child.on('exit', resolve); });
+      const links = {};
+      for (let i = 0; i < 20000; i++) links[`/links/${i}/${'x'.repeat(200)}`] = ['/real'];
+      realpaths.send(child, {}, links);
+      assert.strictEqual(await exited, 3);
+      // (fd 3 ends with the child: its write failed, or was dropped)
+      const deadline = Date.now() + 10000;
+      while (child.stdio[3].destroyed !== true && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 50));
+      assert.ok(child.stdio[3].destroyed === true, 'fd 3 ended');
+      // (the write did fail, so the listener was what kept it from the process)
+      const errored = child.stdio[3].errored;
+      assert.ok(errored != null && ['EPIPE', 'ECONNRESET'].includes(errored.code), String(errored && errored.code));
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.strictEqual(uncaught, null, uncaught == null ? '' : String(uncaught.stack));
+      assert.deepStrictEqual(printed, []);
+    } finally {
+      console.error = own;
+      process.removeListener('uncaughtException', onUncaught);
+    }
+  });
+
+  // Any other failure of the write is said, by its code alone (the child,
+  // short of a whole hand-over, refuses to serve; only the parent knows why).
+  // EPIPE and ECONNRESET, a child that ended, are its exit's to say.
+  it('another failure of the hand-over\'s write is said in one line, by its code', async () => {
+    const {Writable} = require('stream');
+    const said = [];
+    const error = console.error;
+    console.error = (...a) => { said.push(a.join(' ')); };
+    try {
+      for (const code of ['EIO', 'EPIPE', 'ECONNRESET']) {
+        const stream = new Writable({write(chunk, enc, done) { done(Object.assign(new Error('the write failed'), {code})); }});
+        const closed = new Promise((resolve) => stream.on('close', resolve));
+        realpaths.send({stdio: [null, null, null, stream]}, {'/a/private/path': '/real'}, {});
+        await closed;
+      }
+    } finally {
+      console.error = error;
+    }
+    assert.deepStrictEqual(said, ['--hardened: the hand-over to the relaunched server could not be written (EIO)']);
   });
 });

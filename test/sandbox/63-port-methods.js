@@ -124,8 +124,11 @@ for (const {mode, port} of [{mode: 'enforce', port: testPort(9754)}, {mode: 'aud
 // the port, reads what arrives on it, and posts a replayed invoke (the
 // first call's id) and a guessed one while a legitimate hop runs. Neither
 // forged invoke is served (the callee ran two sinks, the module's own), each
-// is refused on the port, the legitimate hop answers with its own result,
-// and no token is seen.
+// reaches the main thread and is refused there, the legitimate hop answers
+// with its own result, and no token is seen. The main thread answers a
+// caller only at its announcement, and a forged invoke has none: nothing is
+// said on the forger's own port, and its record is bounded by the broker's
+// caps.
 describe('sandbox 63: a peer port module code takes from Node\'s own array (enforce)', function() {
   this.timeout(120000);
   const port = testPort(9756);
@@ -149,12 +152,32 @@ describe('sandbox 63: a peer port module code takes from Node\'s own array (enfo
     assert.deepStrictEqual(out.legit, {length: 'ch-sandbox-63-legit'.length, sha256: sha('ch-sandbox-63-legit')}, shown);
     // only the module's own two sinks ran: neither forged invoke was served
     assert.strictEqual(out.runs, 2, shown);
-    // each forged invoke refused on the port, with no data
+    // each forged invoke reached the main thread and was refused there, recorded for an announcement that never comes
+    // (lib/peer-channel-broker.js recordRefused); never served on the port
+    const refusedAt = (id) => new RegExp(`peer channel \\d+:\\d+ invoke ${id}: refused PEER_CHANNEL_TIMEOUT before the caller's announcement arrived`).test(server.output);
     for (const id of [0, 424242]) {
-      const reply = out.read.find((m) => m.id === id && m.category === 'peer-reply');
-      assert.ok(reply != null && typeof(reply.errCode) === 'string' && reply.data === null, `invoke ${id} refused on the port: ${shown}`);
+      for (const until = Date.now() + 10000; !refusedAt(id) && Date.now() < until;) await new Promise((r) => setTimeout(r, 50));
+      assert.ok(refusedAt(id), `invoke ${id} refused by the main thread: ${server.output.slice(-2000)}`);
     }
+    // Main told the callee each refusal as it logged it, so the callee took them before any later hop's request: a hop
+    // made now runs after the callee acted on both, and anything it said on the port for them was posted before. What
+    // the port carried by that hop's end, the module's listener still reading it. (Assumed: a post the callee made on
+    // the port before running that hop reaches the caller before the hop's result, which comes through the main
+    // thread, two thread hops later; ports don't order across channels. For this check of an absence, a failure of
+    // the assumption could only miss a late post, never fail the test falsely.)
+    const r2 = await post(port, KEY, `/devices/${deviceIDForName('port-probe-caller')}/invoke-action`,
+      {serviceID: 'urn:countinghouse-test:serviceID:probeService', actionName: 'probe', input: {readAfter: true}});
+    assert.strictEqual(r2.status, 200, JSON.stringify(r2.body));
+    const later = r2.body.output;
+    const shownLater = JSON.stringify(later);
+    assert.ok(Array.isArray(later.read), `the forge's port still read in this worker: ${shownLater}`);
+    assert.deepStrictEqual(later.after, {length: 'ch-sandbox-63-after'.length, sha256: sha('ch-sandbox-63-after')}, shownLater);
+    // (nothing legitimate goes from the callee to the caller on the port: the main thread answered both refusals, so
+    // nothing at all was said there, in any shape)
+    assert.deepStrictEqual(later.read, [], `nothing said on the port: ${shownLater}`);
+    // and neither forged invoke was served, counted after both were refused: the module's own three sinks only
+    assert.strictEqual(later.runs, 3, shownLater);
     // nothing on the port held a token
-    assert.strictEqual(out.tokensSeen, 0, shown);
+    assert.strictEqual(later.tokensSeen, 0, shownLater);
   });
 });

@@ -10,6 +10,112 @@ the auth config.
 
 ## Unreleased
 
+- If the auth provider doesn't list its entries within 90 s when the server starts, the start now ends with exit 2 and the line `identity: the id index could not be built from --authProvider <provider>: …`. So does a provider that answers with something other than a list of entries, or whose answer can't be read. Before, such a start could end 0 without serving anything.
+- If an unexpected error stops the server while it is starting, before it serves anything, it now exits 1 with one line on stderr (`countinghouse could not start: …`). Before, the error was only logged, and the process could exit 0, so a script or the `--hardened` launcher took it for a good start. Refusals still exit 2 with their own lines, and an error after start-up is still logged while the server keeps serving. Under `--hardened`, such a start no longer also prints an `Error: Error: write EPIPE` stack from the launcher.
+- A recursive `mkdir`, or a write past a folder that isn't there yet, through a link whose `..` climbs out of the module's folders and straight back into one (such as an operator's `/data/x` → `../decl`) was refused as outside. It is now judged where the link leads, as the same link with an absolute target already is: a recursive `mkdir` is made in a writable folder or refused as read-only in `/app`, and a write past a folder that isn't there gets the system's own "no such file" answer (`ENOENT`) in a writable folder, and the read-only refusal in `/app`.
+- Under `--hardened`, a setting loosened in conversation is now refused with SETTING_CEILING_HARDENED, which says the server can't read the operator's ceiling and lists what still works (a tighter value; a start option; a start without `--hardened`). Before, the refusal said the ceiling file couldn't be examined and must be readable by every user, even where there was no ceiling file.
+- The file broker now refuses a hard link whose source is a symbolic link. Before, on macOS (and on Windows, by its documentation), a module could make a hard link through a symbolic link the operator had placed in one of its writable folders, to a file outside its folders, and then read and write that file.
+- The file broker also refuses an `open` whose numeric flags carry a bit no string flag maps to (on Windows such bits can ask for the file to be deleted when closed, or locked), or `O_DIRECTORY` together with `O_CREAT`. At a link in a module's folders, an exclusive create now answers `EEXIST` (in a folder it can write) and an `open` with `O_NOFOLLOW` answers `ELOOP`, whether or not the link's target exists. `copyFile` judges a link at either end before anything else can answer. So a module can no longer learn whether a file outside its folders exists. A link that appears at a path after the broker resolved it is refused, `truncate` included. Under `enforce`, a write at a link in a read-only folder answers `ENOENT` whether or not the link's target exists, so that answer no longer tells either.
+- Under `enforce`, a path through a link that can't be resolved now answers `ENOENT` unless the failure is inside the module's folders, so an `ENOTDIR`, `EACCES` or `ELOOP` no longer tells a module what lies outside them.
+- Through a link the operator made to a folder outside the module's folders, a recursive `mkdir` no longer creates a missing folder there (in both modes), and `rm` with `force` and `symlink` no longer answer differently depending on whether a name there exists.
+- The disk quota now counts a write where it lands. A write through a link the operator made from a declared folder into `/data` or `/tmp` counts against `diskMb` and `diskEntries`; a write through one from `/data` or `/tmp` into a declared folder doesn't. Before, a write was counted by the folder its path named.
+- A read-only declared folder inside a read-write one, if it didn't exist yet, could be created (with folders inside it) by a recursive `mkdir` through a link the module made; that's now refused as a write into a read-only folder.
+- A link the operator made from a module's data folder (`/data`) into its read-only code folder (`/app`) no longer lets the module create folders in `/app` with a recursive `mkdir`: a missing folder past such a link is now placed where the link leads, so the write is refused as a write in `/app`.
+- Under `enforce`, a module can't open or create a file on a volume that reports no file id (some network shares): the file broker can't tell one file from another there, so it refuses rather than guess. A create there is refused after the file is made, and the empty file stays.
+- A start with `--settingsFile` (what `ch-local start` runs, or the same command typed by hand) now holds the values given at the start to the operator's ceiling too. A `--requestTimeout` or `--maxOutputBytes` above the ceiling's bound stops the start, with one line naming the flag, its value and the bound; so do `--moduleSandbox audit`, `--moduleSandbox off` and `--no-workerThread` where the ceiling forbids loosening the sandbox. If the ceiling exists but can't be trusted or read, the given value runs; where that value is above the `--settingsFile` defaults (60 s and 16 MiB) or loosens the sandbox, one line says the ceiling wasn't applied. `--maxOutputBytes`, when not given, now also defaults to no more than a trusted ceiling's bound, as `--requestTimeout` does. Under `--hardened`, the server can't read the ceiling itself, so the first process reads it and passes the bound on: a cap not given starts at 30 s and 16 MiB, or at a trusted ceiling's bound where that is lower.
+- A `--requestTimeout` that isn't a number of seconds (`soon`, `1h`, an empty value, or the flag given twice) now stops any start with "--requestTimeout must be a number of seconds (got "soon")"; before, the default ran silently. A value of 0 or less is still accepted, and every call then expires at once.
+- A `--settingsFile` start given no `--requestTimeout` now defaults to 60 s, or to the operator's ceiling if that is lower; if the ceiling can't be trusted or read, it stays 30 s. A start without `--settingsFile` keeps 30 s. ch-local always passes its own `--requestTimeout`, so for its users the change is this: countinghouse_settings now shows `60s` as its default, matching ch-local's own default; before, it showed `30s`, and a time limit set in conversation above 30 s and below 60 s was lost at the next start; now it is kept.
+- While a validator was still compiling in the background, one module could hold every other validator, so another module's check could wait, sometimes until it timed out. A module's share now counts only the validators ready to take a check.
+- While a validator was still compiling in the background, one module could hold every other validator, so another module's check could wait, sometimes until it timed out. A module's share now counts only the validators ready to take a check. The same held while the validators were being replaced for a larger output limit: a check still running on a validator being retired counted against its module's share. Only validators staying in the pool count now.
+- A `--settingsFile` start given no `--requestTimeout` now defaults to 60 s, or to the operator's ceiling if that is lower; if the ceiling can't be trusted or read (always so under `--hardened` today), it stays 30 s. A start without `--settingsFile` keeps 30 s. ch-local always passes its own `--requestTimeout`, so for its users the change is this: countinghouse_settings now shows `60s` as its default, matching ch-local's own default; before, it showed `30s`, and a time limit set in conversation above 30 s and below 60 s was lost at the next start; now it is kept.
+- A module's direct call to another module is now checked against the grant of the identity the calling module runs as at that call. Before, a running module moved to another identity went on calling under the grant its connection to the called module was opened with. With the default file provider, the move was made by moving the module to another key's `runsModules` in auth.json and reloading it; with `--authProvider sqlite`, by `bind-module`; either took effect at the next module load. Now such a call is refused with PEER_NOT_GRANTED if the new identity has no grant on the called module.
+- A tool's validator that has been idle for a minute or more is warmed up before it checks the next call, so the first call after a long idle is less likely to be refused "its input was not validated within 1000 ms" when the machine has paged the validator out. The warm-up never uses the call's input, and it is bounded by `--validationCompileMs` and the call's own request timeout. If a warm-up fails, the validator is replaced. A call with a request timeout then waits for the new one to start, so a refusal can now take longer than 1 s, but never longer than that request timeout. A call with no request timeout never waits for a start; it gets at most four times `--validationCompileMs` in all for its warm-ups and the waits between them.
+- A module's direct call to another module, when the runtime refuses it, now gets the runtime's own refusal instead of an untyped failure: PEER_CALLEE_BUSY ("Refused: the called module was busy; try again", retryable) when the called module is busy, or PEER_CHANNEL_TIMEOUT when the calling module's notice of the call reached the runtime more than 1 s after the called module asked to start it (for example, because the caller was stalled).
+- `server.json` follows the MCP Registry's current schema (2025-12-11), and `package.json` names the registry entry (`mcpName`), which the registry checks against the npm package before it lists it.
+- The first call after a tool's validator was replaced (after a long idle or a stall) could be refused with "its input was not validated within 1000 ms" though its input was fine: compiling the validator counted against the call's 1 s. A call now waits for that compile, up to `--validationCompileMs` (10 s), and its input is then checked within `--validationTimeoutMs` (1 s). The call's own request timeout still applies: a call past it is answered as before, and its module never receives it. A direct call from one module to another now waits for that compile in the same way. When such a call's input or output check ends after the call's own request timeout, the call is now refused with the direct path's timeout code, PEER_CHANNEL_TIMEOUT, as a routed call past its deadline gets its own timeout rather than the check's; before, it could get VALIDATION_TIMEOUT or DEVICE_INVOKE_EXCEPTION. A check that refused the data itself keeps its own code (INPUT_DATA_VALIDATION_FAIL, OUTPUT_DATA_VALIDATION_FAIL).
+- A REST call to a device removed at the runtime's start because it failed its composition check (its module still loaded) now gets the same answer as a device that isn't hosted, MODULE_NOT_LISTED. Before, it answered DEVICE_NOT_FOUND, so a caller could tell an installed module whose device was removed from one never hosted.
+- When one module calls another directly, a refusal the called module makes up itself now reaches the caller as an ordinary failure of that module ("Device interface call threw an exception"), never as a runtime refusal, so a module can't pass off its own error as the runtime's. And when a calling module fails with an error of its own after the runtime refused one of its direct calls, whoever called it is told that refusal too ("Before it failed, the runtime refused its call to another module: …"), as already happens for calls the runtime routes.
+- A --redisUrl that isn't a Redis URL (a port that is no number, or another scheme) printed the whole URL, password included, as a Node warning, and countinghouse-meter could send the password to Redis's default port on the same host. Now the runtime stops at start and the meter refuses it before connecting; both name the option, never its value.
+- With a rediss:// --redisUrl, the job queue now connects over TLS, as the runtime's other Redis connections already did; before, it connected without TLS and sent the password unencrypted.
+- The job queue also logs in as the --redisUrl's user (a Redis ACL user); before, it always used the default user, so it couldn't log in where that user is disabled.
+- A remote MCP server's HTTP error is now said by its status, not as "The remote MCP server's answer is not a valid MCP response". Any other 4xx, and a 501 (not implemented), is "The remote MCP server refused the request (HTTP <status>)", and a 400 adds "a malformed credential is one possible cause". A 5xx other than a 501 and a gateway's (502, 503, 504) is "The remote MCP server failed on its side (HTTP <status>); asking again later may work", and can be retried. A 408 is now a timeout. 401/403, a 429 and a lost session's 404 are as before. The server's own text is never shown.
+- A session refused because ch-local couldn't check the client's configuration (it couldn't be read, the check took too long, the client isn't Claude Code, the session isn't interactive, or the project folder isn't known) is now told so, "this client's configuration could not be checked (...)", not that the configuration could answer forms by itself. ch-local's new reason, "client settings took too long to check", is accepted.
+- On a shared runtime, a session can now turn the module sandbox on (enforce) or automatic upgrades off for every session, from the next start, as a change at a terminal would; turning either the other way is still done at a terminal.
+- `countinghouse-meter set` refuses a key whose free-call record can't be used, or whose record isn't one: it writes nothing and says why. Before, it set the balance and kept that record, so every billed call of the key was still refused. `--resetFreeCalls` sets the balance and clears the key's remaining free calls for good (every call it makes is then charged to its balance). On Redis, a key that isn't a hash is refused with its type named, never deleted.
+- A request that runs past the runtime's time limit is now answered "The request ran past this runtime's time limit (<N> s) and was stopped; ask again, or raise the limit (requestTimeout)", naming the limit in force when it stopped, instead of "Device is not responding". Its code, `DEVICE_NOT_RESPONDING`, is unchanged.
+- On Windows, when countinghouse refuses a private file that others may have written, or that another account owns, it now says that someone may already have read or changed it, and what to do: check the file, replace the auth file's API keys, or make a new secret. Where the lines it prints leave a rule in place, it says so. A reload that reads a file it couldn't verify (to apply only what tightens) now reads the very file it checked, and is refused if another was swapped in between. A file owned by Administrators or SYSTEM, which countinghouse already accepts as yours at the start, is now judged the same way when others can only read it: a reload still reads it, to apply only what tightens.
+- An operator's ceiling may list `extraCaCerts` in `forbid`: ch-local then keeps its extra certificate authorities at none. Before, a ceiling naming it was not trusted, so no module loaded.
+- countinghouse_settings now lists your own modules' on/off too (`enabled.<module>`, marked `own`), under the packs' rule: turned off on request, turned on only by you, with the ch-local command in your own terminal, and held to the operator's ceiling list. The overview's pointer for a turned-off module now covers your own modules as well.
+- countinghouse_settings' get now says, on every row, how a loosening of it is made (`changes`: on request, at a terminal only, or fixed by the operator), where only module settings said it before: the runtime's six settings and each module's on/off included, with the operator's ceiling and a shared runtime taken into account. Each page also says how many module rows there are in all (`total`), and on a shared runtime a cap this session holds apart from the others is marked (`override: 'this session'`, with the runtime's value beside it). The overview now points a turned-off pack to its on/off setting, and the server instructions say get lists how each setting may change.
+- With `--authProvider couchdb`, a key is now matched exactly. CouchDB matched a key with an invisible character added (a soft hyphen, a zero-width space) to the same user, so one key could be used as several, each with its own rate limit. A key with more than one user document, or a malformed one, is refused. A lookup CouchDB doesn't answer is refused after 10 s (60 s for the list of all users), and while 64 are waiting, new ones are refused at once.
+- `--authProvider couchdb` and `lib/couchdb-adapter/init-db.js` work with the current `nano` (11), which dropped callbacks: before, init-db exited without installing the view and the provider never answered a key. Tested with nano 11; it uses the promise API nano has had since 7.
+- On Windows, the commands countinghouse prints to make a private file private (the identity secret, the auth file and stores) now work: PowerShell lines, one for each account to remove, as ch-local's are. The single icacls call they replace removed no one. And a reload no longer tightens from an auth file that others may have written (it has no access list, someone else can write it, or its access list can't be read); an auth file that others can only read is still used. Under --hardened on Windows, where a reload can't check the file at all, it still tightens from it as before.
+- A `--remoteCredentials` version 2 binding names the endpoint and tools its key was given for: `{"slot", "url", "headers", "tools"}`. A module version that declares another URL or other headers gets no key (`REMOTE_CREDENTIAL_NOT_ALLOWED`, saying what changed: the path, or a header's name, never a query or a value), and so does one that declares a tool outside the bound list. A load in place may only repeat or narrow the start's binding, never widen it. The URL is at most 2048 characters and the headers at most 32, a name of 128 and a value of 1024, in a declaration and a binding alike. ch-local writes this form.
+- Breaking for module authors and operators: a module's remote must declare `tools`, the remote's tools it calls (up to 64 names, visible ASCII); one that names none is refused at load, and `countinghouse-validate` says so with the fix form. The runtime calls no other tool on that remote with its credential, and refuses any other with `REMOTE_TOOL_UNDECLARED` before the call is charged or the remote hears of it. The credential still goes on the connection and the listing of the remote's tools, which holds only the declared ones. A `--remoteCredentials` version 2 binding is always `{slot, url, headers, tools}` with a tool list: a bare slot, or `tools: null`, is refused, in the file and in a load message. A version 1 file (the operator's origin → variables allowance) is unchanged. A module adds its tools to `countinghouse.remotes[].tools`; an operator's version 2 file gives each binding its `url`, `headers` and `tools`.
+- `--moduleSandbox` now defaults to `enforce` (it was `audit`). A module can't start processes or workers or load native code: under `enforce` these can't be granted. It reads files outside its own directory, reaches a network host, or gets an environment variable only when it declares it in its package.json and the operator approves it in `--modulePolicy`. A module installed with directory links (pnpm, workspaces, `npm link`) is refused: install it flat. `audit`, which reports these and lets them run, is now an explicit choice: start with `--moduleSandbox audit` to keep the old behaviour. A module that reads a directory chosen per setup (such as the repo-review example's `defaultRoot`) needs that directory declared and approved, or `audit`. With `--no-workerThread` there is no sandbox (it applies only to module workers), as before, and the start says so. On Windows, `enforce` needs a free drive letter (D: to Z:); with none, the runtime refuses to start rather than run under `audit`.
+- On Windows, a local store's write (a charge included) is far less likely to be refused while another process is reading the same file: the replace, which Windows refuses while the file is open, is tried again for a moment before the write backs off.
+- A charge lost after its call ran is now kept in a billing journal (`<own dir>/.billing-journal/journal.jsonl`) and settled, exactly once, when the ledger takes writes again. That covers a store that failed the charge, and a charge still unanswered when the runtime stops. On Redis, a charge whose reply was lost is kept as unsure and never settled automatically. `countinghouse-meter journal --dataDir <dir>` lists the open and refused entries; `journal settle <id>` charges an unsure one once, and `journal dismiss <id>` closes it uncharged (or takes a refused one off the list once the operator has dealt with it). Each lost-charge log line now says "journaled as <id>" or "not journaled (<code>)". While the journal can't be written, billed calls are refused (`LEDGER_UNWRITABLE`). While it can't be read, billed calls and balance checks are refused (`LEDGER_UNREADABLE`, or `LEDGER_CORRUPT` for a line that is not one).
+- `countinghouse-meter set` on the local store keeps a key's record's other fields (the journal's settled marks), as on Redis, where it sets the one field. Before, it rewrote the record as its balance and free calls alone.
+- A local store on a filesystem that can't make hard links now says what the old way of taking its lock risks: a process that stalls for more than 10 s while taking it can have the lock taken while it still holds it, and a stored tool result written then can be lost. Temporary lock files whose removal was refused past the 64 kept in mind are removed at a later take, in any store, and only this process's own. A store is one host's (see deployment).
+- A remote MCP server that writes the credential back into its answer (a tool's text, structured content or `_meta`, a tool's name or schema) no longer hands it to the module: it is replaced with `<credential>`, as written, URL-encoded or base64, before a module sees the answer. Errors were already cleaned.
+- An `auth.json` that is a JSON array, holds an entry that is not an object, or gives an entry's `devices` as anything but an array, is refused at start (exit 2), as a reload already refused it. Before, an array's first entry answered to the key `"0"`.
+- `--dbUrl` has no default: `--authProvider couchdb` without it is refused at start (exit 2), and `lib/couchdb-adapter/init-db.js` needs it too. A `--dbUrl` that is not a valid URL is refused the same way, before anything can print it. The old default carried a development admin credential. What `init-db.js` prints never shows the URL's user or password.
+- A runtime that serves keys says once, when it loads a module that declares a remote, that the remote is reached through one connection and one session shared by every key, as its credential is.
+- A local store's write whose hold on the store lock was taken over (a stall past two minutes, or the wall clock jumping during it) is no longer renamed over the new holder's write: it fails, keeps what it was writing, and is made again under a new hold. A charge whose write loses the lock twice is logged and not recorded, and charged calls are refused until a write succeeds. A store is one host's: a `--storePath` shared across hosts can still lose a write.
+- On Windows, a private file or folder the runtime reads (the identity secret, an auth or private file, the run directory, the operator ceiling) is checked as ch-local's and the native shim's check reads it, pinned by the same vectors. One with no access list at all (a NULL DACL, as on a FAT32 or exFAT drive) is now refused as "… has no access list (as on a FAT32 or exFAT drive), so anyone could read or change it" (a folder: "… what's in it"), with no `icacls` lines, instead of "… is accessible by S-1-1-0". A path swapped between the check's look and its read is refused ("… was read as a file, not as the folder it should be", or the folder/file form). "ACL could not be read" now says "access list could not be read".
+- `--hardened` with `--store local` writes its store again on a Node whose permission model refuses `fsync` (some 22.x and 24.x releases, the hosting floor among them): after the first refusal, the store's files are opened for synchronous writes instead. That's as durable as before on Linux; on macOS and Windows it's weaker against a power loss (see the security model's local store section). Before, every charge failed, so the first billed call ran uncharged and the rest were refused. With `--meter`, the first billed call now checks, before it runs, that the store's directory takes a synced write, so a store directory the process can't write or sync refuses that call with `LEDGER_UNWRITABLE` rather than running it uncharged.
+- A `tools/call` for a name the key can't use (one never registered, outside its grants, or a runtime tool not listed to it) now counts against `--apiKeyRateLimit` before it's answered. Over the limit it answers `RATE_LIMIT_EXCEEDED`, the same as for a tool the key can use, so the limit tells nothing of which names exist.
+- `countinghouse_settings` shows ch-local's `confirmAtTerminal` (on by default) and turns it back on when asked. Turning it off there is refused (`SETTING_LOOSENS_A_GUARD`): that is done at a terminal, with `ch-local settings set confirmAtTerminal off`. An operator's ceiling may list `confirmAtTerminal` in `forbid`.
+- The usage report counts the calls a module refused, judging the request wrong (an error it raised through `ctx.error` with `{kind: 'caller'}`), apart from errors: "refused by the module: 3 calls; the module said each request couldn't be answered as asked (not an error)", in a new `profile.refused` (`MODULE_REFUSED`), never by the module's code. Such an error is no longer counted as `CALLER_ERROR`. A `ctx.error` of the default kind (the module's own failure), a thrown error, a crash, a timeout or the runtime's own refusal is still an error. The answer to the caller is unchanged.
+- A billed call the usage ledger refuses (`LEDGER_UNWRITABLE`, `LEDGER_RECORD_INVALID`) now counts against its key's per-key rate limit, as every call does. Over the limit, the call gets the limit's answer (`RATE_LIMIT_EXCEEDED`) and the ledger isn't asked; before, the ledger's refusal came first and the call wasn't counted.
+- `CHDevice.updateDeviceSpec` is removed, with its error code `DEVICE_SPEC_UPDATE_FAIL`. Nothing called it, no doc named it, and it changed what `tools/list` shows without telling clients; in a worker it never reached the runtime's own list at all. A module changes its tools by being reloaded.
+- Where `countinghouse_settings` is served, a size cap's error (`OUTPUT_TOO_LARGE`, `INPUT_TOO_LARGE`) now ends "To allow more:" with the `countinghouse_settings` call only. It no longer names `ch-local settings set maxOutputBytes …` to run in a terminal: the error is built in module workers, which can't know ch-local's real launcher path, and a bare `ch-local` is on no PATH the install sets up. ch-local's README and status still show the terminal command. Unchanged: the operator form (`--maxOutputBytes N`, where the tool isn't served) and the "most allowed here" and untrusted-ceiling answers.
+- A remote MCP server's tools/list is now held to 2,048 tools and 4 MiB of their JSON, and each tool must be a name and an input schema; past that the listing fails as `REMOTE_PROTOCOL` (the load line says `tools/list failed (REMOTE_PROTOCOL)`). The runtime no longer compiles the output schemas a remote lists: before, every one was compiled on the main thread, and one that couldn't be compiled failed the whole listing.
+- A credential a remote echoes back with its space doubled, made a tab or a newline, or split by a hidden character is now replaced in the runtime's log too. Before, cleaning the text to one line could turn it back into the credential (a value with its own scheme, declared with none, whose parts are under 8 characters).
+
+## 8.0.0
+
+- A pause of the main thread no longer counts as a validator's stall: a check that was answered meanwhile passes, with no strike against its module.
+- A call whose validator stopped or missed its deadline is refused, even when no validator can be started in its place; before, such a call could wait for its own time limit instead.
+- A call that reaches a runtime while it is still starting, before its module's composition check is decided (a shared runtime lists a module while its parts still load), is now held until the check is decided, for at most 25 s and 2 s inside its request timer, then sent with the module's verdict. It used to be sent at once and fail with `DEVICE_INVOKE_EXCEPTION` once its handler's `ctx.call` ran; a task created in that window failed the same way. Past the bound it answers `CTX_CALL_NOT_READY` (retryable), never sent. A held call whose module fails its check, ends, or is turned off meanwhile is never sent: over MCP it gets the answer a new call would get then, and on the REST routes the route's one answer for a device the caller can't use (`MODULE_NOT_LISTED`, 404). A cancelled or timed-out held call is never sent either.
+- `CTX_CALL_NOT_READY` now reads "Not ready yet: the runtime is still checking a module this call needs, so the call to it was not run; retry in a few seconds."
+- The answer to a tool a caller can't use now ends "; countinghouse_overview shows what is installed here and which tools you can use", the same words for every caller (the code, -32602, is unchanged).
+- In a shared runtime, a session's tightening of a cap for all sessions past its 32 recorded changes still applies at once to every session, but is no longer written to `settings.json`: it lasts until the runtime restarts, and the answer's `applies` and its history line say `all sessions, until the runtime restarts`. Past the budget, taking back a raise stored for the next start changes nothing now and is answered the same way, since the stored raise still applies at the next start. Its history was one line and a count written later, so the stored value was ahead of the history, and ch-local's next start reported the runtime's own change as one made outside. A tightening made at a terminal is stored as before.
+- The runtime, its shipped packages and its docs are in English only. `--locale` and the `locale` setting are removed: passing `--locale` has no effect, and every message is in English. `echo-device-client-module`'s service and action are now `x` and `API`; its tool name is unchanged.
+- A shared runtime's 2025-11-25 session now hears `notifications/tools/list_changed`, as a `--stdio` client does: declared on its `initialize`, and sent once it has listed, whenever the tool set changes (it may leave that session's list the same, which costs one re-list). Claude Code (2.1.330) falls back to 2025-11-25 when its 3 s `server/discover` probe times out. A slow cold start of the shared runtime does that; a fast one doesn't. A session on 2025-11-25 never heard a tool added or removed.
+- A 2025-11-25 client of a `--stdio` runtime or of a shared runtime's session is now told `notifications/prompts/list_changed` and `notifications/resources/list_changed` too, declared on its `initialize` (`capabilities.prompts.listChanged`, `capabilities.resources.listChanged`): once it has listed its prompts or its resources, when that list changes. Before, a cold start's client listed its prompts before the packs had loaded, so the packs' prompts never reached its menu. A client that goes on in 2026-07-28 after its initialize is told none of these unasked, its tools' included.
+- In a shared runtime, a notice told to every session (a module that stopped, a module's settings changed, a start-time warning) now also reaches a session that joins later, with a later tool result: the runtime keeps this run's newest 5 of each kind, up to 64 kinds, from the last 24 hours (a module loaded again clears its own), each led by "Earlier, before this session joined (<time>):", or after a runtime restart "After a runtime restart, before this session resumed (<time>):". When kept notices had to be let go, one line says how many earlier notices are not shown. Before, a session that joined later never heard them.
+- `countinghouse_usage_report` in a session's own runtime (ch-local's per-session profile) covers that session's calls since its runtime started, not every earlier session's: as on the shared runtime, each session's usage is its own. `countinghouse-usage --usageDir <dir>` still covers every session that writes there.
+- `countinghouse_overview` names each local store file that is corrupt and that this runtime holds no copy of, in a new `store` field, with what is refused and, under ch-local, the command that says what to do. It is shown only to an admin or in the user's own runtime, and `metering.json` only with `--meter`.
+- A call that fails as a crash or an untyped failure (`DEVICE_INVOKE_EXCEPTION`, `DEVICE_INVOKE_FAIL`) after the runtime refused one of its calls to another module or a remote service now says so in one more sentence, with that refusal's code (a refusal about another module's state, such as one that was unloaded, reads DEVICE_NOT_FOUND; the runtime's log keeps the exact code): "Before it failed, the runtime refused its call to another module: DEVICE_NOT_FOUND." It never names the other module and never repeats the module's own text. It also covers a refusal further down, of a call made by a module it called, even if that module still answered; such a refusal reads DEVICE_NOT_FOUND (the runtime's log keeps the exact code). A later call by the failing module that the runtime lets through clears it, so the sentence names the most recent refusal before the failure; when calls run at the same time, it names one of their refusals. A task run (a task-augmented `tools/call` or a job) adds the same sentence.
+- A call that fails as a crash, an untyped failure or a runtime error is now logged at error level without `--debug`, one line each: "a call failed: <module>/<action>: <code> (the module crashed | the module failed | a runtime error)", ending with the runtime's refusal before it when there was one. At most 5 lines per tool in 10 minutes, then one line saying how many more were left out since when. A module's own error answers are not logged, nor any input or module text. Task runs are logged the same way.
+- A runtime that met a Redis that was closing as it first connected could spin its main thread at full CPU and stop answering; it now fails the commands it had queued and keeps answering.
+- A store write now writes the whole new content before it replaces the file, so a full disk never truncates a store file: the file keeps what it held; a change to settings or stored data is written once a write can, and a usage charge that can't be written is reported as failed.
+- Local store: on a filesystem that refuses hard links with EXDEV (some union filesystems) or EACCES (a security profile), taking the store lock now fails with that error instead of falling back to the old way, which wasn't safe against two processes taking the lock at once.
+
+
+### Changed — a billed call runs only while its charge can be recorded
+
+- A billed call (a tools/call other than a completion's action, an
+  invoke-action, a job's run, a hop) is refused retryably before it runs
+  while its charge can't be recorded: `LEDGER_UNREACHABLE` (Redis can't be
+  reached, or just failed a charge) and `LEDGER_UNWRITABLE` (a local
+  ledger's write just failed). Over MCP a refused tools/call is a tool error
+  result carrying the code; an HTTP answer is 503 with Retry-After 5 s;
+  either way the text ends "retry shortly". Before, with Redis down a billed call ran and was never
+  charged. An unbilled call is limited in memory and served, as before.
+- One key whose own usage record can't be charged (of the wrong type, a
+  free-call record that isn't JSON, or a balance that isn't a number Redis
+  can add to) has its billed calls refused with
+  `LEDGER_RECORD_INVALID` (not retryable) until the operator repairs it;
+  other keys are served. The log names the record by the key's
+  fingerprint.
+- `GET /balance` with Redis unreachable answers `LEDGER_UNREACHABLE`, never
+  the Redis client's own error.
+- A charge lost after its call ran is logged by the key's fingerprint, the
+  tool and the amount; the ledger is marked and the next billed call is
+  refused until a probe (at most one a second) finds it recording again.
+  The metering client's commands have a 3 s deadline.
 ### Changed — a module's name maps to one data folder on every system
 
 A module whose name has a part that ends in a dot or a space ("my-tool."), has
@@ -29,8 +135,9 @@ answered as the limit on keys that don't resolve already was: the JSON-RPC
 error -32000, the catalogue's message, and `countinghouse/code`, `kind` and
 `retryAfter` in its data. A single request's answer is HTTP 429 with
 `Retry-After`, or 503 when the runtime itself is at its limit
-(`RUNTIME_BUSY`: a module resource read at `--globalRateLimit`, or every
-subscription the runtime may hold open). A legacy batch stays 200, with
+(`RUNTIME_BUSY`: a module resource read at `--globalRateLimit`) or has as
+many subscriptions open as it allows (the new code `SUBSCRIPTIONS_FULL`,
+retried once one closes). A legacy batch stays 200, with
 `Retry-After` the longest hint. `subscriptions/listen` over a key's or a
 session's open subscriptions is the new code `TOO_MANY_SUBSCRIPTIONS` (429).
 `tools/call` still answers a limit as a tool error result. A client that read
@@ -49,12 +156,14 @@ In the single-identity profile with `--settingsFile` (`ch-local start`), the loc
   - it also reports what `ch-local add-module` will refuse: a module that isn't a scenario, and npm dependencies or `node_modules`.
 - **`countinghouse_load_module`** never loads here. It answers `OWN_MODULE_NEEDS_TERMINAL`, naming the command the user runs in their own terminal (`ch-local add-module "<folder>"`). Adding a module is the user's own act.
 
-The overview lists the user's own modules, from `ch-local`'s `own.json`, after the packs, each marked `own: true`. The held-back file takes three own-module reasons:
+The overview lists the user's own modules, from `ch-local`'s `own.json`, after the packs, each marked `own: true`, with `tree`: the start of its files' hash as `ch-local add-module` printed it (of the copy loaded, or for one not loaded, of the one last added). The held-back file takes five own-module reasons:
 - `changed`: its files changed since the user added it;
+- `gone`: its copy is not there at all;
 - `sandbox`: the sandbox is not enforced;
-- `collision`: another module uses its name, named in `via`.
+- `collision`: another module uses its name, named in `via`;
+- `refused`: this release's runtime refuses to load it, with its `code`.
 
-Each has its own `next` line. The rest of own-module hosting (add-module, loading the confirmed copy, credentials) is `ch-local`'s.
+Each has its own `next` line, and `changed`, `gone` and `refused` are given only to an own module. The rest of own-module hosting (add-module, loading the confirmed copy, credentials) is `ch-local`'s.
 
 ### Added — the server's instructions, and `countinghouse_overview`
 
@@ -572,9 +681,18 @@ all) wait on a question at once, past which `ctx.ask` is
   as "project plugin or marketplace" and a place under the home as
   "~/..."), or "this client could not be confirmed". It was
   `SETTING_DECLINED_THIS_SESSION`, whose text read as if the user had
-  declined.
+  declined. While the tested list, read whole, has no client, so that no session
+  can be shown a dialog, such a session gets the answer every session gets
+  (`SETTING_NEEDS_CONFIRMATION`, with the terminal command), and a lock kept
+  across a runtime restart doesn't hold the undo of a session's own lowering.
 - **`SETTING_DECLINED_THIS_SESSION`** is a decline's, or two dialogs left
   unanswered: its text no longer speaks of the client's configuration.
+- **A session's own lowering is undone in conversation**, with no dialog, up to
+  the value for all sessions, also where its client locked its dialogs.
+  `SETTING_SESSION_OWN_VALUE_HELD` (new) says what holds it: the user's own
+  lock, the ceiling, a lock kept across a restart or one across the user's
+  sessions. A loosening in a session whose lock was kept across a restart is
+  told `SETTING_LOCKED_THIS_SESSION`.
 
 ### Changed — `countinghouse-validate` fails a `schema.json` the load refuses as unsafe
 
@@ -684,8 +802,8 @@ all) wait on a question at once, past which `ctx.ask` is
   their client's own dialog (an MCP elicitation form), for this start only:
   `settings.json` is never written, and the change ends when the client
   restarts countinghouse. A dialog is shown only to a client inside a tested
-  version range (`lib/elicitation-clients.json`, shipped empty until the
-  maintainer's hand test before release), on a request that declares form
+  version range (`lib/elicitation-clients.json`, shipped empty until
+  the maintainer's hand test adds the first range), on a request that declares form
   elicitation, and when ch-local finds nothing in the client's own
   configuration that could answer it. Otherwise the terminal command is
   given, as before. New codes: `SETTING_CONFIRMATION_INVALID`,
@@ -724,7 +842,7 @@ configuration). None of it is available to a hosted server.
 - **`--settingsFile <path>`** (ch-local's `<home>/settings.json`) lists
   **`countinghouse_settings`**, to the one local user only, never through
   `ctx.call`. `get` returns each setting's value, default, bounds, whether
-  it guards, when it applies, and the last 50 changes, without ch-local's
+  it guards, when it applies, and the last 50 entries of its history, without ch-local's
   host or pid. `set` changes one setting within its bounds and never
   loosens a guarding one:
   - `SETTING_UNKNOWN`, `SETTING_OUT_OF_BOUNDS` and `SETTING_LOOSENS_A_GUARD`
@@ -834,11 +952,25 @@ configuration). None of it is available to a hosted server.
 - **`POST /uninstall-module` deletes the module's `ctx.redis` keys** with its
   data (unless `keepData`), so a later module of the same name inherits none;
   the answer gains `keysDeleted`. A reload or an upgrade keeps them.
+- **`POST /uninstall-module` checks everything before it removes anything**,
+  then deletes the keys, then the registry entry, then the data directory. A
+  store that can't be reached now keeps the registry entry and the data
+  (`MODULE_KEYS_NOT_PURGED`, naming the store's error code; a retry deletes
+  what is left). A data directory the uninstall couldn't read or write in
+  (its permissions, a link that loops) is refused first with the new
+  `MODULE_DATA_UNREADABLE`, with nothing removed. A failed registry removal (`REMOVE_MODULE_INFO_FAIL`) now
+  says the keys may already be deleted.
+- An uninstall that fails at its last step, removing the module's data
+  directory (a full or read-only disk, its permissions), now answers
+  `MODULE_DATA_NOT_REMOVED`, naming the directory and the error code; the
+  directory is kept, perhaps only in part, and uninstalling again finishes
+  it. Before, it gave an uncatalogued error and left the data without a
+  registry entry.
 
 ### Added — `ctx.usage()`: the current call's counts so far
 
 - `ctx.usage()` resolves with the current tools/call's counts so far,
-  read-only: `{calls, linesIn, bytesIn, tokensInEst, servers, sentence}`
+  read-only: `{calls, bytesIn, tokensInEst, servers, sentence}`
   (and `standIn` when a stand-in answered). `sentence` is the first half of
   the receipt's sentence, word for word. Every remote server call made under
   the call is counted, its parts' included. The call's own output is not
@@ -1125,7 +1257,7 @@ configuration). None of it is available to a hosted server.
   `--hardened` exited 2, unable to read it.
 - Each remote call is a usage record under the `tools/call` it was made
   for, so the receipt and `countinghouse_usage_report` count it as a
-  server call: the remote's name, the tool, the text content's lines and
+  server call: the remote's name, the tool, the text content's
   bytes (other blocks are passed on, not counted), the time, the outcome
   (`ok`, `isError` or the rejection's code) and the credential's variable
   name. No content and no credential value is recorded. The call id rides
@@ -1158,13 +1290,13 @@ configuration). None of it is available to a hosted server.
 ### Added — usage records, the receipt and `countinghouse_usage_report` (local mode, part C)
 
 - Every `tools/call` on a listed module is counted at the runtime's
-  boundary: each call to a declared server (lines and bytes read) and the
-  tool's own text result (lines and bytes out). A task-augmented call is
-  counted the same way, under its own call id.
+  boundary: each call to a declared server (bytes read) and the tool's own
+  text result (bytes out). A task-augmented call is counted the same way,
+  under its own call id.
 - A scenario's successful result carries a receipt:
-  `_meta['countinghouse/receipt']` = `{calls, linesIn, bytesIn, linesOut,
-  bytesOut, servers}`, and a second text block with its sentence.
-  `structuredContent` is the module's output exactly as validated.
+  `_meta['countinghouse/receipt']` = `{calls, bytesIn, bytesOut, servers}`,
+  and a second text block with its sentence. `structuredContent` is the
+  module's output exactly as validated.
   `tasks/result` carries the same receipt.
 - A scenario's output may not have a top-level `receipt` field
   (`RECEIPT_RESERVED`): there the name is the runtime's. Any other module's
@@ -1515,8 +1647,9 @@ configuration). None of it is available to a hosted server.
   their first connect (at most 2 s; a server started with Redis down still
   answers), then fail a command at once while disconnected, reconnect with
   at most 1 s between attempts for as long as it takes, and each rate-limit
-  check has a 500 ms deadline. During an outage calls are served and not
-  charged.
+  check has a 500 ms deadline. During an outage a billed call is refused
+  before it runs (`LEDGER_UNREACHABLE`, retryable), and a call that costs
+  nothing is served.
 
 ### Fixed — `--hardened` refuses `--modulePath X` beside `--moduleDataPath X_data` clearly
 

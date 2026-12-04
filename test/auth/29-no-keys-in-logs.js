@@ -47,11 +47,13 @@ describe('auth 29: no API key in a log line', function() {
       const entry = broker.channelRegistry['1:2'];
       const record = Object.values(entry.grants)[0];
       broker.closeRevoked('1:2', entry, {id: record.id, deviceID: record.deviceID}, {code: 'SYSTEM_ERROR_UNKNOWN_USER', closeReason: 'its id is no longer listed'});`);
-    assert.strictEqual(lines.length, 1, JSON.stringify(lines));
-    assert.ok(!lines[0].includes(KEY), lines[0]);
+    // (every line the grant and the close log, the channel's "opened" one too, holds no key)
+    for (const l of lines) assert.ok(!l.includes(KEY), l);
+    const closed = lines.filter((l) => l.includes('peer channel 1:2 closed'));
+    assert.strictEqual(closed.length, 1, JSON.stringify(lines));
     // (no identity service in this process: the id is the key's meterId)
-    assert.ok(lines[0].includes(`caller ${require('../../lib/key-fingerprint').meterId(KEY)} `), lines[0]);
-    assert.ok(lines[0].includes('(SYSTEM_ERROR_UNKNOWN_USER: its id is no longer listed)'), lines[0]);
+    assert.ok(closed[0].includes(`caller ${require('../../lib/key-fingerprint').meterId(KEY)} `), closed[0]);
+    assert.ok(closed[0].includes('(SYSTEM_ERROR_UNKNOWN_USER: its id is no longer listed)'), closed[0]);
   });
 
   // R2-1 Task 5: a module's recordUsage has the caller's opaque id in hand,

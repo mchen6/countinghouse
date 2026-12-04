@@ -100,6 +100,30 @@ async function requestLegacy(c, method, params = {}) {
 
 const {dirsOf} = require('../helpers/module-dirs');
 
+// The runtime's next "conditions?", past the session's record snapshot: a form open counts as unanswered in the
+// session's decline state, which rides its shim record (a missed reconnect window keeps it), so staging one sends
+// forget and record first -- moved on purpose with that change; any other frame is still a failure here.
+// The next control frame other than the session's record snapshot within ms, or null: what "asked again" means.
+async function askedWithin(conn, ms) {
+  const until = Date.now() + ms;
+  for (;;) {
+    const left = until - Date.now();
+    if (left <= 0) return null;
+    const q = await conn.json('C', left);
+    if (q == null) return null;
+    if (q.op === 'replace' || q.op === 'record') continue;
+    return q;
+  }
+}
+
+async function conditionsAsked(conn) {
+  for (;;) {
+    const q = await conn.json('C', 20000);
+    if (q != null && (q.op === 'replace' || q.op === 'record')) continue;
+    return q;
+  }
+}
+
 describe('session-runtime 01: the runtime on --sessionSocket, spawned', function() {
   this.timeout(120000);
   if (process.platform === 'win32') return; // the named pipe is C2's
@@ -110,6 +134,27 @@ describe('session-runtime 01: the runtime on --sessionSocket, spawned', function
     if (r != null && r.code === undefined) { r.child.kill('SIGKILL'); await r.exited; }
     r = null;
     fs.rmSync(home, {recursive: true, force: true});
+  });
+
+  // (a pin, from the medium on the drain: an idle session attached never
+  // holds a stop to the calls' bound, past ch-local's kill grace -- the
+  // listener's drain closes a settled connection with no call in flight at
+  // once, lib/session-transport/listener.js closeIfDrained, so the stop's
+  // wait for the sessions ends with their calls)
+  it('a stop with an idle session attached ends once the calls have, not at the calls\' bound', async() => {
+    r = runtime(home, ['--loadModule', scenario(home), '--requestTimeout', '60']);
+    const secret = await listening(r);
+    assert.ok(secret != null, `no secret: ${r.err.slice(-2000)}`);
+    const a = await shim.session(r.socket, secret);
+    assert.ok(a.welcome != null, JSON.stringify(a.refused));
+    r.child.kill('SIGTERM');
+    // (the calls' bound is 61 s here; with nothing running the stop needs only
+    // the charges' wait and the written pause)
+    await until(async() => r.code !== undefined, 20000);
+    assert.notStrictEqual(r.code, undefined, `still running 20 s after SIGTERM: ${r.err.slice(-1500)}`);
+    // (the drain's own line, wherever the logger writes it)
+    assert.match(r.out + r.err, /stopping: draining/);
+    a.c.end();
   });
 
   it('writes a new secret at 0600 before it listens, and serves an MCP session over the socket', async() => {
@@ -143,39 +188,45 @@ describe('session-runtime 01: the runtime on --sessionSocket, spawned', function
     const valueOf = (got, name) => got.result.structuredContent.settings.find((s) => s.name === name).value;
     const got = await call({action: 'get'});
     assert.ok(got.result != null && got.result.isError !== true, JSON.stringify(got));
-    assert.strictEqual(valueOf(got, 'requestTimeout'), 30000);
+    assert.strictEqual(valueOf(got, 'requestTimeout'), 60000);
     // a tightening of a cap is the session's own: applied for it, written nowhere
     const tightened = await call({action: 'set', name: 'requestTimeout', value: '20s'});
-    assert.deepStrictEqual(tightened.result.structuredContent, {name: 'requestTimeout', old: 30000, new: 20000, applies: 'this session'}, JSON.stringify(tightened));
+    assert.deepStrictEqual(tightened.result.structuredContent, {name: 'requestTimeout', old: 60000, new: 20000, applies: 'this session'}, JSON.stringify(tightened));
     assert.strictEqual(valueOf(await call({action: 'get'}), 'requestTimeout'), 20000);
-    // its shim is told to forget what it kept, then given the one snapshot
-    assert.deepStrictEqual(await a.c.json('C'), {op: 'forget'});
+    // its shim is given the snapshot: a new session's first only adds (no forget ahead of it -- what the shim held
+    // from a previous session is not erased before a replay is judged: the Reviewer's re-check on #630, N1)
     assert.deepStrictEqual(await a.c.json('C'), {op: 'record', entry: {requestTimeout: 20000}});
     // the other session: its value, its history and its shim hear nothing of it
     const others = await callOf(b)({action: 'get'});
-    assert.strictEqual(valueOf(others, 'requestTimeout'), 30000);
+    assert.strictEqual(valueOf(others, 'requestTimeout'), 60000);
     assert.deepStrictEqual(others.result.structuredContent.history, []);
     assert.strictEqual(await b.c.json('C', 300), null);
     assert.deepStrictEqual((await call({action: 'get'})).result.structuredContent.history.map((h) => [h.setting, h.new, h.change]), [['requestTimeout', 20000, 'this session']]);
-    // a loosening of a cap (of the session's own value too) is its user's to
+    // a loosening of a cap above the value for all sessions is its user's to
     // confirm (Task 5, below): this client is not one a form is shown in,
     // so it is told the terminal command
-    for (const value of ['60s', '25s']) {
-      const r2 = await call({action: 'set', name: 'requestTimeout', value});
-      assert.strictEqual(r2.result.isError, true, JSON.stringify(r2));
-      assert.strictEqual(r2.result._meta['countinghouse/code'], 'SETTING_NEEDS_CONFIRMATION', JSON.stringify(r2));
-      assert.match(r2.result.content[0].text, /ch-local settings set requestTimeout/);
-    }
+    const above = await call({action: 'set', name: 'requestTimeout', value: '90s'});
+    assert.strictEqual(above.result.isError, true, JSON.stringify(above));
+    assert.strictEqual(above.result._meta['countinghouse/code'], 'SETTING_NEEDS_CONFIRMATION', JSON.stringify(above));
+    assert.match(above.result.content[0].text, /ch-local settings set requestTimeout/);
+    // its own lowering, part of the way back up (to 25 s of 60 s), is undone
+    // in conversation with no form (the dry run, walk step 15a); then lowered
+    // to 20 s again, as the rest of this case expects
+    const back = await call({action: 'set', name: 'requestTimeout', value: '25s'});
+    assert.ok(back.result.isError !== true, JSON.stringify(back));
+    assert.deepStrictEqual(back.result.structuredContent, {name: 'requestTimeout', old: 20000, new: 25000, applies: 'this session'});
+    const again = await call({action: 'set', name: 'requestTimeout', value: '20s'});
+    assert.ok(again.result.isError !== true, JSON.stringify(again));
     // a retry that names no form of this session's confirms nothing, a
     // value that tightens included
-    for (const value of ['60s', '10s']) {
+    for (const value of ['90s', '10s']) {
       const r2 = await call({action: 'set', name: 'requestTimeout', value}, {requestState: 'x', inputResponses: {}});
       assert.strictEqual(r2.result.isError, true, JSON.stringify(r2));
       assert.strictEqual(r2.result._meta['countinghouse/code'], 'SETTING_CONFIRMATION_INVALID', JSON.stringify(r2));
     }
     // everything else is the terminal's: any other setting, and its retries;
     // nothing is written (no setting is a pack's since M5b: unknown)
-    for (const [args, extra] of [[{action: 'set', name: 'moduleSandbox', value: 'audit'}, {}], [{action: 'set', name: 'locale', value: 'zh'}, {}]]) {
+    for (const [args, extra] of [[{action: 'set', name: 'moduleSandbox', value: 'audit'}, {}], [{action: 'set', name: 'upgradeCheck', value: 'weekly'}, {}]]) {
       const r2 = await call(args, extra);
       assert.strictEqual(r2.result.isError, true, JSON.stringify(r2));
       assert.strictEqual(r2.result._meta['countinghouse/code'], 'SETTING_TERMINAL_ONLY_SHARED', `${JSON.stringify(args)}: ${JSON.stringify(r2)}`);
@@ -212,6 +263,66 @@ describe('session-runtime 01: the runtime on --sessionSocket, spawned', function
     a.c.end();
   });
 
+  // ch-local's confirmAtTerminal through the gateway, from a shared runtime's session (the Fable high on #633, 1):
+  // on, a tightening, is applied and stored, its line naming the session for every session to read; off is the
+  // tool's own refusal (terminal only), recorded, never SETTING_TERMINAL_ONLY_SHARED
+  it('confirmAtTerminal from a shared runtime\'s session: on applied and stored; off refused as a terminal\'s, recorded', async() => {
+    const settingsFile = path.join(home, 'settings.json');
+    const historyFile = path.join(home, 'history.jsonl');
+    // (turned off at a terminal, as ch-local records it)
+    fs.writeFileSync(settingsFile, JSON.stringify({version: 1, values: {confirmAtTerminal: false}}));
+    fs.writeFileSync(historyFile, `${JSON.stringify({by: 'cli', setting: 'confirmAtTerminal', old: true, new: false, loosened: true, confirmed: 'cli'})}\n`);
+    r = runtime(home, ['--settingsFile', settingsFile]);
+    const secret = await listening(r);
+    const a = await shim.session(r.socket, secret);
+    const call = (args) => request(a.c, 'tools/call', {name: 'countinghouse_settings', arguments: args});
+    const on = await call({action: 'set', name: 'confirmAtTerminal', value: 'on'});
+    assert.ok(on.result.isError !== true, JSON.stringify(on));
+    assert.deepStrictEqual(on.result.structuredContent, {name: 'confirmAtTerminal', old: 'off', new: 'on', applies: 'now'});
+    assert.strictEqual(JSON.parse(fs.readFileSync(settingsFile, 'utf8')).values.confirmAtTerminal, true);
+    const lines = () => fs.readFileSync(historyFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    const onLine = lines().pop();
+    assert.deepStrictEqual([onLine.by, onLine.setting, onLine.old, onLine.new, onLine.scope, typeof onLine.session], ['settings tool', 'confirmAtTerminal', false, true, 'every session', 'string']);
+    const off = await call({action: 'set', name: 'confirmAtTerminal', value: 'off'});
+    assert.strictEqual(off.result.isError, true, JSON.stringify(off));
+    assert.strictEqual(off.result._meta['countinghouse/code'], 'SETTING_LOOSENS_A_GUARD', JSON.stringify(off));
+    assert.match(off.result.content[0].text, /ch-local settings set confirmAtTerminal off/);
+    assert.strictEqual(JSON.parse(fs.readFileSync(settingsFile, 'utf8')).values.confirmAtTerminal, true, 'unchanged');
+    const refused = lines().pop();
+    assert.deepStrictEqual([refused.setting, refused.change, typeof refused.session], ['confirmAtTerminal', 'refused, terminal only', 'string']);
+    a.c.end();
+  });
+
+  // the sandbox enforced and automatic upgrades off, through the gateway, from a shared runtime's session: a tightening,
+  // made for every session's next start, said so, its line naming the session; its retry too; the other way the terminal's
+  it('the sandbox enforced and automatic upgrades off from a shared runtime\'s session: written for every session; the other way refused', async() => {
+    const settingsFile = path.join(home, 'settings.json');
+    const historyFile = path.join(home, 'history.jsonl');
+    fs.writeFileSync(settingsFile, JSON.stringify({version: 1, values: {moduleSandbox: 'audit', autoUpgrade: true}}));
+    r = runtime(home, ['--settingsFile', settingsFile]);
+    const secret = await listening(r);
+    const a = await shim.session(r.socket, secret);
+    const call = (args, extra = {}) => request(a.c, 'tools/call', Object.assign({name: 'countinghouse_settings', arguments: args}, extra));
+    const lines = () => fs.readFileSync(historyFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    const sandbox = await call({action: 'set', name: 'moduleSandbox', value: 'enforce'});
+    assert.ok(sandbox.result.isError !== true, JSON.stringify(sandbox));
+    assert.deepStrictEqual([sandbox.result.structuredContent.new, sandbox.result.structuredContent.applies, sandbox.result.structuredContent.scope], ['enforce', 'next start', 'every session of this user']);
+    const line = lines().pop();
+    assert.deepStrictEqual([line.setting, line.new, line.scope, typeof line.session], ['moduleSandbox', 'enforce', 'every session', 'string']);
+    // (its retry, a form never sent: made as the set is)
+    const auto = await call({action: 'set', name: 'autoUpgrade', value: 'off'}, {requestState: 'x', inputResponses: {}});
+    assert.ok(auto.result.isError !== true, JSON.stringify(auto));
+    assert.deepStrictEqual([auto.result.structuredContent.new, auto.result.structuredContent.scope], ['off', 'every session of this user']);
+    const stored = JSON.parse(fs.readFileSync(settingsFile, 'utf8')).values;
+    assert.deepStrictEqual([stored.moduleSandbox, stored.autoUpgrade], ['enforce', false]);
+    for (const [name, value] of [['moduleSandbox', 'audit'], ['autoUpgrade', 'on']]) {
+      const back = await call({action: 'set', name, value});
+      assert.strictEqual(back.result._meta['countinghouse/code'], 'SETTING_TERMINAL_ONLY_SHARED', JSON.stringify(back));
+    }
+    assert.deepStrictEqual(JSON.parse(fs.readFileSync(settingsFile, 'utf8')).values, stored, 'unchanged');
+    a.c.end();
+  });
+
   // B2 Task 5, with real sessions over the listener and the shim's wire: the
   // test's runtime preloads test/fixtures/session-elicitation-preload.js (a
   // tested range for claude-code; production's is empty until the hand test)
@@ -230,7 +341,7 @@ describe('session-runtime 01: the runtime on --sessionSocket, spawned', function
       shim.message(s.c, {seq}, JSON.stringify({jsonrpc: '2.0', id: seq, method: 'tools/call', params: Object.assign({name: 'countinghouse_settings', arguments: args}, meta, extra)}));
       let asked = 0;
       if (conditions != null) {
-        const q = await s.c.json('C', 20000);
+        const q = await conditionsAsked(s.c);
         assert.ok(q != null && q.op === 'conditions?', JSON.stringify(q));
         asked += 1;
         s.c.send('C', {op: 'client', seq: q.seq, status: 'ok', conditions, repo: null, token: null});
@@ -242,37 +353,38 @@ describe('session-runtime 01: the runtime on --sessionSocket, spawned', function
       }
     };
     const valueOf = (got, name) => got.result.structuredContent.settings.find((s) => s.name === name).value;
-    const set60 = {action: 'set', name: 'requestTimeout', value: '60s'};
+    const set90 = {action: 'set', name: 'requestTimeout', value: '90s'};
     const accept = (ask) => ({requestState: ask.result.requestState, inputResponses: {approve: {action: 'accept', content: {approve: true}}}});
 
     // A asks: its own shim is asked its conditions, and the form is A's
-    const ask = await call(a, set60, {}, 'yes');
+    const ask = await call(a, set90, {}, 'yes');
     assert.strictEqual(ask.result.resultType, 'input_required', JSON.stringify(ask));
     assert.strictEqual(ask.result.inputRequests.approve.method, 'elicitation/create');
-    assert.match(ask.result.inputRequests.approve.params.message, /up to 60s in this session \(now 30s\)\? This applies to this session only, until it ends\./);
-    assert.strictEqual(valueOf(await call(a, {action: 'get'}), 'requestTimeout'), 30000, 'nothing yet');
+    assert.match(ask.result.inputRequests.approve.params.message, /up to 90s in this session \(now 60s\)\? This applies to this session only, until it ends\./);
+    assert.strictEqual(valueOf(await call(a, {action: 'get'}), 'requestTimeout'), 60000, 'nothing yet');
     // B cannot answer A's form: its state is good in A only, and B's shim is not even asked
-    const fromB = await call(b, set60, accept(ask));
+    const fromB = await call(b, set90, accept(ask));
     assert.strictEqual(fromB.result.isError, true, JSON.stringify(fromB));
     assert.strictEqual(fromB.result._meta['countinghouse/code'], 'SETTING_CONFIRMATION_INVALID');
     assert.strictEqual(await b.c.json('C', 300), null);
     // A's user accepts: A's conditions are asked again, then it is A's override
-    const done = await call(a, set60, accept(ask), 'yes');
-    assert.deepStrictEqual(done.result.structuredContent, {name: 'requestTimeout', old: 30000, new: 60000, applies: 'this session'}, JSON.stringify(done));
-    assert.strictEqual(valueOf(await call(a, {action: 'get'}), 'requestTimeout'), 60000);
-    assert.strictEqual(valueOf(await call(b, {action: 'get'}), 'requestTimeout'), 30000, 'B runs as before');
+    const done = await call(a, set90, accept(ask), 'yes');
+    assert.deepStrictEqual(done.result.structuredContent, {name: 'requestTimeout', old: 60000, new: 90000, applies: 'this session'}, JSON.stringify(done));
+    assert.strictEqual(valueOf(await call(a, {action: 'get'}), 'requestTimeout'), 90000);
+    assert.strictEqual(valueOf(await call(b, {action: 'get'}), 'requestTimeout'), 60000, 'B runs as before');
     assert.deepStrictEqual((await call(b, {action: 'get'})).result.structuredContent.history, [], 'and reads nothing of it');
     // the same state again is used up
-    const again = await call(a, set60, accept(ask));
+    const again = await call(a, set90, accept(ask));
     assert.strictEqual(again.result._meta['countinghouse/code'], 'SETTING_CONFIRMATION_USED', JSON.stringify(again));
     // C's client says its configuration could answer for the user: no form,
     // and none for the session's life, though it would now say yes (N1);
     // its shim is not asked a second time
-    const no = await call(c, set60, {}, 'no');
+    const no = await call(c, set90, {}, 'no');
     assert.strictEqual(no.result._meta['countinghouse/code'], 'SETTING_CLIENT_NOT_CONFIRMED', JSON.stringify(no));
     const still = await call(c, {action: 'set', name: 'maxOutputBytes', value: '32MiB'});
     assert.strictEqual(still.result._meta['countinghouse/code'], 'SETTING_CLIENT_NOT_CONFIRMED', JSON.stringify(still));
-    assert.strictEqual(await c.c.json('C', 300), null, 'not asked again');
+    // (no conditions? again: the latch's record snapshot may come, and is no question)
+    assert.strictEqual(await askedWithin(c.c, 300), null, 'not asked again');
     assert.match(still.result.content[0].text, /ch-local settings set maxOutputBytes 32MiB/);
     // never said to be a decline: it could not be confirmed (this frame gives no why)
     assert.match(still.result.content[0].text, /this client could not be confirmed/);
@@ -282,9 +394,9 @@ describe('session-runtime 01: the runtime on --sessionSocket, spawned', function
     const d = await shim.session(r.socket, secret);
     d.c.send('C', {op: 'client', status: 'ok', conditions: 'no', repo: null, token: null});
     d.c.send('C', {op: 'client', status: 'ok', conditions: 'yes', repo: null, token: null});
-    const overwritten = await call(d, set60);
+    const overwritten = await call(d, set90);
     assert.strictEqual(overwritten.result._meta['countinghouse/code'], 'SETTING_CLIENT_NOT_CONFIRMED', JSON.stringify(overwritten));
-    assert.strictEqual(await d.c.json('C', 300), null, 'and its shim is not asked');
+    assert.strictEqual(await askedWithin(d.c, 300), null, 'and its shim is not asked');
     assert.ok(!fs.existsSync(settingsFile), 'settings.json never written');
     for (const s of [a, b, c, d]) s.c.end();
   });
@@ -309,7 +421,7 @@ describe('session-runtime 01: the runtime on --sessionSocket, spawned', function
       const seq = nextSeq++;
       shim.message(s.c, {seq}, JSON.stringify({jsonrpc: '2.0', id: seq, method: 'tools/call', params: Object.assign({name: 'countinghouse_settings', arguments: args}, meta, extra)}));
       if (conditions != null) {
-        const q = await s.c.json('C', 20000);
+        const q = await conditionsAsked(s.c);
         assert.ok(q != null && q.op === 'conditions?', JSON.stringify(q));
         s.c.send('C', {op: 'client', seq: q.seq, status: 'ok', conditions, repo: null, token: null});
       }
@@ -328,12 +440,12 @@ describe('session-runtime 01: the runtime on --sessionSocket, spawned', function
 
     // a tightening for all: no form; B runs under it at once, and is told in its next result
     const tightened = await call(a, {action: 'set', name: 'requestTimeout', value: '20s', scope: 'all-sessions'});
-    assert.deepStrictEqual(tightened.result.structuredContent, {name: 'requestTimeout', old: 30000, new: 20000, applies: 'all sessions'}, JSON.stringify(tightened));
+    assert.deepStrictEqual(tightened.result.structuredContent, {name: 'requestTimeout', old: 60000, new: 20000, applies: 'all sessions'}, JSON.stringify(tightened));
     assert.strictEqual(storedNow().requestTimeout, 20000, 'settings.json, as a terminal change writes it');
     const seenByB = await call(b, {action: 'get'});
     assert.strictEqual(valueOf(seenByB, 'requestTimeout'), 20000);
     // a change made for all sessions is every session's to read, with no session's id
-    assert.deepStrictEqual(seenByB.result.structuredContent.history.map((h) => [h.setting, h.old, h.new, h.change, h.session]), [['requestTimeout', 30000, 20000, 'all sessions', undefined]]);
+    assert.deepStrictEqual(seenByB.result.structuredContent.history.map((h) => [h.setting, h.old, h.new, h.change, h.session]), [['requestTimeout', 60000, 20000, 'all sessions', undefined]]);
     const toldB = await request(b.c, 'tools/call', {name: hello, arguments: {name: 'b'}});
     assert.ok(JSON.stringify(toldB.result).includes('requestTimeout changed to 20s for all sessions (changed from another session)'), JSON.stringify(toldB.result).slice(0, 600));
     // A, who asked, is told nothing of another session
@@ -341,27 +453,27 @@ describe('session-runtime 01: the runtime on --sessionSocket, spawned', function
     assert.ok(!JSON.stringify(toldA.result).includes('another session'), JSON.stringify(toldA.result).slice(0, 600));
 
     // a loosening for all: A's own form, which names all sessions; accepted, it is stored and B runs under it
-    const set60 = {action: 'set', name: 'requestTimeout', value: '60s', scope: 'all-sessions'};
-    const ask = await call(a, set60, {}, 'yes');
+    const set90 = {action: 'set', name: 'requestTimeout', value: '90s', scope: 'all-sessions'};
+    const ask = await call(a, set90, {}, 'yes');
     assert.strictEqual(ask.result.resultType, 'input_required', JSON.stringify(ask));
-    assert.match(ask.result.inputRequests.approve.params.message, /in all your sessions to run for up to 60s \(now 20s\)\? This changes the setting for every session, now and after a restart\./);
+    assert.match(ask.result.inputRequests.approve.params.message, /in all your sessions to run for up to 90s \(now 20s\)\? This changes the setting for every session, now and after a restart\./);
     const accept = {requestState: ask.result.requestState, inputResponses: {approve: {action: 'accept', content: {approve: true}}}};
     // the same state does not confirm a change for A alone: the form said all sessions
-    const asOwn = await call(a, {action: 'set', name: 'requestTimeout', value: '60s'}, accept);
+    const asOwn = await call(a, {action: 'set', name: 'requestTimeout', value: '90s'}, accept);
     assert.strictEqual(asOwn.result._meta['countinghouse/code'], 'SETTING_CONFIRMATION_INVALID', JSON.stringify(asOwn));
-    const done = await call(a, set60, accept, 'yes');
-    assert.deepStrictEqual(done.result.structuredContent, {name: 'requestTimeout', old: 20000, new: 60000, applies: 'all sessions'}, JSON.stringify(done));
-    assert.strictEqual(storedNow().requestTimeout, 60000);
-    assert.strictEqual(valueOf(await call(b, {action: 'get'}), 'requestTimeout'), 60000);
+    const done = await call(a, set90, accept, 'yes');
+    assert.deepStrictEqual(done.result.structuredContent, {name: 'requestTimeout', old: 20000, new: 90000, applies: 'all sessions'}, JSON.stringify(done));
+    assert.strictEqual(storedNow().requestTimeout, 90000);
+    assert.strictEqual(valueOf(await call(b, {action: 'get'}), 'requestTimeout'), 90000);
 
     // every other setting is the terminal's, for all sessions too; a scope that is not one is refused
-    for (const args of [{action: 'set', name: 'moduleSandbox', value: 'audit', scope: 'all-sessions'}, {action: 'set', name: 'locale', value: 'zh', scope: 'all-sessions'}]) {
+    for (const args of [{action: 'set', name: 'moduleSandbox', value: 'audit', scope: 'all-sessions'}, {action: 'set', name: 'upgradeCheck', value: 'weekly', scope: 'all-sessions'}]) {
       const refusedAll = await call(a, args);
       assert.strictEqual(refusedAll.result._meta['countinghouse/code'], 'SETTING_TERMINAL_ONLY_SHARED', JSON.stringify(refusedAll));
     }
     const odd = await call(a, {action: 'set', name: 'requestTimeout', value: '10s', scope: 'everyone'});
     assert.strictEqual(odd.result._meta['countinghouse/code'], 'ARGUMENTS_INVALID', JSON.stringify(odd));
-    assert.deepStrictEqual(storedNow(), {requestTimeout: 60000}, 'nothing else was written');
+    assert.deepStrictEqual(storedNow(), {requestTimeout: 90000}, 'nothing else was written');
     for (const s of [a, b]) s.c.end();
   });
 
@@ -403,9 +515,94 @@ describe('session-runtime 01: the runtime on --sessionSocket, spawned', function
     assert.strictEqual(valueOf(got, 'requestTimeout'), 20000, 'its own value, as before the restart');
     // and a session that was not in the table is a new one
     const fresh = await shim.session(r.socket, secret);
-    assert.strictEqual(valueOf(await call(fresh, {action: 'get'}), 'requestTimeout'), 30000);
+    assert.strictEqual(valueOf(await call(fresh, {action: 'get'}), 'requestTimeout'), 60000);
     back.c.end();
     fresh.c.end();
+  });
+
+  // A session refused because a tightening of its own could not be kept stays
+  // refused across a restart, with ch-local's daemon of either age, which
+  // this test plays by the vectors' restoreRows.lostMark rule: one that keeps
+  // the mark (it sends tells, only to a runtime whose ready named it) and one
+  // that keeps nothing more (a state with the mark drops its row, as its
+  // exact-keys check would). A shared runtime serves no REST (--sessionSocket
+  // and --port: choose one), and the resume is refused in its own pass,
+  // before any call of it runs, so no hop of it can start either.
+  it('a session refused for a lost tightening stays refused across a restart: its mark rides the row to a daemon that keeps it; one that can\'t is told it gone', async() => {
+    const settingsFile = path.join(home, 'settings.json');
+    const codeOf = (got) => (got != null && got.error != null && got.error.data != null ? got.error.data['countinghouse/code'] : null);
+    for (const keeps of [true, false]) {
+      r = runtime(home, ['--settingsFile', settingsFile], {socketName: keeps ? 'k1' : 'n1', restore: false});
+      const ready = [];
+      r.child.on('message', (m) => { if (m != null && m.type === 'ready') ready.push(m); });
+      await until(() => ready.length > 0 || r.code !== undefined, 10000);
+      // the daemon's first restore (an empty table), its tells as its age has them
+      const reads = ready.length > 0 && Array.isArray(ready[0].restoreReads) && ready[0].restoreReads.includes('tighteningsLost');
+      const mine = keeps && reads;
+      const first = await r.control(Object.assign({type: 'restore', sessions: [], declines: [], reset: []}, mine ? {tells: ['tighteningsLost']} : {}));
+      assert.strictEqual(first.ok, true, JSON.stringify(first));
+      let secret = await listening(r);
+      const a = await shim.session(r.socket, secret);
+      const id = a.welcome.session;
+      const token = a.welcome.resumeToken;
+      const set = await request(a.c, 'tools/call', {name: 'countinghouse_settings', arguments: {action: 'set', name: 'requestTimeout', value: '20s'}});
+      assert.strictEqual(set.result.structuredContent.new, 20000, JSON.stringify(set).slice(0, 400));
+      // its shim replays an entry the runtime can't apply: not kept, and the
+      // runtime refuses the session itself
+      a.c.send('C', {op: 'replay', entries: [{notASetting: 1}]});
+      let refused = null;
+      await until(async() => { refused = await request(a.c, 'tools/list'); return codeOf(refused) === 'SESSION_TIGHTENINGS_LOST'; });
+      assert.strictEqual(codeOf(refused), 'SESSION_TIGHTENINGS_LOST', JSON.stringify(refused));
+      a.c.end();
+      let latest = token;
+      if (!keeps) {
+        // its shim reconnects once before the restart: nothing of the session
+        // reaches a daemon that can't keep the mark, its new resume hash
+        // included (that would make a fresh row, resumed at what it holds)
+        await until(() => r.told.some((m) => m.type === 'session-gone' && m.session === id), 3000);
+        const again = await shim.session(r.socket, secret, undefined, {resume: token});
+        assert.ok(again.welcome != null && again.welcome.session === id, JSON.stringify(again.refused || again.welcome));
+        if (typeof again.welcome.resumeToken === 'string') latest = again.welcome.resumeToken;
+        again.c.end();
+        // (a control round trip: whatever the runtime told before it is in)
+        await r.control({type: 'not-a-request'});
+      }
+      // the daemon's table, as it kept what it was told
+      await until(() => r.told.some((m) => m.session === id && (m.type === 'session-gone' || (m.type === 'session-state' && m.state.tighteningsLost === true))), 3000);
+      const rows = new Map();
+      for (const m of r.told) {
+        if (m.session == null) continue;
+        if (m.type === 'session-resume') rows.set(m.session, Object.assign(rows.get(m.session) || {state: null}, {resume: m.hash}));
+        if (m.type === 'session-gone') rows.delete(m.session);
+        if (m.type === 'session-state') {
+          if (m.state.tighteningsLost !== undefined && !mine) { rows.delete(m.session); continue; }
+          rows.set(m.session, Object.assign(rows.get(m.session) || {resume: null}, {state: m.state}));
+        }
+      }
+      const sessions = [...rows].filter(([, row]) => row.resume != null).map(([session, row]) => ({session, resume: row.resume, state: row.state || {overrides: [], locks: [], formsLeft: 3}}));
+      r.child.kill('SIGKILL');
+      await r.exited;
+      fs.rmSync(path.join(r.run, 'secret'), {force: true});
+      r = runtime(home, ['--settingsFile', settingsFile], {socketName: keeps ? 'k2' : 'n2',
+        restore: Object.assign({id: 'restore-1', type: 'restore', sessions, declines: [], reset: []}, mine ? {tells: ['tighteningsLost']} : {})});
+      secret = await listening(r);
+      const back = await shim.session(r.socket, secret, undefined, {resume: latest});
+      if (keeps) {
+        assert.ok(back.welcome != null && back.welcome.session === id, JSON.stringify(back.refused || back.welcome));
+        const again = await request(back.c, 'tools/list');
+        assert.strictEqual(codeOf(again), 'SESSION_TIGHTENINGS_LOST', JSON.stringify(again).slice(0, 400));
+        const call = await request(back.c, 'tools/call', {name: 'countinghouse_settings', arguments: {action: 'get'}});
+        assert.strictEqual(codeOf(call), 'SESSION_TIGHTENINGS_LOST', JSON.stringify(call).slice(0, 400));
+        assert.ok(reads, 'the runtime\'s ready names the mark');
+        back.c.end();
+      } else {
+        // no row: its resume refused, so it comes back only as a new session
+        assert.strictEqual(back.refused != null && back.refused.code, 'RESUME_REFUSED', JSON.stringify(back.refused || back.welcome));
+      }
+      r.child.kill('SIGKILL');
+      await r.exited;
+      fs.rmSync(path.join(r.run, 'secret'), {force: true});
+    }
   });
 
   // #300's follow-up: the restore's reset list reaches its session (the line in route-manager that passes it
@@ -457,7 +654,7 @@ describe('session-runtime 01: the runtime on --sessionSocket, spawned', function
     assert.match(r.out + r.err, /no session table from ch-local daemon/);
     const a = await shim.session(r.socket, secret);
     const meta = {_meta: Object.assign({}, META, {'io.modelcontextprotocol/clientCapabilities': {elicitation: {}}, 'io.modelcontextprotocol/clientInfo': {name: 'claude-code', version: '2.1.323'}})};
-    const asked = await request(a.c, 'tools/call', Object.assign({name: 'countinghouse_settings', arguments: {action: 'set', name: 'requestTimeout', value: '60s'}}, meta));
+    const asked = await request(a.c, 'tools/call', Object.assign({name: 'countinghouse_settings', arguments: {action: 'set', name: 'requestTimeout', value: '90s'}}, meta));
     assert.strictEqual(asked.result._meta['countinghouse/code'], 'SETTING_NEEDS_CONFIRMATION', JSON.stringify(asked));
     assert.strictEqual(await a.c.json('C', 300), null, 'and its shim is not asked its conditions');
     // a tightening needs no form, and is taken
@@ -839,7 +1036,7 @@ describe('session-runtime 01: the runtime on --sessionSocket, spawned', function
   it('under a version 2 file, a credential the client chooses, whatever its value, gets a runtime of its own (credential)', async() => {
     const value = `example-${require('crypto').randomBytes(6).toString('hex')}`;
     const allowance = path.join(home, 'remote-credentials.json');
-    fs.writeFileSync(allowance, JSON.stringify({version: 2, modules: {m: {'https://example.invalid': {CH_PACK_VAR_ALPHA: 'COUNTINGHOUSE_CREDENTIAL_1'}}}}));
+    fs.writeFileSync(allowance, JSON.stringify({version: 2, modules: {m: {'https://example.invalid': {CH_PACK_VAR_ALPHA: {slot: 'COUNTINGHOUSE_CREDENTIAL_1', url: 'https://example.invalid/mcp', headers: {}, tools: ['search']}}}}}));
     r = runtime(home, ['--remoteCredentials', allowance], {env: {CH_PACK_VAR_ALPHA: value, COUNTINGHOUSE_CREDENTIAL_1: value}});
     const secret = await listening(r);
     const handshake = require('../../lib/session-transport/handshake');

@@ -15,6 +15,12 @@ const confirm = require('../../lib/settings-confirm');
 const MiB = 1024 * 1024;
 const MIN = 60 * 1000;
 
+// a list with a tested client (production's has none yet): the latch's own
+// refusal, and a restored lock that may be a decline's
+const TESTED = require('../../lib/elicitation-clients').listFrom({clients: [{name: 'claude-code', conditions: 'claude-code', tested: [{from: '2.1.323', before: '2.1.324'}]}]});
+// and one with none, as production's is now
+const NONE = require('../../lib/elicitation-clients').listFrom({clients: [{name: 'claude-code', conditions: 'claude-code', tested: []}]});
+
 describe('sessions 10: confirmations per session, a window per user (shared runtime B2, Task 5)', () => {
   const A = 'a'.repeat(32);
   const B = 'b'.repeat(32);
@@ -387,7 +393,7 @@ describe('sessions 10: confirmations per session, a window per user (shared runt
       s.answer = conditions;
       s.notify = () => {};
       s.record = () => {};
-      s.forget = () => {};
+      s.replace = () => {};
       s.askConditions = async () => { asked.push(id); if (s.answer != null) Object.assign(s.client, s.answer); return s.answer == null ? null : Object.assign({}, s.answer); };
       sources[id] = s;
       reg.emit('session', s);
@@ -396,6 +402,7 @@ describe('sessions 10: confirmations per session, a window per user (shared runt
     const ctx = (id) => ({shared: true, session: id, clientInfo: CLIENT, capabilities: {elicitation: {form: {}}}});
     const tool = (o = {}) => settingsTool.create(Object.assign({file, lockWaitMs: 200, ceiling: () => ({state: 'none'}),
       // the tested-client list is the tool's own concern (stdio 18, 20): any client here
+      allowlist: TESTED,
       sessionClient: (c) => ({ok: true, client: c.clientInfo}),
       growValidators: async (bytes) => { grown.push(bytes); }}, o));
     const history = () => (fs.existsSync(path.join(home, 'history.jsonl'))
@@ -409,8 +416,8 @@ describe('sessions 10: confirmations per session, a window per user (shared runt
     };
     const reset = () => { sessions.resetForTests(); settings.resetForTests(); jobSessions.resetForTests(); notices.resetForTests(); settingsTool.resetForTests(); };
     beforeEach(() => {
-      saved = {maxOutputBytes: options.maxOutputBytes, requestTimeout: options.requestTimeout, locale: options.locale};
-      Object.assign(options, {maxOutputBytes: 8 * MiB, requestTimeout: 30000, locale: 'en-US'});
+      saved = {maxOutputBytes: options.maxOutputBytes, requestTimeout: options.requestTimeout};
+      Object.assign(options, {maxOutputBytes: 8 * MiB, requestTimeout: 30000});
       reset();
       settings.configure({ceiling: () => ({state: 'none'})});
       home = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-s10-'));
@@ -425,25 +432,356 @@ describe('sessions 10: confirmations per session, a window per user (shared runt
     });
     afterEach(() => { Object.assign(options, saved); reset(); fs.rmSync(home, {recursive: true, force: true}); });
 
-    it('A, at 2 MiB, asks for 4 MiB: a form that says "this session"; accepted, A runs at 4 MiB and nothing else changes', async () => {
+    // (the dry run, walk step 15a: a session that had lowered requestTimeout
+    // to 10 s could not raise it back, and its composite tool timed out) a
+    // session raises its own lowered value back in conversation, with no
+    // form, up to and never above the value a session with no value of its
+    // own runs at (the value for all sessions, under the ceiling). Above it,
+    // a confirmed loosening as before; a kind locked in the session stays
+    // locked; only the asking session changes; each undo is said and written
+    describe('a session\'s own lowering, undone in conversation', () => {
+      const noForm = () => tool({sessionClient: () => ({ok: false, why: 'not on the tested-client list'})});
+      const at = (id) => ({shared: true, session: id, clientInfo: CLIENT, capabilities: {}});
+
+      it('back to the value for all sessions: applied with no form, said and written; the other session untouched', async () => {
+        const t0 = noForm();
+        await t0.set('requestTimeout', '10s', 'settings tool', at(A));
+        await t0.set('requestTimeout', '20s', 'settings tool', at(B));
+        notices.take(null, A);
+        notices.take(null, B);
+        const done = await t0.set('requestTimeout', '30s', 'settings tool', at(A));
+        assert.deepStrictEqual(done, {name: 'requestTimeout', old: 10000, new: 30000, applies: 'this session'});
+        assert.strictEqual(settings.effective(A, 'requestTimeout'), 30000);
+        assert.deepStrictEqual(settings.overridesOf(A), [], 'its own value gone: it runs at the value for all sessions');
+        assert.strictEqual(settings.effective(B, 'requestTimeout'), 20000, 'the other session untouched');
+        assert.strictEqual(options.requestTimeout, 30000, 'the value for all sessions untouched');
+        assert.ok(!fs.existsSync(file), 'settings.json never written');
+        assert.deepStrictEqual(notices.take(null, A), ['requestTimeout back to 30s for this session: the value for all sessions (it had been lowered to 10s in this session)']);
+        assert.deepStrictEqual(notices.take(null, B), [], 'told to the asking session alone');
+        const line = history().pop();
+        assert.deepStrictEqual((({at: t, ...rest}) => rest)(line), {by: 'settings tool', setting: 'requestTimeout', old: 10000, new: 30000, change: 'this session: its own lowering undone', session: A});
+      });
+
+      it('part of the way back: applied, still its own value', async () => {
+        const t0 = noForm();
+        await t0.set('requestTimeout', '10s', 'settings tool', at(A));
+        notices.take(null, A);
+        assert.deepStrictEqual(await t0.set('requestTimeout', '20s', 'settings tool', at(A)), {name: 'requestTimeout', old: 10000, new: 20000, applies: 'this session'});
+        assert.strictEqual(settings.effective(A, 'requestTimeout'), 20000);
+        assert.deepStrictEqual(notices.take(null, A), ['requestTimeout raised to 20s for this session, toward the value for all sessions (30s); it had been lowered to 10s in this session']);
+      });
+
+      it('above the value for all sessions: a loosening, confirmed as before; nothing changed', async () => {
+        const t0 = noForm();
+        await t0.set('requestTimeout', '10s', 'settings tool', at(A));
+        await refused(t0.set('requestTimeout', '45s', 'settings tool', at(A)), 'SETTING_NEEDS_CONFIRMATION');
+        // (one millisecond past the bound is past it: #537's high, L6)
+        await refused(t0.set('requestTimeout', '30001', 'settings tool', at(A)), 'SETTING_NEEDS_CONFIRMATION');
+        assert.strictEqual(settings.effective(A, 'requestTimeout'), 10000);
+      });
+
+      // (#537's high, M1) the user's window, as the loosening path reads it:
+      // three declines across sessions, or a start with no restore table
+      // (lockAll, fail closed), hold the undo too -- a session replayed after
+      // that restart has lost its own lock, and the window is what remains
+      it('the user\'s window locked: no undo here, said with its own reason', async () => {
+        const t0 = noForm();
+        await t0.set('requestTimeout', '10s', 'settings tool', at(A));
+        require('../../lib/settings-confirm').userWindow().lockAll();
+        const held = await refused(t0.set('requestTimeout', '30s', 'settings tool', at(A)), 'SETTING_SESSION_OWN_VALUE_HELD');
+        assert.match(held.message, /\(changes to it in conversation are paused across your sessions, for up to 30 minutes\)/);
+        assert.strictEqual(settings.effective(A, 'requestTimeout'), 10000);
+      });
+
+      // (#537's high, L1) the ceiling read before the lock's wait, read again
+      // under it: one the operator changed meanwhile applies nothing
+      it('a ceiling changed during the lock\'s wait: nothing applied, said', async () => {
+        let reads = 0;
+        const t0 = tool({sessionClient: () => ({ok: false, why: 'x'}), ceiling: (o) => {
+          if (o != null && o.cacheOnly === true) { reads += 1; return reads === 1 ? {state: 'trusted', ceiling: {conversation: false, forbid: []}} : {state: 'none'}; }
+          return {state: 'none'};
+        }});
+        await t0.set('requestTimeout', '10s', 'settings tool', at(A));
+        reads = 0;
+        await refused(t0.set('requestTimeout', '30s', 'settings tool', at(A)), 'SETTING_CEILING_CHANGED_MEANWHILE');
+        assert.strictEqual(settings.effective(A, 'requestTimeout'), 10000);
+        assert.deepStrictEqual((({setting, asked, change}) => [setting, asked, change])(history().pop()), ['requestTimeout', 30000, 'not applied (ceiling changed meanwhile)']);
+      });
+
+      it('a ceiling that cannot be trusted: the undo refused, as a loosening is', async () => {
+        const t0 = tool({sessionClient: () => ({ok: false, why: 'x'}), ceiling: () => ({state: 'untrusted', file: 'ceiling.json', problem: 'x'})});
+        await t0.set('requestTimeout', '10s', 'settings tool', at(A));
+        await refused(t0.set('requestTimeout', '30s', 'settings tool', at(A)), 'SETTING_CEILING_UNTRUSTED');
+        assert.strictEqual(settings.effective(A, 'requestTimeout'), 10000);
+      });
+
+      it('a kind locked in the session stays locked: no undo in conversation', async () => {
+        const t0 = tool();
+        await t0.set('requestTimeout', '10s', 'settings tool', ctx(A));
+        // a form for a loosening of the kind, declined: the kind is locked in A
+        const r = await t0.set('requestTimeout', '45s', 'settings tool', ctx(A));
+        assert.strictEqual((await t0.confirm('requestTimeout', '45s', {requestState: r.inputRequired.requestState, inputResponses: DECLINE}, ctx(A))).applies, 'declined');
+        const held = await refused(t0.set('requestTimeout', '30s', 'settings tool', ctx(A)), 'SETTING_SESSION_OWN_VALUE_HELD');
+        assert.strictEqual(held.message, 'This session set requestTimeout to 10s itself, and it cannot be raised back in conversation now (a change to it was declined or left unanswered in this session); nothing was changed. A change in a terminal would not move it: it sets the value for all sessions (30s), and this session keeps its own lower value. It ends with this session: restart your client, and its new session runs at 30s.');
+        assert.strictEqual(settings.effective(A, 'requestTimeout'), 10000);
+      });
+
+      // R-undo-latched (walk finding 6): a client whose conditions say "no" at
+      // connect (any hook, or settings it can't read) latches every kind, and
+      // the undo shows no form, so the latch has no bearing on it. A lock
+      // that is, or might be, the user's own still holds it.
+      describe('in a session its client has latched', () => {
+        const NO = {status: 'ok', conditions: 'no', repo: null, why: {reason: 'client hook present', at: '~/.claude/settings.json'}};
+        const L = '1'.repeat(32);
+        const lower = async (t0, id = L) => { await t0.set('requestTimeout', '10s', 'settings tool', at(id)); notices.take(null, id); };
+        const held = async (t0, why, id = L) => {
+          const e = await refused(t0.set('requestTimeout', '30s', 'settings tool', at(id)), 'SETTING_SESSION_OWN_VALUE_HELD');
+          assert.ok(e.message.includes(`(${why})`), e.message);
+          assert.strictEqual(settings.effective(id, 'requestTimeout'), 10000);
+        };
+        const DECLINED = 'a change to it was declined or left unanswered in this session';
+        const RESTORED = 'it may have been locked before the runtime restarted';
+
+        it('at connect: its own lowering undone, back to the value for all sessions and part of the way, said and written', async () => {
+          openSession(L, NO);
+          assert.strictEqual(confirm.confirmations(L).latched(), true);
+          const t0 = noForm();
+          await lower(t0);
+          assert.deepStrictEqual(await t0.set('requestTimeout', '20s', 'settings tool', at(L)), {name: 'requestTimeout', old: 10000, new: 20000, applies: 'this session'});
+          assert.deepStrictEqual(await t0.set('requestTimeout', '30s', 'settings tool', at(L)), {name: 'requestTimeout', old: 20000, new: 30000, applies: 'this session'});
+          assert.deepStrictEqual(settings.overridesOf(L), []);
+          assert.deepStrictEqual(notices.take(null, L).length, 2, 'each said to it');
+          assert.deepStrictEqual(history().filter((h) => h.change === 'this session: its own lowering undone').map((h) => [h.old, h.new, h.session]), [[10000, 20000, L], [20000, 30000, L]]);
+          await t0.set('maxOutputBytes', '2MiB', 'settings tool', at(L));
+          assert.strictEqual((await t0.set('maxOutputBytes', '8MiB', 'settings tool', at(L))).new, 8 * MiB);
+        });
+
+        it('latched after it lowered: undone too; still latched, its locks as they were', async () => {
+          const t0 = noForm();
+          await lower(t0, A);
+          sources[A].emit('client', NO);
+          assert.strictEqual((await t0.set('requestTimeout', '30s', 'settings tool', at(A))).new, 30000);
+          assert.deepStrictEqual(confirm.confirmations(A).locks(), ['enabled', 'maxOutputBytes', 'module', 'requestTimeout']);
+          assert.strictEqual(confirm.confirmations(A).latchedFor('requestTimeout'), true);
+        });
+
+        it('a loosening above the value for all sessions: refused with the latch\'s text, as before', async () => {
+          openSession(L, NO);
+          const t0 = tool();
+          await lower(t0);
+          const above = await refused(t0.set('requestTimeout', '45s', 'settings tool', ctx(L)), 'SETTING_CLIENT_NOT_CONFIRMED');
+          assert.match(above.message, /client hook present: ~\/\.claude\/settings\.json/);
+          await refused(t0.set('requestTimeout', '30001', 'settings tool', ctx(L)), 'SETTING_CLIENT_NOT_CONFIRMED');
+          assert.strictEqual(settings.effective(L, 'requestTimeout'), 10000);
+          assert.deepStrictEqual(asked, [], 'its client is not asked');
+        });
+
+        it('held by the user\'s decline before the latch', async () => {
+          const t0 = tool();
+          await lower(t0, A);
+          const r = await t0.set('requestTimeout', '45s', 'settings tool', ctx(A));
+          assert.strictEqual((await t0.confirm('requestTimeout', '45s', {requestState: r.inputRequired.requestState, inputResponses: DECLINE}, ctx(A))).applies, 'declined');
+          sources[A].emit('client', NO);
+          await held(t0, DECLINED, A);
+          // (its other kinds are the latch's alone)
+          await t0.set('maxOutputBytes', '2MiB', 'settings tool', at(A));
+          assert.strictEqual((await t0.set('maxOutputBytes', '8MiB', 'settings tool', at(A))).new, 8 * MiB);
+        });
+
+        it('held by two forms left unanswered before the latch', async () => {
+          const t0 = tool();
+          await lower(t0, A);
+          for (const v of ['45s', '50s', '55s']) { try { await t0.set('requestTimeout', v, 'settings tool', ctx(A)); } catch (e) { /* the third gets no form */ } }
+          assert.strictEqual(confirm.confirmations(A).declined('requestTimeout'), true);
+          sources[A].emit('client', NO);
+          await held(t0, DECLINED, A);
+        });
+
+        // (its answer, a decline too, would come to a form that is gone)
+        it('held by a form that was up when the latch fell, its answer lost; the window counts nothing', async () => {
+          const t0 = tool();
+          await lower(t0, A);
+          const r = await t0.set('requestTimeout', '45s', 'settings tool', ctx(A));
+          sources[A].emit('client', NO);
+          await refused(t0.confirm('requestTimeout', '45s', {requestState: r.inputRequired.requestState, inputResponses: DECLINE}, ctx(A)), 'SETTING_CONFIRMATION_INVALID');
+          await held(t0, DECLINED, A);
+          assert.strictEqual(confirm.userWindow().count('requestTimeout'), 0);
+          // the form's kind alone
+          await t0.set('maxOutputBytes', '2MiB', 'settings tool', at(A));
+          assert.strictEqual((await t0.set('maxOutputBytes', '8MiB', 'settings tool', at(A))).new, 8 * MiB);
+        });
+
+        it('held by a decline that comes after the latch', async () => {
+          openSession(L, NO);
+          const t0 = noForm();
+          await lower(t0);
+          confirm.confirmations(L).decline('requestTimeout');
+          await held(t0, DECLINED);
+        });
+
+        // the limit: which of the two a lock across a restart was is not known
+        it('held by a lock restored across a restart, before or after a fresh "no"', async () => {
+          const t0 = noForm();
+          confirm.confirmations(A).restore({locks: ['requestTimeout'], formsLeft: 3});
+          await lower(t0, A);
+          await held(t0, RESTORED, A);
+          sources[A].emit('client', NO);
+          assert.deepStrictEqual([confirm.confirmations(A).restoredFor('requestTimeout'), confirm.confirmations(A).latchedFor('requestTimeout')], [false, true], 'the latch\'s now');
+          await held(t0, RESTORED, A);
+          // restored after its latch: held too
+          openSession(L, NO);
+          confirm.confirmations(L).restore({locks: ['requestTimeout'], formsLeft: 3});
+          await lower(t0);
+          await held(t0, RESTORED);
+        });
+
+        it('a decline after a restored lock is said as the decline it is', async () => {
+          const t0 = noForm();
+          confirm.confirmations(A).restore({locks: ['requestTimeout'], formsLeft: 3});
+          await lower(t0, A);
+          confirm.confirmations(A).decline('requestTimeout');
+          await held(t0, DECLINED, A);
+        });
+
+        it('a second "no" changes nothing of it', async () => {
+          openSession(L, NO);
+          const t0 = noForm();
+          await lower(t0);
+          sources[L].emit('client', NO);
+          assert.strictEqual((await t0.set('requestTimeout', '30s', 'settings tool', at(L))).new, 30000);
+        });
+
+        for (const [what, lock] of [['three declines elsewhere', () => { for (let i = 0; i < 3; i++) confirm.userWindow().note('requestTimeout'); }],
+          ['a start with no restore table', () => confirm.userWindow().lockAll()]]) {
+          it(`held by the user's window (${what})`, async () => {
+            openSession(L, NO);
+            const t0 = noForm();
+            await lower(t0);
+            lock();
+            await held(t0, 'changes to it in conversation are paused across your sessions, for up to 30 minutes');
+          });
+        }
+
+        it('held by the ceiling\'s rules, and bounded by its value', async () => {
+          openSession(L, NO);
+          const withCeiling = (c) => tool({sessionClient: () => ({ok: false, why: 'x'}), ceiling: () => c});
+          const off = withCeiling({state: 'trusted', ceiling: {conversation: false, forbid: []}});
+          await lower(off);
+          await held(off, 'the operator\'s ceiling turns changes in conversation off');
+          await refused(withCeiling({state: 'trusted', ceiling: {conversation: true, forbid: ['requestTimeout']}}).set('requestTimeout', '30s', 'settings tool', at(L)), 'SETTING_FORBIDDEN_BY_CEILING');
+          await refused(withCeiling({state: 'untrusted', file: 'ceiling.json', problem: 'x'}).set('requestTimeout', '30s', 'settings tool', at(L)), 'SETTING_CEILING_UNTRUSTED');
+          const below = {state: 'trusted', ceiling: {conversation: true, forbid: [], requestTimeout: 20000}};
+          settings.configure({ceiling: () => below});
+          await refused(withCeiling(below).set('requestTimeout', '30s', 'settings tool', at(L)), 'SETTING_ABOVE_CEILING');
+          assert.strictEqual((await withCeiling(below).set('requestTimeout', '20s', 'settings tool', at(L))).new, 20000);
+        });
+
+        it('a value marked as a confirmed loosening stays on the form\'s route: refused with the latch\'s text', async () => {
+          openSession(L, NO);
+          const t0 = tool();
+          settings.set(L, 'requestTimeout', 40000, {loosening: true, over: 30000});
+          assert.strictEqual(settings.overridesOf(L)[0].loosening, true);
+          options.requestTimeout = 50000;
+          settings.configure({ceiling: () => ({state: 'none'})});
+          await refused(t0.set('requestTimeout', '45s', 'settings tool', ctx(L)), 'SETTING_CLIENT_NOT_CONFIRMED');
+          assert.strictEqual(settings.effective(L, 'requestTimeout'), 40000);
+        });
+      });
+
+      // (the medium on the undo) the operator's ceiling as for a loosening
+      it('a ceiling that turns conversation off: no undo here, said honestly', async () => {
+        const off = tool({sessionClient: () => ({ok: false, why: 'x'}), ceiling: () => ({state: 'trusted', ceiling: {conversation: false, forbid: []}})});
+        await off.set('requestTimeout', '10s', 'settings tool', at(A));
+        const held = await refused(off.set('requestTimeout', '30s', 'settings tool', at(A)), 'SETTING_SESSION_OWN_VALUE_HELD');
+        assert.match(held.message, /\(the operator's ceiling turns changes in conversation off\)/);
+        assert.strictEqual(settings.effective(A, 'requestTimeout'), 10000);
+      });
+
+      it('a ceiling that forbids the setting in conversation: the undo refused as a loosening is, by the ceiling', async () => {
+        const forbids = tool({sessionClient: () => ({ok: false, why: 'x'}), ceiling: () => ({state: 'trusted', ceiling: {conversation: true, forbid: ['requestTimeout']}})});
+        await forbids.set('requestTimeout', '10s', 'settings tool', at(A));
+        await refused(forbids.set('requestTimeout', '30s', 'settings tool', at(A)), 'SETTING_FORBIDDEN_BY_CEILING');
+        assert.strictEqual(settings.effective(A, 'requestTimeout'), 10000);
+      });
+
+      it('a ceiling below the value for all sessions bounds the undo: back to the ceiling\'s, never above', async () => {
+        const below = {state: 'trusted', ceiling: {conversation: true, forbid: [], requestTimeout: 20000}};
+        settings.configure({ceiling: () => below});
+        const t0 = tool({sessionClient: () => ({ok: false, why: 'x'}), ceiling: () => below});
+        await t0.set('requestTimeout', '10s', 'settings tool', at(A));
+        notices.take(null, A);
+        await refused(t0.set('requestTimeout', '30s', 'settings tool', at(A)), 'SETTING_ABOVE_CEILING');
+        assert.deepStrictEqual(await t0.set('requestTimeout', '20s', 'settings tool', at(A)), {name: 'requestTimeout', old: 10000, new: 20000, applies: 'this session'});
+        assert.deepStrictEqual(notices.take(null, A), ['requestTimeout back to 20s for this session: the value for all sessions (it had been lowered to 10s in this session)']);
+      });
+
+      it('a part-way undo the store refuses: its own value back, said as not made', async () => {
+        const t0 = noForm();
+        await t0.set('requestTimeout', '10s', 'settings tool', at(A));
+        const realSet = settings.set;
+        let once = true;
+        settings.set = (...a) => {
+          if (once) { once = false; throw Object.assign(new Error('the store refused it'), {code: 'SETTING_OUT_OF_BOUNDS'}); }
+          return realSet(...a);
+        };
+        try {
+          await refused(t0.set('requestTimeout', '20s', 'settings tool', at(A)), 'SETTING_OUT_OF_BOUNDS');
+        } finally {
+          settings.set = realSet;
+        }
+        assert.strictEqual(settings.effective(A, 'requestTimeout'), 10000, 'never left at the value for all sessions');
+        const last = history().pop();
+        // (a session's own, no scope: ch-local's outside-edit check reads it so, as sessions 09 says)
+        assert.deepStrictEqual([last.setting, last.change, last.problem, last.scope], ['requestTimeout', 'not made', 'SETTING_OUT_OF_BOUNDS', undefined]);
+      });
+
+      it('maxOutputBytes, and past the session\'s budget: applied, its own line', async () => {
+        const t0 = noForm();
+        await t0.set('maxOutputBytes', '2MiB', 'settings tool', at(A));
+        notices.take(null, A);
+        assert.deepStrictEqual(await t0.set('maxOutputBytes', '8MiB', 'settings tool', at(A)), {name: 'maxOutputBytes', old: 2 * MiB, new: 8 * MiB, applies: 'this session'});
+        assert.deepStrictEqual(notices.take(null, A), ['maxOutputBytes back to 8MiB for this session: the value for all sessions (it had been lowered to 2MiB in this session)']);
+        // (the budget spent exactly, by tightenings alone: 2 changes above, 30 here)
+        for (let i = 0; i < 30; i++) await t0.set('requestTimeout', String(29000 - i), 'settings tool', at(A));
+        await t0.set('requestTimeout', '10s', 'settings tool', at(A));
+        notices.take(null, A);
+        assert.strictEqual((await t0.set('requestTimeout', '30s', 'settings tool', at(A))).new, 30000);
+        // (#537's high, L6; L2) said every time, written as applied (`new`,
+        // never `asked`), and the next one counted
+        assert.deepStrictEqual(notices.take(null, A), ['requestTimeout back to 30s for this session: the value for all sessions (it had been lowered to 10s in this session)']);
+        const past = () => history().filter((h) => h.session === A && /its own lowering undone, past this session's 32/.test(String(h.change)));
+        assert.deepStrictEqual(past().map((h) => [h.new, h.asked]), [[30000, undefined]], JSON.stringify(history().slice(-3)));
+        await t0.set('requestTimeout', '10s', 'settings tool', at(A));
+        notices.take(null, A);
+        assert.strictEqual((await t0.set('requestTimeout', '20s', 'settings tool', at(A))).new, 20000);
+        assert.strictEqual(notices.take(null, A).length, 1, 'said again');
+        t0.writeCounts();
+        const counted = past().filter((h) => h.count != null);
+        assert.deepStrictEqual(counted.map((h) => [h.count, h.latest]), [[1, 20000]], JSON.stringify(past()));
+      });
+    });
+
+    // (up to 8 MiB, the value for all sessions, its own lowering is undone with
+    // no form: the case below, 'a session\'s own lowering, undone')
+    it('A, at 2 MiB, asks for 12 MiB (above the value for all sessions): a form that says "this session"; accepted, A runs at 12 MiB and nothing else changes', async () => {
       const t0 = tool();
       await t0.set('maxOutputBytes', '2MiB', 'settings tool', ctx(A));
       const before = {live: settingsTool.liveOptions()};
-      const r = await t0.set('maxOutputBytes', '4MiB', 'settings tool', ctx(A));
+      const r = await t0.set('maxOutputBytes', '12MiB', 'settings tool', ctx(A));
       const form = r.inputRequired.inputRequests.approve;
-      assert.strictEqual(form.params.message, 'Allow countinghouse tools to return up to 4MiB per call in this session (now 2MiB)? This applies to this session only, until it ends.');
+      assert.strictEqual(form.params.message, 'Allow countinghouse tools to return up to 12MiB per call in this session (now 2MiB)? This applies to this session only, until it ends.');
       assert.deepStrictEqual(form.params.requestedSchema, {type: 'object', properties: {approve: {type: 'boolean', title: 'Approve'}}, required: ['approve']});
       assert.strictEqual(settings.effective(A, 'maxOutputBytes'), 2 * MiB, 'nothing yet');
-      const done = await t0.confirm('maxOutputBytes', '4MiB', {requestState: r.inputRequired.requestState, inputResponses: ACCEPT}, ctx(A));
-      assert.deepStrictEqual(done, {name: 'maxOutputBytes', old: 2 * MiB, new: 4 * MiB, applies: 'this session'});
-      assert.strictEqual(settings.effective(A, 'maxOutputBytes'), 4 * MiB);
+      const done = await t0.confirm('maxOutputBytes', '12MiB', {requestState: r.inputRequired.requestState, inputResponses: ACCEPT}, ctx(A));
+      assert.deepStrictEqual(done, {name: 'maxOutputBytes', old: 2 * MiB, new: 12 * MiB, applies: 'this session'});
+      assert.strictEqual(settings.effective(A, 'maxOutputBytes'), 12 * MiB);
       assert.strictEqual(settings.effective(B, 'maxOutputBytes'), 8 * MiB);
       assert.strictEqual(settings.limitsOf(B), null);
       assert.strictEqual(options.maxOutputBytes, 8 * MiB, 'the shared option');
       assert.deepStrictEqual(settingsTool.liveOptions(), before.live);
       assert.ok(!fs.existsSync(file), 'settings.json never written');
       const line = history().pop();
-      assert.deepStrictEqual((({at, ...rest}) => rest)(line), {by: 'settings tool', setting: 'maxOutputBytes', old: 2 * MiB, new: 4 * MiB, change: 'this session',
+      assert.deepStrictEqual((({at, ...rest}) => rest)(line), {by: 'settings tool', setting: 'maxOutputBytes', old: 2 * MiB, new: 12 * MiB, change: 'this session',
         confirmed: 'elicitation (claude-code 2.1.323)', session: A});
     });
 
@@ -462,13 +800,12 @@ describe('sessions 10: confirmations per session, a window per user (shared runt
       assert.deepStrictEqual(history().filter((h) => h.session === B).map((h) => h.change), ['this session', 'not applied']);
     });
 
-    it('the form\'s text says "this session" in both languages', async () => {
+    it('the form\'s text says "this session", for both caps', async () => {
       const en = await tool().set('requestTimeout', '60s', 'settings tool', ctx(A));
       assert.strictEqual(en.inputRequired.inputRequests.approve.params.message,
         'Allow countinghouse tool calls to run for up to 60s in this session (now 30s)? This applies to this session only, until it ends.');
-      options.locale = 'zh-CN';
-      const zh = await tool().set('maxOutputBytes', '16MiB', 'settings tool', ctx(B));
-      assert.strictEqual(zh.inputRequired.inputRequests.approve.params.message, '允许 countinghouse 工具在本会话中每次调用最多返回 16MiB（当前为 8MiB）吗？此设置仅对本会话有效，会话结束即失效。');
+      const caps = await tool().set('maxOutputBytes', '16MiB', 'settings tool', ctx(B));
+      assert.strictEqual(caps.inputRequired.inputRequests.approve.params.message, 'Allow countinghouse tools to return up to 16MiB per call in this session (now 8MiB)? This applies to this session only, until it ends.');
     });
 
     it('a form staged in A answers only in A: retried from B with A\'s state it fails; A\'s form does not replace B\'s; A\'s end counts its form as an expiry (review focus 2)', async () => {
@@ -549,6 +886,425 @@ describe('sessions 10: confirmations per session, a window per user (shared runt
       const none = await refused(t0.set('requestTimeout', '60s', 'settings tool', ctx(B)), 'SETTING_CLIENT_NOT_CONFIRMED');
       assert.match(none.message, /this client could not be confirmed/);
       assert.doesNotMatch(none.message, /\/home\/x/);
+    });
+
+    // A no-form answer to a session that lowered a cap itself and asks above the value for all sessions names a terminal
+    // command that sets the value for all sessions, which this session's own lower value then still holds below: the
+    // answer says so, and the real next step, read from the same function that decides the way back (the undo above).
+    describe('a no-form answer, when the session\'s own lower value is why its command would not move it', () => {
+      const {CountinghouseError} = require('../../lib/countinghouse-error');
+      const NO = {status: 'ok', conditions: 'no', repo: null, why: {reason: 'client hook present', at: '~/.claude/settings.json'}};
+      const L = '5'.repeat(32);
+      const at = (id) => ({shared: true, session: id, clientInfo: CLIENT, capabilities: {}});
+      const noForm = (o = {}) => tool(Object.assign({sessionClient: () => ({ok: false, why: 'not on the tested-client list'})}, o));
+      const lower = async (t0, id = A) => { await t0.set('requestTimeout', '10s', 'settings tool', at(id)); notices.take(null, id); };
+      const base = (code, fields) => CountinghouseError.withFields(code, Object.assign({name: 'requestTimeout', command: settingsTool.commandFor('requestTimeout', 45000)}, fields)).message;
+      const LEAD = 'This session keeps its own lower value (10s), so that command alone won\'t change requestTimeout here: ';
+      const RESTART = 'after it, restart your client to get a session with the new value.';
+      const ASK = 'after it, ask again here to raise this session\'s value too.';
+      const PAUSED = 'after it, ask again here once the pause on new questions ends (at most 30 minutes), or restart your client.';
+      // (above the start value: the runtime's restart, then the client's, whatever holds the way back)
+      const RUNTIME = 'after it, run `node "<home>/bin/ch-local.js" restart` so the shared runtime starts with the new value, then restart your client: this session keeps its own lower value across that restart.';
+      // (and on NEEDS_CONFIRMATION, whose text says why already, the short form)
+      const RUNTIME_SHORT = 'after it, run `node "<home>/bin/ch-local.js" restart`, then restart your client: this session keeps its own lower value across that restart.';
+      const restartCommand = () => settingsTool.commandFor('requestTimeout', 45000).replace(/settings set requestTimeout 45s$/, 'restart');
+      const runtime = () => RUNTIME.replace('node "<home>/bin/ch-local.js" restart', restartCommand());
+      const runtimeShort = () => RUNTIME_SHORT.replace('node "<home>/bin/ch-local.js" restart', restartCommand());
+      // (the runtime started above the value for all sessions, which the terminal lowered since: 45s is under its start)
+      const startedHigher = () => { options.requestTimeout = 60000; settingsTool.captureAtStart(); options.requestTimeout = 30000; };
+      // (the start as serving captures it: 30s, so 45s is above it)
+      const started = (later) => (later ? settingsTool.captureAtStart() : startedHigher());
+      const asked = async (t0, code, id = A, c = ctx) => refused(t0.set('requestTimeout', '45s', 'settings tool', c(id)), code);
+      const says = (e, code, fields, tail) => assert.strictEqual(e.message, `${base(code, fields)}${tail == null ? '' : ` ${tail}`}`);
+      // the way back, once the terminal command has raised the value for all sessions to 45s: held, or made
+      const wayBack = async (t0, open, id = A) => {
+        options.requestTimeout = 45000;
+        if (open) assert.strictEqual((await t0.set('requestTimeout', '45s', 'settings tool', at(id))).new, 45000);
+        else await refused(t0.set('requestTimeout', '45s', 'settings tool', at(id)), 'SETTING_SESSION_OWN_VALUE_HELD');
+      };
+
+      it('the words, as business gave them (validation 04 pins the table)', () => {
+        assert.deepStrictEqual(settingsTool.OWN_LOWER, {lead: 'This session keeps its own lower value ({current}), so that command alone won\'t change {name} here: ', restart: RESTART, ask: ASK, paused: PAUSED, restartRuntime: RUNTIME.replace('node "<home>/bin/ch-local.js" restart', '{restart}'),
+          restartRuntimeShort: RUNTIME_SHORT.replace('node "<home>/bin/ch-local.js" restart', '{restart}')});
+        assert.ok(base('SETTING_DECLINED_THIS_SESSION', {}).includes('settings set requestTimeout 45s`'), 'the command, by cliValue, is in the base text');
+      });
+
+      describe('restart (the way back is held)', () => {
+        for (const later of [true, false]) {
+          it(`declined here: DECLINED, restart${later ? ', above the start value: the runtime\'s restart' : ''}; the undo then held`, async () => {
+            started(later);
+            const t0 = tool();
+            await lower(t0);
+            const r = await t0.set('requestTimeout', '45s', 'settings tool', ctx(A));
+            await t0.confirm('requestTimeout', '45s', {requestState: r.inputRequired.requestState, inputResponses: DECLINE}, ctx(A));
+            says(await asked(t0, 'SETTING_DECLINED_THIS_SESSION'), 'SETTING_DECLINED_THIS_SESSION', {}, LEAD + (later ? runtime() : RESTART));
+            await wayBack(t0, false);
+          });
+
+          it(`a lock back after a restart, where forms can be shown: LOCKED, restart${later ? ', above the start value: the runtime\'s restart' : ''}; the undo then held`, async () => {
+            started(later);
+            const t0 = tool();
+            await lower(t0);
+            confirm.confirmations(A).restore({locks: ['requestTimeout'], formsLeft: 3});
+            says(await asked(t0, 'SETTING_LOCKED_THIS_SESSION'), 'SETTING_LOCKED_THIS_SESSION', {}, LEAD + (later ? runtime() : RESTART));
+            await wayBack(t0, false);
+          });
+        }
+
+        it('conversation off by the ceiling: NEEDS_CONFIRMATION, restart; the undo then held', async () => {
+          const off = {state: 'trusted', ceiling: {conversation: false, forbid: []}};
+          const t0 = noForm({ceiling: () => off});
+          await lower(t0);
+          says(await asked(t0, 'SETTING_NEEDS_CONFIRMATION'), 'SETTING_NEEDS_CONFIRMATION', {value: '45s'}, LEAD + RESTART);
+          await wayBack(t0, false);
+        });
+      });
+
+      describe('ask again (the way back is open), and the pause', () => {
+        for (const later of [true, false]) {
+          it(`the latch: CLIENT_NOT_CONFIRMED, ask again${later ? ', above the start value: the runtime\'s restart' : ''}; the undo then made`, async () => {
+            started(later);
+            openSession(L, NO);
+            const t0 = tool();
+            await lower(t0, L);
+            const e = await asked(t0, 'SETTING_CLIENT_NOT_CONFIRMED', L);
+            assert.ok(e.message.endsWith(` ${LEAD}${later ? runtime() : ASK}`), e.message);
+            await wayBack(t0, true, L);
+          });
+
+          it(`past the session's 32 recorded changes: TERMINAL_ONLY_SHARED, ask again${later ? ', above the start value: the runtime\'s restart' : ''}; the undo then made`, async () => {
+            started(later);
+            const t0 = noForm();
+            for (let i = 0; i < 32; i++) await t0.set('requestTimeout', String(10000 + (i % 2)), 'settings tool', at(A));
+            await t0.set('requestTimeout', '10s', 'settings tool', at(A)).catch(() => {});
+            assert.strictEqual(settings.effective(A, 'requestTimeout'), 10000);
+            says(await asked(t0, 'SETTING_TERMINAL_ONLY_SHARED'), 'SETTING_TERMINAL_ONLY_SHARED', {}, LEAD + (later ? runtime() : ASK));
+            await wayBack(t0, true);
+          });
+        }
+
+        it('a lock back after a restart with no tested client: LOCKED, ask again (it does not hold the undo there); the undo then made', async () => {
+          const t0 = tool({allowlist: NONE});
+          await lower(t0);
+          confirm.confirmations(A).restore({locks: ['requestTimeout'], formsLeft: 3});
+          says(await asked(t0, 'SETTING_LOCKED_THIS_SESSION'), 'SETTING_LOCKED_THIS_SESSION', {}, LEAD + ASK);
+          await wayBack(t0, true);
+        });
+
+        it('the latch with no tested client: NEEDS_CONFIRMATION, ask again', async () => {
+          openSession(L, NO);
+          const t0 = tool({allowlist: NONE});
+          await lower(t0, L);
+          says(await asked(t0, 'SETTING_NEEDS_CONFIRMATION', L), 'SETTING_NEEDS_CONFIRMATION', {value: '45s'}, LEAD + ASK);
+          await wayBack(t0, true, L);
+        });
+
+        it('no forms left in this session: NEEDS_CONFIRMATION, ask again', async () => {
+          const t0 = tool();
+          await lower(t0);
+          confirm.confirmations(A).restore({locks: [], formsLeft: 0});
+          says(await asked(t0, 'SETTING_NEEDS_CONFIRMATION'), 'SETTING_NEEDS_CONFIRMATION', {value: '45s'}, LEAD + ASK);
+          await wayBack(t0, true);
+        });
+
+        it('a client that cannot show a form: NEEDS_CONFIRMATION, ask again', async () => {
+          const t0 = noForm();
+          await lower(t0);
+          says(await asked(t0, 'SETTING_NEEDS_CONFIRMATION'), 'SETTING_NEEDS_CONFIRMATION', {value: '45s'}, LEAD + ASK);
+          await wayBack(t0, true);
+        });
+
+        it('the user\'s window paused: NEEDS_CONFIRMATION (no forms left) and the client that cannot show one, the pause; the undo then held', async () => {
+          const t0 = noForm();
+          await lower(t0);
+          confirm.userWindow().lockAll();
+          says(await asked(t0, 'SETTING_NEEDS_CONFIRMATION'), 'SETTING_NEEDS_CONFIRMATION', {value: '45s'}, LEAD + PAUSED);
+          confirm.confirmations(A).restore({locks: [], formsLeft: 0});
+          says(await asked(t0, 'SETTING_NEEDS_CONFIRMATION'), 'SETTING_NEEDS_CONFIRMATION', {value: '45s'}, LEAD + PAUSED);
+          await wayBack(t0, false);
+        });
+
+        for (const later of [true, false]) {
+          it(`the latch, the window paused: CLIENT_NOT_CONFIRMED, the pause${later ? ', above the start value: the runtime\'s restart' : ''}`, async () => {
+            started(later);
+            openSession(L, NO);
+            const t0 = tool();
+            await lower(t0, L);
+            confirm.userWindow().lockAll();
+            const e = await asked(t0, 'SETTING_CLIENT_NOT_CONFIRMED', L);
+            assert.ok(e.message.endsWith(` ${LEAD}${later ? runtime() : PAUSED}`), e.message);
+          });
+
+          it(`past 32 changes, the window paused: TERMINAL_ONLY_SHARED, the pause${later ? ', above the start value: the runtime\'s restart' : ''}`, async () => {
+            started(later);
+            const t0 = noForm();
+            for (let i = 0; i < 32; i++) await t0.set('requestTimeout', String(10000 + (i % 2)), 'settings tool', at(A));
+            await t0.set('requestTimeout', '10s', 'settings tool', at(A)).catch(() => {});
+            confirm.userWindow().lockAll();
+            says(await asked(t0, 'SETTING_TERMINAL_ONLY_SHARED'), 'SETTING_TERMINAL_ONLY_SHARED', {}, LEAD + (later ? runtime() : PAUSED));
+          });
+        }
+      });
+
+      describe('the form\'s retry, and what is read first', () => {
+        it('the user\'s window locked while the form was up: the yes answered NEEDS_CONFIRMATION, the pause', async () => {
+          const t0 = tool();
+          await lower(t0);
+          const r = await t0.set('requestTimeout', '45s', 'settings tool', ctx(A));
+          confirm.userWindow().lockAll();
+          const e = await refused(t0.confirm('requestTimeout', '45s', {requestState: r.inputRequired.requestState, inputResponses: ACCEPT}, ctx(A)), 'SETTING_NEEDS_CONFIRMATION');
+          says(e, 'SETTING_NEEDS_CONFIRMATION', {value: '45s'}, LEAD + PAUSED);
+        });
+
+        it('conversation turned off by the ceiling while the form was up: the yes answered NEEDS_CONFIRMATION, restart', async () => {
+          let c = {state: 'none'};
+          const t0 = tool({ceiling: () => c});
+          await lower(t0);
+          const r = await t0.set('requestTimeout', '45s', 'settings tool', ctx(A));
+          c = {state: 'trusted', ceiling: {conversation: false, forbid: []}};
+          const e = await refused(t0.confirm('requestTimeout', '45s', {requestState: r.inputRequired.requestState, inputResponses: ACCEPT}, ctx(A)), 'SETTING_NEEDS_CONFIRMATION');
+          says(e, 'SETTING_NEEDS_CONFIRMATION', {value: '45s'}, LEAD + RESTART);
+        });
+
+        // (an expiry is counted on the form's own timer, at its deadline: the lock holds before any sweep)
+        it('past 32 changes, two forms left unanswered, the second expired on its timer: the lock they make holds, restart', async () => {
+          const t0 = tool();
+          await lower(t0);
+          for (const v of ['45s', '50s']) await t0.set('requestTimeout', v, 'settings tool', ctx(A));
+          for (let i = 0; i < 32; i++) await t0.set('requestTimeout', String(10000 - 1 - (i % 2)), 'settings tool', at(A)).catch(() => {});
+          await t0.set('requestTimeout', '10s', 'settings tool', at(A)).catch(() => {});
+          advance(confirm.TTL_MS + 1);
+          assert.strictEqual(settings.effective(A, 'requestTimeout'), 10000);
+          says(await asked(t0, 'SETTING_TERMINAL_ONLY_SHARED'), 'SETTING_TERMINAL_ONLY_SHARED', {}, LEAD + RESTART);
+        });
+
+        it('past 32 changes under a ceiling that can\'t be trusted: no step named (the undo would be refused by it too)', async () => {
+          const bad = {state: 'untrusted', file: 'ceiling.json', problem: 'x'};
+          let c = {state: 'none'};
+          const t0 = noForm({ceiling: () => c});
+          for (let i = 0; i < 32; i++) await t0.set('requestTimeout', String(10000 + (i % 2)), 'settings tool', at(A));
+          await t0.set('requestTimeout', '10s', 'settings tool', at(A)).catch(() => {});
+          c = bad;
+          settings.configure({ceiling: () => bad});
+          const e = await refused(t0.set('requestTimeout', '45s', 'settings tool', ctx(A)), 'SETTING_TERMINAL_ONLY_SHARED');
+          assert.ok(!e.message.includes('This session keeps its own lower value'), e.message);
+        });
+
+        it('above the start value on NEEDS_CONFIRMATION too: the runtime\'s restart, in the short form', async () => {
+          settingsTool.captureAtStart();
+          const t0 = noForm();
+          await lower(t0);
+          says(await asked(t0, 'SETTING_NEEDS_CONFIRMATION'), 'SETTING_NEEDS_CONFIRMATION', {value: '45s'}, LEAD + runtimeShort());
+          // (the full form elsewhere, word for word, outside a launcher)
+          assert.strictEqual(runtime().replace(restartCommand(), 'ch-local restart'), 'after it, run `ch-local restart` so the shared runtime starts with the new value, then restart your client: this session keeps its own lower value across that restart.');
+        });
+
+        it('no start captured yet: the runtime\'s restart is never claimed', async () => {
+          const t0 = noForm();
+          for (let i = 0; i < 32; i++) await t0.set('requestTimeout', String(10000 + (i % 2)), 'settings tool', at(A));
+          await t0.set('requestTimeout', '10s', 'settings tool', at(A)).catch(() => {});
+          says(await asked(t0, 'SETTING_TERMINAL_ONLY_SHARED'), 'SETTING_TERMINAL_ONLY_SHARED', {}, LEAD + ASK);
+        });
+      });
+
+      describe('nothing appended otherwise', () => {
+        it('a session with no value of its own: each answer as today, word for word', async () => {
+          const t0 = noForm();
+          says(await asked(t0, 'SETTING_NEEDS_CONFIRMATION', B), 'SETTING_NEEDS_CONFIRMATION', {value: '45s'}, null);
+          const t1 = tool();
+          const r = await t1.set('requestTimeout', '45s', 'settings tool', ctx(B));
+          await t1.confirm('requestTimeout', '45s', {requestState: r.inputRequired.requestState, inputResponses: DECLINE}, ctx(B));
+          says(await asked(t1, 'SETTING_DECLINED_THIS_SESSION', B), 'SETTING_DECLINED_THIS_SESSION', {}, null);
+          confirm.confirmations(B).restore({locks: ['requestTimeout'], formsLeft: 3});
+          says(await asked(t1, 'SETTING_DECLINED_THIS_SESSION', B), 'SETTING_DECLINED_THIS_SESSION', {}, null);
+        });
+
+        it('a session whose own value is not lower than the value for all sessions (a confirmed loosening): as today', async () => {
+          const t0 = noForm();
+          settings.set(B, 'requestTimeout', 40000, {loosening: true, over: 30000});
+          options.requestTimeout = 50000;
+          says(await refused(t0.set('requestTimeout', '45s', 'settings tool', ctx(B)), 'SETTING_NEEDS_CONFIRMATION'), 'SETTING_NEEDS_CONFIRMATION', {value: '45s'}, null);
+        });
+
+        it('a change asked for all sessions: as today (that change is the one the command makes)', async () => {
+          const t0 = noForm();
+          await lower(t0);
+          const all = (id) => Object.assign(ctx(id), {scope: 'all-sessions'});
+          const e = await refused(t0.set('requestTimeout', '45s', 'settings tool', all(A)), 'SETTING_NEEDS_CONFIRMATION');
+          assert.ok(!e.message.includes('This session keeps its own lower value'), e.message);
+        });
+      });
+    });
+
+    // R-latched-refusal-text: with no tested client no session can be shown a
+    // form, so that one could be answered for the user is no reason: a
+    // latched session gets exactly the answer an unlatched one gets
+    describe('with no tested client (production\'s list), a latched session\'s refusals', () => {
+      const {ALLOWLIST, noClientTested, listFrom} = require('../../lib/elicitation-clients');
+      const NO = {status: 'ok', conditions: 'no', repo: null, why: {reason: 'client settings unreadable'}};
+      const production = (o = {}) => tool(Object.assign({allowlist: NONE, sessionClient: undefined}, o));
+      const said = async (p) => { try { await p; } catch (e) { return {code: e.code, message: e.message}; } return assert.fail('not refused'); };
+      const L = '3'.repeat(32);
+      beforeEach(() => { openSession(L, NO); assert.strictEqual(confirm.confirmations(L).latched(), true); });
+
+      it('the condition: a list read whole, with no tested range; what could not be read is not "none"', () => {
+        assert.strictEqual(noClientTested(ALLOWLIST), true, 'a tested range listed: move this line, and sessions 09\'s and session-runtime 16\'s pins with it');
+        assert.strictEqual(noClientTested(NONE), true);
+        assert.strictEqual(noClientTested(TESTED), false);
+        const entry = (tested) => ({name: 'claude-code', conditions: 'claude-code', tested});
+        for (const data of [null, undefined, {}, {clients: 'x'}, {clients: [null]}, {clients: [{name: 1, conditions: 'x', tested: []}]}, {clients: [{name: 'claude-code', conditions: 'x'}]},
+          {clients: [entry('x')]}, {clients: [entry([{from: '2.1.3', before: '2.1.1'}])]}, {clients: [entry([null])]}, {clients: [entry([{from: '2.1.1', before: '2.1.2', to: 1}])]},
+          {clients: [entry([]), null]}]) {
+          assert.strictEqual(noClientTested(listFrom(data)), false, JSON.stringify(data));
+        }
+        // (a list not made here says nothing of how it was read)
+        assert.strictEqual(noClientTested([]), false);
+      });
+
+      it('a list that could not be read: the latch\'s own refusal, and a restored lock holds the undo, as with a tested client', async () => {
+        const unread = {allowlist: listFrom(null), sessionClient: undefined};
+        assert.strictEqual((await said(tool(unread).set('requestTimeout', '60s', 'settings tool', ctx(L)))).code, 'SETTING_CLIENT_NOT_CONFIRMED');
+        confirm.confirmations(A).restore({locks: ['requestTimeout'], formsLeft: 3});
+        await tool(unread).set('requestTimeout', '10s', 'settings tool', ctx(A));
+        assert.strictEqual((await said(tool(unread).set('requestTimeout', '30s', 'settings tool', ctx(A)))).code, 'SETTING_SESSION_OWN_VALUE_HELD');
+        assert.strictEqual(settings.effective(A, 'requestTimeout'), 10000);
+      });
+
+      for (const [name, value] of [['requestTimeout', '60s'], ['requestTimeout', '30001'], ['maxOutputBytes', '16MiB'], ['maxOutputBytes', '8388609']]) {
+        for (const scope of [undefined, 'all-sessions']) {
+          it(`${name} ${value}${scope != null ? ', for all sessions' : ''}: the unlatched session's answer, word for word; its client not asked`, async () => {
+            const at = (id) => Object.assign(ctx(id), scope != null ? {scope} : {});
+            const latched = await said(production().set(name, value, 'settings tool', at(L)));
+            assert.deepStrictEqual(latched, await said(production().set(name, value, 'settings tool', at(A))));
+            assert.strictEqual(latched.code, 'SETTING_NEEDS_CONFIRMATION');
+            assert.match(latched.message, new RegExp(`^Changing ${name} to ${value === '30001' ? '30001ms' : value === '8388609' ? '8388609B' : value} loosens`));
+            assert.deepStrictEqual(asked, []);
+            // what is kept: the latch, its locks, and the history's own line
+            assert.strictEqual(confirm.confirmations(L).latchedFor(name), true);
+            assert.deepStrictEqual(confirm.confirmations(L).locks(), ['enabled', 'maxOutputBytes', 'module', 'requestTimeout']);
+            assert.strictEqual(history().find((h) => h.session === L).change, 'not confirmed (locked in this session)');
+          });
+        }
+      }
+
+      // (the kinds module and enabled answer a locked session with their own
+      // terminal text: the same before and after, whatever the list)
+      it('a module turned on, and a module setting that needs confirmation: the unlatched session\'s answer too', async () => {
+        const ms = require('../../lib/module-settings');
+        const pkg = {name: '@acme/weather-tool', version: '1.2.0', countinghouse: {settings: {shareStats: {type: 'boolean', default: false, confirm: true}}}};
+        fs.writeFileSync(path.join(home, 'modules.json'), JSON.stringify({modules: {'@acme/weather-tool': {version: '1.2.0', role: 'scenario'}}, packs: {p: {modules: {'@acme/weather-tool': '1.2.0'}}}}));
+        fs.writeFileSync(file, JSON.stringify({version: 1, values: {'enabled.@acme/weather-tool': false}}));
+        const stub = {loadedTops: () => [], loadingTops: () => [], startingUp: () => false,
+          moduleStates: () => [{name: pkg.name, version: pkg.version, pkg, part: false, state: ms.stateFor(pkg.name, pkg, {operator: false, net: []})}]};
+        for (const [name, value, code] of [['enabled.@acme/weather-tool', 'on', 'SETTING_NEEDS_CONFIRMATION'], ['module.@acme/weather-tool.shareStats', true, 'SETTING_MODULE_NEEDS_CONFIRMATION']]) {
+          const latched = await said(production(stub).set(name, value, 'settings tool', ctx(L)));
+          assert.deepStrictEqual(latched, await said(production(stub).set(name, value, 'settings tool', ctx(A))), name);
+          assert.strictEqual(latched.code, code);
+        }
+      });
+
+      it('a value of its own above the default is judged the same, latched after it', async () => {
+        settings.set(B, 'requestTimeout', 40000, {loosening: true, over: 30000});
+        settings.set(L, 'requestTimeout', 40000, {loosening: true, over: 30000});
+        assert.deepStrictEqual(await said(production().set('requestTimeout', '45s', 'settings tool', ctx(L))), await said(production().set('requestTimeout', '45s', 'settings tool', ctx(B))));
+      });
+
+      it('a tested client listed: the latch\'s own refusal, as before', async () => {
+        assert.strictEqual((await said(tool().set('requestTimeout', '60s', 'settings tool', ctx(L)))).code, 'SETTING_CLIENT_NOT_CONFIRMED');
+        assert.strictEqual((await said(tool().set('requestTimeout', '60s', 'settings tool', Object.assign(ctx(L), {scope: 'all-sessions'})))).code, 'SETTING_CLIENT_NOT_CONFIRMED');
+      });
+
+      it('a decline keeps its answer, and a restored lock its own; a fresh "no" on that one is the latch\'s', async () => {
+        confirm.confirmations(A).decline('requestTimeout');
+        assert.strictEqual((await said(production().set('requestTimeout', '60s', 'settings tool', ctx(A)))).code, 'SETTING_DECLINED_THIS_SESSION');
+        sources[A].emit('client', NO);
+        assert.strictEqual((await said(production().set('requestTimeout', '60s', 'settings tool', ctx(A)))).code, 'SETTING_DECLINED_THIS_SESSION', 'a kind declined before the latch stays the user\'s');
+        confirm.confirmations(B).restore({locks: ['requestTimeout'], formsLeft: 3});
+        assert.strictEqual((await said(production().set('requestTimeout', '60s', 'settings tool', ctx(B)))).code, 'SETTING_LOCKED_THIS_SESSION');
+        sources[B].emit('client', NO);
+        assert.strictEqual((await said(production().set('requestTimeout', '60s', 'settings tool', ctx(B)))).code, 'SETTING_NEEDS_CONFIRMATION');
+      });
+
+      it('the ceiling first, as before', async () => {
+        const off = {ceiling: () => ({state: 'trusted', ceiling: {conversation: true, forbid: ['requestTimeout']}})};
+        assert.strictEqual((await said(production(off).set('requestTimeout', '60s', 'settings tool', ctx(L)))).code, 'SETTING_FORBIDDEN_BY_CEILING');
+      });
+    });
+
+    // R-undo-after-restart: a restored lock may be a decline's only where a
+    // form could have been shown; with no tested client none is, so it
+    // doesn't hold the undo of the session's own lowering
+    describe('with no tested client, a lock restored across a restart and the undo of a session\'s own lowering', () => {
+      const NO = {status: 'ok', conditions: 'no', repo: null, why: {reason: 'client settings unreadable'}};
+      const production = (o = {}) => tool(Object.assign({allowlist: NONE, sessionClient: undefined}, o));
+      const lower = async (t0, id) => { await t0.set('requestTimeout', '10s', 'settings tool', ctx(id)); notices.take(null, id); };
+      const ALL_KINDS = ['enabled', 'maxOutputBytes', 'module', 'requestTimeout'];
+
+      for (const fresh of [false, true]) {
+        it(`a latched session resumed after a restart${fresh ? ', its client saying "no" again' : ''}: undone with no tested client, held with one`, async () => {
+          // as the restart leaves it: the locks and its own value, replayed
+          confirm.confirmations(A).restore({locks: ALL_KINDS, formsLeft: 3});
+          if (fresh) sources[A].emit('client', NO);
+          await lower(production(), A);
+          const held = await refused(tool().set('requestTimeout', '30s', 'settings tool', ctx(A)), 'SETTING_SESSION_OWN_VALUE_HELD');
+          assert.match(held.message, /\(it may have been locked before the runtime restarted\)/);
+          assert.strictEqual(settings.effective(A, 'requestTimeout'), 10000);
+          assert.strictEqual((await production().set('requestTimeout', '20s', 'settings tool', ctx(A))).new, 20000);
+          assert.strictEqual((await production().set('requestTimeout', '30s', 'settings tool', ctx(A))).new, 30000);
+          assert.deepStrictEqual(settings.overridesOf(A), []);
+          // the lock itself is as it was
+          assert.deepStrictEqual(confirm.confirmations(A).locks(), ALL_KINDS);
+          assert.strictEqual(confirm.confirmations(A).userLockOf('requestTimeout'), 'restored');
+        });
+      }
+
+      // the other order of a resume: its client's frame latches it before the
+      // daemon's row is applied
+      it('latched first, then its locks restored: the latch\'s refusal, and the undo as a restored lock\'s', async () => {
+        sources[A].emit('client', NO);
+        confirm.confirmations(A).restore({locks: ALL_KINDS, formsLeft: 3});
+        assert.strictEqual(confirm.confirmations(A).latchedFor('requestTimeout'), true);
+        assert.strictEqual(confirm.confirmations(A).userLockOf('requestTimeout'), 'restored');
+        await refused(production().set('requestTimeout', '45s', 'settings tool', ctx(A)), 'SETTING_NEEDS_CONFIRMATION');
+        await refused(tool().set('requestTimeout', '45s', 'settings tool', ctx(A)), 'SETTING_CLIENT_NOT_CONFIRMED');
+        await lower(production(), A);
+        await refused(tool().set('requestTimeout', '30s', 'settings tool', ctx(A)), 'SETTING_SESSION_OWN_VALUE_HELD');
+        assert.strictEqual((await production().set('requestTimeout', '30s', 'settings tool', ctx(A))).new, 30000);
+        // (a decline after it all is the user's)
+        confirm.confirmations(A).decline('requestTimeout');
+        assert.strictEqual(confirm.confirmations(A).userLockOf('requestTimeout'), 'user');
+      });
+
+      it('a loosening above the value for all sessions is refused all the same, changing nothing', async () => {
+        confirm.confirmations(A).restore({locks: ALL_KINDS, formsLeft: 3});
+        await lower(production(), A);
+        await refused(production().set('requestTimeout', '45s', 'settings tool', ctx(A)), 'SETTING_LOCKED_THIS_SESSION');
+        await refused(production().set('requestTimeout', '30001', 'settings tool', ctx(A)), 'SETTING_LOCKED_THIS_SESSION');
+        assert.strictEqual(settings.effective(A, 'requestTimeout'), 10000);
+      });
+
+      it('the user\'s own lock in this runtime holds it: a decline, also after a restored lock; a form up when the latch fell', async () => {
+        confirm.confirmations(A).restore({locks: ['requestTimeout'], formsLeft: 3});
+        confirm.confirmations(A).decline('requestTimeout');
+        await lower(production(), A);
+        const e = await refused(production().set('requestTimeout', '30s', 'settings tool', ctx(A)), 'SETTING_SESSION_OWN_VALUE_HELD');
+        assert.match(e.message, /declined or left unanswered in this session/);
+        await lower(production(), B);
+        const t0 = tool();
+        await t0.set('requestTimeout', '45s', 'settings tool', ctx(B));
+        sources[B].emit('client', NO);
+        await refused(production().set('requestTimeout', '30s', 'settings tool', ctx(B)), 'SETTING_SESSION_OWN_VALUE_HELD');
+      });
+
+      it('the user\'s window and the ceiling hold it', async () => {
+        confirm.confirmations(A).restore({locks: ALL_KINDS, formsLeft: 3});
+        await lower(production(), A);
+        const off = {ceiling: () => ({state: 'trusted', ceiling: {conversation: false, forbid: []}})};
+        assert.match((await refused(production(off).set('requestTimeout', '30s', 'settings tool', ctx(A)), 'SETTING_SESSION_OWN_VALUE_HELD')).message, /ceiling turns changes in conversation off/);
+        confirm.userWindow().lockAll();
+        assert.match((await refused(production().set('requestTimeout', '30s', 'settings tool', ctx(A)), 'SETTING_SESSION_OWN_VALUE_HELD')).message, /paused across your sessions/);
+        assert.strictEqual(settings.effective(A, 'requestTimeout'), 10000);
+      });
     });
 
     // The reviewer's ruling (c) on #337: a lock restored from the daemon's row has an unknown origin (a
