@@ -204,4 +204,34 @@ describe('sandbox 19: --hardened precomputed real paths', function() {
       if (was != null) process.env[realpaths.ENV] = was;
     }
   });
+
+  // A child that ends before it reads the hand-over (a start refused early, a
+  // crash) closes fd 3, and the parent's write still under way fails (EPIPE).
+  // That is the child's exit's to say, which the parent passes on: the
+  // write's error is no uncaught exception, whose stack the parent would
+  // print. Before, fd 3 had no 'error' listener. (A hand-over larger than the
+  // socket's buffer, as many links make: the write is still under way when the
+  // child, which never reads, ends.)
+  it('a child that ends before reading the hand-over: the write\'s error is not thrown in the parent', async () => {
+    let uncaught = null;
+    const onUncaught = (e) => { uncaught = e; };
+    // (mocha's own listener stays; this one records what reached the process)
+    process.on('uncaughtException', onUncaught);
+    try {
+      const child = spawn(process.execPath, ['-e', 'process.exit(3)'], {stdio: ['ignore', 'ignore', 'ignore', 'pipe']});
+      const exited = new Promise((resolve, reject) => { child.on('error', reject); child.on('exit', resolve); });
+      const links = {};
+      for (let i = 0; i < 20000; i++) links[`/links/${i}/${'x'.repeat(200)}`] = ['/real'];
+      realpaths.send(child, {}, links);
+      assert.strictEqual(await exited, 3);
+      // (fd 3 ends with the child: its write failed, or was dropped)
+      const deadline = Date.now() + 10000;
+      while (child.stdio[3].destroyed !== true && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 50));
+      assert.ok(child.stdio[3].destroyed === true, 'fd 3 ended');
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.strictEqual(uncaught, null, uncaught == null ? '' : String(uncaught.stack));
+    } finally {
+      process.removeListener('uncaughtException', onUncaught);
+    }
+  });
 });
