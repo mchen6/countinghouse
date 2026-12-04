@@ -341,13 +341,25 @@ if (process.permission != null) {
 // maxOutputBytes) and before the start value is recorded (captureAtStart).
 // Under --hardened the parent, which only relaunches, refuses as any start
 // does (it can read the ceiling, and adding --hardened, a tightening, is never
-// a way past a trusted ceiling's refusal). The child, which serves, can't
-// examine the ceiling under --permission, so it starts each cap not given at
-// the runtime's own default; where a trusted bound is below that, the parent
-// passes the bound on as the flag (startLimits' childArgs), and the child runs
-// at it, as a start without --hardened does. The parent's line about a
-// ceiling not applied is the only one, with the ceiling's true state: the
-// child's read would always blame the permission model.
+// a way past a trusted ceiling's refusal). The child, which serves, holds the
+// parent's read, handed over (below), and starts each cap not given by it, as
+// any start does. The parent's line about a ceiling not applied is the only
+// one.
+// The operator's ceiling as this start reads it, or {state: 'unreadable',
+// file, problem: an error's code, never its text} when reading it threw. In
+// --hardened's relaunched server, the parent's read, handed over
+// (lib/settings-ceiling.js readCeiling).
+function readStartCeiling() {
+  try {
+    return require('./lib/settings-tool').cachedCeiling(() => require('./lib/settings-ceiling').readCeiling());
+  } catch (e) {
+    var unreadableFile = null;
+    try { unreadableFile = require('./lib/settings-ceiling').ceilingFile(); } catch (e2) { unreadableFile = null; }
+    return {state: 'unreadable', file: unreadableFile,
+      problem: (e != null && typeof(e.code) === 'string' && /^[A-Z0-9_]{1,40}$/.test(e.code)) ? e.code : 'an unexpected error'};
+  }
+}
+var startCeiling;
 if (options.settingsTool === true) {
   var hardenedParent = (options.hardened === true && process.permission == null);
   // The relaunched child is the process that took the parent's hand-over,
@@ -360,17 +372,8 @@ if (options.settingsTool === true) {
   // anything (the threat baseline).
   var hardenedChild = (options.hardened === true && process.permission != null && require('./lib/hardened-realpaths').received());
   var startSettings = require('./lib/settings-tool');
-  var startCeiling;
-  try {
-    startCeiling = startSettings.cachedCeiling(() => require('./lib/settings-ceiling').readCeiling());
-  } catch (e) {
-    // the file and the fault only: an error's code, never its text
-    var unreadableFile = null;
-    try { unreadableFile = require('./lib/settings-ceiling').ceilingFile(); } catch (e2) { unreadableFile = null; }
-    startCeiling = {state: 'unreadable', file: unreadableFile,
-      problem: (e != null && typeof(e.code) === 'string' && /^[A-Z0-9_]{1,40}$/.test(e.code)) ? e.code : 'an unexpected error'};
-  }
-  var startLimits = startSettings.startLimits(startCeiling, options, {hardenedParent: hardenedParent});
+  startCeiling = readStartCeiling();
+  var startLimits = startSettings.startLimits(startCeiling, options);
   if (startLimits.refusal != null) {
     console.error(startLimits.refusal);
     process.exit(2);
@@ -380,7 +383,6 @@ if (options.settingsTool === true) {
   // it has relaunched the server, any other start's before the validators
   // boot (below). The relaunched child says none (its parent did).
   var startNotice = hardenedChild ? null : startLimits.notice;
-  var hardenedChildArgs = hardenedParent ? startLimits.childArgs : [];
   if (!hardenedParent) {
     options.requestTimeout = startLimits.requestTimeout;
     options.maxOutputBytes = startLimits.maxOutputBytes;
@@ -551,7 +553,11 @@ if (options.hardened === true && process.permission == null) {
       process.exit(2);
     }
   }
-  hardenedLaunch.relaunch(hardenedFlags, realpathRecorder.known(), hardenedChildArgs);
+  // (the server can't look at the operator's ceiling under --permission: it
+  // is handed this process's read, the start's own when it made one, and
+  // reads none itself; lib/settings-ceiling.js readCeiling)
+  var handedCeiling = require('./lib/settings-ceiling').handOver(startCeiling !== undefined ? startCeiling : readStartCeiling());
+  hardenedLaunch.relaunch(hardenedFlags, realpathRecorder.known(), handedCeiling);
   // (a refusal only the child can make comes after it: the parent can't know it)
   if (startNotice != null) console.error(startNotice);
   // (this process's top level ends here: it waits for the server it started,

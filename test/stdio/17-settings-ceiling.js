@@ -7,7 +7,7 @@ const assert = require('assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const {readCeiling, untrustedRefusal, aclProblem, parse, ceilingFile} = require('../../lib/settings-ceiling');
+const {readCeiling, untrustedRefusal, aclProblem, parse, ceilingFile, handOver, fromHandOver, format} = require('../../lib/settings-ceiling');
 
 const ADMINS = 'S-1-5-32-544';
 const SYSTEM = 'S-1-5-18';
@@ -302,5 +302,60 @@ describe('stdio 17: the operator\'s ceiling (part 3, section 4)', () => {
       try { icacls(dir, ['/grant', `*${me}:(OI)(CI)F`]); } catch (e) { /* removed below as Administrators may */ }
       fs.rmSync(dir, {recursive: true, force: true});
     }
+  });
+
+  // --hardened: the parent's read, handed to the relaunched server on fd 3
+  // (handOver, carried as JSON), is the server's read (fromHandOver): a
+  // trusted ceiling as its file's text again (format), parsed by parse as a
+  // file is. Anything else there fails closed.
+  describe('the hand-over to --hardened\'s relaunched server', () => {
+    const F = '/etc/countinghouse/ceiling.json';
+    const carried = (c) => fromHandOver(JSON.parse(JSON.stringify(handOver(c))), 'linux');
+    const ceilingOf = (obj) => {
+      const r = parse(JSON.stringify(Object.assign({version: 1}, obj)));
+      assert.strictEqual(r.problem, undefined, r.problem);
+      return r.ceiling;
+    };
+    const CEILINGS = [{}, {requestTimeout: 7000, maxOutputBytes: 4194304}, {forbid: ['moduleSandbox', 'autoUpgrade']}, {modules: []},
+      {modules: ['@acme/weather-tool', 'plain']}, {conversation: false}, {moduleSettings: {}}, {moduleSettings: {conversation: false}},
+      {moduleSettings: {'@acme/weather-tool.units': {fixed: 'metric'}, '@acme/weather-tool.maxResults': {fixed: 30},
+        'plain.tool.share': {fixed: false}, 'plain.tool.label': {fixed: ''}, 'repo.token': {confirm: true}, 'repo.path': {conversation: false}}}];
+
+    it('format: parse of it gives the same ceiling back', () => {
+      for (const obj of CEILINGS) assert.deepStrictEqual(ceilingOf(JSON.parse(format(ceilingOf(obj)))), ceilingOf(obj), JSON.stringify(obj));
+    });
+
+    it('the server\'s read equals the parent\'s: none, trusted, untrusted, unreadable', () => {
+      assert.deepStrictEqual(carried({state: 'none'}), {state: 'none'});
+      for (const obj of CEILINGS) {
+        const c = {state: 'trusted', file: F, ceiling: ceilingOf(obj)};
+        assert.deepStrictEqual(carried(c), c, JSON.stringify(obj));
+      }
+      const untrusted = {state: 'untrusted', file: F, problem: 'the file is not owned by root'};
+      assert.deepStrictEqual(carried(untrusted), untrusted);
+      assert.deepStrictEqual(carried({state: 'unreadable', file: null, problem: 'EACCES'}), {state: 'unreadable', file: null, problem: 'EACCES'});
+      // (said as the parent's, never as --hardened's: the parent could look)
+      assert.strictEqual(untrustedRefusal(carried(untrusted)).code, 'SETTING_CEILING_UNTRUSTED');
+    });
+
+    it('no ceiling handed, or anything else there: one the server can\'t read under --hardened; text that is not a ceiling: untrusted, never none', () => {
+      for (const h of [undefined, null, [], 'none', 7, {}, {state: 'none', extra: 1}, {state: 'trusted', file: F}, {state: 'trusted', text: '{"version":1}'},
+        {state: 'untrusted', file: F}, {state: 'untrusted', file: 7, problem: 'x'}, {state: 'shared'}]) {
+        const c = fromHandOver(h, 'linux');
+        assert.deepStrictEqual(c, {state: 'untrusted', file: F, problem: 'the relaunching process handed the server no ceiling', hardened: true}, JSON.stringify(h));
+        assert.strictEqual(untrustedRefusal(c).code, 'SETTING_CEILING_HARDENED');
+      }
+      assert.strictEqual(fromHandOver(undefined, 'win32').file, '%ProgramData%\\countinghouse\\ceiling.json');
+      for (const [text, problem] of [['not json', 'it is not JSON'], ['{"version":2}', 'it is not a version 1 ceiling'],
+        ['{"version":1,"packs":[]}', 'it holds "packs", which is no longer read: list each module under "modules"']]) {
+        assert.deepStrictEqual(fromHandOver({state: 'trusted', file: F, text}, 'linux'), {state: 'untrusted', file: F, problem}, text);
+      }
+      assert.strictEqual(fromHandOver({state: 'untrusted', file: F, problem: 'x'.repeat(300)}, 'linux').problem.length, 200);
+    });
+
+    it('a process that took no hand-over reads the ceiling itself', () => {
+      assert.strictEqual(require('../../lib/hardened-realpaths').received(), false);
+      assert.ok(['none', 'trusted', 'untrusted'].includes(readCeiling({file: path.join(os.tmpdir(), 'ch-no-such-dir', 'ceiling.json')}).state));
+    });
   });
 });

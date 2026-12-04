@@ -621,63 +621,52 @@ describe('stdio 14: countinghouse_settings', () => {
       runs(run(trustedAt({forbid: ['moduleSandbox']}), {}), 60000, 16 * MiB);
     });
 
-    // Under --hardened the parent reads the ceiling; the relaunched child,
-    // under --permission, can't, and starts each cap not given at the
-    // runtime's own default (30 s, 16 MiB). So the parent passes a trusted
-    // bound below that default on to the child as the flag, for a cap not
-    // given only: the child then runs at the bound, as a start without
-    // --hardened does (the focused review of #681's fold, N2). Its notice is
-    // the parent's own, the true state (M2).
-    it('startLimits, a --hardened parent: a cap not given under a trusted bound below the child\'s default is passed on to the child as that bound', () => {
+    // a given value above a trusted bound refuses, named as typed; a ceiling
+    // that can't be trusted is not applied, and its line says so
+    it('startLimits: a given value above a trusted bound, and a loosening named as typed', () => {
       const F = '/etc/countinghouse/ceiling.json';
       const trustedAt = (c) => ({state: 'trusted', file: F, ceiling: Object.assign({forbid: []}, c)});
       const o = (x) => Object.assign({requestTimeout: 60000, requestTimeoutGiven: false, maxOutputBytes: 16 * MiB, maxOutputBytesGiven: false,
         moduleSandbox: 'enforce', moduleSandboxExplicit: false, workerThread: true}, x);
-      const parent = (c, x) => settingsTool.startLimits(c, o(x), {hardenedParent: true});
-      const passed = (r) => [r.refusal, r.childArgs];
-      assert.deepStrictEqual(passed(parent(trustedAt({requestTimeout: 20000}), {})), [null, ['--requestTimeout', '20']]);
-      assert.deepStrictEqual(passed(parent(trustedAt({maxOutputBytes: 4 * MiB}), {})), [null, ['--maxOutputBytes', '4194304']]);
-      assert.deepStrictEqual(passed(parent(trustedAt({requestTimeout: 20500, maxOutputBytes: 4 * MiB}), {})),
-        [null, ['--requestTimeout', '20.5', '--maxOutputBytes', '4194304']]);
-      // only the flags not given: one given at or under its bound runs as given
-      assert.deepStrictEqual(passed(parent(trustedAt({requestTimeout: 20000, maxOutputBytes: 4 * MiB}), {requestTimeout: 20000, requestTimeoutGiven: true})),
-        [null, ['--maxOutputBytes', '4194304']]);
-      // a bound whose seconds don't read back as it: 2007 ms is "2.007", which
-      // the parser takes as 2008 ms, above the bound. A trusted ceiling holds
-      // whole seconds (lib/settings-ceiling.js), so this is the guard's own
-      // case: what is passed reads back as the bound exactly (lib/cli-options.js
-      // msOfSeconds, the parser's own rule)
-      assert.strictEqual(options.msOfSeconds('2.007'), 2008, 'the case this guards');
-      const odd = parent(trustedAt({requestTimeout: 2007}), {});
-      assert.strictEqual(odd.refusal, null);
-      assert.strictEqual(odd.childArgs[0], '--requestTimeout');
-      assert.strictEqual(options.msOfSeconds(odd.childArgs[1]), 2007, JSON.stringify(odd.childArgs));
-      for (const ms of [1, 999, 1001, 2007, 4097, 12345, 29999]) {
-        const r = parent(trustedAt({requestTimeout: ms}), {});
-        assert.strictEqual(options.msOfSeconds(r.childArgs[1]), ms, `${ms}: ${JSON.stringify(r.childArgs)}`);
-      }
-      for (const [c, x] of [
-        [trustedAt({requestTimeout: 20000, maxOutputBytes: 4 * MiB}), {requestTimeout: 10000, requestTimeoutGiven: true, maxOutputBytes: MiB, maxOutputBytesGiven: true}],
-        // a bound at or above the child's default: nothing to pass (only ever lowering)
-        [trustedAt({requestTimeout: 30000, maxOutputBytes: 16 * MiB}), {}],
-        [trustedAt({requestTimeout: 45000}), {}],
-        [trustedAt({}), {}],
-        // no ceiling, or one the child would fail closed on anyway (its own default): nothing to pass
-        [{state: 'none'}, {}],
-        [{state: 'untrusted', file: F, problem: 'the file is not owned by root'}, {}],
-        [{state: 'unreadable', file: F, problem: 'EACCES'}, {}]]) {
-        assert.deepStrictEqual(passed(parent(c, x)), [null, []], JSON.stringify([c, x]));
-      }
       // a given value above the bound keeps its own line
-      assert.strictEqual(parent(trustedAt({requestTimeout: 20000, maxOutputBytes: 4 * MiB}), {requestTimeout: 90000, requestTimeoutGiven: true}).refusal,
+      assert.strictEqual(settingsTool.startLimits(trustedAt({requestTimeout: 20000, maxOutputBytes: 4 * MiB}), o({requestTimeout: 90000, requestTimeoutGiven: true})).refusal,
         `--requestTimeout 90 is above the operator's ceiling (${F}): at most 20 seconds here`);
-      // not a hardened parent: the default is lowered in place, nothing passed
-      assert.deepStrictEqual(passed(settingsTool.startLimits(trustedAt({requestTimeout: 20000}), o({}))), [null, []]);
       // the flag as typed: --workerThread false
       assert.strictEqual(settingsTool.startLimits(trustedAt({forbid: ['moduleSandbox']}), o({workerThread: false, workerThreadAsGiven: '--workerThread false'})).refusal,
         `--workerThread false runs modules outside the sandbox, which the operator's ceiling (${F}) forbids: start with --workerThread`);
       assert.strictEqual(settingsTool.startLimits({state: 'untrusted', file: F, problem: 'x'}, o({workerThread: false, workerThreadAsGiven: '--workerThread false'})).notice,
         `the operator's ceiling (${F}) can't be trusted (x), so it was not applied to --workerThread false; starting anyway`);
+    });
+
+    // --hardened's relaunched server holds its parent's read (handed over on
+    // fd 3: lib/settings-ceiling.js readCeiling). A cap not given starts as at
+    // any start that serves the tool (60 s, 16 MiB), never above a trusted
+    // bound, with no flag from its parent; a ceiling that can't be trusted or read, or no ceiling handed
+    // over, starts it at 30 s and 16 MiB (fail closed); a given value above a
+    // trusted bound refuses, as at any start.
+    it('startLimits, a --hardened server: its defaults are any start\'s, never above a trusted bound it was handed; 30 s without a trusted read', () => {
+      const F = '/etc/countinghouse/ceiling.json';
+      const trustedAt = (c) => ({state: 'trusted', file: F, ceiling: Object.assign({forbid: []}, c)});
+      const o = (x) => Object.assign({requestTimeout: 60000, requestTimeoutGiven: false, maxOutputBytes: 16 * MiB, maxOutputBytesGiven: false,
+        moduleSandbox: 'enforce', moduleSandboxExplicit: false, workerThread: true}, x);
+      // (the server is judged as any start that serves: no option says it is --hardened's)
+      const child = (c, x) => settingsTool.startLimits(c, o(x));
+      const runs = (r) => [r.requestTimeout, r.maxOutputBytes, r.refusal];
+      assert.deepStrictEqual(runs(child({state: 'none'}, {})), [60000, 16 * MiB, null]);
+      assert.deepStrictEqual(runs(child(trustedAt({}), {})), [60000, 16 * MiB, null]);
+      assert.deepStrictEqual(runs(child(trustedAt({requestTimeout: 45000}), {})), [45000, 16 * MiB, null]);
+      assert.deepStrictEqual(runs(child(trustedAt({requestTimeout: 90000}), {})), [60000, 16 * MiB, null]);
+      // bounds under 30 s and 16 MiB: the bound, by the server's own read
+      assert.deepStrictEqual(runs(child(trustedAt({requestTimeout: 7000, maxOutputBytes: 4 * MiB}), {})), [7000, 4 * MiB, null]);
+      assert.deepStrictEqual(runs(child(trustedAt({requestTimeout: 2007}), {})), [2007, 16 * MiB, null], 'the bound in ms, never parsed from seconds');
+      for (const c of [{state: 'untrusted', file: F, problem: 'the file is not owned by root'}, {state: 'unreadable', file: F, problem: 'EACCES'},
+        {state: 'untrusted', file: F, problem: 'the relaunching process handed the server no ceiling', hardened: true}]) {
+        assert.deepStrictEqual(runs(child(c, {})), [30000, 16 * MiB, null], JSON.stringify(c));
+      }
+      // a given value at the bound runs; one above it refuses
+      assert.deepStrictEqual(runs(child(trustedAt({requestTimeout: 7000}), {requestTimeout: 7000, requestTimeoutGiven: true})), [7000, 16 * MiB, null]);
+      assert.strictEqual(child(trustedAt({requestTimeout: 7000}), {requestTimeout: 90000, requestTimeoutGiven: true}).refusal,
+        `--requestTimeout 90 is above the operator's ceiling (${F}): at most 7 seconds here`);
     });
 
     // ch-local starts the runtime at its own timeout default, 60 s, with
@@ -874,23 +863,19 @@ describe('stdio 14: countinghouse_settings', () => {
     });
   });
 
-  // Where the bound a --hardened parent passes on (startLimits' childArgs,
-  // above) lands in its child's arguments (lib/hardened-launch.js relaunch):
-  // right after the entry script, before the start's own, so the child's
-  // parser (framework.js: minimist over process.argv.slice(1)) reads it even
-  // when the start's own hold a `--`, after which nothing is an option (the
-  // Reviewer's must-fix on #681's fold). Server-free, the spawn stubbed, so it
-  // runs on all three OSes; stdio 15 starts the real child on Linux.
-  describe('the bound\'s place in a --hardened child\'s arguments', () => {
+  // A --hardened child's arguments (lib/hardened-launch.js relaunch): node's
+  // own, then the start's own, as typed: the parent passes nothing on (the
+  // server holds the parent's read of the ceiling, handed over on fd 3).
+  // Server-free, the spawn stubbed, so it runs on all three OSes; stdio 15
+  // starts the real child on Linux.
+  describe('a --hardened child\'s arguments', () => {
     const LAUNCH = require.resolve('../../lib/hardened-launch');
     const childProcess = require('child_process');
     const fsBroker = require('../../lib/fs-broker');
-    const minimist = require('minimist');
     const ENTRY = path.join(__dirname, '..', '..', 'bin', 'countinghouse-stdio.js');
     // node's own flags for the child: what they are doesn't matter here
     const FLAGS = ['--permission', '--allow-fs-read=*'];
     const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGBREAK'];
-    const BOUND = ['--requestTimeout', '20', '--maxOutputBytes', '4194304'];
     let saved, spawned, launch;
     before(() => {
       saved = {spawn: childProcess.spawn, places: fsBroker.serverLinkPlaces, cached: require.cache[LAUNCH],
@@ -916,34 +901,19 @@ describe('stdio 14: countinghouse_settings', () => {
         .forEach((l) => process.removeListener(sig, l)));
     });
     // relaunch as a start with these arguments of its own -> the child's arguments
-    const relaunched = (own, childArgs) => {
+    const relaunched = (own) => {
       spawned = [];
       const argv = process.argv;
       process.argv = [process.execPath, ENTRY].concat(own);
-      try { launch.relaunch(FLAGS, {}, childArgs); } finally { process.argv = argv; }
+      try { launch.relaunch(FLAGS, {}); } finally { process.argv = argv; }
       assert.ok(spawned.length === 1 && spawned[0].cmd === process.execPath, `spawned ${spawned.length}`);
       assert.ok(spawned[0].fd3.includes('error'), `fd 3 listened for: ${JSON.stringify(spawned[0].fd3)}`);
       return spawned[0].args;
     };
-    // what the child's framework.js parses: its arguments after node's own
-    const childReads = (args) => minimist(args.slice(FLAGS.length + process.execArgv.length), {string: ['authConfigPath']});
 
-    it('right after the entry script, before the start\'s own: read even after a `--` among them', () => {
-      for (const own of [['--stdio=true', '--', '--requestTimeout', '90'], ['--stdio=true', '--'], ['--hardened', '--stdio=true'], []]) {
-        const args = relaunched(own, BOUND);
-        assert.deepStrictEqual(args, FLAGS.concat(process.execArgv, [ENTRY], BOUND, own), JSON.stringify(own));
-        const read = childReads(args);
-        assert.deepStrictEqual([read.requestTimeout, read.maxOutputBytes], [20, 4194304], JSON.stringify(own));
-      }
-      // what follows `--` stays the start's own and is no option: its 90 is never read as the timeout
-      assert.deepStrictEqual(childReads(relaunched(['--stdio=true', '--', '--requestTimeout', '90'], BOUND))._,
-        [ENTRY, '--requestTimeout', '90']);
-    });
-
-    it('with nothing to pass on, the child\'s arguments are the start\'s own after the entry script', () => {
-      for (const childArgs of [undefined, []]) {
-        const own = ['--stdio=true', '--hardened', '--', 'x'];
-        assert.deepStrictEqual(relaunched(own, childArgs), FLAGS.concat(process.execArgv, [ENTRY], own), String(childArgs));
+    it('are node\'s own and the start\'s own after the entry script: nothing added', () => {
+      for (const own of [['--stdio=true', '--', '--requestTimeout', '90'], ['--stdio=true', '--hardened', '--', 'x'], ['--hardened', '--stdio=true'], []]) {
+        assert.deepStrictEqual(relaunched(own), FLAGS.concat(process.execArgv, [ENTRY], own), JSON.stringify(own));
       }
     });
   });
@@ -1009,11 +979,11 @@ describe('stdio 14: countinghouse_settings', () => {
       assert.deepStrictEqual(await t.set('requestTimeout', '10s'), {name: 'requestTimeout', old: 60000, new: 10000, applies: 'now'});
     });
 
-    it('under --hardened the ceiling can\'t be read: every loosening refused, saying so and what still works; tightening still works', async () => {
+    it('a server under the permission model handed no ceiling: every loosening refused, saying so and what still works; tightening still works', async () => {
       const t = withCeiling({state: 'untrusted', file: '/etc/countinghouse/ceiling.json', problem: 'it cannot be examined under --hardened (ERR_ACCESS_DENIED)', hardened: true});
       for (const [name, value] of [['maxOutputBytes', '64MiB'], ['autoUpgrade', 'on'], ['moduleSandbox', 'audit']]) {
         const err = await refused(t.set(name, value), 'SETTING_CEILING_HARDENED');
-        assert.strictEqual(err.message, "This server runs with --hardened, which keeps it from reading the operator's ceiling file (/etc/countinghouse/ceiling.json, if there is one), so no setting can be loosened in conversation; nothing was changed. A tighter value still works. To loosen it, whoever starts this server can give the value as a start option (still held to any ceiling), or start it without --hardened.");
+        assert.strictEqual(err.message, "This server runs under Node's permission model but wasn't handed the operator's ceiling (/etc/countinghouse/ceiling.json, if there is one) when it started, so it can't tell what the ceiling allows, and no setting can be loosened in conversation. Nothing was changed. A tighter value still works. To loosen one, whoever starts the server can start it with countinghouse's own --hardened option, which hands the ceiling over; give the value as a start option (still held to any ceiling); or start it without --hardened.");
       }
       assert.deepStrictEqual(await t.set('requestTimeout', '10s'), {name: 'requestTimeout', old: 60000, new: 10000, applies: 'now'});
     });

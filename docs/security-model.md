@@ -1184,10 +1184,23 @@ path with a minimal environment. Not checked, because each needs root or an
 administrator to set: macOS extended ACLs (`chmod +a`). A Windows
 conditional access rule, which the ACL's rules do not list, fails closed.
 
-On Windows, `--hardened` cannot verify the ceiling, so no loosening is
-allowed: the permission model refuses the PowerShell the ACL check needs, the
-ceiling reads as one that cannot be trusted, and it fails closed. (The
-identity secret, and the server id beside it, are checked by the
+Under `--hardened`, the server runs under the permission model, which
+refuses it the ceiling's file and the checks above (the directories' owners,
+and on Windows the PowerShell the ACL check needs). So the first process,
+before it relaunches the server, reads and checks the ceiling as any start
+does, and hands the server its read on the same channel as the real paths
+(file descriptor 3): a trusted ceiling's values, or why it can't be trusted
+or read. The server goes by that read and nothing else: never an
+environment variable or an argument. A hand-over that carries no ceiling, or
+one that is not a ceiling, fails closed (`SETTING_CEILING_HARDENED`); text
+that does not parse as a ceiling reads as one that cannot be trusted, never
+as no ceiling. The read is the start's, and the watch above reads the same
+hand-over again: a ceiling changed while a `--hardened` server runs takes
+effect at its next start. A call's time limit, when the start gives none,
+is any start's default by that read: 60 seconds, never above a trusted
+ceiling's bound; under a ceiling that can't be trusted or read, or with no
+ceiling handed over, 30 seconds and 16 MiB (fail closed).
+(The identity secret, and the server id beside it, are checked by the
 `--hardened` parent before it relaunches under the permission model; the
 child takes those same files only, unchanged.)
 

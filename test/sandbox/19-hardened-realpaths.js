@@ -18,7 +18,7 @@ const LIB = path.join(ROOT, 'lib', 'hardened-realpaths');
 // fd 3 as the relaunch does, and the install's links with it (undefined:
 // none handed). It prints what the expression `ask` gives, with r the
 // library, read once its output has closed.
-function childGives(grants, known, links, ask) {
+function childGives(grants, known, links, ask, ceiling) {
   return new Promise((resolve, reject) => {
     const code = `const r = require(${JSON.stringify(LIB)}); r.receive(); process.stdout.write(JSON.stringify(${ask}));`;
     const flags = ['--permission'].concat(grants.map((g) => `--allow-fs-read=${g}`), [`--allow-fs-read=${path.dirname(LIB)}`]);
@@ -29,7 +29,7 @@ function childGives(grants, known, links, ask) {
     child.stdout.on('data', (c) => { out += c; });
     child.stderr.on('data', (c) => { err += c; });
     child.on('close', () => { try { resolve(JSON.parse(out)); } catch (e) { reject(new Error(`the child printed ${JSON.stringify(out)}; stderr: ${err.slice(-2000)}`)); } });
-    realpaths.send(child, known, links);
+    realpaths.send(child, known, links, ceiling);
   });
 }
 
@@ -263,5 +263,22 @@ describe('sandbox 19: --hardened precomputed real paths', function() {
       console.error = error;
     }
     assert.deepStrictEqual(said, ['--hardened: the hand-over to the relaunched server could not be written (EIO)']);
+  });
+
+  // The operator's ceiling travels on fd 3 too, the parent's read, and the
+  // relaunched server's readCeiling answers it without looking (granted no
+  // read on it, a look would be refused, ERR_ACCESS_DENIED): only the hand-over
+  // gives it, so none handed is a ceiling it can't read (fail closed).
+  it('the parent\'s read of the ceiling travels on fd 3, and is the relaunched server\'s read; none handed is one it can\'t read', async () => {
+    const ceiling = require('../../lib/settings-ceiling');
+    const ask = `(() => ({handed: r.ceiling() === undefined ? 'none' : r.ceiling(), read: require(${JSON.stringify(path.join(ROOT, 'lib', 'settings-ceiling'))}).readCeiling()}))()`;
+    const trusted = {state: 'trusted', file: '/etc/countinghouse/ceiling.json', ceiling: ceiling.parse('{"version":1,"requestTimeout":7000,"moduleSettings":{"w.units":{"fixed":"metric"}}}').ceiling};
+    for (const c of [{state: 'none'}, trusted, {state: 'untrusted', file: '/etc/countinghouse/ceiling.json', problem: 'the file is not owned by root'}]) {
+      const got = await childGives([], {}, {}, ask, ceiling.handOver(c));
+      assert.deepStrictEqual(got.handed, JSON.parse(JSON.stringify(ceiling.handOver(c))));
+      assert.deepStrictEqual(got.read, JSON.parse(JSON.stringify(c)), c.state);
+    }
+    const none = await childGives([], {}, {}, ask, undefined);
+    assert.deepStrictEqual(none, {handed: 'none', read: {state: 'untrusted', file: '/etc/countinghouse/ceiling.json', problem: 'the relaunching process handed the server no ceiling', hardened: true}});
   });
 });
