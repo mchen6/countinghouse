@@ -4,8 +4,10 @@
 // way no built-in one does today can be made at will:
 // - never: it never answers; identity's clock makes the build's deadline
 //   (lib/identity.js BUILD_DEADLINE_MS) fire at once, so nothing waits 90 s;
-// - reloadnever: it answers the start's read and never a later one (a
-//   reload's), the deadline firing at once as for never;
+// - reloadnever: it answers every read until its reload() is called, and
+//   none after it (a reload's), the deadline firing at once as for never.
+//   The start's read passes under that clock only because the file
+//   provider answers it synchronously, before the 0 ms deadline's timer;
 // - notalist: it answers later with something that is not a list;
 // - throws: it answers later with an entry whose id has no text (String()
 //   of it throws while the answer is read).
@@ -34,9 +36,11 @@ if (typeof(kind) === 'string' && kind !== '' && inFramework && require('worker_t
         const p = real.apply(this, arguments);
         if (kind === 'never') p.entries = function() { /* never answers */ };
         if (kind === 'reloadnever') {
-          const first = p.entries;
-          let reads = 0;
-          p.entries = function(cb) { reads += 1; if (reads === 1) return first.call(this, cb); return undefined; /* never answers */ };
+          const entries = p.entries;
+          const reload = p.reload;
+          let reloaded = false;
+          p.reload = function(cb) { reloaded = true; return reload.call(this, cb); };
+          p.entries = function(cb) { if (!reloaded) return entries.call(this, cb); return undefined; /* never answers */ };
         }
         if (kind === 'notalist') p.entries = function(cb) { setImmediate(() => cb(null, {not: 'a list'})); };
         if (kind === 'throws') p.entries = function(cb) { setImmediate(() => cb(null, [{apiKey: 'k-throws', userName: 't', id: Object.create(null)}])); };
