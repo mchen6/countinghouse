@@ -197,6 +197,14 @@ authoring tool `countinghouse_reload_auth`.
   closed), but a reload must never replace a working configuration with a
   broken one. So a file the server started with can still be refused by a
   reload, and the answer says which entry to fix.
+- **The key index:** once the configuration is reloaded, the key index is
+  rebuilt from the provider's list. If that fails (no list within 90 s, an
+  answer that isn't a list of entries, an entry that can't be read, an error
+  of the provider's own, or two entries with the same id), the answer is
+  `AUTH_RELOAD_INDEX_FAILED`: the new configuration and its grants are in
+  force, and the key index stays as it was until the provider's list is
+  read. A list the provider sends later still updates it, and a reload can
+  be retried.
 - **CouchDB:** its cache is emptied. **sqlite:** it reads its database on
   every call, so the reload changes nothing and says so.
 - Grants added or removed apply from the next call; calls in flight finish

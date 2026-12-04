@@ -711,7 +711,7 @@ if (options.debug === true && require('./lib/auth').identitySource(options) != n
   // --debug bypasses auth, but the single-identity profile still indexes its
   // one stable entry, so its caller id comes from the secret and "local",
   // not from the key, under --debug too (review of B4).
-  identityReady = identity.rebuildAtStart(require('./lib/auth').identitySource(options));
+  identityReady = identity.rebuildBounded(require('./lib/auth').identitySource(options));
 } else if (options.debug !== true) {
   var authProvider = null;
   try {
@@ -730,7 +730,7 @@ if (options.debug === true && require('./lib/auth').identitySource(options) != n
   // The id index, from the provider's entries: built before the server
   // listens (below), so a user with a stable id never gets a key-based id
   // from an early call; rebuilt again on every reload.
-  identityReady = identity.rebuildAtStart(authProvider);
+  identityReady = identity.rebuildBounded(authProvider);
 } else if (options.debugKey != null) {
   identity.addKey(options.debugKey, 'debug', true);
 }
