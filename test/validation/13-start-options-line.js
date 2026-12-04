@@ -68,6 +68,42 @@ describe('validation 13: the start line\'s options', () => {
     assert.strictEqual(cli.requestTimeout, 30000, 'a hosted start');
   });
 
+  // An unparsable --requestTimeout stops the start in every profile
+  // (framework.js), never read as none given; 0 or less is a value (it
+  // expires at once). A worker's options, already resolved, are never judged.
+  it('an unparsable --requestTimeout stops the start in every profile; 0 or less is a value', () => {
+    const file = '/nowhere/settings.json';
+    for (const profile of [{}, {store: 'local', stdio: true}, {store: 'local', stdio: true, settingsFile: file}]) {
+      for (const v of ['soon', '1h', '', true, [30, 40]]) {
+        cli.setOptions({workerThread: false, ...profile, requestTimeout: v});
+        assert.deepStrictEqual(cli.requestTimeoutInvalid, {name: 'requestTimeout', value: v, what: 'a number of seconds'}, `${JSON.stringify(profile)} ${JSON.stringify(v)}`);
+      }
+      for (const v of [0, -1, 45, '45', 0.5]) {
+        cli.setOptions({workerThread: false, ...profile, requestTimeout: v});
+        assert.strictEqual(cli.requestTimeoutInvalid, null, `${JSON.stringify(profile)} ${JSON.stringify(v)}`);
+      }
+      cli.setOptions({workerThread: false, ...profile});
+      assert.strictEqual(cli.requestTimeoutInvalid, null, 'none given');
+      cli.setOptions({workerThread: false, ...profile, requestTimeout: null});
+      assert.strictEqual(cli.requestTimeoutInvalid, null, 'null: none given');
+    }
+    cli.setOptions({workerThread: false, requestTimeout: 99999999});
+    assert.strictEqual(cli.requestTimeoutAsGiven, '99999999', 'as typed, for the line that names it');
+    cli.setResolvedOptions({workerThread: false, requestTimeout: 30000});
+    assert.strictEqual(cli.requestTimeoutInvalid, null, 'a worker\'s resolved options');
+    assert.strictEqual(cli.requestTimeoutAsGiven, null, 'a worker\'s: none');
+  });
+
+  // --workerThread off, named as typed for the line that names it (settings-tool startLimits)
+  it('names a --workerThread turned off as it was typed', () => {
+    for (const [v, named] of [[false, '--no-workerThread'], ['false', '--workerThread false'], [true, null], [undefined, null]]) {
+      cli.setOptions({workerThread: v});
+      assert.strictEqual(cli.workerThreadAsGiven, named, JSON.stringify(v));
+    }
+    cli.setResolvedOptions({workerThread: false});
+    assert.strictEqual(cli.workerThreadAsGiven, null, 'a worker\'s: none');
+  });
+
   it('keeps --dbUrl under couchdb, without credentials', () => {
     const secret = `pw${'X'.repeat(8)}`;
     cli.setOptions({workerThread: false, debug: true, authProvider: 'couchdb', dbUrl: `http://admin:${secret}@127.0.0.1:5984`,

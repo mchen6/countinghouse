@@ -110,10 +110,199 @@ describe('stdio 15: countinghouse_settings, spawned', function() {
     assert.strictEqual(given.value, 30000, JSON.stringify(given));
   });
 
+  // The same start under a trusted ceiling, the other cap and the given
+  // values (lib/settings-tool.js startLimits): maxOutputBytes not given
+  // starts at the ceiling's bound where it is under 16 MiB; a given value
+  // above a trusted bound, or a loosening the ceiling forbids, refuses the
+  // start (exit 2, one line); under a ceiling that can't be trusted a given
+  // value runs, and one line says the ceiling was not applied to it.
+  const settingRow = async (extra, ceiling, name) => {
+    io = start(home, ['--settingsFile', path.join(home, 'settings.json'), ...extra], ceiling);
+    await io.request({...INITIALIZE, id: 1}, 30000);
+    io.notify({jsonrpc: '2.0', method: 'notifications/initialized'});
+    const got = await call(2, {action: 'get'});
+    assert.ok(got.result != null && !got.result.isError, `${JSON.stringify(got)}; ${withoutRedisNoise(io.err)}`);
+    const r = got.result.structuredContent.settings.find((s) => s.name === name);
+    const err = io.err;
+    await io.stop(); io = null;
+    return {row: r, err};
+  };
+  // a start that should refuse: its exit, waited for at most 20 s; one still
+  // running then is stopped (the test fails, never leaves it up)
+  const exitOf = async (bad) => {
+    let timer;
+    const r = await Promise.race([bad.exited, new Promise((resolve) => { timer = setTimeout(() => resolve('running'), 20000); })]);
+    clearTimeout(timer);
+    if (r !== 'running') return r;
+    await bad.stop();
+    return {code: 'still running after 20 s'};
+  };
+  const refusedStart = async (args, ceiling, line) => {
+    // (the mode named, enforce, unless the case gives its own or runs without
+    // workers: sandbox 74 asks every new start to name its mode. Enforce is
+    // the default with workers, so these start as one naming none would; that
+    // the default is never refused under a forbid is stdio 14's startLimits.)
+    const named = args.includes('--moduleSandbox') || args.includes('--no-workerThread');
+    const bad = startStdio([...(named ? [] : ['--moduleSandbox', 'enforce']), '--store', 'local', '--storePath', path.join(home, 'store'), '--modulePath', path.join(home, 'modules'),
+      '--moduleDataPath', path.join(home, 'module_data'), '--settingsFile', path.join(home, 'settings.json'), ...args], {env: ceilingEnv(ceiling)});
+    const ended = await exitOf(bad);
+    assert.strictEqual(ended.code, 2, `${args.join(' ')}: ${withoutRedisNoise(bad.err)}`);
+    assert.ok(bad.err.includes(line), `${args.join(' ')}: ${withoutRedisNoise(bad.err)}`);
+  };
+  const FILE = '/etc/countinghouse/ceiling.json';
+
+  it('with --settingsFile under a trusted 4 MiB ceiling, no --maxOutputBytes: it starts at 4 MiB, not 16 MiB', async () => {
+    const {row} = await settingRow([], {version: 1, maxOutputBytes: 4194304}, 'maxOutputBytes');
+    assert.deepStrictEqual([row.value, row.default], [4194304, 16777216], JSON.stringify(row));
+  });
+
+  // the four refusals under a trusted ceiling: [the start's own flags, the ceiling, the line]
+  const REFUSED = [
+    [['--workerThread', '--requestTimeout', '90'], {version: 1, requestTimeout: 45000},
+      `--requestTimeout 90 is above the operator's ceiling (${FILE}): at most 45 seconds here`],
+    [['--workerThread', '--maxOutputBytes', '33554432'], {version: 1, maxOutputBytes: 4194304},
+      `--maxOutputBytes 33554432 is above the operator's ceiling (${FILE}): at most 4194304 bytes (4 MiB) here`],
+    [['--workerThread', '--moduleSandbox', 'audit'], {version: 1, forbid: ['moduleSandbox']},
+      `--moduleSandbox audit is forbidden by the operator's ceiling (${FILE}): start with --moduleSandbox enforce`],
+    [['--no-workerThread'], {version: 1, forbid: ['moduleSandbox']},
+      `--no-workerThread runs modules outside the sandbox, which the operator's ceiling (${FILE}) forbids: start with --workerThread`]];
+
+  it('with --settingsFile under a trusted ceiling: a given value above its bound, or a loosening it forbids, refuses the start', async function() {
+    if (process.platform === 'win32') this.skip();
+    this.timeout(120000);
+    for (const [args, ceiling, line] of REFUSED) await refusedStart(args, ceiling, line);
+  });
+
+  // Adding --hardened, a tightening, is never a way past a trusted ceiling:
+  // its parent, which can read the ceiling, refuses before it relaunches,
+  // with the same line (framework.js)
+  it('with --settingsFile and --hardened under a trusted ceiling: the same four starts are refused, with the same lines', async function() {
+    if (process.platform !== 'linux') this.skip();
+    this.timeout(120000);
+    for (const [args, ceiling, line] of REFUSED) await refusedStart(['--hardened', ...args], ceiling, line);
+  });
+
+  // Under --hardened the child can't read the ceiling and would start a cap
+  // not given at the runtime's own default (30 s, 16 MiB): the parent, which
+  // read a trusted bound below that, passes the bound on as the flag, so the
+  // child runs at it exactly, as a start without --hardened does, and nothing
+  // is said (the focused review of #681's fold, N2). (A ceiling holds whole
+  // seconds; a bound whose seconds wouldn't read back is stdio 14's.)
+  it('with --settingsFile and --hardened, no cap given, under a trusted bound below the default: the server runs at the bound exactly', async function() {
+    if (process.platform !== 'linux') this.skip();
+    this.timeout(180000);
+    const served = async (ceiling, after = []) => {
+      io = startStdio(['--workerThread', '--store', 'local', '--storePath', path.join(home, 'store'), '--modulePath', path.join(home, 'modules'),
+        '--moduleDataPath', path.join(home, 'module_data'), '--hardened', '--settingsFile', path.join(home, 'settings.json'),
+        '--moduleSandbox', 'enforce'].concat(after), {env: ceilingEnv(ceiling)});
+      await io.request({...INITIALIZE, id: 1}, 30000);
+      io.notify({jsonrpc: '2.0', method: 'notifications/initialized'});
+      const got = await call(2, {action: 'get'});
+      assert.ok(got.result != null && !got.result.isError, `${JSON.stringify(got)}; ${withoutRedisNoise(io.err)}`);
+      const value = (name) => got.result.structuredContent.settings.find((x) => x.name === name).value;
+      const r = {values: [value('requestTimeout'), value('maxOutputBytes')], said: io.err.includes('the operator\'s ceiling'), err: io.err};
+      await io.stop(); io = null;
+      return r;
+    };
+    const both = await served({version: 1, requestTimeout: 7000, maxOutputBytes: 4194304});
+    assert.deepStrictEqual([both.values, both.said], [[7000, 4194304], false], withoutRedisNoise(both.err));
+    const whole = await served({version: 1, requestTimeout: 20000});
+    assert.deepStrictEqual([whole.values, whole.said], [[20000, 16777216], false], withoutRedisNoise(whole.err));
+    // options end at `--` (cli-options, the stdio entry): the bound passed on
+    // goes before the start's own arguments, so a `--` among them can't put it
+    // out of reach and leave the server at its own defaults (the Reviewer's
+    // must-fix on the fold)
+    const ended = await served({version: 1, requestTimeout: 7000, maxOutputBytes: 4194304}, ['--']);
+    assert.deepStrictEqual([ended.values, ended.said], [[7000, 4194304], false], withoutRedisNoise(ended.err));
+  });
+
+  // The line about a ceiling not applied ("starting anyway") comes after the
+  // start's own refusals, never before one (the focused review of #681's
+  // fold, N1): here --heldBackFile given with no path, refused after the
+  // ceiling is read
+  it('with --settingsFile under a ceiling that can\'t be trusted: a start refused for another reason says nothing of the ceiling', async function() {
+    if (process.platform === 'win32') this.skip();
+    const bad = start(home, ['--settingsFile', path.join(home, 'settings.json'), '--requestTimeout', '90', '--moduleSandbox', 'enforce', '--heldBackFile'], 'untrusted');
+    const ended = await exitOf(bad);
+    assert.strictEqual(ended.code, 2, withoutRedisNoise(bad.err));
+    assert.ok(bad.err.includes('--heldBackFile needs a path'), withoutRedisNoise(bad.err));
+    assert.ok(!bad.err.includes('the operator\'s ceiling'), withoutRedisNoise(bad.err));
+  });
+
+  it('with --settingsFile under a ceiling that can\'t be trusted: a given --requestTimeout runs as given, and one line says the ceiling was not applied', async function() {
+    if (process.platform === 'win32') this.skip();
+    const {row, err} = await settingRow(['--requestTimeout', '90'], 'untrusted', 'requestTimeout');
+    assert.strictEqual(row.value, 90000, JSON.stringify(row));
+    assert.ok(err.includes(`the operator's ceiling (${FILE}) can't be trusted (the file is not owned by root), so it was not applied to --requestTimeout 90`), withoutRedisNoise(err));
+    const none = await settingRow([], 'untrusted', 'requestTimeout');
+    assert.strictEqual(none.row.value, 30000, 'a default fails closed: the runtime\'s own 30 s');
+    assert.ok(!none.err.includes('was not applied'), 'nothing given: nothing to say');
+  });
+
+  it('an unparsable --requestTimeout stops the start, with or without --settingsFile', async function() {
+    this.timeout(120000);
+    for (const extra of [[], ['--settingsFile', path.join(home, 'settings.json')]]) {
+      const bad = start(home, ['--requestTimeout', 'soon', ...extra]);
+      const ended = await exitOf(bad);
+      assert.strictEqual(ended.code, 2, withoutRedisNoise(bad.err));
+      assert.ok(bad.err.includes('--requestTimeout must be a number of seconds (got "soon")'), withoutRedisNoise(bad.err));
+    }
+  });
+
+  // The parent's line about a ceiling not applied comes only when it
+  // relaunches: never "starting anyway" before a refusal of its own
+  it('with --settingsFile and --hardened under a ceiling that can\'t be trusted: a start the parent refuses says nothing of the ceiling', async function() {
+    if (process.platform !== 'linux') this.skip();
+    const bad = startStdio(['--no-workerThread', '--store', 'local', '--storePath', path.join(home, 'store'), '--modulePath', path.join(home, 'modules'),
+      '--moduleDataPath', path.join(home, 'module_data'), '--hardened', '--settingsFile', path.join(home, 'settings.json')], {env: ceilingEnv('untrusted')});
+    const ended = await exitOf(bad);
+    assert.strictEqual(ended.code, 2, withoutRedisNoise(bad.err));
+    assert.ok(bad.err.includes('--hardened needs --workerThread'), withoutRedisNoise(bad.err));
+    assert.ok(!bad.err.includes('the operator\'s ceiling'), withoutRedisNoise(bad.err));
+  });
+
+  // --hardened's child can't examine the ceiling: a given value is the
+  // operator's own and runs. The line, if any, is the parent's, which read the
+  // ceiling: its true state and cause, never the child's (the Fable review of
+  // #681, M2). The parent's read is the test's ceiling; the relaunched
+  // child's is real (the preload stands aside there). A start under
+  // --permission by hand has no parent: it reads the ceiling itself (to serve
+  // at all it needs reads above its install, lib/hardened-launch.js
+  // startProblem) and says its own line. The values applied are the same.
+  it('with --settingsFile, --hardened and --requestTimeout 90: the relaunched child says nothing, its parent says the ceiling\'s state; a start under --permission by hand says its own; both run 90', async function() {
+    if (process.platform !== 'linux') this.skip();
+    this.timeout(180000);
+    const UNTRUSTED = `the operator's ceiling (${FILE}) can't be trusted (the file is not owned by root), so it was not applied to --requestTimeout 90; starting anyway`;
+    const served = async (ceiling, nodeArgs) => {
+      io = startStdio(['--workerThread', '--store', 'local', '--storePath', path.join(home, 'store'), '--modulePath', path.join(home, 'modules'),
+        '--moduleDataPath', path.join(home, 'module_data'), '--hardened', '--settingsFile', path.join(home, 'settings.json'), '--requestTimeout', '90',
+        '--moduleSandbox', 'enforce'], {env: ceilingEnv(ceiling), nodeArgs});
+      await io.request({...INITIALIZE, id: 1}, 30000);
+      io.notify({jsonrpc: '2.0', method: 'notifications/initialized'});
+      const got = await call(2, {action: 'get'});
+      assert.ok(got.result != null && !got.result.isError, `${JSON.stringify(got)}; ${withoutRedisNoise(io.err)}`);
+      const value = (name) => got.result.structuredContent.settings.find((x) => x.name === name).value;
+      const lines = io.err.split(/\r?\n/).filter((l) => l.includes('the operator\'s ceiling'));
+      const r = {values: [value('requestTimeout'), value('maxOutputBytes')], lines, err: io.err};
+      await io.stop(); io = null;
+      return r;
+    };
+    const relaunched = await served('untrusted', []);
+    assert.deepStrictEqual(relaunched.lines, [UNTRUSTED], withoutRedisNoise(relaunched.err));
+    const none = await served('none', []);
+    assert.deepStrictEqual(none.lines, [], withoutRedisNoise(none.err));
+    // by hand: --permission given, no parent; it may read everything (as any
+    // start under it that serves must), and write only its home
+    const byHand = await served('untrusted', ['--permission', '--allow-fs-read=*', `--allow-fs-write=${home}`, '--allow-worker', '--allow-child-process']);
+    assert.deepStrictEqual(byHand.lines, [UNTRUSTED], withoutRedisNoise(byHand.err));
+    assert.deepStrictEqual([relaunched.values, none.values, byHand.values], [[90000, 16777216], [90000, 16777216], [90000, 16777216]]);
+  });
+
   // Under --hardened the child, which serves, decides the timeout, and under
   // --permission it can't examine the ceiling (no read is granted on it), so
-  // it starts at the runtime's own 30 s, whatever the host holds: started
-  // without the test's preload, so this is what the real read gives
+  // it starts at the runtime's own 30 s, whatever the host holds. The parent
+  // is given the test's ceiling, none; the child's read is the real one (the
+  // preload stands aside under --permission), so this is what it gives
   // (framework.js; lib/settings-tool.js startTimeoutDefault).
   it('with --settingsFile under --hardened, no --requestTimeout: the child can\'t examine the ceiling and runs at 30 s', async function() {
     // --hardened is tested on Linux (the sandbox jobs), as stdio 02 does
@@ -121,7 +310,7 @@ describe('stdio 15: countinghouse_settings, spawned', function() {
     const file = path.join(home, 'settings.json');
     io = startStdio(['--workerThread', '--store', 'local', '--storePath', path.join(home, 'store'),
       '--modulePath', path.join(home, 'modules'), '--moduleDataPath', path.join(home, 'module_data'), '--hardened', '--settingsFile', file,
-      '--moduleSandbox', 'enforce']);
+      '--moduleSandbox', 'enforce'], {env: ceilingEnv('none')});
     await io.request({...INITIALIZE, id: 1}, 30000);
     io.notify({jsonrpc: '2.0', method: 'notifications/initialized'});
     const got = await call(2, {action: 'get'});

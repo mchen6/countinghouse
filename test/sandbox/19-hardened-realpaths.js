@@ -42,6 +42,23 @@ function childSees(grants, known, ask) {
     return out; })()`);
 }
 
+// A child under --permission given `text` on fd 3 under the marker, as a
+// forged or broken hand-over would be: what receive() did ({took: whether it
+// returned and received() says so, or the error it threw}).
+function childTakes(text) {
+  return new Promise((resolve, reject) => {
+    const code = `const r = require(${JSON.stringify(LIB)}); let out; try { r.receive(); out = {took: r.received()}; } catch (e) { out = {threw: String(e && e.message)}; } process.stdout.write(JSON.stringify(out));`;
+    const child = spawn(process.execPath, ['--permission', `--allow-fs-read=${path.dirname(LIB)}`, '-e', code],
+      {env: Object.assign({}, process.env, realpaths.childEnv()), stdio: ['ignore', 'pipe', 'pipe', 'pipe']});
+    let out = '';
+    let err = '';
+    child.stdout.on('data', (c) => { out += c; });
+    child.stderr.on('data', (c) => { err += c; });
+    child.on('close', () => { try { resolve(JSON.parse(out)); } catch (e) { reject(new Error(`the child printed ${JSON.stringify(out)}; stderr: ${err.slice(-2000)}`)); } });
+    child.stdio[3].end(text);
+  });
+}
+
 describe('sandbox 19: --hardened precomputed real paths', function() {
   this.timeout(30000);
   let base = null;
@@ -134,6 +151,45 @@ describe('sandbox 19: --hardened precomputed real paths', function() {
     // relaunch, the reason for a process restricted another way
     const problem = `require(${JSON.stringify(path.join(ROOT, 'lib', 'hardened-launch'))}).startProblem()`;
     assert.match(await childGives([ROOT, base], {}, undefined, problem), /--permission.*--hardened/);
+  });
+
+  // The hand-over is what the parent sends: a plain object of real paths that
+  // carries the links (send always does, an empty map when it has none).
+  // Anything else is no hand-over, and receive refuses it, never taking it for
+  // an empty one (the focused review of #681's fold, N4).
+  it('a hand-over that is not one is refused: not a plain object, or without its links', async () => {
+    for (const text of ['0', '[]', 'null', '"x"', '{}', JSON.stringify({'/a': '/a'}), JSON.stringify({'\0linkPlaces': []}), JSON.stringify({'\0linkPlaces': null})]) {
+      const got = await childTakes(text);
+      assert.ok(typeof(got.threw) === 'string' && got.threw.includes('hand-over'), `${text}: ${JSON.stringify(got)}`);
+    }
+    assert.deepStrictEqual(await childTakes(JSON.stringify({'/a': '/a', '\0linkPlaces': {}})), {took: true});
+  });
+
+  // A start under --permission with the marker and no valid hand-over stops:
+  // it never serves as a relaunched child (its line silent) nor as a start by
+  // hand (the exit code is left as it is: a later fix)
+  it('a start given the marker without a valid hand-over does not serve', async function() {
+    this.timeout(60000);
+    base = mkdtemp('realpaths-');
+    const {INITIALIZE} = require('../helpers/stdio-client');
+    const entry = path.join(ROOT, 'bin', 'countinghouse-stdio.js');
+    const child = spawn(process.execPath, ['--permission', '--allow-fs-read=*', `--allow-fs-write=${base}`, '--allow-worker', '--allow-child-process', entry,
+      '--workerThread', '--moduleSandbox', 'enforce', '--store', 'local', '--storePath', path.join(base, 'store'), '--modulePath', path.join(base, 'modules'),
+      '--moduleDataPath', path.join(base, 'module_data')],
+    {env: Object.assign({}, process.env, realpaths.childEnv()), stdio: ['pipe', 'pipe', 'pipe', 'pipe']});
+    let out = '';
+    let err = '';
+    child.stdout.on('data', (c) => { out += c; });
+    child.stderr.on('data', (c) => { err += c; });
+    const ended = new Promise((resolve) => child.on('close', (code) => resolve(code)));
+    child.stdio[3].end('[]');
+    child.stdin.write(`${JSON.stringify({...INITIALIZE, id: 1})}\n`);
+    const bound = new Promise((resolve) => setTimeout(() => resolve('still running'), 30000));
+    const got = await Promise.race([ended, bound]);
+    if (got === 'still running') { try { process.kill(child.pid, 'SIGKILL'); } catch (e) { /* gone */ } }
+    assert.notStrictEqual(got, 'still running', `it went on: ${out.slice(0, 500)}; ${err.slice(-1500)}`);
+    assert.ok(!out.includes('"result"'), `it served: ${out.slice(0, 500)}`);
+    assert.ok(err.includes('hand-over'), err.slice(-1500));
   });
 
   it('without the marker it reads nothing (an ordinary start)', () => {

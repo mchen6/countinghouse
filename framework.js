@@ -165,6 +165,14 @@ if (options.validatorLimitInvalid != null) {
     JSON.stringify(String(options.validatorLimitInvalid.value)) + ')');
   process.exit(2);
 }
+// --requestTimeout: a number of seconds, in every profile; one that isn't
+// (`soon`, '', a bare flag, one repeated) is never read as none given
+if (options.requestTimeoutInvalid != null) {
+  const v = options.requestTimeoutInvalid.value;
+  console.error('--requestTimeout must be ' + options.requestTimeoutInvalid.what + ' (got ' +
+    (typeof(v) === 'boolean' ? 'no value' : JSON.stringify(String(v))) + ')');
+  process.exit(2);
+}
 // --moduleQuestions (ctx.ask): on or off, and nothing else
 if (options.moduleQuestionsInvalid != null) {
   console.error('--' + options.moduleQuestionsInvalid.name + ' must be ' + options.moduleQuestionsInvalid.what + ' (got ' +
@@ -250,22 +258,78 @@ if (options.settingsFile != null && options.singleIdentity !== true) {
     JSON.stringify(String(options.settingsFile)) + ')');
   process.exit(2);
 }
-// A start that serves countinghouse_settings, given no --requestTimeout,
-// runs at the tool's default (60 s), never above the operator's ceiling, and
-// at the runtime's own 30 s when the ceiling can't be trusted or read
-// (lib/settings-tool.js startTimeoutDefault). Here, on the main thread,
-// before any worker spawns (each is given this value) and before the start
-// value is recorded (captureAtStart). A given --requestTimeout is the
-// operator's own, untouched. Not in --hardened's parent, which only
-// relaunches: the child, which serves, decides it (under --permission it
-// can't examine the ceiling, so it starts at 30 s, as the settings tool there
-// takes the ceiling as one that can't be trusted).
-if (options.settingsTool === true && options.requestTimeoutGiven !== true &&
-    !(options.hardened === true && process.permission == null)) {
+// The relaunched --hardened server: the parent's real paths, before anything
+// here resolves a path (lib/hardened-realpaths.js), and before the start's
+// ceiling (below), which needs to know whether a parent read it. Nothing
+// above uses the real paths, and no process is spawned before here.
+if (process.permission != null) require('./lib/hardened-realpaths').receive();
+// Under the permission model without that hand-over (node --permission by
+// hand, not --hardened): the links the install is reached through cannot be
+// looked for, and the start is refused rather than served without them
+// (before the ceiling's line: never "starting anyway", then refused).
+if (process.permission != null) {
+  var startProblem = require('./lib/hardened-launch').startProblem();
+  if (startProblem != null) {
+    console.error(startProblem);
+    process.exit(2);
+  }
+}
+// A start that serves countinghouse_settings, by hand, under the operator's
+// ceiling (lib/settings-tool.js startLimits): each cap not given starts at its
+// default under a trusted ceiling's bound (and at the runtime's own, 30 s and
+// 16 MiB, when the ceiling can't be trusted or read); a given value above a
+// trusted bound, or a loosening of the sandbox a trusted ceiling forbids,
+// stops the start with one line; under a ceiling that can't be trusted or
+// read, a given value runs, and one line says the ceiling was not applied.
+// Here, on the main thread, before any worker spawns (each is given these
+// values), before the validator pool is made (its heap follows
+// maxOutputBytes) and before the start value is recorded (captureAtStart).
+// Under --hardened the parent, which only relaunches, refuses as any start
+// does (it can read the ceiling, and adding --hardened, a tightening, is never
+// a way past a trusted ceiling's refusal). The child, which serves, can't
+// examine the ceiling under --permission, so it starts each cap not given at
+// the runtime's own default; where a trusted bound is below that, the parent
+// passes the bound on as the flag (startLimits' childArgs), and the child runs
+// at it, as a start without --hardened does. The parent's line about a
+// ceiling not applied is the only one, with the ceiling's true state: the
+// child's read would always blame the permission model.
+if (options.settingsTool === true) {
+  var hardenedParent = (options.hardened === true && process.permission == null);
+  // The relaunched child is the process that took the parent's hand-over,
+  // validated (receive read and parsed it), not any start under --permission:
+  // one by hand has no parent, reads the ceiling itself and says its own
+  // line. The hand-over's marker is an environment variable, and it decides
+  // only whether this duplicate line prints: the values applied are the same
+  // either way, so it is no loosening by environment. A forged hand-over
+  // hides only that start's own line, and whoever can set it can already run
+  // anything (the threat baseline).
+  var hardenedChild = (options.hardened === true && process.permission != null && require('./lib/hardened-realpaths').received());
   var startSettings = require('./lib/settings-tool');
   var startCeiling;
-  try { startCeiling = startSettings.cachedCeiling(() => require('./lib/settings-ceiling').readCeiling()); } catch (e) { startCeiling = null; }
-  options.requestTimeout = startSettings.startTimeoutDefault(startCeiling);
+  try {
+    startCeiling = startSettings.cachedCeiling(() => require('./lib/settings-ceiling').readCeiling());
+  } catch (e) {
+    // the file and the fault only: an error's code, never its text
+    var unreadableFile = null;
+    try { unreadableFile = require('./lib/settings-ceiling').ceilingFile(); } catch (e2) { unreadableFile = null; }
+    startCeiling = {state: 'unreadable', file: unreadableFile,
+      problem: (e != null && typeof(e.code) === 'string' && /^[A-Z0-9_]{1,40}$/.test(e.code)) ? e.code : 'an unexpected error'};
+  }
+  var startLimits = startSettings.startLimits(startCeiling, options, {hardenedParent: hardenedParent});
+  if (startLimits.refusal != null) {
+    console.error(startLimits.refusal);
+    process.exit(2);
+  }
+  // The line about a ceiling not applied waits until the start's own
+  // refusals have run, never "starting anyway" before one: the parent's once
+  // it has relaunched the server, any other start's before the validators
+  // boot (below). The relaunched child says none (its parent did).
+  var startNotice = hardenedChild ? null : startLimits.notice;
+  var hardenedChildArgs = hardenedParent ? startLimits.childArgs : [];
+  if (!hardenedParent) {
+    options.requestTimeout = startLimits.requestTimeout;
+    options.maxOutputBytes = startLimits.maxOutputBytes;
+  }
 }
 // --heldBackFile (B-firstrun): ch-local's held-back modules, read by
 // countinghouse_overview, only beside --settingsFile (refused elsewhere, not
@@ -432,21 +496,10 @@ if (options.hardened === true && process.permission == null) {
       process.exit(2);
     }
   }
-  hardenedLaunch.relaunch(hardenedFlags, realpathRecorder.known());
+  hardenedLaunch.relaunch(hardenedFlags, realpathRecorder.known(), hardenedChildArgs);
+  // (a refusal only the child can make comes after it: the parent can't know it)
+  if (startNotice != null) console.error(startNotice);
   return;
-}
-// The relaunched --hardened server: the parent's real paths, before anything
-// here resolves a path (lib/hardened-realpaths.js).
-if (process.permission != null) require('./lib/hardened-realpaths').receive();
-// Under the permission model without that hand-over (node --permission by
-// hand, not --hardened): the links the install is reached through cannot be
-// looked for, and the start is refused rather than served without them.
-if (process.permission != null) {
-  var startProblem = require('./lib/hardened-launch').startProblem();
-  if (startProblem != null) {
-    console.error(startProblem);
-    process.exit(2);
-  }
 }
 
 var logger = require('./lib/logger');
@@ -609,6 +662,8 @@ try {
 // thread's boot, not when the first module's spec is checked
 // (lib/validator-pool.js startEarly). Every synchronous refusal of the start
 // has run by here; the id index's (identityReady, below) is the one left.
+// So the line about a ceiling not applied is said here (startNotice, above).
+if (startNotice != null) console.error(startNotice);
 require('./lib/validator-pool').startEarly();
 
 // deviceDB (lib/device-db.js, sqlite3-backed) is only ever consulted by
