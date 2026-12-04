@@ -2340,7 +2340,8 @@ the main thread's, not the module's (spec:
   any two of its characters, so a value with its spaces doubled, turned into
   a tab, a newline or another kind of space, or split by a hidden character
   is replaced too. Not caught there: an echo with its case changed, `+`
-  written for a space, base64 wrapped at 76 columns, a part of the
+  written for a space, a URL-encoded or base64 form with a space or hidden
+  character inside it (base64 wrapped at 76 columns, say), a part of the
   credential cut short, a form that holds it inside more text before
   encoding, or one escaped another way. That text is the runtime's own: a
   remote's own error text is never logged or passed on (a tool's error
