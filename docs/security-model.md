@@ -2205,9 +2205,10 @@ and the short list of what the in-process sandbox cannot give.
 - **The quota is approximate in the safe direction.** Concurrent writes that
   extend one file can each count the growth, so a module can be refused
   before it is really over.
-  The quota counts by the root a path names; a link a module makes between
-  its own declared roots can move bytes between their counts, never past an
-  uncounted root's existing freedom.
+  The quota counts a write where it lands, as its measurement at start-up
+  does. A link the operator made between a declared folder and `/data` or
+  `/tmp` neither takes a write that lands in `/data` or `/tmp` out of the
+  count nor adds one that lands in a declared folder.
 - **A stuck host operation delays a restart by at most 35 s.** After that
   the next start goes ahead and logs what was still running; a late write
   can land in the fresh `/tmp`, or leave the quota count a little off.
