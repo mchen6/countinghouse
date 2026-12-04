@@ -367,6 +367,23 @@ describe('remote 03: the client', function() {
     assert.strictEqual(cleanerFor({header: 'X-Key', value: plus, scheme: ''}).cleanDeep({s: quoted}).s, '<credential>');
   });
 
+  // (the depth bound holds with no credential too: an answer passed on as it is still never reaches a recursive
+  // reader nested past it)
+  it('with no credential an answer is passed on as it is, but one nested past the bound fails as REMOTE_PROTOCOL', () => {
+    const {cleanerFor} = require('../../lib/remote/client');
+    const {cleanDeep} = cleanerFor(null);
+    const nested = (levels) => { let v = {}; for (let i = 0; i < levels; i++) v = {a: [v]}; return v; };
+    const within = nested(100);
+    assert.ok(cleanDeep(within) === within, 'within the bound: the same answer');
+    for (const levels of [200, 3000]) {
+      let raised = null;
+      try { cleanDeep(nested(levels)); } catch (e) { raised = e; }
+      assert.ok(raised != null, `${levels} levels: refused`);
+      assert.strictEqual(raised.remoteCode, 'REMOTE_PROTOCOL');
+      assert.ok(String(raised.message).includes('nested deeper than 256 levels'), raised.message);
+    }
+  });
+
   it('an answer nested too deep, or naming the credential in two keys, fails the call as a remote error', async () => {
     for (const mode of ['deepanswer', 'twokeys']) {
       server.setMode(mode);
@@ -717,9 +734,9 @@ describe('remote 03: the client', function() {
     assert.strictEqual(failureText(aggregate([Object.assign(new Error(hostile), {code: 'ECONNREFUSED'}), attempt('10.0.0.2')])), 'connect ECONNREFUSED 10.0.0.2:443');
     assert.strictEqual(failureText(aggregate([Object.assign(new Error(hostile), {code: 'ERR_TLS_CERT_ALTNAME_INVALID', syscall: 'connect'}), hostile, null])),
       'the connection to the remote failed (ECONNREFUSED)');
-    // (no code of its own: the attempts say it)
-    assert.strictEqual(failureText(new AggregateError([attempt('10.0.0.3')], '')), 'connect ECONNREFUSED 10.0.0.3:443');
-    // (only Node's shape: an AggregateError, its message empty, its own code a socket code or none)
+    // (no code of its own: not Node's shape -- its NodeAggregateError takes the first attempt's code -- so not kept)
+    assert.ok(!failureText(new AggregateError([attempt('10.0.0.3')], '')).includes('10.0.0.3'));
+    // (only Node's shape: an AggregateError, its message empty, its own code a socket code)
     assert.strictEqual(failureText(Object.assign(new AggregateError([attempt('10.0.0.4')], hostile), {code: 'ECONNREFUSED'})), 'the connection to the remote failed (ECONNREFUSED)');
     assert.strictEqual(failureText(Object.assign(new AggregateError([attempt('10.0.0.5')], ''), {code: 'EFUTURE'})), 'the connection to the remote failed (EFUTURE)');
     assert.strictEqual(failureText(Object.assign(new Error(''), {code: 'ECONNREFUSED', errors: [attempt('10.0.0.6')]})), 'the connection to the remote failed (ECONNREFUSED)');
