@@ -243,18 +243,18 @@ describe('auth 32: a reload whose identity rebuild fails still tells the listens
   let keptReload;
   before(() => {
     kept = require('../helpers/options-scope').snapshot();
-    keptRebuild = identity.rebuild;
+    keptRebuild = identity.rebuildBounded;
     provider = auth.getAuthProvider();
     keptReload = provider.reload;
   });
   after(() => {
-    identity.rebuild = keptRebuild;
+    identity.rebuildBounded = keptRebuild;
     provider.reload = keptReload;
     require('../helpers/options-scope').restore(kept);
   });
   it('the listener runs, and the error is the answer', async () => {
     provider.reload = (cb) => cb(null, {ok: true, entries: 0, changed: 0});
-    identity.rebuild = () => Promise.reject(Object.assign(new Error('rebuild failed'), {code: 'X'}));
+    identity.rebuildBounded = () => Promise.reject(Object.assign(new Error('rebuild failed'), {code: 'X'}));
     let told = 0;
     const off = auth.onReloaded(() => { told += 1; });
     try {
@@ -264,6 +264,121 @@ describe('auth 32: a reload whose identity rebuild fails still tells the listens
     } finally {
       off();
     }
+  });
+});
+
+// A reload's rebuild of the id index has the start's deadline (lib/identity.js
+// BUILD_DEADLINE_MS, 90 s, above couchdb's own bound on its list): a provider
+// whose list never answers gets the reload its refusal, never an admin's
+// request left without an answer. The grants reloaded all the same (#531's
+// high, L4). Before, the reload waited forever.
+const NEVER_LISTED = 'the auth provider did not list its entries within 90 s';
+describe('auth 32: a reload whose provider never lists its entries is refused at the deadline', function() {
+  this.timeout(60000);
+  const auth = require('../../lib/auth');
+  const identity = require('../../lib/identity');
+  // (an index with its secret, as a running server's: ids for keys)
+  require('../helpers/identity-scope').useIdentity([]);
+  let kept;
+  let keptIdentity;
+  let provider;
+  let keptReload;
+  let keptEntries;
+  before(() => {
+    kept = require('../helpers/options-scope').snapshot();
+    keptIdentity = identity.stateForTests();
+    provider = auth.getAuthProvider();
+    keptReload = provider.reload;
+    keptEntries = provider.entries;
+  });
+  after(() => {
+    provider.reload = keptReload;
+    provider.entries = keptEntries;
+    keptIdentity.restore();
+    require('../helpers/options-scope').restore(kept);
+  });
+  // (the provider's read is not cancelled at the deadline: one that answers
+  // later still updates the index, unless a newer read applied first --
+  // rebuild's generation check; business's CHANGELOG line says so)
+  it('in the process: the reload\'s answer is the deadline\'s reason, the listens are told, and a later answer still updates the index', async () => {
+    provider.reload = (cb) => cb(null, {ok: true, entries: 0, changed: 0});
+    let answerLate = null;
+    provider.entries = (cb) => { answerLate = cb; /* no answer before the deadline */ };
+    // (the deadline passes at once: an injected clock; a real Timeout as its handle)
+    identity.stateForTests().setClock({now: () => Date.now(), setTimeout: (fn, ms) => setTimeout(fn, ms === identity.BUILD_DEADLINE_MS ? 0 : ms)});
+    let told = 0;
+    const off = auth.onReloaded(() => { told += 1; });
+    try {
+      // (bounded: before, no answer ever came)
+      const got = await Promise.race([new Promise((resolve) => auth.reloadAuth((e) => resolve(e))),
+        new Promise((resolve) => setTimeout(() => resolve('no answer within 5 s'), 5000))]);
+      assert.ok(got instanceof Error, String(got));
+      assert.deepStrictEqual([got.code, got.message], ['IDENTITY_BUILD_TIMEOUT', NEVER_LISTED]);
+      assert.strictEqual(told, 1);
+      // (the answer, after the deadline: the index has its key)
+      const LATE = `k${require('crypto').randomBytes(12).toString('hex')}`;
+      assert.ok(typeof(answerLate) === 'function', 'the reload read the provider\'s list');
+      assert.strictEqual(identity.lookup(identity.idForKey(LATE)), null, 'premise: not indexed before its answer');
+      answerLate(null, [{apiKey: LATE, userName: 'late', isAdmin: false}]);
+      const late = identity.lookup(identity.idForKey(LATE));
+      assert.ok(late != null && late.userName === 'late', 'a later answer updates the index');
+    } finally {
+      off();
+    }
+  });
+
+  describe('a server', () => {
+    const PORT2 = testPort(9852);
+    const URL2 = `http://127.0.0.1:${PORT2}`;
+    let base2 = null;
+    let file2 = null;
+    let server2 = null;
+    const write2 = (aliceDevices) => fs.writeFileSync(file2, JSON.stringify({
+      [ADMIN]: {userName: 'admin', devices: ['*'], admin: true},
+      [ALICE]: {userName: 'alice', devices: aliceDevices}
+    }), {mode: 0o600});
+    const invokeAs2 = (key) => request(URL2).post(`/devices/${DEVICE_ID}/invoke-action`).set('X-CH-Key', key)
+      .send({serviceID: SERVICE, actionName: 'echo', input: {foo: [{item1: 'x'}], bar: 'y'}}).timeout(15000);
+    const toolsOf2 = async (key) => {
+      const r = await request(URL2).post('/mcp').set('X-CH-Key', key).set('Accept', 'application/json, text/event-stream')
+        .send({jsonrpc: '2.0', id: 2, method: 'tools/list', params: {}}).timeout(15000);
+      assert.ok(r.body.result != null, JSON.stringify(r.body));
+      return r.body.result.tools.map((t) => t.name);
+    };
+    before(async () => {
+      base2 = fs.mkdtempSync(path.join(os.homedir(), '.ch-reload-auth-never-'));
+      file2 = path.join(base2, 'auth.json');
+      write2([]);
+      server2 = await startServer(PORT2, ['--workerThread', '--moduleSandbox', 'enforce', '--authoringTools', '--authProvider', 'file', '--authConfigPath', file2,
+        '--loadModule', path.join(ROOT, 'pre-installed-packages', 'echo-device-module')],
+      {env: {NODE_OPTIONS: `--require ${JSON.stringify(path.join(ROOT, 'test', 'fixtures', 'auth-provider-preload.js'))}`, CH_TEST_PROVIDER: 'reloadnever'}});
+    });
+    after(() => {
+      stopServer(server2);
+      if (base2 != null) fs.rmSync(base2, {recursive: true, force: true});
+    });
+    it('POST /reload-auth and countinghouse_reload_auth answer AUTH_RELOAD_INVALID with the deadline\'s reason; the reloaded grants are in force', async () => {
+      const ECHO = 'echo_device_echoservice_echo';
+      assert.strictEqual((await invokeAs2(ALICE)).body.code, 'MODULE_NOT_LISTED', 'premise: no grant before the reload');
+      assert.ok(!(await toolsOf2(ALICE)).includes(ECHO), 'premise: not listed before the reload');
+      write2([DEVICE_ID]);
+      const r = await request(URL2).post('/reload-auth').set('X-CH-Key', ADMIN).send({}).timeout(15000);
+      assert.strictEqual(r.body.code, 'AUTH_RELOAD_INVALID', JSON.stringify(r.body));
+      assert.ok(JSON.stringify(r.body).includes(NEVER_LISTED), JSON.stringify(r.body));
+      noKeys(r.body);
+      // (the grant the file added is in force, the reload refused all the same:
+      // a call it allows answers, and the key's tools/list shows the tool)
+      const allowed = await invokeAs2(ALICE);
+      assert.strictEqual(allowed.status, 200, JSON.stringify(allowed.body));
+      assert.ok((await toolsOf2(ALICE)).includes(ECHO), 'the reloaded grant lists the tool');
+      const t = await request(URL2).post('/mcp').set('X-CH-Key', ADMIN).set('Accept', 'application/json, text/event-stream')
+        .send({jsonrpc: '2.0', id: 1, method: 'tools/call', params: {name: 'countinghouse_reload_auth', arguments: {}}}).timeout(15000);
+      const res = t.body.result;
+      assert.ok(res != null && res.isError === true, JSON.stringify(t.body));
+      assert.strictEqual(res._meta['countinghouse/code'], 'AUTH_RELOAD_INVALID', JSON.stringify(res));
+      assert.ok(JSON.stringify(res).includes(NEVER_LISTED), JSON.stringify(res));
+      noKeys(t.body);
+    });
   });
 });
 
