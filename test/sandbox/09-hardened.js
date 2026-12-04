@@ -84,6 +84,36 @@ describe('sandbox 09: --hardened', function() {
     assert.match(r.stderr, /--testLateLoads is a test-only probe: it cannot be used with --hardened/);
   });
 
+  // The relaunched server reads its parent's hand-over on fd 3 before it
+  // does anything else; one that is not a hand-over (empty, not JSON, or
+  // JSON without its links) stops it with exit 2 and one line, which the
+  // parent passes on as its own exit. Before, the throw reached the
+  // process's uncaughtException handler, which only logs: the server exited 0.
+  for (const [what, sent] of [['empty', ''], ['not JSON', 'not a hand-over'], ['JSON without its links', '{}']]) {
+    it(`a hand-over that is not one (${what}) stops the relaunched server with exit 2`, async () => {
+      const {spawn} = require('child_process');
+      const r = await new Promise((resolve, reject) => {
+        const child = spawn(process.execPath, ['--permission', `--allow-fs-read=${ROOT}`, path.join(ROOT, 'framework.js'), '--stdio=true', '--workerThread'],
+          {cwd: ROOT, env: Object.assign({}, process.env, require('../../lib/hardened-realpaths').childEnv()),
+            stdio: ['pipe', 'pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32'});
+        let stderr = '';
+        child.stderr.on('data', (c) => { stderr += c; });
+        // (a server that started anyway is stopped, its whole group)
+        const bound = setTimeout(() => {
+          try { if (process.platform === 'win32') child.kill('SIGKILL'); else process.kill(-child.pid, 'SIGKILL'); } catch (e) { /* gone */ }
+          reject(new Error(`still running after 30 s: ${stderr}`));
+        }, 30000);
+        child.on('error', (e) => { clearTimeout(bound); reject(e); });
+        child.on('exit', (status) => { clearTimeout(bound); resolve({status, stderr}); });
+        // (a child that ended before reading is its exit's to say, not the write's)
+        child.stdio[3].on('error', () => {});
+        child.stdio[3].end(sent);
+      });
+      assert.strictEqual(r.status, 2, r.stderr);
+      assert.strictEqual(r.stderr.trim(), '--hardened: the hand-over from the relaunching process is not one; the server does not start');
+    });
+  }
+
   // in-place loading isn't available under --hardened in this release: its
   // roots are not granted, so it is refused at the start with that reason,
   // never half-supported

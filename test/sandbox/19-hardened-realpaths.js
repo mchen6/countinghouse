@@ -156,9 +156,10 @@ describe('sandbox 19: --hardened precomputed real paths', function() {
   // The hand-over is what the parent sends: a plain object of real paths that
   // carries the links (send always does, an empty map when it has none).
   // Anything else is no hand-over, and receive refuses it, never taking it for
-  // an empty one (the focused review of #681's fold, N4).
+  // an empty one (the focused review of #681's fold, N4); nothing on fd 3, or
+  // text that is not JSON, is refused with the same one line.
   it('a hand-over that is not one is refused: not a plain object, or without its links', async () => {
-    for (const text of ['0', '[]', 'null', '"x"', '{}', JSON.stringify({'/a': '/a'}), JSON.stringify({'\0linkPlaces': []}), JSON.stringify({'\0linkPlaces': null})]) {
+    for (const text of ['', 'not a hand-over', '{"\\u0000linkPlaces": {}', '0', '[]', 'null', '"x"', '{}', JSON.stringify({'/a': '/a'}), JSON.stringify({'\0linkPlaces': []}), JSON.stringify({'\0linkPlaces': null})]) {
       const got = await childTakes(text);
       assert.ok(typeof(got.threw) === 'string' && got.threw.includes('hand-over'), `${text}: ${JSON.stringify(got)}`);
     }
