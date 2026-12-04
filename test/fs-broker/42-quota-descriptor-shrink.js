@@ -627,17 +627,200 @@ describe('fs-broker 42: a descriptor gives back only what is still counted', fun
       } finally { await t.done(); }
     });
 
-    it(`a length or a position that isn't an integer is refused before any count (${mode})`, async () => {
+    it(`a length that isn't an integer is refused before any count (${mode})`, async () => {
       const t = await setup(mode);
       try {
         const fd = await t.h('open', ['/data/a', 'w']);
         await t.h('write', [fd, Buffer.alloc(100), null]);
-        for (const bad of ['x', '3', 2.5, NaN, 2 ** 53, {}]) {
+        for (const bad of ['x', '3', 2.5, NaN, 2 ** 53, {}, 3n]) {
           await assert.rejects(t.h('ftruncate', [fd, bad]), {code: 'EINVAL'});
-          await assert.rejects(t.h('write', [fd, Buffer.alloc(1), bad]), {code: 'EINVAL'});
         }
         assert.deepStrictEqual(t.used(), [100, 1]);
         assert.strictEqual(fs.statSync(path.join(t.dirs.data, 'a')).size, 100);
+      } finally { await t.done(); }
+    });
+
+    it(`a write at a position Node takes as none (a string, a fraction, an unsafe number, a bigint) lands at the descriptor's position and is charged there (${mode})`, async () => {
+      const t = await setup(mode);
+      try {
+        const fd = await t.h('open', ['/data/a', 'w']);
+        await t.h('write', [fd, Buffer.alloc(100), null]);
+        let size = 100;
+        for (const odd of ['utf8', '4', 1.5, NaN, 2 ** 53, 3n, {}]) {
+          await t.h('write', [fd, Buffer.alloc(10, 1), odd]);
+          size += 10;
+          assert.strictEqual(fs.statSync(path.join(t.dirs.data, 'a')).size, size, `at the position, for ${String(odd)}`);
+          assert.deepStrictEqual(t.used(), [size, 1]);
+        }
+        await t.h('close', [fd]);
+      } finally { await t.done(); }
+    });
+
+    it(`a truncating open whose file a cut emptied after the open measured it gives nothing back again (${mode})`, async () => {
+      const t = await setup(mode);
+      try {
+        await t.h('writeFile', ['/data/keep', Buffer.alloc(700), 'w', 0o666]);
+        const fd = await t.h('open', ['/data/a', 'w']);
+        await t.h('write', [fd, Buffer.alloc(500), null]);
+        // (the open's handle: once its second status read -- the size the
+        // open measured on master -- answers, a cut through the other
+        // descriptor runs whole, before any note of the open's)
+        const openNoting = t.broker.openNoting;
+        let fired = false;
+        t.broker.openNoting = async function(...args) {
+          t.broker.openNoting = openNoting;
+          const o = await openNoting.apply(this, args);
+          const stat = o.fh.stat;
+          let n = 0;
+          o.fh.stat = async function(...sa) {
+            const st = await stat.apply(o.fh, sa);
+            if (++n === 2) {
+              o.fh.stat = stat;
+              assert.strictEqual(t.broker.sizeChanges.size, 0, 'before the open\'s note');
+              await t.h('ftruncate', [fd, 0]);
+              fired = true;
+            }
+            return st;
+          };
+          return o;
+        };
+        const fd2 = await t.h('open', ['/data/a', 'w']);
+        assert.ok(fired, 'the cut ran in the gap');
+        assert.deepStrictEqual(t.used(), [700, 2]);
+        await t.h('close', [fd]);
+        await t.h('close', [fd2]);
+      } finally { await t.done(); }
+    });
+
+    it(`a copy onto a file a cut emptied after the copy measured it gives nothing back again (${mode})`, async () => {
+      const t = await setup(mode);
+      const fsp = fs.promises;
+      const lstat = fsp.lstat;
+      try {
+        await t.h('writeFile', ['/data/keep', Buffer.alloc(700), 'w', 0o666]);
+        await t.h('writeFile', ['/data/src', Buffer.alloc(10), 'w', 0o666]);
+        const fd = await t.h('open', ['/data/a', 'w']);
+        await t.h('write', [fd, Buffer.alloc(500), null]);
+        // (once the copy's second status read of its destination -- the size
+        // it measured on master -- answers, a cut through the descriptor
+        // runs whole, before the copy's note: a one-shot stub, restored)
+        const dst = path.join(t.dirs.data, 'a');
+        let n = 0;
+        let fired = false;
+        fsp.lstat = async function(p, ...rest) {
+          const st = await lstat.call(this, p, ...rest);
+          if (p === dst && ++n === 2) {
+            fsp.lstat = lstat;
+            assert.strictEqual(t.broker.sizeChanges.size, 0, 'before the copy\'s note');
+            await t.h('ftruncate', [fd, 0]);
+            fired = true;
+          }
+          return st;
+        };
+        await t.h('copyFile', ['/data/src', '/data/a']);
+        fsp.lstat = lstat;
+        assert.ok(fired, 'the cut ran in the gap');
+        assert.deepStrictEqual(t.used(), [720, 3]);
+        assert.deepStrictEqual(t.used(), onDisk(t.dirs.data));
+        await t.h('close', [fd]);
+      } finally {
+        fsp.lstat = lstat;
+        await t.done();
+      }
+    });
+
+    it(`a cut of one file beside the removal of another gives back (${mode})`, async () => {
+      const t = await setup(mode);
+      try {
+        await t.h('writeFile', ['/data/log', Buffer.alloc(300), 'w', 0o666]);
+        await t.h('writeFile', ['/data/old', Buffer.alloc(200), 'w', 0o666]);
+        const fd = await t.h('open', ['/data/a', 'w']);
+        await t.h('write', [fd, Buffer.alloc(500), null]);
+        // (a rotation: the log renamed over the old one, held before it moves)
+        const run = t.broker.run;
+        let release;
+        let arrived;
+        const gate = new Promise((res) => { release = res; });
+        const reached = new Promise((res) => { arrived = res; });
+        t.broker.run = async function(placed, syscall, fn, ...rest) {
+          if (syscall === 'rename') { t.broker.run = run; arrived(); await gate; }
+          return run.call(this, placed, syscall, fn, ...rest);
+        };
+        const moved = t.h('rename', ['/data/log', '/data/old']);
+        await reached;
+        await t.h('ftruncate', [fd, 0]);
+        release();
+        await moved;
+        assert.deepStrictEqual(t.used(), [300, 2]);
+        assert.deepStrictEqual(t.used(), onDisk(t.dirs.data));
+        await t.h('close', [fd]);
+      } finally { await t.done(); }
+    });
+
+    it(`a cut of a file in a directory whose removal measured it gives nothing back (${mode})`, async () => {
+      const t = await setup(mode);
+      try {
+        await t.h('writeFile', ['/data/keep', Buffer.alloc(700), 'w', 0o666]);
+        await t.h('mkdir', ['/data/d', {recursive: false}]);
+        const fd = await t.h('open', ['/data/d/a', 'w']);
+        await t.h('write', [fd, Buffer.alloc(500), null]);
+        // (the rm held after its walk, before anything goes)
+        const run = t.broker.run;
+        let release;
+        let arrived;
+        const gate = new Promise((res) => { release = res; });
+        const reached = new Promise((res) => { arrived = res; });
+        t.broker.run = async function(placed, syscall, fn, ...rest) {
+          if (syscall === 'rm') { t.broker.run = run; arrived(); await gate; }
+          return run.call(this, placed, syscall, fn, ...rest);
+        };
+        const gone = t.h('rm', ['/data/d', {recursive: true}]);
+        await reached;
+        await t.h('ftruncate', [fd, 0]);
+        release();
+        await gone;
+        assert.deepStrictEqual(t.used(), [700, 1]);
+        await t.h('close', [fd]);
+      } finally { await t.done(); }
+    });
+
+    it(`a cut of one file beside the unlink of another gives back (${mode})`, async () => {
+      const t = await setup(mode);
+      try {
+        await t.h('writeFile', ['/data/old', Buffer.alloc(200), 'w', 0o666]);
+        const fd = await t.h('open', ['/data/a', 'w']);
+        await t.h('write', [fd, Buffer.alloc(500), null]);
+        const run = t.broker.run;
+        let release;
+        let arrived;
+        const gate = new Promise((res) => { release = res; });
+        const reached = new Promise((res) => { arrived = res; });
+        t.broker.run = async function(placed, syscall, fn, ...rest) {
+          if (syscall === 'unlink') { t.broker.run = run; arrived(); await gate; }
+          return run.call(this, placed, syscall, fn, ...rest);
+        };
+        const gone = t.h('unlink', ['/data/old']);
+        await reached;
+        await t.h('ftruncate', [fd, 0]);
+        release();
+        await gone;
+        assert.deepStrictEqual(t.used(), [0, 1]);
+        await t.h('close', [fd]);
+      } finally { await t.done(); }
+    });
+
+    it(`a directory removed leaves counted a descriptor whose file was renamed elsewhere (${mode})`, async () => {
+      const t = await setup(mode);
+      try {
+        await t.h('mkdir', ['/data/d', {recursive: false}]);
+        await t.h('writeFile', ['/data/d/x', Buffer.alloc(100), 'w', 0o666]);
+        const fd = await t.h('open', ['/data/x', 'w']);
+        await t.h('write', [fd, Buffer.alloc(500), null]);
+        await t.h('rename', ['/data/x', '/data/y']);
+        await t.h('rm', ['/data/d', {recursive: true}]);
+        await t.h('ftruncate', [fd, 0]);
+        assert.deepStrictEqual(t.used(), [0, 1]);
+        await t.h('close', [fd]);
       } finally { await t.done(); }
     });
 
