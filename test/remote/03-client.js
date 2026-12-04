@@ -625,12 +625,12 @@ describe('remote 03: the client', function() {
     assert.strictEqual(sc(`saw ${long}`), 'saw <credential>');
   });
 
-  // (the collapse is one regular expression over the whole text, which can be a body of --remoteMaxBytes: it
-  // returns, it never runs out of backtrack stack)
+  // (the collapse is one walk over the code points, never a regular expression: a u-mode + over a run this long ran
+  // out of stack; it returns)
   it('a 16 MB run of spaces and joiners is scrubbed, and returns', () => {
     const token = Array.from({length: 40}, (_, i) => 'QRSTUVWXYZ'[i % 10]).join('');
     const sc = createRemoteClient(remote(PORT), {header: 'Authorization', value: `Bearer ${token}`, scheme: 'Bearer', source: 'CH_TEST_REMOTE_TOKEN'}, {debug: true}).scrub;
-    const out = sc(`${' ​\t‍'.repeat(4 * 1024 * 1024)}Bearer ${token}`);
+    const out = sc(`${' \u200b\t\u200d'.repeat(4 * 1024 * 1024)}Bearer ${token}`);
     assert.strictEqual(out, ' <credential>');
   });
 
@@ -639,7 +639,7 @@ describe('remote 03: the client', function() {
   it('the credential is scrubbed when split by any default-ignorable code point', () => {
     const short = ['ab', 'c1', '23'].join('');
     const sc = createRemoteClient(remote(PORT), {header: 'Authorization', value: `Bearer ${short}`, scheme: '', source: 'CH_TEST_REMOTE_TOKEN'}, {debug: true}).scrub;
-    for (const ch of ['᠋', '᠍', '᠏', '⁪', '⁯', '឴', '឵', '\u{1bca0}', '\u{1bca3}', '￰', '￸',
+    for (const ch of ['\u180b', '\u180d', '\u180f', '\u206a', '\u206f', '\u17b4', '\u17b5', '\u{1bca0}', '\u{1bca3}', '\ufff0', '\ufff8',
       '\u{e0080}', '\u{e00ff}', '\u{e01f0}', '\u{e0fff}']) {
       const name = `U+${ch.codePointAt(0).toString(16)}`;
       assert.strictEqual(sc(`bad: Bearer${ch}${short} end`), 'bad: <credential> end', name);
@@ -662,6 +662,66 @@ describe('remote 03: the client', function() {
       const sc = createRemoteClient(remote(PORT), {header: 'Authorization', value, scheme: '', source: 'CH_TEST_REMOTE_TOKEN'}, {debug: true}).scrub;
       assert.strictEqual(sc(`saw ${value} here`), 'saw <credential> here', value);
     }
+  });
+
+  // (a request's own error is said as it is only when it is a plain socket error, whose text Node builds from the
+  // call, the code and the address; anything else -- a certificate's altnames, a code Node adds later -- is said in
+  // the runtime's words, so no text the remote chose reaches a module or the log)
+  it('a connection failure is said in the runtime\'s words unless it is a plain socket error', () => {
+    const {failureText} = require('../../lib/remote/client');
+    assert.strictEqual(typeof(failureText), 'function', 'exported');
+    const hostile = ['hostile', 'san', 'text'].join('-');
+    const sys = (code, message, fields) => Object.assign(new Error(message), {code}, fields);
+    const said = [
+      // (kept: plain socket errors, and the runtime's own)
+      [sys('ECONNREFUSED', 'connect ECONNREFUSED 127.0.0.1:9', {syscall: 'connect'}), 'connect ECONNREFUSED 127.0.0.1:9'],
+      [sys('ECONNRESET', 'read ECONNRESET', {syscall: 'read'}), 'read ECONNRESET'],
+      [sys('ECONNRESET', 'socket hang up'), 'socket hang up'],
+      [sys('ETIMEDOUT', 'connect ETIMEDOUT 10.0.0.1:443', {syscall: 'connect'}), 'connect ETIMEDOUT 10.0.0.1:443'],
+      [sys('EAI_AGAIN', 'getaddrinfo EAI_AGAIN host.invalid', {syscall: 'getaddrinfo'}), 'getaddrinfo EAI_AGAIN host.invalid'],
+      [Object.assign(new Error('no answer within 5 ms'), {remoteCode: 'REMOTE_TIMEOUT'}), 'no answer within 5 ms'],
+      [Object.assign(new Error(`wrapped: ${hostile}`), {cause: Object.assign(new Error('the runtime\'s own'), {remoteCode: 'REMOTE_UNREACHABLE'})}), 'the runtime\'s own'],
+      // (a certificate's failure, whatever its text)
+      [sys('ERR_TLS_CERT_ALTNAME_INVALID', `Hostname/IP does not match certificate's altnames: Host: host.invalid. is not in the cert's altnames: DNS:${hostile}`,
+        {reason: `Host: host.invalid. is not in the cert's altnames: DNS:${hostile}`, host: 'host.invalid'}), 'the remote\'s TLS certificate was refused (ERR_TLS_CERT_ALTNAME_INVALID)'],
+      [sys('CERT_HAS_EXPIRED', `certificate has expired ${hostile}`), 'the remote\'s TLS certificate was refused (CERT_HAS_EXPIRED)'],
+      [sys('DEPTH_ZERO_SELF_SIGNED_CERT', hostile), 'the remote\'s TLS certificate was refused (DEPTH_ZERO_SELF_SIGNED_CERT)'],
+      [sys('UNABLE_TO_VERIFY_LEAF_SIGNATURE', hostile), 'the remote\'s TLS certificate was refused (UNABLE_TO_VERIFY_LEAF_SIGNATURE)'],
+      [sys('SELF_SIGNED_CERT_IN_CHAIN', hostile), 'the remote\'s TLS certificate was refused (SELF_SIGNED_CERT_IN_CHAIN)'],
+      // (anything else: the code alone, or none)
+      [sys('ERR_SSL_WRONG_VERSION_NUMBER', hostile, {library: 'SSL routines'}), 'the connection to the remote failed (ERR_SSL_WRONG_VERSION_NUMBER)'],
+      [sys('ECONNREFUSED', hostile), 'the connection to the remote failed (ECONNREFUSED)'],
+      [sys('ECONNRESET', `socket hang up ${hostile}`), 'the connection to the remote failed (ECONNRESET)'],
+      [sys('EFUTURE', hostile, {syscall: 'connect'}), 'the connection to the remote failed (EFUTURE)'],
+      [sys(`E ${hostile}`, hostile, {syscall: 'connect'}), 'the connection to the remote failed (no code)'],
+      [sys(7, hostile, {syscall: 'connect'}), 'the connection to the remote failed (no code)'],
+      [new Error(hostile), 'the connection to the remote failed (no code)'],
+      [hostile, 'the connection to the remote failed (no code)'],
+      [null, 'the connection to the remote failed (no code)']
+    ];
+    for (const [e, text] of said) assert.strictEqual(failureText(e), text, String(e && e.message));
+  });
+
+  it('the address guard\'s own failure is said as it is', async () => {
+    const {guardedLookup} = require('../../lib/remote/fetch');
+    const {failureText} = require('../../lib/remote/client');
+    const lookup = guardedLookup((host, opts, cb) => cb(null, []), {debug: true, port: 443});
+    const e = await new Promise((resolve) => lookup('host.invalid', {all: true}, (err) => resolve(err)));
+    assert.strictEqual(failureText(e), 'getaddrinfo ENOTFOUND host.invalid');
+  });
+
+  // (end to end: a certificate's failure met on the way, through the client's own failure())
+  it('a certificate\'s altnames never reach the error a call fails with', async () => {
+    const hostile = ['hostile', 'san', 'text'].join('-');
+    const tls = Object.assign(new Error(`Hostname/IP does not match certificate's altnames: Host: 127.0.0.1. is not in the cert's altnames: DNS:${hostile}`),
+      {code: 'ERR_TLS_CERT_ALTNAME_INVALID'});
+    // (a name, so the lookup runs: Node skips it for an address)
+    const named = parseRemotes({countinghouse: {remotes: [{name: 'probe', transport: 'streamable-http', url: 'https://remote.test/mcp', tools: ['echo_text']}]}},
+      {debug: true}).remotes[0];
+    c = createRemoteClient(named, CREDENTIAL, {timeoutMs: 10000, maxBytes: 1024 * 1024, debug: true, resolve: (host, opts, cb) => cb(tls)});
+    const e = await c.call('echo_text', {}).then(() => null, (err) => err);
+    assert.ok(e != null && e.code === 'REMOTE_UNREACHABLE', e && e.message);
+    assert.ok(!e.message.includes(hostile) && e.message.includes('the remote\'s TLS certificate was refused (ERR_TLS_CERT_ALTNAME_INVALID)'), e.message);
   });
 
   // Code review of step 4: a call that reaches a client after close() (a
