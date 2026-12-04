@@ -44,12 +44,17 @@ function idIn(secret, entry, apiKey) {
 // A server start that is expected to end on its own: its exit code and output.
 function startAndWait(args, env) {
   return new Promise((resolve) => {
+    // (its own process group, killed whole on a timeout: nothing it spawned outlives the test)
+    const group = process.platform !== 'win32';
     const p = spawn(process.execPath, [path.join(ROOT, 'framework.js'), '--bindAddr', '127.0.0.1'].concat(args),
-      {cwd: ROOT, env: Object.assign({}, process.env, env || {}), stdio: ['ignore', 'pipe', 'pipe']});
+      {cwd: ROOT, env: Object.assign({}, process.env, env || {}), stdio: ['ignore', 'pipe', 'pipe'], detached: group});
     let output = '';
     p.stdout.on('data', (c) => { output += c.toString(); });
     p.stderr.on('data', (c) => { output += c.toString(); });
-    const timer = setTimeout(() => { p.kill('SIGKILL'); resolve({code: 'timeout', output}); }, 20000);
+    const timer = setTimeout(() => {
+      try { if (group) process.kill(-p.pid, 'SIGKILL'); else p.kill('SIGKILL'); } catch (e) { p.kill('SIGKILL'); }
+      resolve({code: 'timeout', output});
+    }, 20000);
     p.on('exit', (code) => { clearTimeout(timer); resolve({code, output}); });
   });
 }
@@ -304,7 +309,11 @@ describe('auth 31: the opaque per-user id, its secret, and the operator\'s looku
           assert.strictEqual(r.code, 2, r.output.slice(-1500));
           const line = r.output.split('\n').find((l) => l.startsWith('identity: the id index could not be built'));
           if (why != null) assert.strictEqual(line, `identity: the id index could not be built from --authProvider file: ${why}`, r.output.slice(-1500));
-          else assert.ok(line != null && line.startsWith('identity: the id index could not be built from --authProvider file: '), r.output.slice(-1500));
+          // (the reason is the engine's own TypeError text: neither of the other two)
+          else {
+            assert.ok(line != null && line.startsWith('identity: the id index could not be built from --authProvider file: '), r.output.slice(-1500));
+            assert.ok(!line.includes('not with a list') && !line.includes('did not list its entries'), line);
+          }
           assert.ok(!/^Error: /m.test(r.output), r.output.slice(-1500));
         } finally {
           require('../helpers/test-tmp').remove(base);
@@ -434,17 +443,30 @@ describe('auth 31: the opaque per-user id, its secret, and the operator\'s looku
     // rebuild's promise: a throw there, or an answer that is no list, is the
     // rebuild's failure, never an uncaught exception that leaves it pending,
     // which a start waits on: before, the start ended 0, serving nothing)
-    it('an answer given later that is not a list, or that throws while it is read, fails the rebuild; one given twice counts once', () => {
+    // (no answer at all -- cb(null), cb(null, null) -- is no list either: an
+    // empty index taken for one would give every stable id's user a key-derived
+    // id; no built-in provider answers so. An answer a newer read has already
+    // replaced is dropped whatever it holds, as it always was)
+    it('an answer given later that is not a list, or none, or that throws while it is read, fails the rebuild; one given twice counts once; a stale one is dropped', () => {
       const out = run(`
         const later = (list) => ({entries: (cb) => setImmediate(() => cb(null, list))});
-        const failed = (p) => identity.rebuild(p).then(() => 'resolved', (e) => e.message);
-        const notList = await identity.rebuild(later({not: 'a list'})).then(() => 'resolved', (e) => [e.code, e.message]);
-        // (an id with no text: String() of it throws)
-        const throws = await failed(later([{apiKey: 'k-t', userName: 't', id: Object.create(null)}]));
+        const failed = (p) => identity.rebuild(p).then(() => 'resolved', (e) => [e.code, e.message]);
+        const notList = await failed(later({not: 'a list'}));
+        const none = await failed({entries: (cb) => setImmediate(() => cb(null))});
+        const nullList = await failed(later(null));
+        // (an id with no text: String() of it throws, a TypeError)
+        const throws = await identity.rebuild(later([{apiKey: 'k-t', userName: 't', id: Object.create(null)}])).then(() => 'resolved', (e) => e.name);
         const twice = {entries: (cb) => setImmediate(() => { cb(null, [{apiKey: 'k-1', userName: 'one'}]); cb(new Error('a second answer')); })};
         const once = await failed(twice);
-        return {notList, throws: typeof(throws) === 'string' && throws !== 'resolved', once, kept: identity.lookup(identity.idForKey('k-1')) != null};`);
-      assert.deepStrictEqual(out, {notList: ['IDENTITY_ENTRIES_INVALID', 'the auth provider answered, but not with a list of entries'], throws: true, once: 'resolved', kept: true});
+        const kept = identity.lookup(identity.idForKey('k-1')) != null;
+        let answerOld = null;
+        const old = failed({entries: (cb) => { answerOld = cb; }});
+        await identity.rebuild(later([{apiKey: 'k-new', userName: 'new'}]));
+        answerOld(null, {not: 'a list'});
+        const stale = await old;
+        return {notList, none, nullList, throws, once, kept, stale};`);
+      const NOT_A_LIST = ['IDENTITY_ENTRIES_INVALID', 'the auth provider answered, but not with a list of entries'];
+      assert.deepStrictEqual(out, {notList: NOT_A_LIST, none: NOT_A_LIST, nullList: NOT_A_LIST, throws: 'TypeError', once: 'resolved', kept: true, stale: 'resolved'});
     });
 
     // (a start's build has a deadline of its own, above couchdb's own bound on
@@ -456,8 +478,9 @@ describe('auth 31: the opaque per-user id, its secret, and the operator\'s looku
       const {LIST_MS} = require('../../lib/couchdb-adapter/couchdb-auth-provider');
       assert.ok(START_DEADLINE_MS > LIST_MS, `${START_DEADLINE_MS} > ${LIST_MS}`);
       const hung = run(`
-        // (the deadline passes at once: an injected clock)
-        identity.stateForTests().setClock({now: () => Date.now(), setTimeout: (fn, ms) => setImmediate(fn)});
+        // (the deadline passes at once: an injected clock; its handle is a
+        // real Timeout, which the global clearTimeout cancels)
+        identity.stateForTests().setClock({now: () => Date.now(), setTimeout: (fn, ms) => setTimeout(fn, 0)});
         return identity.rebuildAtStart({entries: () => {}}).then(() => 'resolved', (e) => [e.code, e.message]);`);
       assert.deepStrictEqual(hung, ['IDENTITY_START_TIMEOUT', 'the auth provider did not list its entries within 90 s']);
       // (the real clock: a timer left would hold the child 90 s, past run()'s 30 s)

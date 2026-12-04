@@ -7,14 +7,17 @@
 // - notalist: it answers later with something that is not a list;
 // - throws: it answers later with an entry whose id has no text (String()
 //   of it throws while the answer is read).
-// Main thread only. Nothing in lib/ reads a test switch, and test/ is not in
+// framework.js's main thread only. Nothing in lib/ reads a test switch, and test/ is not in
 // the package (package.json "files"): only a --require of this path turns it on.
 const Module = require('module');
 const path = require('path');
 
 const kind = process.env.CH_TEST_PROVIDER;
 const framework = path.join(__dirname, '..', '..', 'framework.js');
-if (typeof(kind) === 'string' && kind !== '' && require('worker_threads').isMainThread) {
+// (only in framework.js's own process: NODE_OPTIONS and the switch reach
+// every Node process it spawns too, which this leaves alone)
+const inFramework = process.argv[1] != null && path.resolve(process.argv[1]) === framework;
+if (typeof(kind) === 'string' && kind !== '' && inFramework && require('worker_threads').isMainThread) {
   if (kind === 'never') {
     const identity = require(path.join(__dirname, '..', '..', 'lib', 'identity'));
     identity.stateForTests().setClock({now: () => Date.now(),
