@@ -108,7 +108,7 @@ describe('fs-broker 44: a recursive mkdir that fails part-way keeps what it made
       } finally { fs.promises.mkdir = mkdir; await t.done(); }
     });
 
-    it(`a folder whose status can't be read counts, and ends the count: over, by one at most (${mode})`, async() => {
+    it(`a folder whose status can't be read counts, with every one past it: over, never under (${mode})`, async() => {
       const t = await setup(mode);
       const lstat = fs.promises.lstat;
       const x = path.join(t.dirs.data, 'q', 'x');
@@ -121,7 +121,27 @@ describe('fs-broker 44: a recursive mkdir that fails part-way keeps what it made
         };
         await assert.rejects(t.h('mkdir', [`/data/q/x/${LONG}`, {recursive: true}]), {code: 'ENAMETOOLONG'});
         fs.promises.lstat = lstat;
-        assert.deepStrictEqual(t.used(), [0, 2]);
+        // (q, q/x, and the leaf it may have made: one over)
+        assert.deepStrictEqual(t.used(), [0, 3]);
+      } finally { fs.promises.lstat = lstat; await t.done(); }
+    });
+
+    it(`a folder in the middle whose status can't be read counts those past it, which it made (${mode})`, async() => {
+      const t = await setup(mode);
+      const lstat = fs.promises.lstat;
+      const x = path.join(t.dirs.data, 'q', 'x');
+      try {
+        // (the mkdir makes q, q/x and q/x/y, and is refused at its leaf;
+        // q/x answers EIO to every status read)
+        fs.promises.lstat = async function(p, o) {
+          if (p === x) { const e = new Error('EIO'); e.code = 'EIO'; throw e; }
+          return lstat.call(this, p, o);
+        };
+        await assert.rejects(t.h('mkdir', [`/data/q/x/y/${LONG}`, {recursive: true}]), {code: 'ENAMETOOLONG'});
+        fs.promises.lstat = lstat;
+        assert.ok(fs.statSync(path.join(t.dirs.data, 'q', 'x', 'y')).isDirectory());
+        // (q, q/x, q/x/y, and the leaf: never under the three made)
+        assert.deepStrictEqual(t.used(), [0, 4]);
       } finally { fs.promises.lstat = lstat; await t.done(); }
     });
   }
