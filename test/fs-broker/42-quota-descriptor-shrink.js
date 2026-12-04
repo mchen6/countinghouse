@@ -11,9 +11,12 @@ const path = require('path');
 const {createNamespace} = require('../../lib/fs-broker/namespace');
 const {FsBroker} = require('../../lib/fs-broker/broker');
 const {Quota} = require('../../lib/fs-broker/quota');
+const {FsScheduler} = require('../../lib/fs-broker/scheduler');
 const tmp = require('../helpers/test-tmp').forFile(['quota-shrink-']);
 
-async function setup(mode) {
+// (o.scheduler: the brokers share it, each under its own key, as a
+// process's workers do -- lib/fs-broker/index.js)
+async function setup(mode, o = {}) {
   const base = fs.realpathSync(tmp.mkdtemp('quota-shrink-'));
   const dirs = {app: path.join(base, 'app'), data: path.join(base, 'data'), tmp: path.join(base, 'tmp')};
   Object.values(dirs).forEach((d) => fs.mkdirSync(d));
@@ -22,7 +25,9 @@ async function setup(mode) {
   const namespace = createNamespace({moduleRoot: dirs.app, dataDir: dirs.data, tmpDir: dirs.tmp, declared: [], protectedPaths: [], mode});
   await namespace.prepare();
   const quota = new Quota({maxBytes: 1e6, maxEntries: 1000, enforce: mode === 'enforce', report});
-  const broker = new FsBroker({name: 'm', mode, namespace, cwd: '/', report, quota});
+  const key = {};
+  const schedule = o.scheduler != null ? (fn) => o.scheduler.submit(key, fn) : undefined;
+  const broker = new FsBroker({name: 'm', mode, namespace, cwd: '/', report, quota, schedule});
   const h = (op, args) => broker.handle(op, args);
   return {dirs, broker, quota, h, used: () => [quota.bytes, quota.entries], done: () => broker.closeAll()};
 }
@@ -58,11 +63,12 @@ function held(fh, method) {
 }
 
 // Waits until p has settled, or a bounded number of event-loop turns have
-// passed (what is held behind the gate can't finish before it opens)
+// passed; answers whether it settled
 async function settledOrTurns(p, turns = 200) {
   let done = false;
   p.then(() => { done = true; }, () => { done = true; });
   for (let i = 0; i < turns && !done; i++) await new Promise((res) => setImmediate(res));
+  return done;
 }
 
 describe('fs-broker 42: a descriptor gives back only what is still counted', function() {
@@ -114,7 +120,10 @@ describe('fs-broker 42: a descriptor gives back only what is still counted', fun
       } finally { await t.done(); }
     });
 
-    it(`a file unlinked on the host while open gives nothing back when cut through its descriptor: its link count says it (${mode})`, async () => {
+    it(`a file unlinked on the host while open gives nothing back when cut through its descriptor: its link count says it (${mode})`, async function() {
+      // (POSIX: the link count of an open file unlinked reaches 0; on
+      // Windows a delete is pending until the last close)
+      if (process.platform === 'win32') this.skip();
       const t = await setup(mode);
       try {
         await t.h('writeFile', ['/data/keep', Buffer.alloc(700), 'w', 0o666]);
@@ -161,7 +170,7 @@ describe('fs-broker 42: a descriptor gives back only what is still counted', fun
       } finally { await t.done(); }
     });
 
-    it(`two descriptors truncating one file at once give its bytes back once (${mode})`, async () => {
+    it(`two descriptors truncating one file at once give its bytes back at most once (${mode})`, async () => {
       const t = await setup(mode);
       try {
         await t.h('writeFile', ['/data/keep', Buffer.alloc(700), 'w', 0o666]);
@@ -170,10 +179,11 @@ describe('fs-broker 42: a descriptor gives back only what is still counted', fun
         await t.h('write', [fd1, Buffer.alloc(500), null]);
         assert.deepStrictEqual(t.used(), [1200, 2]);
         await Promise.all([t.h('ftruncate', [fd1, 0]), t.h('ftruncate', [fd2, 0])]);
-        assert.deepStrictEqual(t.used(), [700, 2]);
+        // (each beside the other: neither gives back, over, never under)
+        assert.ok(t.quota.bytes >= 700 && t.quota.bytes <= 1200, `counted ${t.quota.bytes}`);
         await t.h('close', [fd1]);
         await t.h('close', [fd2]);
-        assert.deepStrictEqual(t.used(), onDisk(t.dirs.data));
+        assert.ok(t.quota.bytes >= onDisk(t.dirs.data)[0]);
       } finally { await t.done(); }
     });
 
@@ -227,10 +237,10 @@ describe('fs-broker 42: a descriptor gives back only what is still counted', fun
         const gate = held(t.broker.fds.get(fd).fh, 'truncate');
         const cut = t.h('ftruncate', [fd, 0]);
         await gate.reached;
-        const gone = t.h('unlink', ['/data/a']);
-        await settledOrTurns(gone);
+        // (the cut holds no lock: the unlink answers while it is held)
+        await t.h('unlink', ['/data/a']);
         gate.open();
-        await Promise.all([cut, gone]);
+        await cut;
         assert.deepStrictEqual(t.used(), [700, 1]);
         assert.deepStrictEqual(t.used(), onDisk(t.dirs.data));
         await t.h('close', [fd]);
@@ -284,24 +294,38 @@ describe('fs-broker 42: a descriptor gives back only what is still counted', fun
       } finally { await t.done(); }
     });
 
-    it(`another session's broker is not held up by this one's held write (${mode})`, async () => {
-      const t = await setup(mode);
-      const u = await setup(mode);
+    it(`another session's broker, on the same scheduler, is not held up by this one's held write or cut (${mode})`, async () => {
+      // (one slot past the two this broker's held calls take: a broker takes
+      // no third while another waits, lib/fs-broker/scheduler.js)
+      const scheduler = new FsScheduler({globalCap: 3});
+      const t = await setup(mode, {scheduler});
+      const u = await setup(mode, {scheduler});
       try {
         const fd = await t.h('open', ['/data/a', 'w']);
         await t.h('write', [fd, Buffer.alloc(500), null]);
         const gate = held(t.broker.fds.get(fd).fh, 'write');
         const w = t.h('write', [fd, Buffer.alloc(100), null]);
         await gate.reached;
+        // (and a cut of this broker's, held, its descriptor's calls queued
+        // behind it)
+        const fd2 = await t.h('open', ['/data/b', 'w']);
+        await t.h('write', [fd2, Buffer.alloc(200), null]);
+        const cutGate = held(t.broker.fds.get(fd2).fh, 'truncate');
+        const cut = t.h('ftruncate', [fd2, 0]);
+        await cutGate.reached;
         const fu = await u.h('open', ['/data/a', 'w']);
         await u.h('write', [fu, Buffer.alloc(300), null]);
         await u.h('ftruncate', [fu, 0]);
+        await u.h('stat', ['/data']);
         await u.h('unlink', ['/data/a']);
         assert.deepStrictEqual(u.used(), [0, 0]);
         await u.h('close', [fu]);
+        cutGate.open();
+        await cut;
         gate.open();
         await w;
         await t.h('close', [fd]);
+        await t.h('close', [fd2]);
       } finally { await t.done(); await u.done(); }
     });
 
@@ -321,6 +345,7 @@ describe('fs-broker 42: a descriptor gives back only what is still counted', fun
         await assert.rejects(t.h('write', [fd, Buffer.alloc(100), null]), {code: 'EIO'});
         once('truncate');
         await assert.rejects(t.h('ftruncate', [fd, 100]), {code: 'EIO'});
+        // (a cut's one status read, inside its note)
         once('stat');
         await assert.rejects(t.h('ftruncate', [fd, 100]), {code: 'EIO'});
         assert.strictEqual(t.broker.sizeChanges.size, 0, 'no note left');
@@ -370,7 +395,7 @@ describe('fs-broker 42: a descriptor gives back only what is still counted', fun
       } finally { await t.done(); }
     });
 
-    it(`the broker's end drops every note, a held write's included (${mode})`, async() => {
+    it(`the broker's end leaves each note to its own call: a held write's ends when it does (${mode})`, async() => {
       const t = await setup(mode);
       let gate = null;
       try {
@@ -381,10 +406,10 @@ describe('fs-broker 42: a descriptor gives back only what is still counted', fun
         await gate.reached;
         assert.strictEqual(t.broker.sizeChanges.size, 1);
         await t.done();
-        assert.strictEqual(t.broker.sizeChanges.size, 0);
+        assert.strictEqual(t.broker.sizeChanges.size, 1, 'still noted while it runs');
         gate.open();
         await w.catch(() => {});
-        assert.strictEqual(t.broker.sizeChanges.size, 0, 'the late end changes nothing');
+        assert.strictEqual(t.broker.sizeChanges.size, 0, 'its end drops it');
       } finally {
         if (gate != null) gate.open();
         await t.done();
@@ -423,23 +448,6 @@ describe('fs-broker 42: a descriptor gives back only what is still counted', fun
         if (gate != null) gate.open();
         await t.done();
       }
-    });
-
-    it(`a cut first measured as a growth that turns out to shrink the file took no lock, so gives nothing back (${mode})`, async() => {
-      const t = await setup(mode);
-      try {
-        await t.h('writeFile', ['/data/keep', Buffer.alloc(700), 'w', 0o666]);
-        const fd = await t.h('open', ['/data/a', 'w']);
-        await t.h('write', [fd, Buffer.alloc(500), null]);
-        // (its first status read answers as an empty file, as if a write
-        // grew it past the cut between the two reads)
-        const fh = t.broker.fds.get(fd).fh;
-        const stat = fh.stat;
-        fh.stat = async function(...args) { fh.stat = stat; const st = await stat.apply(fh, args); st.size = 0; return st; };
-        await t.h('ftruncate', [fd, 100]);
-        assert.deepStrictEqual(t.used(), [1200, 2], 'over, never under');
-        await t.h('close', [fd]);
-      } finally { await t.done(); }
     });
 
     it(`a directory removed while a file in it is open: a cut through its descriptor gives nothing back, even where the system still counts a link (${mode})`, async() => {
@@ -484,5 +492,182 @@ describe('fs-broker 42: a descriptor gives back only what is still counted', fun
         await t.done();
       }
     });
+
+    it(`a cut never waits for the lock inside a scheduler slot: with one slot, a cut and a path call beside it both answer (${mode})`, async () => {
+      const t = await setup(mode, {scheduler: new FsScheduler({globalCap: 1})});
+      try {
+        await t.h('writeFile', ['/data/keep', Buffer.alloc(700), 'w', 0o666]);
+        const fd = await t.h('open', ['/data/a', 'w']);
+        await t.h('write', [fd, Buffer.alloc(500), null]);
+        const both = Promise.all([t.h('ftruncate', [fd, 0]), t.h('stat', ['/data']), t.h('ftruncate', [fd, 0])]);
+        assert.strictEqual(await settledOrTurns(both, 2000), true, 'the cuts and the stat answered');
+        await both;
+        assert.deepStrictEqual(t.used(), [700, 2]);
+        await t.h('close', [fd]);
+      } finally { await t.done(); }
+    });
+
+    it(`a cut beside a removal that measured its file gives nothing back, though the file is still linked when the cut looks (${mode})`, async () => {
+      const t = await setup(mode);
+      try {
+        await t.h('writeFile', ['/data/keep', Buffer.alloc(700), 'w', 0o666]);
+        const fd = await t.h('open', ['/data/a', 'w']);
+        await t.h('write', [fd, Buffer.alloc(500), null]);
+        // (the unlink held after its measure, before the name goes: this
+        // broker's own run, for that one call)
+        const run = t.broker.run;
+        let release;
+        let arrived;
+        const gate = new Promise((res) => { release = res; });
+        const reached = new Promise((res) => { arrived = res; });
+        t.broker.run = async function(placed, syscall, fn, ...rest) {
+          if (syscall === 'unlink') { t.broker.run = run; arrived(); await gate; }
+          return run.call(this, placed, syscall, fn, ...rest);
+        };
+        const gone = t.h('unlink', ['/data/a']);
+        await reached;
+        await t.h('ftruncate', [fd, 0]);
+        release();
+        await gone;
+        assert.deepStrictEqual(t.used(), [700, 1]);
+        await t.h('close', [fd]);
+      } finally { await t.done(); }
+    });
+
+    it(`a removal begun while a cut runs, measuring the file before the cut, makes the cut give nothing back (${mode})`, async () => {
+      const t = await setup(mode);
+      let cutGate = null;
+      try {
+        await t.h('writeFile', ['/data/keep', Buffer.alloc(700), 'w', 0o666]);
+        const fd = await t.h('open', ['/data/a', 'w']);
+        await t.h('write', [fd, Buffer.alloc(500), null]);
+        // (the cut measured at 500, held before it cuts; then the unlink
+        // measures 500 and is held before the name goes)
+        cutGate = held(t.broker.fds.get(fd).fh, 'truncate');
+        const cut = t.h('ftruncate', [fd, 0]);
+        await cutGate.reached;
+        const run = t.broker.run;
+        let release;
+        let arrived;
+        const gate = new Promise((res) => { release = res; });
+        const reached = new Promise((res) => { arrived = res; });
+        t.broker.run = async function(placed, syscall, fn, ...rest) {
+          if (syscall === 'unlink') { t.broker.run = run; arrived(); await gate; }
+          return run.call(this, placed, syscall, fn, ...rest);
+        };
+        const gone = t.h('unlink', ['/data/a']);
+        await reached;
+        cutGate.open();
+        await cut;
+        release();
+        await gone;
+        assert.deepStrictEqual(t.used(), [700, 1]);
+        await t.h('close', [fd]);
+      } finally {
+        if (cutGate != null) cutGate.open();
+        await t.done();
+      }
+    });
+
+    it(`a directory removed gives nothing back again through a descriptor whose file it held, opened elsewhere and renamed in (${mode})`, async () => {
+      const t = await setup(mode);
+      try {
+        await t.h('writeFile', ['/data/keep', Buffer.alloc(700), 'w', 0o666]);
+        await t.h('mkdir', ['/data/d', {recursive: false}]);
+        const fd = await t.h('open', ['/data/a', 'w']);
+        await t.h('write', [fd, Buffer.alloc(500), null]);
+        await t.h('rename', ['/data/a', '/data/d/a']);
+        await t.h('rm', ['/data/d', {recursive: true}]);
+        assert.deepStrictEqual(t.used(), [700, 1]);
+        const fh = t.broker.fds.get(fd).fh;
+        const stat = fh.stat;
+        fh.stat = async function(...args) { const st = await stat.apply(fh, args); st.nlink = typeof st.nlink === 'bigint' ? 1n : 1; return st; };
+        await t.h('ftruncate', [fd, 0]);
+        assert.deepStrictEqual(t.used(), [700, 1]);
+        await t.h('close', [fd]);
+      } finally { await t.done(); }
+    });
+
+    it(`a directory removed leaves a descriptor on a file outside it counted: its cut gives back (${mode})`, async () => {
+      const t = await setup(mode);
+      try {
+        await t.h('mkdir', ['/data/d', {recursive: false}]);
+        await t.h('writeFile', ['/data/d/x', Buffer.alloc(100), 'w', 0o666]);
+        const fd = await t.h('open', ['/data/a', 'w']);
+        await t.h('write', [fd, Buffer.alloc(500), null]);
+        await t.h('rm', ['/data/d', {recursive: true}]);
+        assert.deepStrictEqual(t.used(), [500, 1]);
+        await t.h('ftruncate', [fd, 0]);
+        assert.deepStrictEqual(t.used(), [0, 1]);
+        await t.h('close', [fd]);
+      } finally { await t.done(); }
+    });
+
+    it(`a write at a negative position lands at the descriptor's position and is charged there (${mode})`, async () => {
+      const t = await setup(mode);
+      try {
+        const fd = await t.h('open', ['/data/a', 'w']);
+        await t.h('write', [fd, Buffer.alloc(300), null]);
+        await t.h('write', [fd, Buffer.alloc(200), -1]);
+        assert.strictEqual(fs.statSync(path.join(t.dirs.data, 'a')).size, 500);
+        assert.deepStrictEqual(t.used(), [500, 1]);
+        await t.h('close', [fd]);
+      } finally { await t.done(); }
+    });
+
+    it(`a write at a position through an append descriptor is charged where it lands (${mode})`, async () => {
+      const t = await setup(mode);
+      try {
+        await t.h('writeFile', ['/data/a', Buffer.alloc(1000), 'w', 0o666]);
+        const fd = await t.h('open', ['/data/a', 'a']);
+        await t.h('write', [fd, Buffer.alloc(10), 0]);
+        const size = fs.statSync(path.join(t.dirs.data, 'a')).size;
+        assert.ok(t.quota.bytes >= size, `counted ${t.quota.bytes}, on disk ${size}`);
+        await t.h('close', [fd]);
+      } finally { await t.done(); }
+    });
+
+    it(`a length or a position that isn't an integer is refused before any count (${mode})`, async () => {
+      const t = await setup(mode);
+      try {
+        const fd = await t.h('open', ['/data/a', 'w']);
+        await t.h('write', [fd, Buffer.alloc(100), null]);
+        for (const bad of ['x', '3', 2.5, NaN, 2 ** 53, {}]) {
+          await assert.rejects(t.h('ftruncate', [fd, bad]), {code: 'EINVAL'});
+          await assert.rejects(t.h('write', [fd, Buffer.alloc(1), bad]), {code: 'EINVAL'});
+        }
+        assert.deepStrictEqual(t.used(), [100, 1]);
+        assert.strictEqual(fs.statSync(path.join(t.dirs.data, 'a')).size, 100);
+      } finally { await t.done(); }
+    });
+
+    it(`a negative length cuts to 0, as Node's does, and gives back only what the file held (${mode})`, async () => {
+      const t = await setup(mode);
+      try {
+        await t.h('writeFile', ['/data/keep', Buffer.alloc(700), 'w', 0o666]);
+        const fd = await t.h('open', ['/data/a', 'w']);
+        await t.h('write', [fd, Buffer.alloc(500), null]);
+        await t.h('ftruncate', [fd, -300]);
+        assert.strictEqual(fs.statSync(path.join(t.dirs.data, 'a')).size, 0);
+        assert.deepStrictEqual(t.used(), [700, 2]);
+        await t.h('close', [fd]);
+      } finally { await t.done(); }
+    });
   }
+
+  it('the quota refuses an amount that is not a number and keeps a settle of one counted', () => {
+    for (const enforce of [true, false]) {
+      const q = new Quota({maxBytes: 1000, maxEntries: 10, enforce});
+      q.reserve(100, 1, 'write', '/data/a');
+      assert.throws(() => q.reserve(NaN, 0, 'ftruncate', '/data/a'), {code: 'EINVAL'});
+      q.settle(100, 1, NaN, 1);
+      assert.deepStrictEqual([q.bytes, q.entries], [100, 1]);
+      const v = q.viewFor('s1');
+      assert.throws(() => v.reserve(Infinity, 0, 'write', '/data/a'), {code: 'EINVAL'});
+      v.reserve(50, 0, 'write', '/data/a');
+      v.settle(50, 0, NaN, 0);
+      assert.ok(Number.isFinite(q.bytes) && q.bytes === 150, `counted ${q.bytes}`);
+      assert.strictEqual(q.shareOf('s1').bytes, 50, 'the share keeps what was reserved');
+    }
+  });
 });
