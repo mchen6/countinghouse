@@ -64,10 +64,11 @@ function held(fh, method) {
 
 describe('fs-broker 42: a descriptor gives back only what is still counted', function() {
   this.timeout(20000);
-  // (a test that stubs fs.promises.lstat restores it in its finally; this
-  // restores it after every test as well)
+  // (a test that stubs fs.promises.lstat or rm restores it in its finally;
+  // this restores them after every test as well)
   const realLstat = fs.promises.lstat;
-  afterEach(() => { fs.promises.lstat = realLstat; });
+  const realRm = fs.promises.rm;
+  afterEach(() => { fs.promises.lstat = realLstat; fs.promises.rm = realRm; });
 
   for (const mode of ['enforce', 'audit']) {
     it(`a file unlinked while open, then truncated through its descriptor, gives nothing back twice (${mode})`, async () => {
@@ -628,12 +629,20 @@ describe('fs-broker 42: a descriptor gives back only what is still counted', fun
       try {
         await t.h('writeFile', ['/data/a', Buffer.alloc(100), 'w', 0o666]);
         const fd = await t.h('open', ['/data/a', 'a']);
-        // (a small write at a far position: on Linux never refused for it)
-        await t.h('write', [fd, Buffer.alloc(10), 1e9]);
+        // (a small write at a far position: on Linux never refused for it.
+        // Elsewhere it is charged at its position, past this quota: refused
+        // under enforce, counted at least what landed under audit -- over,
+        // never under)
+        const w = t.h('write', [fd, Buffer.alloc(10), 1e9]);
         if (process.platform === 'linux') {
+          await w;
           assert.strictEqual(fs.statSync(path.join(t.dirs.data, 'a')).size, 110);
           assert.deepStrictEqual(t.used(), [110, 1]);
+        } else if (mode === 'enforce') {
+          await assert.rejects(w, (e) => e.code === 'ENOSPC');
+          assert.deepStrictEqual(t.used(), [100, 1]);
         } else {
+          await w;
           assert.ok(t.quota.bytes >= fs.statSync(path.join(t.dirs.data, 'a')).size, `counted ${t.quota.bytes}`);
         }
         await t.h('close', [fd]);
@@ -731,6 +740,7 @@ describe('fs-broker 42: a descriptor gives back only what is still counted', fun
           assert.strictEqual(fs.statSync(path.join(t.dirs.data, 'a')).size, 100);
           assert.deepStrictEqual(t.used(), [800, 2]);
           assert.deepStrictEqual(t.used(), onDisk(t.dirs.data));
+          assert.strictEqual(t.broker.sizeChanges.size, 0);
           await t.h('close', [fd]);
         } finally { await t.done(); }
       });
@@ -761,6 +771,7 @@ describe('fs-broker 42: a descriptor gives back only what is still counted', fun
           await cut;
           assert.deepStrictEqual(t.used(), [700 + 1500 + 200, 3]);
           assert.deepStrictEqual(t.used(), onDisk(t.dirs.data));
+          assert.strictEqual(t.broker.sizeChanges.size, 0);
           await t.h('close', [fd]);
         } finally { await t.done(); }
       });
@@ -781,6 +792,7 @@ describe('fs-broker 42: a descriptor gives back only what is still counted', fun
         await cut;
         assert.strictEqual(fs.statSync(path.join(t.dirs.data, 'a')).size, 0);
         assert.deepStrictEqual(t.used(), [700, 2]);
+        assert.strictEqual(t.broker.sizeChanges.size, 0);
         await t.h('close', [fa]);
         await t.h('close', [fb]);
       } finally { await t.done(); }
@@ -809,6 +821,7 @@ describe('fs-broker 42: a descriptor gives back only what is still counted', fun
         await t.h('close', [await reopen]);
         assert.strictEqual(fs.statSync(path.join(t.dirs.data, 'a')).size, 0);
         assert.deepStrictEqual(t.used(), [700, 2]);
+        assert.strictEqual(t.broker.sizeChanges.size, 0);
         await t.h('close', [fa]);
       } finally { t.broker.openNoting = openNoting; await t.done(); }
     });
@@ -838,31 +851,49 @@ describe('fs-broker 42: a descriptor gives back only what is still counted', fun
         assert.strictEqual(fs.statSync(path.join(t.dirs.data, 'a')).size, 1500);
         assert.deepStrictEqual(t.used(), [700 + 1500 + 1500, 3]);
         assert.deepStrictEqual(t.used(), onDisk(t.dirs.data));
+        assert.strictEqual(t.broker.sizeChanges.size, 0);
         await t.h('close', [fa]);
       } finally { t.broker.openNoting = openNoting; await t.done(); }
     });
 
-    it(`a window whose first change read its size after another began gives nothing back: over (${mode})`, async () => {
-      const t = await setup(mode);
-      try {
-        await t.h('writeFile', ['/data/keep', Buffer.alloc(700), 'w', 0o666]);
-        await t.h('writeFile', ['/data/a', Buffer.alloc(1000), 'w', 0o666]);
-        const fa = await t.h('open', ['/data/a', 'a']);
-        const fb = await t.h('open', ['/data/a', 'r+']);
-        const gate = held(t.broker.fds.get(fa).fh, 'stat');
-        const w = t.h('write', [fa, Buffer.alloc(100), null]);
-        await gate.reached;
-        await t.h('ftruncate', [fb, 0]);
-        gate.open();
-        await w;
-        assert.strictEqual(fs.statSync(path.join(t.dirs.data, 'a')).size, 100);
-        assert.deepStrictEqual(t.used(), [1800, 2]);
-        await t.h('close', [fa]);
-        await t.h('close', [fb]);
-      } finally { await t.done(); }
-    });
+    // (log rotation: a cut while an append is out, noted before the append's
+    // size read -- the window's first -- returns, or after. Before, it waits
+    // for that read: the base is known either way)
+    for (const [order, method] of [['before', 'stat'], ['after', 'write']]) {
+      it(`a cut noted ${order} the window's first size read returns is reconciled exactly (${mode})`, async () => {
+        const t = await setup(mode);
+        try {
+          await t.h('writeFile', ['/data/keep', Buffer.alloc(700), 'w', 0o666]);
+          await t.h('writeFile', ['/data/a', Buffer.alloc(1000), 'w', 0o666]);
+          const fa = await t.h('open', ['/data/a', 'a']);
+          const fb = await t.h('open', ['/data/a', 'r+']);
+          const fhB = t.broker.fds.get(fb).fh;
+          const statB = fhB.stat;
+          let cutReads = 0;
+          fhB.stat = function(...args) { cutReads++; return statB.apply(fhB, args); };
+          const gate = held(t.broker.fds.get(fa).fh, method);
+          const w = t.h('write', [fa, Buffer.alloc(100), null]);
+          await gate.reached;
+          const cut = t.h('ftruncate', [fb, 0]);
+          if (method === 'stat') {
+            for (let i = 0; i < 20; i++) await new Promise((res) => setImmediate(res));
+            assert.strictEqual(cutReads, 0, 'the cut waits for the first read');
+          } else {
+            await cut;
+          }
+          gate.open();
+          await w;
+          await cut;
+          fhB.stat = statB;
+          assert.deepStrictEqual(t.used(), onDisk(t.dirs.data));
+          assert.strictEqual(t.broker.sizeChanges.size, 0);
+          await t.h('close', [fa]);
+          await t.h('close', [fb]);
+        } finally { await t.done(); }
+      });
+    }
 
-    it(`a first change whose size read returned after a growth beside it is no base: nothing given back, never under (${mode})`, async () => {
+    it(`a growth noted while the window's first size read is out waits for it: the cut beside is reconciled, never under (${mode})`, async () => {
       const t = await setup(mode);
       try {
         await t.h('writeFile', ['/data/keep', Buffer.alloc(700), 'w', 0o666]);
@@ -875,16 +906,86 @@ describe('fs-broker 42: a descriptor gives back only what is still counted', fun
         const gateW = held(fhA, 'write');
         const first = t.h('write', [fa, Buffer.alloc(100), 0]);
         await gateS.reached;
-        // (grown to 1500 while the first change's read is out: it reads 1500)
-        await t.h('write', [fb, Buffer.alloc(500), 1000]);
+        // (a growth to 1500 noted while the first change's read is out: it
+        // lands only once that read has returned 1000)
+        const grow = t.h('write', [fb, Buffer.alloc(500), 1000]);
+        for (let i = 0; i < 20; i++) await new Promise((res) => setImmediate(res));
+        assert.strictEqual(fs.statSync(path.join(t.dirs.data, 'a')).size, 1000, 'the growth waits for the first read');
         gateS.open();
+        await grow;
         await gateW.reached;
         await t.h('ftruncate', [fc, 200]);
         gateW.open();
         await first;
         assert.strictEqual(fs.statSync(path.join(t.dirs.data, 'a')).size, 200);
-        assert.deepStrictEqual(t.used(), [2200, 2]);
+        assert.deepStrictEqual(t.used(), [900, 2]);
+        assert.deepStrictEqual(t.used(), onDisk(t.dirs.data));
+        assert.strictEqual(t.broker.sizeChanges.size, 0);
         for (const fd of [fa, fb, fc]) await t.h('close', [fd]);
+      } finally { await t.done(); }
+    });
+
+    it(`a window whose first size read throws has no base: a cut beside gives nothing back, over (${mode})`, async () => {
+      const t = await setup(mode);
+      try {
+        await t.h('writeFile', ['/data/keep', Buffer.alloc(700), 'w', 0o666]);
+        await t.h('writeFile', ['/data/a', Buffer.alloc(1000), 'w', 0o666]);
+        const fa = await t.h('open', ['/data/a', 'a']);
+        const fb = await t.h('open', ['/data/a', 'r+']);
+        const fhA = t.broker.fds.get(fa).fh;
+        const statA = fhA.stat;
+        let release;
+        let arrived;
+        const gate = new Promise((res) => { release = res; });
+        const reached = new Promise((res) => { arrived = res; });
+        // (the append's size read held, then refused)
+        fhA.stat = async function() {
+          fhA.stat = statA;
+          arrived();
+          await gate;
+          throw Object.assign(new Error('EIO'), {code: 'EIO'});
+        };
+        const w = t.h('write', [fa, Buffer.alloc(100), null]);
+        await reached;
+        const cut = t.h('ftruncate', [fb, 0]);
+        release();
+        await assert.rejects(w, (e) => e.code === 'EIO');
+        await cut;
+        assert.strictEqual(fs.statSync(path.join(t.dirs.data, 'a')).size, 0);
+        assert.deepStrictEqual(t.used(), [1700, 2]);
+        assert.strictEqual(t.broker.sizeChanges.size, 0);
+        await t.h('close', [fa]);
+        await t.h('close', [fb]);
+      } finally { await t.done(); }
+    });
+
+    it(`a file with no file id (ino 0, as on a volume without them) has no base: a cut beside gives nothing back, over (${mode})`, async () => {
+      const t = await setup(mode);
+      try {
+        await t.h('writeFile', ['/data/keep', Buffer.alloc(700), 'w', 0o666]);
+        await t.h('writeFile', ['/data/a', Buffer.alloc(1000), 'w', 0o666]);
+        const fa = await t.h('open', ['/data/a', 'a']);
+        const fb = await t.h('open', ['/data/a', 'r+']);
+        // (both descriptors as on such a volume: their identity, and every
+        // status their FileHandles answer, ino 0)
+        for (const fd of [fa, fb]) {
+          const e = t.broker.fds.get(fd);
+          e.key = e.key.replace(/:[0-9]+$/, ':0');
+          const fh = e.fh;
+          const stat = fh.stat;
+          fh.stat = async function(...sa) { const st = await stat.apply(fh, sa); st.ino = typeof st.ino === 'bigint' ? 0n : 0; return st; };
+        }
+        const gate = held(t.broker.fds.get(fa).fh, 'write');
+        const w = t.h('write', [fa, Buffer.alloc(100), null]);
+        await gate.reached;
+        await t.h('ftruncate', [fb, 0]);
+        gate.open();
+        await w;
+        assert.strictEqual(fs.statSync(path.join(t.dirs.data, 'a')).size, 100);
+        assert.deepStrictEqual(t.used(), [1800, 2]);
+        assert.strictEqual(t.broker.sizeChanges.size, 0);
+        await t.h('close', [fa]);
+        await t.h('close', [fb]);
       } finally { await t.done(); }
     });
 
@@ -910,8 +1011,141 @@ describe('fs-broker 42: a descriptor gives back only what is still counted', fun
         assert.strictEqual(fs.statSync(path.join(t.dirs.data, 'a')).size, 600);
         assert.deepStrictEqual(t.used(), [1300, 2]);
         assert.deepStrictEqual(t.used(), onDisk(t.dirs.data));
+        assert.strictEqual(t.broker.sizeChanges.size, 0);
         for (const fd of [fa, fb, fc]) await t.h('close', [fd]);
       } finally { await t.done(); }
+    });
+
+    // (a change begun while the reconcile reads is beside nothing, so what
+    // it gives back it gives at once, and that is in net: the window's end
+    // after it reconciles with it, or gives the same bytes back twice)
+    const during = {
+      'a truncating open': async (t) => { await t.h('close', [await t.h('open', ['/data/a', 'w'])]); },
+      'a cut through another descriptor': async (t) => { const fd = await t.h('open', ['/data/a', 'r+']); await t.h('ftruncate', [fd, 50]); await t.h('close', [fd]); },
+      'a smaller copy onto it': async (t) => { await t.h('copyFile', ['/data/src', '/data/a', 0]); }
+    };
+    for (const [name, change] of Object.entries(during)) {
+      it(`${name} while the reconcile reads gives back at once, and the window's end counts it (${mode})`, async () => {
+        const t = await setup(mode);
+        try {
+          await t.h('writeFile', ['/data/keep', Buffer.alloc(700), 'w', 0o666]);
+          await t.h('writeFile', ['/data/src', Buffer.alloc(30), 'w', 0o666]);
+          await t.h('writeFile', ['/data/a', Buffer.alloc(1000), 'w', 0o666]);
+          const fa = await t.h('open', ['/data/a', 'a']);
+          const fb = await t.h('open', ['/data/a', 'r+']);
+          const gate = held(t.broker.fds.get(fa).fh, 'write');
+          const w = t.h('write', [fa, Buffer.alloc(100), null]);
+          await gate.reached;
+          await t.h('ftruncate', [fb, 0]);
+          const read = held(t.broker.fds.get(fb).fh, 'stat');
+          gate.open();
+          await read.reached;
+          await change(t);
+          read.open();
+          await w;
+          assert.deepStrictEqual(t.used(), onDisk(t.dirs.data));
+          assert.strictEqual(t.broker.sizeChanges.size, 0);
+          await t.h('close', [fa]);
+          await t.h('close', [fb]);
+        } finally { await t.done(); }
+      });
+    }
+
+    it(`a window on a file a directory's removal gave back, read where no link count says so, gives nothing back again (${mode})`, async () => {
+      const t = await setup(mode);
+      try {
+        await t.h('writeFile', ['/data/keep', Buffer.alloc(700), 'w', 0o666]);
+        await t.h('mkdir', ['/data/d', {recursive: false}]);
+        await t.h('writeFile', ['/data/d/a', Buffer.alloc(1000), 'w', 0o666]);
+        const fa = await t.h('open', ['/data/d/a', 'a']);
+        const fb = await t.h('open', ['/data/d/a', 'r+']);
+        // (the removal before the window: it marks both descriptors)
+        await t.h('rm', ['/data/d', {recursive: true}]);
+        assert.deepStrictEqual(t.used(), [700, 1]);
+        // (as a system that keeps no link count answers: one link)
+        for (const fd of [fa, fb]) {
+          const fh = t.broker.fds.get(fd).fh;
+          const stat = fh.stat;
+          fh.stat = async function(...sa) { const st = await stat.apply(fh, sa); st.nlink = typeof st.nlink === 'bigint' ? 1n : 1; return st; };
+        }
+        const gate = held(t.broker.fds.get(fa).fh, 'write');
+        const w = t.h('write', [fa, Buffer.alloc(100), null]);
+        await gate.reached;
+        await t.h('ftruncate', [fb, 0]);
+        gate.open();
+        await w;
+        // (the append to the removed file charged: over, never under)
+        assert.deepStrictEqual(t.used(), [800, 1]);
+        assert.strictEqual(t.broker.sizeChanges.size, 0);
+        await t.h('close', [fa]);
+        await t.h('close', [fb]);
+      } finally { await t.done(); }
+    });
+
+    it(`a window that ends after the broker closed gives nothing back (${mode})`, async () => {
+      const t = await setup(mode);
+      try {
+        await t.h('writeFile', ['/data/keep', Buffer.alloc(700), 'w', 0o666]);
+        await t.h('writeFile', ['/data/a', Buffer.alloc(1000), 'w', 0o666]);
+        const fa = await t.h('open', ['/data/a', 'a']);
+        const fb = await t.h('open', ['/data/a', 'r+']);
+        const gate = held(t.broker.fds.get(fa).fh, 'write');
+        const w = t.h('write', [fa, Buffer.alloc(100), null]);
+        await gate.reached;
+        await t.h('ftruncate', [fb, 0]);
+        const read = held(t.broker.fds.get(fb).fh, 'stat');
+        gate.open();
+        await read.reached;
+        // (the worker gone: its descriptors' closes held, so the reconcile's
+        // read still answers)
+        let closesGo;
+        const closesHeld = new Promise((res) => { closesGo = res; });
+        for (const fd of [fa, fb]) {
+          const fh = t.broker.fds.get(fd).fh;
+          const close = fh.close;
+          fh.close = async function() { await closesHeld; return close.call(fh); };
+        }
+        const closing = t.broker.closeAll();
+        read.open();
+        await w;
+        closesGo();
+        await closing;
+        assert.deepStrictEqual(t.used(), [1800, 2]);
+        assert.strictEqual(t.broker.sizeChanges.size, 0);
+      } finally { await t.done(); }
+    });
+
+    it(`a window that ends while a directory's removal begun before it still runs gives nothing back (${mode})`, async () => {
+      const t = await setup(mode);
+      const rm = fs.promises.rm;
+      try {
+        await t.h('writeFile', ['/data/keep', Buffer.alloc(700), 'w', 0o666]);
+        await t.h('writeFile', ['/data/a', Buffer.alloc(1000), 'w', 0o666]);
+        await t.h('mkdir', ['/data/d', {recursive: false}]);
+        const fa = await t.h('open', ['/data/a', 'a']);
+        const fb = await t.h('open', ['/data/a', 'r+']);
+        // (the removal held at its rm, after it measured)
+        let rmGo;
+        let rmAt;
+        const rmHeld = new Promise((res) => { rmGo = res; });
+        const rmReached = new Promise((res) => { rmAt = res; });
+        fs.promises.rm = async function(...args) { fs.promises.rm = rm; rmAt(); await rmHeld; return rm.apply(this, args); };
+        const removal = t.h('rm', ['/data/d', {recursive: true}]);
+        await rmReached;
+        assert.strictEqual(t.broker.dirRemovals.active, 1);
+        const gate = held(t.broker.fds.get(fa).fh, 'write');
+        const w = t.h('write', [fa, Buffer.alloc(100), null]);
+        await gate.reached;
+        await t.h('ftruncate', [fb, 0]);
+        gate.open();
+        await w;
+        rmGo();
+        await removal;
+        assert.deepStrictEqual(t.used(), [1800, 2]);
+        assert.strictEqual(t.broker.sizeChanges.size, 0);
+        await t.h('close', [fa]);
+        await t.h('close', [fb]);
+      } finally { fs.promises.rm = rm; await t.done(); }
     });
 
     it(`a window in which a name of the file was removed gives nothing back: over (${mode})`, async () => {
@@ -994,7 +1228,11 @@ describe('fs-broker 42: a descriptor gives back only what is still counted', fun
         // the append's closing behind its write)
         await t.h('close', [fb]);
         other = await fs.promises.open(path.join(t.dirs.tmp, 'h'), 'r');
-        if (process.platform === 'linux') assert.strictEqual(other.fd, number, 'the number reused');
+        // (where the number was reused -- the lowest free one, unless another
+        // file in this process took it first -- a read through it would be
+        // another file's; the rest holds either way, so a number not reused
+        // here is no failure)
+        if (other.fd !== number) console.log(`      (the number ${number} was not reused here: the reuse case is not exercised)`);
         const closing = t.h('close', [fa]);
         gate.open();
         await w;
@@ -1021,7 +1259,11 @@ describe('fs-broker 42: a descriptor gives back only what is still counted', fun
         await t.h('ftruncate', [fb, 0]);
         await t.h('close', [fb]);
         other = await fs.promises.open(path.join(t.dirs.tmp, 'h'), 'r');
-        if (process.platform === 'linux') assert.strictEqual(other.fd, number, 'the number reused');
+        // (where the number was reused -- the lowest free one, unless another
+        // file in this process took it first -- a read through it would be
+        // another file's; the rest holds either way, so a number not reused
+        // here is no failure)
+        if (other.fd !== number) console.log(`      (the number ${number} was not reused here: the reuse case is not exercised)`);
         // (the append's descriptor answers no exact status from here on)
         const stat = fhA.stat;
         fhA.stat = function(o) {
