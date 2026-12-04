@@ -204,4 +204,64 @@ describe('sandbox 19: --hardened precomputed real paths', function() {
       if (was != null) process.env[realpaths.ENV] = was;
     }
   });
+
+  // A child that ends before it reads the hand-over (a start refused early, a
+  // crash) closes fd 3, and the parent's write still under way fails (EPIPE).
+  // That is the child's exit's to say, which the parent passes on: the
+  // write's error is no uncaught exception, whose stack the parent would
+  // print. Before, fd 3 had no 'error' listener. (A hand-over larger than the
+  // socket's buffer, as many links make: the write is still under way when the
+  // child, which never reads, ends.)
+  it('a child that ends before reading the hand-over: the write\'s error is not thrown in the parent', async () => {
+    let uncaught = null;
+    const onUncaught = (e) => { uncaught = e; };
+    // (mocha's own listener stays; this one records what reached the process)
+    process.on('uncaughtException', onUncaught);
+    // (and nothing said: a child that ended is its exit's to say)
+    const printed = [];
+    const own = console.error;
+    console.error = (...a) => { printed.push(a.join(' ')); };
+    try {
+      const child = spawn(process.execPath, ['-e', 'process.exit(3)'], {stdio: ['ignore', 'ignore', 'ignore', 'pipe']});
+      const exited = new Promise((resolve, reject) => { child.on('error', reject); child.on('exit', resolve); });
+      const links = {};
+      for (let i = 0; i < 20000; i++) links[`/links/${i}/${'x'.repeat(200)}`] = ['/real'];
+      realpaths.send(child, {}, links);
+      assert.strictEqual(await exited, 3);
+      // (fd 3 ends with the child: its write failed, or was dropped)
+      const deadline = Date.now() + 10000;
+      while (child.stdio[3].destroyed !== true && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 50));
+      assert.ok(child.stdio[3].destroyed === true, 'fd 3 ended');
+      // (the write did fail, so the listener was what kept it from the process)
+      const errored = child.stdio[3].errored;
+      assert.ok(errored != null && ['EPIPE', 'ECONNRESET'].includes(errored.code), String(errored && errored.code));
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.strictEqual(uncaught, null, uncaught == null ? '' : String(uncaught.stack));
+      assert.deepStrictEqual(printed, []);
+    } finally {
+      console.error = own;
+      process.removeListener('uncaughtException', onUncaught);
+    }
+  });
+
+  // Any other failure of the write is said, by its code alone (the child,
+  // short of a whole hand-over, refuses to serve; only the parent knows why).
+  // EPIPE and ECONNRESET, a child that ended, are its exit's to say.
+  it('another failure of the hand-over\'s write is said in one line, by its code', async () => {
+    const {Writable} = require('stream');
+    const said = [];
+    const error = console.error;
+    console.error = (...a) => { said.push(a.join(' ')); };
+    try {
+      for (const code of ['EIO', 'EPIPE', 'ECONNRESET']) {
+        const stream = new Writable({write(chunk, enc, done) { done(Object.assign(new Error('the write failed'), {code})); }});
+        const closed = new Promise((resolve) => stream.on('close', resolve));
+        realpaths.send({stdio: [null, null, null, stream]}, {'/a/private/path': '/real'}, {});
+        await closed;
+      }
+    } finally {
+      console.error = error;
+    }
+    assert.deepStrictEqual(said, ['--hardened: the hand-over to the relaunched server could not be written (EIO)']);
+  });
 });
