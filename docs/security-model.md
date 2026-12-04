@@ -309,7 +309,8 @@ on the way as the kernel does (as many as the system allows: 40 on Linux,
 32 on macOS) while they stay in the module's folders. A link whose `..`
 leaves them on the way counts as outside, unless the very next name leads
 straight back into one of them by that folder's own path (an operator's
-`/data/x` → `../decl`, where `/decl` is a declared folder). A link whose
+link `/data/x` → `../decl`, where `/data` is backed by the host folder
+`/srv/m/data` and the operator declared `/srv/m/decl`). A link whose
 absolute target reaches them only through a link above them counts as
 outside even if it would lead back in. So does, on Windows, a link target
 with `\`, `:` or a leading `/`, which is the system's to resolve.

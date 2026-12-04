@@ -257,8 +257,9 @@ describe('fs-broker 39: a failed resolution tells nothing of what is outside', f
   // (a recursive mkdir made its folders there, in both modes: placed in the
   // root its virtual path names, /data, and no descriptor for the check
   // after an open to see). Placed where the walk failed: /app, read-only
-  // (EROFS under enforce, EACCES and denied under audit); the relative
-  // link's ".." leaves /data on the way: outside (ENOENT under enforce).
+  // (EROFS under enforce, EACCES and denied under audit), through the
+  // relative link as through the absolute one: its ".." climbs out of /data
+  // and straight back into /app by /app's own real path.
   for (const mode of ['enforce', 'audit']) {
     it(`a write through a folder missing past an operator's link into /app is a write in /app (${mode}): nothing made there`, async function() {
       if (WIN) return this.skip(); // (a relative "../app" and the absolute real path: POSIX link forms)
@@ -817,6 +818,54 @@ describe('fs-broker 39: a failed resolution tells nothing of what is outside', f
       } finally { await t.done(); }
     });
 
+    // (the way back in is the root as rootPlace finds it now: a declared
+    // folder gone since spawn, or replaced by a link, is placed as the walk
+    // places the root it starts from)
+    it(`a ".." that climbs back into a declared folder gone, or now a link elsewhere: placed as the walk's own root would be (${mode})`, async function() {
+      if (WIN) return this.skip(); // (Windows' own rows: the cross-OS case above)
+      for (const state of ['gone', 'link']) {
+        const got = {};
+        for (const form of ['relative', 'absolute']) {
+          const t = await setupBeside(mode);
+          try {
+            fs.symlinkSync(form === 'relative' ? path.join('..', 'decl') : t.dirs.decl, path.join(t.dirs.data, 'to-decl'));
+            const elsewhere = path.join(t.base, 'elsewhere');
+            fs.mkdirSync(elsewhere);
+            fs.rmdirSync(t.dirs.decl);
+            if (state === 'link') fs.symlinkSync(elsewhere, t.dirs.decl);
+            got[form] = {};
+            const spy = spyWalk(t);
+            try {
+              for (const [op, args] of [['mkdir -p', ['mkdir', ['/data/to-decl/a/b', {recursive: true}]]], ['writeFile', ['writeFile', ['/data/to-decl/a/f', 'x']]]]) {
+                t.reports.length = 0;
+                got[form][op] = [await answer(t.broker.handle(...args)), t.reports.slice()];
+              }
+            } finally { spy.restore(); }
+            assert.ok(spy.seen.length > 0, `${state}, ${form}: the walk ran`);
+            // (besides names in a root and roots' own paths, only a root's
+            // parent, a folder the operator named: rootPlace)
+            const looked = spy.outside().filter((p) => !t.broker.ns.roots.some((r) => path.dirname(r.real) === p));
+            assert.deepStrictEqual(looked, [], `${state}, ${form}: looked at ${looked.join(', ')}`);
+            assert.deepStrictEqual(fs.readdirSync(elsewhere), [], `${state}, ${form}: nothing made where the link now leads`);
+            if (state === 'gone') assert.ok(!fs.existsSync(t.dirs.decl), `${form}: the declared folder isn't made again`);
+            assert.deepStrictEqual(fs.readdirSync(t.dirs.data), ['to-decl'], `${state}, ${form}: nothing made in /data`);
+          } finally { await t.done(); }
+        }
+        assert.deepStrictEqual(got.relative, got.absolute, `${state}: the relative link answers as the absolute one`);
+        if (state === 'gone') {
+          // (missing inside the declared folder: past a folder not there, a
+          // recursive mkdir meets no folder to make its own in -- the root is
+          // the operator's to make -- and a write the system's ENOENT)
+          assert.deepStrictEqual(got.relative, {'mkdir -p': ['ENOTDIR', []], writeFile: ['ENOENT', []]}, 'gone');
+        } else {
+          for (const [op, [code, reports]] of Object.entries(got.relative)) {
+            assert.strictEqual(code, mode === 'enforce' ? 'ENOENT' : 'EACCES', op);
+            assert.ok(reports.some((r) => r.startsWith('escape ')), `${op}: reported (${reports})`);
+          }
+        }
+      }
+    });
+
     // (only the very next name after the climb: a way back in that is a
     // root's real path more than one name down is outside, the cautious
     // answer; and a write past a folder not there yet gets the system's own
@@ -855,7 +904,7 @@ describe('fs-broker 39: a failed resolution tells nothing of what is outside', f
       } finally { await t.broker.closeAll(); }
     });
 
-    it(`a ".." that climbs out and goes on through a name outside: one answer whether a file is there or nothing; never looked at (${mode})`, async function() {
+    it(`a ".." that climbs out and goes on through a name outside: one answer whether a file is there or nothing; never looked at by the walk (${mode})`, async function() {
       if (WIN) return this.skip(); // (Windows' own rows: the cross-OS case above)
       const t = await setupBeside(mode);
       try {
@@ -893,6 +942,7 @@ describe('fs-broker 39: a failed resolution tells nothing of what is outside', f
           assert.strictEqual(JSON.parse(got).code, mode === 'enforce' ? 'ENOENT' : 'EACCES', op);
         }
         assert.deepStrictEqual(fs.readdirSync(t.dirs.decl), [], 'nothing made in the declared folder');
+        assert.ok(spy.seen.length > 0, 'the walk ran');
         assert.deepStrictEqual(spy.outside(), [], `looked at: ${spy.outside().join(', ')}`);
       } finally { await t.done(); }
     });
