@@ -5,8 +5,8 @@
 // size needed in whole MiB; on a server without it, the operator's
 // --maxOutputBytes. Never a launcher's own terminal command: the hint is
 // built in workers, which can't name the launcher's real path, and a bare
-// `ch-local` is on no PATH (lib/error-catalogue.js: the runtime can't name
-// a launcher's own command).
+// `ch-local` is on no PATH (only the main thread can name the real path,
+// as the SETTING_* refusals do).
 // The worker learns which from its options (settingsTool), never the
 // settings file's path.
 const assert = require('assert');
@@ -87,7 +87,7 @@ describe('stdio 24: a size cap\'s error says how to raise it', function() {
       const text = JSON.stringify(r);
       assert.match(text, /OUTPUT_TOO_LARGE|over the 3000-byte limit/, text.slice(0, 600));
       assert.match(text, /To allow more: countinghouse_settings \{\\"action\\":\\"set\\",\\"name\\":\\"maxOutputBytes\\",\\"value\\":\\"1MiB\\"\}/, text.slice(0, 600));
-      assert.ok(!text.includes('ch-local'), text.slice(0, 600));
+      assert.doesNotMatch(text, /settings set maxOutputBytes|in a terminal/, text.slice(0, 600));
     } finally {
       // the home holds what the runtime writes: removed once it has exited
       if (io.child.exitCode == null && io.child.signalCode == null) { io.child.kill('SIGKILL'); await new Promise((r) => io.child.once('exit', r)); }
