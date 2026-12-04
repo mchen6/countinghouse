@@ -268,28 +268,53 @@ a Windows runner, each failure given its cause):
   file-broker suites run on Windows only when the Windows subset workflow is
   dispatched by hand with them: no pull request or merge runs them there.
 
-**A hard link through a symbolic link (macOS, and possibly Windows).** The
-broker judges a hard link's source by its path as named. On Linux `link`
-does not follow a symbolic link in its source. On macOS it does, and
-Windows documents the same. So a symbolic link the operator places inside a
-module's writable folder, pointing at a file outside it on the same volume,
-lets that module make a hard link to that file and then read and write it
-as a file of its own. The always-denied files (the identity secret, the
-auth config) are still refused by file identity. Don't place symbolic
-links to files outside a module's folder in its writable folders. The fix
-comes in 1.1.
+**A hard link through a symbolic link.** On macOS `link` follows a
+symbolic link in its source, and Windows documents the same; on Linux it
+does not. So a hard link made from a symbolic link that points outside a
+module's folders would give the module a second name for that outside
+file. The broker refuses a hard link whose source is a symbolic link,
+wherever it points: `EPERM`, on every platform, under `audit` and
+`enforce`, reported as `link-source`.
+
+**Open flags.** An `open` given its flags as a number takes only the bits
+a string flag maps to, `O_NOFOLLOW`, and the POSIX bits that change only
+how it reads or waits (`O_NONBLOCK`, `O_DIRECTORY`, `O_NOATIME`,
+`O_NOCTTY`, `O_DIRECT`), by the platform's own values. Any other bit is
+refused `EINVAL` and reported as `flags`: on Windows such bits ask for the
+file to be deleted when it is closed, or locked.
+
+**An exclusive create at a link** (`open` with `wx`, `copyFile` with
+`COPYFILE_EXCL`) answers `EEXIST` before the link is resolved, wherever it
+leads, under `audit` and `enforce`, as the POSIX kernel does. So the
+answer never tells a module whether a file outside its folders exists.
+
+**A write at a link in a read-only folder** (`/app`, or a path declared
+`r`) answers `ENOENT` under `enforce`, whether the link's target exists or
+not, reported as `link-dangling` when it doesn't. Before, a link to nothing
+answered `EROFS`, so the answer told a module whether a file outside its
+folders exists.
+
+**Volumes without file ids.** The broker tells files apart by their volume
+and file id. On a volume that reports no file id (0), as some network
+shares do, it can't, so under `enforce` an open of an existing file there
+is refused (`ENOENT`, reported as `escape`) rather than guessed at.
 
 **Under `audit` a module changes nothing outside its own area through
 `fs`** (maintainer's decision, 2026-11-15). Its own area for writes is its `/data`, its `/tmp` and what it
 declared `rw`. Every write-class operation aimed anywhere else is refused
 `EACCES` and recorded as a denial: an open for writing, a create or truncate,
 `writeFile`, `appendFile`, `mkdir`, `rmdir`, `rm`, `unlink`, `rename` or
-`link` with either end outside (its source judged by the path as named; see
-the limit on hard links through a symbolic link, above), a symlink made
+`link` with either end outside (a source that is a symbolic link is
+refused, above), a symlink made
 outside, `chmod`, `chown`, `utimes`, `truncate`, and `copyFile` or `cp`
 to an outside destination; writes to `/app` and to a path declared `r` too.
 A symlink made inside the namespace that points outside it is refused
-`EPERM`, in every mode, as before.
+`EPERM`, in every mode, as before. One limit: under `audit`, a host process
+that can write in one of a module's writable folders can put a symbolic
+link at a name between the broker's check and its open, and the open then
+follows the link. A module can't stage this itself, and the host process
+could already write the file the link points to. `enforce` refuses such an
+open and reports it as `link-appeared`.
 
 **`audit` does not confine a module.** It holds a module's `fs` and loader
 traffic only. What `enforce` refuses beyond them, the lockdown reports under `audit`
