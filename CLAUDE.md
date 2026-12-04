@@ -66,7 +66,14 @@ status, read the code and git history (there is no plan doc).
   before. Master's own CI runs a per-commit golden walk that PR CI doesn't;
   check master's run after a merge.
 - Never tag a release or publish to npm; the maintainer gates releases.
-  A change to `.github/workflows/` needs the maintainer's explicit yes.
+  A change to `.github/workflows/` needs the maintainer's explicit yes
+  when it removes, skips or weakens a test or check (a matrix leg, a
+  verdict, `continue-on-error`, a narrower file list); changes a
+  trigger, `permissions:`, a token scope or an action's pin, or adds an
+  action; adds or changes anything that publishes, tags or releases, in
+  any workflow file; or uses secrets or changes repository settings.
+  Other workflow changes (a timeout, a step's order or text) go through
+  the usual review, which compares the PR run's job list with master's.
 - Never delete adaptive-test/, perf/, spec/ — benchmarks are assets.
 - English only: everything this repo delivers or shows to users is in English, including code text, agent-facing prompts and skills, docs, READMEs, tests and fixtures, and packages. Input that must be in another script is written as `\u` escapes. `test/validation/36-english-only.js` enforces this.
 - Before stating a fact about the repo in a spec, plan or PR, check the

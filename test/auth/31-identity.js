@@ -474,19 +474,19 @@ describe('auth 31: the opaque per-user id, its secret, and the operator\'s looku
     // timer goes with the build whichever way it ends, so a start that built
     // its index waits on nothing of it)
     it('a start\'s build: a provider that never answers is refused at the deadline; one that answers, or fails, leaves no timer behind', () => {
-      const {START_DEADLINE_MS} = require('../../lib/identity');
+      const {BUILD_DEADLINE_MS} = require('../../lib/identity');
       const {LIST_MS} = require('../../lib/couchdb-adapter/couchdb-auth-provider');
-      assert.ok(START_DEADLINE_MS > LIST_MS, `${START_DEADLINE_MS} > ${LIST_MS}`);
+      assert.ok(BUILD_DEADLINE_MS > LIST_MS, `${BUILD_DEADLINE_MS} > ${LIST_MS}`);
       const hung = run(`
         // (the deadline passes at once: an injected clock; its handle is a
         // real Timeout, which the global clearTimeout cancels)
         identity.stateForTests().setClock({now: () => Date.now(), setTimeout: (fn, ms) => setTimeout(fn, 0)});
-        return identity.rebuildAtStart({entries: () => {}}).then(() => 'resolved', (e) => [e.code, e.message]);`);
-      assert.deepStrictEqual(hung, ['IDENTITY_START_TIMEOUT', 'the auth provider did not list its entries within 90 s']);
+        return identity.rebuildBounded({entries: () => {}}).then(() => 'resolved', (e) => [e.code, e.message]);`);
+      assert.deepStrictEqual(hung, ['IDENTITY_BUILD_TIMEOUT', 'the auth provider did not list its entries within 90 s']);
       // (the real clock: a timer left would hold the child 90 s, past run()'s 30 s)
       const done = run(`
-        const ok = await identity.rebuildAtStart({entries: (cb) => setImmediate(() => cb(null, [{apiKey: 'k-a', userName: 'a'}]))}).then(() => 'resolved', (e) => e.message);
-        const failed = await identity.rebuildAtStart({entries: (cb) => setImmediate(() => cb(new Error('the store is down')))}).then(() => 'resolved', (e) => e.message);
+        const ok = await identity.rebuildBounded({entries: (cb) => setImmediate(() => cb(null, [{apiKey: 'k-a', userName: 'a'}]))}).then(() => 'resolved', (e) => e.message);
+        const failed = await identity.rebuildBounded({entries: (cb) => setImmediate(() => cb(new Error('the store is down')))}).then(() => 'resolved', (e) => e.message);
         return {ok, failed};`);
       assert.deepStrictEqual(done, {ok: 'resolved', failed: 'the store is down'});
     });
