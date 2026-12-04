@@ -288,6 +288,30 @@ describe('auth 31: the opaque per-user id, its secret, and the operator\'s looku
       }
     });
 
+    // (a provider failing in a way no built-in one does today, made by
+    // test/fixtures/auth-provider-preload.js: the start's answer to a failed
+    // build, exit 2 and its line, never a start that ends 0 serving nothing)
+    for (const [kind, why] of [['never', 'the auth provider did not list its entries within 90 s'],
+      ['notalist', 'the auth provider answered, but not with a list of entries'], ['throws', null]]) {
+      it(`a provider at startup that ${kind === 'never' ? 'never answers' : kind === 'notalist' ? 'answers with no list' : 'answers with an entry that can\'t be read'} refuses the start with exit 2 and its line`, async () => {
+        const base = require('../helpers/test-tmp').mkdtemp('ch-auth-31p-');
+        try {
+          const auth = path.join(base, 'auth.json');
+          fs.writeFileSync(auth, '{}', {mode: 0o600});
+          const r = await startAndWait(['--no-workerThread', '--store', 'local', '--storePath', path.join(base, 'store'), '--modulePath', path.join(base, 'modules'),
+            '--moduleDataPath', path.join(base, 'md'), '--authConfigPath', auth, '--port', String(testPort(9647))],
+          {NODE_OPTIONS: `--require ${JSON.stringify(path.join(ROOT, 'test', 'fixtures', 'auth-provider-preload.js'))}`, CH_TEST_PROVIDER: kind});
+          assert.strictEqual(r.code, 2, r.output.slice(-1500));
+          const line = r.output.split('\n').find((l) => l.startsWith('identity: the id index could not be built'));
+          if (why != null) assert.strictEqual(line, `identity: the id index could not be built from --authProvider file: ${why}`, r.output.slice(-1500));
+          else assert.ok(line != null && line.startsWith('identity: the id index could not be built from --authProvider file: '), r.output.slice(-1500));
+          assert.ok(!/^Error: /m.test(r.output), r.output.slice(-1500));
+        } finally {
+          require('../helpers/test-tmp').remove(base);
+        }
+      });
+    }
+
     it('two entries yielding the same id make the rebuild fail, naming positions and no key', () => {
       const k1 = `k${hex(12)}`;
       const k2 = `k${hex(12)}`;
@@ -404,6 +428,44 @@ describe('auth 31: the opaque per-user id, its secret, and the operator\'s looku
         const next = await identity.know('k-good', () => good).then((id) => identity.lookup(id) != null, (e) => e.code);
         return {first, next};`);
       assert.deepStrictEqual(out, {first: 'IDENTITY_REFILL_TIMEOUT', next: true});
+    });
+
+    // (a provider that answers later -- sqlite, couchdb -- answers outside the
+    // rebuild's promise: a throw there, or an answer that is no list, is the
+    // rebuild's failure, never an uncaught exception that leaves it pending,
+    // which a start waits on: before, the start ended 0, serving nothing)
+    it('an answer given later that is not a list, or that throws while it is read, fails the rebuild; one given twice counts once', () => {
+      const out = run(`
+        const later = (list) => ({entries: (cb) => setImmediate(() => cb(null, list))});
+        const failed = (p) => identity.rebuild(p).then(() => 'resolved', (e) => e.message);
+        const notList = await identity.rebuild(later({not: 'a list'})).then(() => 'resolved', (e) => [e.code, e.message]);
+        // (an id with no text: String() of it throws)
+        const throws = await failed(later([{apiKey: 'k-t', userName: 't', id: Object.create(null)}]));
+        const twice = {entries: (cb) => setImmediate(() => { cb(null, [{apiKey: 'k-1', userName: 'one'}]); cb(new Error('a second answer')); })};
+        const once = await failed(twice);
+        return {notList, throws: typeof(throws) === 'string' && throws !== 'resolved', once, kept: identity.lookup(identity.idForKey('k-1')) != null};`);
+      assert.deepStrictEqual(out, {notList: ['IDENTITY_ENTRIES_INVALID', 'the auth provider answered, but not with a list of entries'], throws: true, once: 'resolved', kept: true});
+    });
+
+    // (a start's build has a deadline of its own, above couchdb's own bound on
+    // its list, so a provider answering within that is never cut short; its
+    // timer goes with the build whichever way it ends, so a start that built
+    // its index waits on nothing of it)
+    it('a start\'s build: a provider that never answers is refused at the deadline; one that answers, or fails, leaves no timer behind', () => {
+      const {START_DEADLINE_MS} = require('../../lib/identity');
+      const {LIST_MS} = require('../../lib/couchdb-adapter/couchdb-auth-provider');
+      assert.ok(START_DEADLINE_MS > LIST_MS, `${START_DEADLINE_MS} > ${LIST_MS}`);
+      const hung = run(`
+        // (the deadline passes at once: an injected clock)
+        identity.stateForTests().setClock({now: () => Date.now(), setTimeout: (fn, ms) => setImmediate(fn)});
+        return identity.rebuildAtStart({entries: () => {}}).then(() => 'resolved', (e) => [e.code, e.message]);`);
+      assert.deepStrictEqual(hung, ['IDENTITY_START_TIMEOUT', 'the auth provider did not list its entries within 90 s']);
+      // (the real clock: a timer left would hold the child 90 s, past run()'s 30 s)
+      const done = run(`
+        const ok = await identity.rebuildAtStart({entries: (cb) => setImmediate(() => cb(null, [{apiKey: 'k-a', userName: 'a'}]))}).then(() => 'resolved', (e) => e.message);
+        const failed = await identity.rebuildAtStart({entries: (cb) => setImmediate(() => cb(new Error('the store is down')))}).then(() => 'resolved', (e) => e.message);
+        return {ok, failed};`);
+      assert.deepStrictEqual(done, {ok: 'resolved', failed: 'the store is down'});
     });
 
     it('a key remembered under --debug keeps its id once a provider lists it under a stable one: its jobs are not orphaned', () => {
