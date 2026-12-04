@@ -441,6 +441,97 @@ describe('fs-broker 39: a failed resolution tells nothing of what is outside', f
         assert.deepStrictEqual(reports, [`${mode === 'enforce' ? 'readonly' : 'denied'} ${ro}/sub`]);
       } finally { await broker.closeAll(); }
     });
+
+    it(`a declared root missing with its parent is outside: making its parent would be a write outside every root (${mode})`, async function() {
+      if (WIN) return this.skip(); // (declared folders by their drive-letter paths: the namespace's Windows cases)
+      const base = fs.realpathSync(tmp.mkdtemp('broker-resolve-'));
+      const dirs = {app: path.join(base, 'app'), data: path.join(base, 'data'), tmp: path.join(base, 'tmp')};
+      Object.values(dirs).forEach((d) => fs.mkdirSync(d));
+      const deep = path.join(base, 'not-yet', 'later');
+      const namespace = createNamespace({moduleRoot: dirs.app, dataDir: dirs.data, tmpDir: dirs.tmp, mode,
+        declared: [{path: deep, access: 'rw'}], protectedPaths: []});
+      await namespace.prepare();
+      const reports = [];
+      const broker = new FsBroker({name: 'm', mode, namespace, cwd: '/', report: (rule, target) => reports.push(`${rule} ${target}`)});
+      try {
+        assert.strictEqual(await answer(broker.handle('mkdir', [`${deep}/a`, {recursive: true}])), mode === 'enforce' ? 'ENOENT' : 'EACCES');
+        assert.ok(!fs.existsSync(path.join(base, 'not-yet')), 'nothing made');
+        assert.ok(reports.includes(`escape ${deep}/a`), reports.join(', '));
+      } finally { await broker.closeAll(); }
+    });
+  }
+
+  // (Node's permission model refusing to look at a path -- under
+  // --hardened, a granted directory whose name another grant extends,
+  // nodejs/node#66812; test/fs-broker/10 runs it for real. Stubbed here:
+  // the module can't make the change below where Node refuses it, but an
+  // operator's grants can differ from --hardened's)
+  const refusing = (paths, call) => async(p, ...rest) => {
+    if (paths.includes(String(p))) throw Object.assign(new Error(`Access to this API has been restricted: ${p}`), {code: 'ERR_ACCESS_DENIED'});
+    return call(p, ...rest);
+  };
+  for (const mode of ['enforce', 'audit']) {
+    it(`a root Node refuses to look at, inside a root the module can write: never moved or replaced by the module, outside once its parent is displaced (${mode})`, async function() {
+      if (WIN) return this.skip(); // (declared folders by their drive-letter paths: the namespace's Windows cases)
+      const base = fs.realpathSync(tmp.mkdtemp('broker-resolve-'));
+      const dirs = {app: path.join(base, 'app'), data: path.join(base, 'data'), tmp: path.join(base, 'tmp'), out: path.join(base, 'outside'), proj: path.join(base, 'proj')};
+      Object.values(dirs).forEach((d) => fs.mkdirSync(d));
+      const inner = path.join(dirs.proj, 'sub', 'inner');
+      fs.mkdirSync(inner, {recursive: true});
+      const namespace = createNamespace({moduleRoot: dirs.app, dataDir: dirs.data, tmpDir: dirs.tmp, mode,
+        declared: [{path: dirs.proj, access: 'rw'}, {path: inner, access: 'rw'}], protectedPaths: []});
+      await namespace.prepare();
+      const reports = [];
+      const broker = new FsBroker({name: 'm', mode, namespace, cwd: '/', report: (rule, target) => reports.push(`${rule} ${target}`)});
+      const realpath = fsp.realpath;
+      try {
+        fs.mkdirSync(path.join(dirs.out, 'dir'));
+        if (!linkOrSkip(this, path.join(dirs.out, 'dir'), path.join(dirs.proj, 'hl'), 'dir')) return;
+        fs.mkdirSync(path.join(dirs.out, 'dir', 'inner'));
+        fs.writeFileSync(path.join(dirs.out, 'dir', 'inner', 'file-there'), 'outside the roots');
+        fsp.realpath = refusing([inner], realpath);
+        // (the root itself: neither moved nor replaced -- its own check is
+        // refused, so the call never runs)
+        await assert.rejects(broker.handle('rename', [inner, `${dirs.proj}/inner-moved`]));
+        await assert.rejects(broker.handle('rename', [`${dirs.proj}/hl`, inner]));
+        assert.ok(fs.statSync(inner).isDirectory() && !fs.lstatSync(inner).isSymbolicLink(), 'the root as it was');
+        // (its parent displaced by the operator's link: outside)
+        await broker.handle('rename', [`${dirs.proj}/sub`, `${dirs.proj}/sub-moved`]);
+        await broker.handle('rename', [`${dirs.proj}/hl`, `${dirs.proj}/sub`]);
+        const leaves = [`${inner}/file-there/x`, `${inner}/nothing-there/x`];
+        if (mode === 'enforce') {
+          const got = await alike(leaves, (leaf) => broker.handle('stat', [leaf]));
+          assert.strictEqual(got[0], 'ENOENT');
+        } else {
+          // (under audit a read gets the check's own answer, reported)
+          for (const leaf of leaves) await answer(broker.handle('stat', [leaf]));
+        }
+        for (const leaf of leaves) assert.ok(reports.includes(`escape ${leaf}`), `${leaf}: ${reports.join(', ')}`);
+      } finally {
+        fsp.realpath = realpath;
+        await broker.closeAll();
+      }
+    });
+
+    it(`Node's refusal is never an answer: a resolution or a look it refuses answers ENOENT, as outside (${mode})`, async function() {
+      const t = await setup(mode);
+      const realpath = fsp.realpath;
+      const lstat = fsp.lstat;
+      try {
+        fs.mkdirSync(path.join(t.dirs.out, 'dir'));
+        if (!linkOrSkip(this, path.join(t.dirs.out, 'dir'), path.join(t.dirs.data, 'l'), 'dir')) return;
+        fsp.realpath = refusing([path.join(t.dirs.data, 'l', 'x'), path.join(t.dirs.data, 'l')], realpath);
+        fsp.lstat = refusing([path.join(t.dirs.data, 'gated')], lstat);
+        for (const leaf of ['/data/l/x', '/data/gated/x']) {
+          assert.strictEqual(await answer(t.broker.handle('stat', [leaf])), 'ENOENT', leaf);
+          assert.ok(t.reports.includes(`escape ${leaf}`), `${leaf}: ${t.reports.join(', ')}`);
+        }
+      } finally {
+        fsp.realpath = realpath;
+        fsp.lstat = lstat;
+        await t.done();
+      }
+    });
   }
 
   // (a failure with no errno -- a code the system doesn't know, or none:

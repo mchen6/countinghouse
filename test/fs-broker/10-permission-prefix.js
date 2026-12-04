@@ -64,6 +64,9 @@ describe('fs-broker 10: permission grants that share a prefix', function() {
   // at itself is judged as one inside it, as without the grants: nothing
   // reported as leading outside, /app still read-only.
   it('a failed resolution under a module root that is such a granted directory answers as inside', function() {
+    // (in the home folder, as every case here: test-tmp's trees are inside
+    // the repository, which the child is granted, and a directory inside a
+    // grant is no grant of its own)
     base = fs.realpathSync(fs.mkdtempSync(path.join(os.homedir(), '.ch-perm-')));
     const dir = path.join(base, 'ch');
     fs.mkdirSync(dir);
@@ -90,7 +93,7 @@ describe('fs-broker 10: permission grants that share a prefix', function() {
         console.log(JSON.stringify(got));
       })();`;
     const run = spawnSync(process.execPath, ['--permission', `--allow-fs-read=${ROOT}`, `--allow-fs-read=${dir}`, `--allow-fs-read=${dir}_data`,
-      `--allow-fs-write=${dir}`, `--allow-fs-write=${dir}_data`, '-e', code], {encoding: 'utf8'});
+      `--allow-fs-write=${dir}`, `--allow-fs-write=${dir}_data`, '-e', code], {encoding: 'utf8', timeout: 25000, killSignal: 'SIGKILL'});
     // (some versions -- 22.16, 24.0 -- end the process on the refusal of a
     // stat of the directory itself, past any catch: the namespace can't be
     // prepared there, whatever the broker does)
