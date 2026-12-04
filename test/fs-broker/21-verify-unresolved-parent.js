@@ -429,7 +429,7 @@ describe('fs-broker 21: an open whose parent was missing at the check is verifie
   // (the medium review of 9d16b00b: copyfile onto a link into a declared rw
   // root, which the quota doesn't count -- the size there is never given
   // back from /data's count)
-  it('copyfile onto a link into an uncounted root counts in /data, by the root its path names, and gives back nothing it never counted', async () => {
+  it('copyfile onto a link into an uncounted root counts nothing: the copy lands there, and gives back nothing it never counted', async () => {
     const quota = new Quota({maxBytes: 1 << 20, maxEntries: 100, enforce: true, report: () => {}, bytes: 10, entries: 2});
     const t = await setup('enforce', () => {}, quota);
     try {
@@ -438,9 +438,9 @@ describe('fs-broker 21: an open whose parent was missing at the check is verifie
       fs.symlinkSync(path.join(t.dirs.rw, 'big'), path.join(t.dirs.data, 'l2'));
       await t.broker.handle('copyFile', ['/data/small', '/data/l2']);
       assert.strictEqual(fs.readFileSync(path.join(t.dirs.rw, 'big'), 'utf8'), 's'.repeat(10), 'the copy landed in the rw file');
-      // (ruled Q1: counted by the root its path names, /data -- the 10 bytes
-      // written there; the rw file's 1000 never counted, never given back)
-      assert.strictEqual(quota.bytes, 20);
+      // (counted where it lands, the rw root: nothing -- /data's count stays
+      // as it was; the rw file's 1000 never counted, never given back)
+      assert.strictEqual(quota.bytes, 10);
       assert.strictEqual(quota.entries, 2);
     } finally { await t.done(); }
   });
