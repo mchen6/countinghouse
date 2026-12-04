@@ -191,9 +191,12 @@ describe('stdio 15: countinghouse_settings, spawned', function() {
   it('with --settingsFile and --hardened, no cap given, under a trusted bound below the default: the server runs at the bound exactly', async function() {
     if (process.platform !== 'linux') this.skip();
     this.timeout(180000);
+    // (the settings file in a folder of its own: --hardened refuses a start
+    // whose settings folder holds the module folders, lib/hardened-launch.js)
     const served = async (ceiling) => {
+      fs.mkdirSync(path.join(home, 'conf'), {recursive: true});
       io = startStdio(['--workerThread', '--store', 'local', '--storePath', path.join(home, 'store'), '--modulePath', path.join(home, 'modules'),
-        '--moduleDataPath', path.join(home, 'module_data'), '--hardened', '--settingsFile', path.join(home, 'settings.json'),
+        '--moduleDataPath', path.join(home, 'module_data'), '--hardened', '--settingsFile', path.join(home, 'conf', 'settings.json'),
         '--moduleSandbox', 'enforce'], {env: ceilingEnv(ceiling)});
       await io.request({...INITIALIZE, id: 1}, 30000);
       io.notify({jsonrpc: '2.0', method: 'notifications/initialized'});
@@ -268,8 +271,9 @@ describe('stdio 15: countinghouse_settings, spawned', function() {
     this.timeout(180000);
     const UNTRUSTED = `the operator's ceiling (${FILE}) can't be trusted (the file is not owned by root), so it was not applied to --requestTimeout 90; starting anyway`;
     const served = async (ceiling, nodeArgs) => {
+      fs.mkdirSync(path.join(home, 'conf'), {recursive: true});
       io = startStdio(['--workerThread', '--store', 'local', '--storePath', path.join(home, 'store'), '--modulePath', path.join(home, 'modules'),
-        '--moduleDataPath', path.join(home, 'module_data'), '--hardened', '--settingsFile', path.join(home, 'settings.json'), '--requestTimeout', '90',
+        '--moduleDataPath', path.join(home, 'module_data'), '--hardened', '--settingsFile', path.join(home, 'conf', 'settings.json'), '--requestTimeout', '90',
         '--moduleSandbox', 'enforce'], {env: ceilingEnv(ceiling), nodeArgs});
       await io.request({...INITIALIZE, id: 1}, 30000);
       io.notify({jsonrpc: '2.0', method: 'notifications/initialized'});
@@ -301,7 +305,9 @@ describe('stdio 15: countinghouse_settings, spawned', function() {
   it('with --settingsFile under --hardened, no --requestTimeout: the child runs at any start\'s 60 s, by the ceiling handed over', async function() {
     // --hardened is tested on Linux (the sandbox jobs), as stdio 02 does
     if (process.platform !== 'linux') this.skip();
-    const file = path.join(home, 'settings.json');
+    // (in a folder of its own: --hardened refuses one that holds the module folders)
+    fs.mkdirSync(path.join(home, 'conf'), {recursive: true});
+    const file = path.join(home, 'conf', 'settings.json');
     io = startStdio(['--workerThread', '--store', 'local', '--storePath', path.join(home, 'store'),
       '--modulePath', path.join(home, 'modules'), '--moduleDataPath', path.join(home, 'module_data'), '--hardened', '--settingsFile', file,
       '--moduleSandbox', 'enforce'], {env: ceilingEnv('none')});

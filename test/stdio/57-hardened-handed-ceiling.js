@@ -88,11 +88,11 @@ describe('stdio 57: under --hardened, the server asks the ceiling its parent rea
   // a --hardened start with the module loaded by --loadModule (it lives under
   // --modulePath, as --hardened requires), the settings file holding its units.
   // (The settings file is in the store's folder, which --hardened grants
-  // write on: the tool's write takes a lock beside the file, and --hardened
-  // grants none on a folder of the operator's choosing.)
-  async function start(ceiling) {
+  // write on already, unless a case gives it a folder of its own.)
+  async function start(ceiling, folder = path.join(home, 'store')) {
     fs.mkdirSync(path.join(home, 'store'), {recursive: true});
-    const file = path.join(home, 'store', 'settings.json');
+    fs.mkdirSync(folder, {recursive: true});
+    const file = path.join(folder, 'settings.json');
     fs.writeFileSync(file, JSON.stringify({version: 1, values: {'module.weather-tool.units': 'imperial'}}));
     const dir = writeModule(path.join(home, 'modules', 'weather-tool'));
     io = startStdio(['--workerThread', '--store', 'local', '--storePath', path.join(home, 'store'),
@@ -145,4 +145,50 @@ describe('stdio 57: under --hardened, the server asks the ceiling its parent rea
     assert.ok(!io.err.includes('can\'t read the operator\'s ceiling'), withoutRedisNoise(io.err).slice(-2000));
   });
 
+  // The settings tool writes beside the file (a rename, its lock, its
+  // history): --hardened grants a folder of the file's own read and write,
+  // and refuses a start whose folder holds anything else of countinghouse's
+  // (lib/hardened-launch.js settingsFolder; each case is sandbox 18's).
+  // Before, a file outside the store couldn't be written at all.
+  it('a settings file in a folder of its own: the settings tool writes it, and its history beside it', async () => {
+    const conf = path.join(home, 'conf');
+    await start('none', conf);
+    assert.deepStrictEqual(await shown(), {units: 'imperial', maxResults: 20}, withoutRedisNoise(io.err).slice(-2000));
+    const changed = await settings({action: 'set', name: 'module.weather-tool.units', value: 'metric'});
+    assert.strictEqual(changed.result.isError, false, JSON.stringify(changed.result));
+    assert.strictEqual(JSON.parse(fs.readFileSync(path.join(conf, 'settings.json'), 'utf8')).values['module.weather-tool.units'], 'metric');
+    assert.ok(fs.existsSync(path.join(conf, 'history.jsonl')), fs.readdirSync(conf).join(' '));
+    assert.deepStrictEqual(await shown(), {units: 'metric', maxResults: 20});
+  });
+
+  // The folder is checked and granted by its real path; Node's permission
+  // model checks a path as it is spelled, so the server writes the file
+  // through the folder it was granted, not through a link to it.
+  it('a settings file given through a link to a folder of its own: the settings tool writes it all the same', async function() {
+    if (process.platform === 'win32') this.skip();
+    const conf = path.join(home, 'conf');
+    fs.mkdirSync(conf, {recursive: true});
+    fs.symlinkSync(conf, path.join(home, 'to-conf'));
+    await start('none', path.join(home, 'to-conf'));
+    assert.deepStrictEqual(await shown(), {units: 'imperial', maxResults: 20}, withoutRedisNoise(io.err).slice(-2000));
+    const changed = await settings({action: 'set', name: 'module.weather-tool.units', value: 'metric'});
+    assert.strictEqual(changed.result.isError, false, JSON.stringify(changed.result));
+    assert.strictEqual(JSON.parse(fs.readFileSync(path.join(conf, 'settings.json'), 'utf8')).values['module.weather-tool.units'], 'metric');
+    assert.ok(fs.existsSync(path.join(conf, 'history.jsonl')), fs.readdirSync(conf).join(' '));
+  });
+
+  it('a settings file whose folder holds the module folder: the start is refused, exit 2, saying why and what to do', async () => {
+    const file = path.join(home, 'settings.json');
+    fs.writeFileSync(file, JSON.stringify({version: 1, values: {}}));
+    const bad = startStdio(['--workerThread', '--store', 'local', '--storePath', path.join(home, 'store'), '--modulePath', path.join(home, 'modules'), '--moduleDataPath', path.join(home, 'module_data'),
+      '--hardened', '--settingsFile', file, '--moduleSandbox', 'enforce'], {env: ceilingEnv('none')});
+    let timer;
+    const ended = await Promise.race([bad.exited, new Promise((resolve) => { timer = setTimeout(() => resolve('running'), 20000); })]);
+    clearTimeout(timer);
+    if (ended === 'running') await bad.stop();
+    assert.strictEqual(ended.code, 2, withoutRedisNoise(bad.err));
+    const real = fs.realpathSync.native(home);
+    assert.ok(bad.err.includes(`--hardened: the settings file's folder, ${real}, holds `), withoutRedisNoise(bad.err));
+    assert.ok(bad.err.includes('move the file (--settingsFile) into a folder of its own, one that doesn\'t hold countinghouse\'s installation, module folders or store'), withoutRedisNoise(bad.err));
+  });
 });

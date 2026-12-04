@@ -951,7 +951,15 @@ files with the runtime stopped.
 (`--permission`) with read access to the install directory, `--modulePath`,
 `--moduleDataPath` and the configured config files, and write access to
 `--modulePath`, `--moduleDataPath`, `--storePath` under `--store local` (read
-too), and the SQLite auth directory. This
+too), and the SQLite auth directory. With `--settingsFile`, the settings
+file's folder is granted read and write too, where the settings tool writes
+beside the file, but only when it is a folder of the file's own (a file in
+the store needs nothing more): a start is refused when that folder is a file
+system root, is or holds your home folder, is or holds countinghouse's
+installation, the module folder, the module data folder or the store, or is
+inside countinghouse's own code (the folders its package installs) or the
+code of its dependencies, each compared by its real path. The server then
+writes the file through that real path. This
 applies to the whole process, **main thread included**, so it limits what
 any module can reach on the host even under `audit`, but cannot separate a
 module from countinghouse's own data in the directories the process may
@@ -2280,6 +2288,18 @@ and the short list of what the in-process sandbox cannot give.
   links, whose names extend each other, and is refused. npm installs and a
   symlinked `node_modules` work under `--hardened`, and pnpm installs work
   without it.
+- **`--hardened` and the settings file's folder.** Under `--hardened` with
+  `--moduleSandbox off`, any module can write the settings file, wherever it
+  sits: `--hardened` limits the server, and under `off` modules run with the
+  server's rights. A module could then change any module's settings, within
+  what each module declares and never past a value the operator's ceiling
+  fixes. Under `audit` and `enforce` no module can write it.
+  Under `--hardened`, a settings file's folder that also holds the
+  `--remoteCredentials` file, a module-settings or module-policy file, the
+  device config, the held-back list (`--heldBackFile`), module code
+  (`--modulesRoot`) or the session directory (`--sessionDir`) is granted
+  write too, so the server could rewrite what it holds. Keep the settings
+  file in a folder apart from them.
 - **Resource limits can misfire.** When the main thread's own check runs
   late (a long synchronous task, or a paused VM), it restarts the clock
   instead of blaming the worker. A main thread that is busy without

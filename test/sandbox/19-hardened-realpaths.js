@@ -18,7 +18,7 @@ const LIB = path.join(ROOT, 'lib', 'hardened-realpaths');
 // fd 3 as the relaunch does, and the install's links with it (undefined:
 // none handed). It prints what the expression `ask` gives, with r the
 // library, read once its output has closed.
-function childGives(grants, known, links, ask, ceiling) {
+function childGives(grants, known, links, ask, ceiling, settingsFile) {
   return new Promise((resolve, reject) => {
     const code = `const r = require(${JSON.stringify(LIB)}); r.receive(); process.stdout.write(JSON.stringify(${ask}));`;
     const flags = ['--permission'].concat(grants.map((g) => `--allow-fs-read=${g}`), [`--allow-fs-read=${path.dirname(LIB)}`]);
@@ -29,7 +29,7 @@ function childGives(grants, known, links, ask, ceiling) {
     child.stdout.on('data', (c) => { out += c; });
     child.stderr.on('data', (c) => { err += c; });
     child.on('close', () => { try { resolve(JSON.parse(out)); } catch (e) { reject(new Error(`the child printed ${JSON.stringify(out)}; stderr: ${err.slice(-2000)}`)); } });
-    realpaths.send(child, known, links, ceiling);
+    realpaths.send(child, known, links, ceiling, settingsFile);
   });
 }
 
@@ -280,5 +280,16 @@ describe('sandbox 19: --hardened precomputed real paths', function() {
     }
     const none = await childGives([], {}, {}, ask, undefined);
     assert.deepStrictEqual(none, {handed: 'none', read: {state: 'untrusted', file: '/etc/countinghouse/ceiling.json', problem: 'the relaunching process handed the server no ceiling', hardened: true}});
+  });
+
+  // The settings file by the spelling of the folder the parent granted (its
+  // real path: lib/hardened-launch.js permissionFlags), for the server to
+  // reach it by; an absolute path or none.
+  it('the settings file\'s granted spelling travels on fd 3; none, or one not absolute, is none', async () => {
+    const ask = `(r.settingsFile() === undefined ? 'none' : r.settingsFile())`;
+    const file = path.join(path.parse(process.cwd()).root, 'srv', 'conf', 'settings.json');
+    assert.strictEqual(await childGives([], {}, {}, ask, undefined, file), file);
+    assert.strictEqual(await childGives([], {}, {}, ask, undefined, undefined), 'none');
+    assert.strictEqual(await childGives([], {}, {}, ask, undefined, path.join('conf', 'settings.json')), 'none');
   });
 });

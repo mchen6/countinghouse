@@ -317,6 +317,15 @@ if (process.permission != null) {
     console.error(e.message);
     process.exit(2);
   }
+  // The settings file through the folder its parent granted, by its real
+  // path (Node's permission model checks a path as it is spelled, and the
+  // parent walked the folder's links by this spelling): before anything
+  // walks or reads it (startProblem, below; the ceiling; the settings tool)
+  var handedSettingsFile = require('./lib/hardened-realpaths').settingsFile();
+  if (options.hardened === true && handedSettingsFile != null && options.settingsFile != null &&
+      require('path').basename(handedSettingsFile) === require('path').basename(options.settingsFile)) {
+    options.settingsFile = handedSettingsFile;
+  }
 }
 // Under the permission model without that hand-over (node --permission by
 // hand, not --hardened): the links the install is reached through cannot be
@@ -497,7 +506,16 @@ if (options.hardened === true && process.permission == null) {
   // them and sends the results; the probe checks any granted directory it did
   // not resolve, and refuses clearly instead of failing after the relaunch.
   var realpathRecorder = require('./lib/hardened-realpaths').recorder(require('fs').realpathSync.native);
-  var hardenedFlags = hardenedLaunch.permissionFlags(options, __dirname, process.cwd(), realpathRecorder.realpath);
+  var hardenedFlags;
+  var hardenedGranted = {};
+  try {
+    hardenedFlags = hardenedLaunch.permissionFlags(options, __dirname, process.cwd(), realpathRecorder.realpath, hardenedGranted);
+  } catch (e) {
+    // the settings file's folder, which may not be granted write
+    if (e == null || typeof(e.refusal) !== 'string') throw e;
+    console.error(e.refusal);
+    process.exit(2);
+  }
   hardenedLaunch.precompute(options, __dirname, realpathRecorder);
   // Skipped: what the parent resolved, and what those resolved to (the child
   // receives a real path as an answer; it never resolves one again).
@@ -557,7 +575,10 @@ if (options.hardened === true && process.permission == null) {
   // is handed this process's read, the start's own when it made one, and
   // reads none itself; lib/settings-ceiling.js readCeiling)
   var handedCeiling = require('./lib/settings-ceiling').handOver(startCeiling !== undefined ? startCeiling : readStartCeiling());
-  hardenedLaunch.relaunch(hardenedFlags, realpathRecorder.known(), handedCeiling);
+  // the settings file by the spelling of the folder granted: the link walk
+  // handed over (relaunch, fs-broker serverLinkPlaces) and the server use it
+  if (hardenedGranted.settingsFile != null) options.settingsFile = hardenedGranted.settingsFile;
+  hardenedLaunch.relaunch(hardenedFlags, realpathRecorder.known(), handedCeiling, hardenedGranted.settingsFile);
   // (a refusal only the child can make comes after it: the parent can't know it)
   if (startNotice != null) console.error(startNotice);
   // (this process's top level ends here: it waits for the server it started,
