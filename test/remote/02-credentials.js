@@ -191,6 +191,17 @@ describe('remote 02: version 2, by module', () => {
     shapes.forEach((t) => assert.throws(() => credentials.loadFile(v2file(t)), /--remoteCredentials/, t));
   });
 
+  // (as version 1: fetch takes HTTP whitespace off a header value's ends, so the slot's value is held as sent; nothing
+  // left is no credential, as unset)
+  it('a bound slot\'s value with whitespace at its ends is sent without it; one of whitespace alone is unset', () => {
+    const l = load(BOUND);
+    const entry = entryOf(l, '@countinghouse/ch-access-github');
+    const c = credentials.resolveModuleCredential(GHV2, {[SLOT1]: `\t ${TOKEN}\r\n`}, entry, '@countinghouse/ch-access-github');
+    assert.strictEqual(c.value, `Bearer ${TOKEN}`);
+    assert.deepStrictEqual(credentials.resolveModuleCredential(GHV2, {[SLOT1]: ' \t\n'}, entry, '@countinghouse/ch-access-github'),
+      {missing: 'unset', variable: 'GITHUB_TOKEN', origin: ORIGIN});
+  });
+
   it('resolves only the module\'s own binding: the bound module sends its slot\'s value, under its declared header', () => {
     const l = load(BOUND);
     const env = {[SLOT1]: TOKEN, GITHUB_TOKEN: OTHER};

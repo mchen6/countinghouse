@@ -8,7 +8,7 @@ const path   = require('path');
 const {ROOT, startServer, stopServer, mcpCall, waitFor} = require('../helpers/sandbox-server');
 const {testPort} = require('../helpers/test-env');
 const {toolOutput} = require('../helpers/tool-result');
-const {startRemoteServer} = require('../helpers/remote-mcp-server');
+const {startRemoteServer, DEEP_RAW} = require('../helpers/remote-mcp-server');
 require('../../lib/logger').createLogger();
 
 const REMOTE = testPort(9722);
@@ -149,9 +149,10 @@ describe('remote 06: tools/list at load, in the registry', function() {
 
   // (every rule a listing can fail says which on the load line: a schema nested past the bound, with a credential or
   // none, and two keys that clean to one; never a stack overflow's words)
-  const failedLine = async (listed, {credential = true} = {}) => {
+  const failedLine = async (listed, {credential = true, mode = null} = {}) => {
     remote = await startRemoteServer(REMOTE);
     remote.listed = listed;
+    if (mode != null) remote.setMode(mode);
     const LOG = require('../../lib/logger');
     const lines = [];
     const savedI = LOG.I;
@@ -182,9 +183,18 @@ describe('remote 06: tools/list at load, in the registry', function() {
       });
     }
   }
-  it('two keys that clean to one fail the listing, said as that', async () => {
+  // (a schema nested far past any stack, written raw: the depth bound reads it first, by a stack of its own, before
+  // JSON.stringify or the cleaning, which recurse)
+  for (const credential of [true, false]) {
+    it(`a schema nested ${DEEP_RAW} levels fails the listing as the depth bound (${credential ? 'a credential' : 'none'})`, async () => {
+      const line = await failedLine(null, {credential, mode: 'deeprawlist'});
+      assert.ok(line.includes('tools/list failed (REMOTE_PROTOCOL: ') && line.includes('nested deeper than 256 levels')
+        && !line.includes('call stack'), line);
+    });
+  }
+  it('two keys that clean to one fail the listing, said as that, of the listing', async () => {
     const line = await failedLine([{name: 'echo_text', inputSchema: {type: 'object', properties: {[`x${TOKEN}`]: {}, 'x<credential>': {}}}}]);
-    assert.ok(line.includes('tools/list failed (REMOTE_PROTOCOL: ') && line.includes('names the credential in two keys') && !line.includes(TOKEN), line);
+    assert.ok(line.includes('tools/list failed (REMOTE_PROTOCOL: ') && line.includes('the listing names the credential in two keys') && !line.includes(TOKEN), line);
   });
 
   // Reviewer, 2026-11-11: allowed but unset, the remote is disabled for

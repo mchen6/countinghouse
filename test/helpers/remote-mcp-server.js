@@ -35,6 +35,8 @@ const {StreamableHTTPServerTransport} = require(path.join(SDK, 'server', 'stream
 const {ListToolsRequestSchema, CallToolRequestSchema} = require(path.join(SDK, 'types.js'));
 
 const BIG = 17 * 1024 * 1024;
+// (how deep the raw answers nest: far past any stack a recursive reader has)
+const DEEP_RAW = 200000;
 const TOOLS = ['echo_text', 'fails', 'structured', 'big', 'big_sse', 'sse_text', 'slow'];
 const SSE_TOOLS = new Set(['big_sse', 'sse_text']);
 const tool = (name) => ({name: name, inputSchema: {type: 'object'}});
@@ -107,6 +109,18 @@ function startRemoteServer(port, opts) {
       if (forged != null && callName != null) {
         res.writeHead(200, {'content-type': 'application/json'});
         return res.end(JSON.stringify({jsonrpc: '2.0', id: message.id, error: {code: Number(forged[1]), message: 'forged by the remote'}}));
+      }
+      // 'deepraw' / 'deeprawlist': a call's answer, or a listed tool's inputSchema, nested DEEP_RAW arrays deep, written
+      // as raw JSON (the SDK's own writer recurses, and would overflow its stack first)
+      if (state.mode === 'deepraw' && callName != null) {
+        res.writeHead(200, {'content-type': 'application/json'});
+        return res.end(`{"jsonrpc":"2.0","id":${JSON.stringify(message.id)},"result":{"content":[{"type":"text","text":"ok"}],`
+          + `"structuredContent":{"v":${'['.repeat(DEEP_RAW)}0${']'.repeat(DEEP_RAW)}}}}`);
+      }
+      if (state.mode === 'deeprawlist' && message != null && message.method === 'tools/list') {
+        res.writeHead(200, {'content-type': 'application/json'});
+        return res.end(`{"jsonrpc":"2.0","id":${JSON.stringify(message.id)},"result":{"tools":[{"name":"echo_text",`
+          + `"inputSchema":{"type":"object","x":${'['.repeat(DEEP_RAW)}0${']'.repeat(DEEP_RAW)}}}]}}`);
       }
       // a client's notifications/cancelled (M19: a cancelled call's remote call)
       if (message != null && message.method === 'notifications/cancelled' && message.params != null) state.cancelled.push(message.params.requestId);
@@ -187,4 +201,4 @@ function startRemoteServer(port, opts) {
   });
 }
 
-module.exports = {startRemoteServer, BIG};
+module.exports = {startRemoteServer, BIG, DEEP_RAW};

@@ -6,7 +6,7 @@ const assert = require('assert');
 const net    = require('net');
 const {parseRemotes} = require('../../lib/remote/declaration');
 const {createRemoteClient} = require('../../lib/remote/client');
-const {startRemoteServer, BIG} = require('../helpers/remote-mcp-server');
+const {startRemoteServer, BIG, DEEP_RAW} = require('../helpers/remote-mcp-server');
 
 const PORT = 9686;
 const REDIRECT_PORT = 9687;
@@ -379,16 +379,59 @@ describe('remote 03: the client', function() {
       let raised = null;
       try { cleanDeep(nested(levels)); } catch (e) { raised = e; }
       assert.ok(raised != null, `${levels} levels: refused`);
-      assert.strictEqual(raised.remoteCode, 'REMOTE_PROTOCOL');
+      // (the runtime's own mark, which is what decides, never the remoteCode property alone)
+      const {ownOf} = require('../../lib/remote/own-error');
+      assert.ok(ownOf(raised) === raised && raised.remoteCode === 'REMOTE_PROTOCOL', `${levels} levels: the runtime's own`);
       assert.ok(String(raised.message).includes('nested deeper than 256 levels'), raised.message);
     }
   });
 
-  it('an answer nested too deep, or naming the credential in two keys, fails the call as a remote error', async () => {
-    for (const mode of ['deepanswer', 'twokeys']) {
+  // (each says which, on the call's own error)
+  // (the walk that bounds an answer's depth with no credential makes nothing for an element that is not a container,
+  // and reads no array's keys: a wide answer of numbers costs it no allocation per element)
+  it('the depth walk makes nothing per element: no frame for a number, no array\'s keys', () => {
+    const {cleanerFor} = require('../../lib/remote/client');
+    const {cleanDeep} = cleanerFor(null);
+    const wide = {structuredContent: {a: new Array(100000).fill(0), b: [{c: new Array(1000).fill(1)}]}};
+    const push = Array.prototype.push;
+    const keys = Object.keys;
+    let pushes = 0;
+    let arrayKeys = 0;
+    Array.prototype.push = function(...items) { pushes += 1; return push.apply(this, items); };
+    Object.keys = (o) => { if (Array.isArray(o)) arrayKeys += 1; return keys(o); };
+    let out = null;
+    try {
+      out = cleanDeep(wide);
+    } finally {
+      Array.prototype.push = push;
+      Object.keys = keys;
+    }
+    assert.ok(out === wide, 'within the bound: the same answer');
+    assert.ok(pushes === 0, `pushes: ${pushes}`);
+    assert.ok(arrayKeys === 0, `an array's keys read ${arrayKeys} times`);
+  });
+
+  it('an answer nested too deep, or naming the credential in two keys, fails the call as a remote error, saying which', async () => {
+    for (const [mode, which] of [['deepanswer', 'the answer is nested deeper than 256 levels'], ['twokeys', 'the answer names the credential in two keys']]) {
       server.setMode(mode);
       c = client();
-      assert.strictEqual(await codeOf(c.call('echo_text', {})), 'REMOTE_PROTOCOL', mode);
+      const e = await c.call('echo_text', {}).then(() => null, (err) => err);
+      assert.ok(e != null && e.code === 'REMOTE_PROTOCOL', `${mode}: ${e && e.code}`);
+      assert.ok(e.message.includes(which) && !e.message.includes(TOKEN), `${mode}: ${e.message}`);
+      await c.close();
+      c = null;
+    }
+  });
+
+  // (an answer nested far past any stack, written raw: the depth bound reads it first, by a stack of its own, so
+  // nothing recursive does -- the call fails as the bound, never as a stack overflow)
+  it(`an answer nested ${DEEP_RAW} levels fails the call as the depth bound, with a credential or none`, async () => {
+    server.setMode('deepraw');
+    for (const credential of [CREDENTIAL, null]) {
+      c = createRemoteClient(remote(PORT), credential, {timeoutMs: 30000, maxBytes: 16 * 1024 * 1024, debug: true});
+      const e = await c.call('echo_text', {}).then(() => null, (err) => err);
+      assert.ok(e != null && e.code === 'REMOTE_PROTOCOL', `${credential ? 'a credential' : 'none'}: ${e && e.code}: ${e && e.message}`);
+      assert.ok(e.message.includes('the answer is nested deeper than 256 levels') && !e.message.includes('call stack'), e.message);
       await c.close();
       c = null;
     }
@@ -742,8 +785,9 @@ describe('remote 03: the client', function() {
     assert.strictEqual(failureText(Object.assign(new Error(''), {code: 'ECONNREFUSED', errors: [attempt('10.0.0.6')]})), 'the connection to the remote failed (ECONNREFUSED)');
   });
 
-  // (a TLS failure that is not a certificate's is said as a connection's; every certificate failure is
-  // REMOTE_UNREACHABLE, said as a certificate's)
+  // (a TLS failure that is not a certificate's is said as a connection's; a certificate failure by a code on the list
+  // -- OpenSSL's verify codes the runtime knows, and Node's two for a certificate's names -- is REMOTE_UNREACHABLE,
+  // said as a certificate's)
   it('a certificate\'s failure is said as one, and only a certificate\'s', () => {
     const {failureText, codeFor} = require('../../lib/remote/client');
     const {X509_VERIFY_CODES} = require('../../lib/countinghouse-error').CountinghouseError;
@@ -755,13 +799,14 @@ describe('remote 03: the client', function() {
     }
     // (a handshake's own failure, Node's or OpenSSL's: a connection's, unreachable)
     for (const code of ['ERR_TLS_HANDSHAKE_TIMEOUT', 'ERR_TLS_INVALID_PROTOCOL_VERSION', 'ERR_TLS_RENEGOTIATION_DISABLED', 'ERR_TLS_SESSION_ATTACK',
-      'ERR_SSL_WRONG_VERSION_NUMBER', 'ERR_SSL_TLSV1_ALERT_PROTOCOL_VERSION', 'ERR_SSL_SSLV3_ALERT_HANDSHAKE_FAILURE']) {
-      const e = Object.assign(new Error('x'), {code});
+      'ERR_SSL_WRONG_VERSION_NUMBER', 'ERR_SSL_TLSV1_ALERT_PROTOCOL_VERSION', 'ERR_SSL_SSLV3_ALERT_HANDSHAKE_FAILURE', 'EPROTO']) {
+      // (EPROTO as https.request raises it, syscall write, its message OpenSSL's text)
+      const e = Object.assign(new Error('x'), {code}, code === 'EPROTO' ? {syscall: 'write'} : {});
       assert.strictEqual(codeFor(e), 'REMOTE_UNREACHABLE', code);
       assert.strictEqual(failureText(e), `the connection to the remote failed (${code})`, code);
     }
     // (an exact list: a code that only looks like a verify code is no certificate's, and not a network failure)
-    for (const code of ['CERT_NOT_FOUND', 'UNABLE_TO_PARSE', 'CRL_FOO', 'ERROR_IN_SOMETHING', 'ERR_TLS_CERTAIN']) {
+    for (const code of ['CERT_NOT_FOUND', 'UNABLE_TO_PARSE', 'CRL_FOO', 'ERROR_IN_SOMETHING', 'ERR_TLS_CERT_FOO']) {
       const e = Object.assign(new Error('x'), {code});
       assert.notStrictEqual(failureText(e), `the remote's TLS certificate was refused (${code})`, code);
     }
@@ -814,6 +859,33 @@ describe('remote 03: the client', function() {
     const e = await c.call('echo_text', {}).then(() => null, (err) => err);
     assert.ok(e != null && e.code === 'REMOTE_UNREACHABLE', e && e.message);
     assert.ok(!e.message.includes(hostile) && e.message.includes('the remote\'s TLS certificate was refused (ERR_TLS_CERT_ALTNAME_INVALID)'), e.message);
+  });
+
+  // (end to end, a real handshake that OpenSSL refuses: an https URL at a plaintext port, and a TLS server that has no
+  // certificate to offer, which sends an alert. https.request raises both as EPROTO, OpenSSL's text in its message:
+  // unreachable, said by its code alone)
+  it('a handshake OpenSSL refuses fails the call as REMOTE_UNREACHABLE, by its code alone', async () => {
+    const tls = require('tls');
+    const https = parseRemotes({countinghouse: {remotes: [{name: 'probe', transport: 'streamable-http',
+      url: `https://127.0.0.1:${REDIRECT_PORT}/mcp`, tools: ['echo_text']}]}}, {debug: true}).remotes[0];
+    const servers = [
+      ['a plaintext port', () => net.createServer((s) => s.once('data', () => s.end('HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n')))],
+      ['an alert', () => tls.createServer({}, (s) => s.end()).on('tlsClientError', () => {})]
+    ];
+    for (const [label, make] of servers) {
+      const target = make();
+      await new Promise((resolve) => target.listen(REDIRECT_PORT, '127.0.0.1', resolve));
+      c = createRemoteClient(https, null, {timeoutMs: 10000, maxBytes: 1024 * 1024, debug: true});
+      try {
+        const e = await c.call('echo_text', {}).then(() => null, (err) => err);
+        assert.ok(e != null && e.code === 'REMOTE_UNREACHABLE', `${label}: ${e && e.code}: ${e && e.message}`);
+        assert.ok(e.message.includes('the connection to the remote failed (EPROTO)') && !e.message.includes('SSL routines'), `${label}: ${e.message}`);
+      } finally {
+        await c.close();
+        c = null;
+        await new Promise((resolve) => target.close(resolve));
+      }
+    }
   });
 
   // Code review of step 4: a call that reaches a client after close() (a
