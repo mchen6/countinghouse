@@ -180,6 +180,37 @@ describe('stdio 17: the operator\'s ceiling (part 3, section 4)', () => {
     }
   });
 
+  // Under --hardened (Node's permission model) the server may not even look
+  // at the ceiling's path: it can't be trusted, and says it is --hardened
+  // that keeps it from reading it, not the file. EACCES from the OS, or
+  // ERR_ACCESS_DENIED outside the permission model, keeps the file's words.
+  it('under --hardened the ceiling can\'t be read: untrusted, marked hardened; any other refusal keeps the file\'s words', () => {
+    const denied = (code) => Object.assign(fakeFs(ROOTDIRS), {lstatSync: () => { const e = new Error(code); e.code = code; throw e; }});
+    const hard = readCeiling({platform: 'linux', fs: denied('ERR_ACCESS_DENIED'), permission: true});
+    assert.deepStrictEqual(hard, {state: 'untrusted', file: '/etc/countinghouse/ceiling.json', problem: 'it cannot be examined under --hardened (ERR_ACCESS_DENIED)', hardened: true});
+    for (const [code, permission] of [['EACCES', true], ['EACCES', false], ['ERR_ACCESS_DENIED', false]]) {
+      const r = readCeiling({platform: 'linux', fs: denied(code), permission});
+      assert.deepStrictEqual(r, {state: 'untrusted', file: '/etc/countinghouse/ceiling.json', problem: `it cannot be examined (${code}); it and its directory must be readable by every user`}, `${code} ${permission}`);
+    }
+  });
+
+  // node under --permission, reading only the checkout, running code -> its stdout
+  const execNode = (root, code) => require('child_process').execFileSync(process.execPath, ['--permission', `--allow-fs-read=${root}`, '-e', code],
+    {cwd: root, encoding: 'utf8', timeout: 20000});
+  it('the real reader under --permission with no grant for the ceiling\'s path: hardened', function() {
+    this.timeout(30000);
+    const root = path.join(__dirname, '..', '..');
+    const out = execNode(root, "process.stdout.write(JSON.stringify(require('./lib/settings-ceiling').readCeiling()))");
+    const r = JSON.parse(out);
+    assert.strictEqual(r.state, 'untrusted', out);
+    assert.strictEqual(r.hardened, true, out);
+    // (Windows' path: finding ProgramData starts PowerShell, refused under --permission too, so said as --hardened's;
+    // run here as win32 on every OS: the refusal comes before any PowerShell would)
+    const win = execNode(root, "process.stdout.write(JSON.stringify(require('./lib/settings-ceiling').readCeiling({platform: 'win32'})))");
+    assert.deepStrictEqual(JSON.parse(win), {state: 'untrusted', file: '%ProgramData%\\countinghouse\\ceiling.json',
+      problem: 'ProgramData could not be found under --hardened (ERR_ACCESS_DENIED)', hardened: true}, win);
+  });
+
   it('the real reader, on this OS: a file this test wrote is not trusted, and says why', function() {
     this.timeout(30000);
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-ceiling-'));
