@@ -2,9 +2,11 @@
 // roots. When a path through a link fails to resolve with anything but
 // ENOENT -- ENOTDIR through a file, EACCES on a folder it can't search,
 // ELOOP -- the errno is the module's only where the failing component is
-// provably inside a root: a walk from the root's real path that never looks
-// at a path whose parent is in no root finds it there, and answers with its
-// own errno. Any other failure answers as a path leading outside does
+// provably inside a root: a walk from the root's real path finds it there,
+// and answers with its own errno. Out of every root the walk looks only at
+// a root's own real path and that path's parent (rootPlace: is the root
+// where the operator put it); it never looks at any other path whose
+// parent is in no root. Any other failure answers as a path leading outside does
 // (place's escape: ENOENT under enforce; under audit a read gets the
 // check's answer and is reported escape, a write is EACCES, denied).
 // - Through a link out: to a file, a folder it can't search, a loop, or
@@ -298,7 +300,10 @@ describe('fs-broker 39: a failed resolution tells nothing of what is outside', f
             const got = await answer(t.broker.handle(...args(p)));
             assert.strictEqual(got, want, `${op} ${p}`);
             assert.deepStrictEqual(fs.readdirSync(t.dirs.app), [], `${op} ${p}: nothing made in /app`);
-            for (const r of rules) assert.ok(t.reports.includes(`${r} ${p}`), `${op} ${r} ${p}: ${t.reports.join(', ')}`);
+            // (mkdtemp's folder is made in the one holding its prefix: that
+            // folder is the one judged, and reported)
+            const at = op === 'mkdtemp' ? path.posix.dirname(p) : p;
+            for (const r of rules) assert.ok(t.reports.includes(`${r} ${at}`), `${op} ${r} ${at}: ${t.reports.join(', ')}`);
             said[link].push(`${op} ${got} ${t.reports.map((r) => r.split(' ')[0]).join('+')}`);
           }
         }
@@ -703,7 +708,8 @@ describe('fs-broker 39: a failed resolution tells nothing of what is outside', f
   }
 
   // (the walk's own lstats: checkHost's look at a leaf under a parent it
-  // resolved, outside too, for the denied set, is not the walk's)
+  // resolved, outside too, for the denied set, is not the walk's; nor is
+  // rootPlace's look at a root's own real path and its parent)
   for (const mode of ['enforce', 'audit']) {
     it(`the walk never lstats a path whose parent is in no root (${mode})`, async function() {
       const t = await setup(mode);
