@@ -1005,6 +1005,15 @@ describe('stdio 14: countinghouse_settings', () => {
       assert.deepStrictEqual(await t.set('requestTimeout', '10s'), {name: 'requestTimeout', old: 60000, new: 10000, applies: 'now'});
     });
 
+    it('under --hardened the ceiling can\'t be read: every loosening refused, saying so and what still works; tightening still works', async () => {
+      const t = withCeiling({state: 'untrusted', file: '/etc/countinghouse/ceiling.json', problem: 'it cannot be examined under --hardened (ERR_ACCESS_DENIED)', hardened: true});
+      for (const [name, value] of [['maxOutputBytes', '64MiB'], ['autoUpgrade', 'on'], ['moduleSandbox', 'audit']]) {
+        const err = await refused(t.set(name, value), 'SETTING_CEILING_HARDENED');
+        assert.strictEqual(err.message, "This server runs with --hardened, which keeps it from reading the operator's ceiling file (/etc/countinghouse/ceiling.json, if there is one), so no setting can be loosened in conversation; nothing was changed. A tighter value still works. To loosen it, whoever starts this server can give the value as a start option (still held to any ceiling), or start it without --hardened.");
+      }
+      assert.deepStrictEqual(await t.set('requestTimeout', '10s'), {name: 'requestTimeout', old: 60000, new: 10000, applies: 'now'});
+    });
+
     // The reviewer's finding after #283: with a ceiling under the default
     // and nothing stored, ch-local starts the runtime at the ceiling. The
     // tool went by the file's default (16 MiB): get said 16 MiB, and a set
