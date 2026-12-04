@@ -492,6 +492,24 @@ describe('fs-broker 38: links never take a module past its roots', function() {
       Object.assign(identity, saved);
       await t.done();
     }
+    // (audit's open for writing whose file can't be told: an existing file
+    // and a create, each asking the stub)
+    const u = await setup('audit');
+    try {
+      fs.writeFileSync(path.join(u.dirs.data, 'a'), 'aaaa');
+      identity.sameKnownFile = () => false;
+      identity.differentKnownFile = () => false;
+      for (const [told, want] of [[false, 'ENOENT'], [true, 'ok']]) {
+        identity.untoldFile = () => told;
+        for (const n of ['a', `new-${told}`]) {
+          const got = await u.broker.handle('writeFile', [`/data/${n}`, 'x', 'w']).then(() => 'ok', (e) => e.code);
+          assert.strictEqual(got, want, `${n}: the untold check asked the stub`);
+        }
+      }
+    } finally {
+      Object.assign(identity, saved);
+      await u.done();
+    }
   });
 
   it('F5 (enforce): a copy judges the link at each end before the other end, the quota or the source\'s open answers', async function() {

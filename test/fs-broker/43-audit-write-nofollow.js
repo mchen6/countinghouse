@@ -16,6 +16,7 @@ const fsp = require('fs/promises');
 const path = require('path');
 const {createNamespace} = require('../../lib/fs-broker/namespace');
 const {FsBroker, identity} = require('../../lib/fs-broker/broker');
+const {DeniedSet} = require('../../lib/fs-broker/denied');
 const tmp = require('../helpers/test-tmp').forFile(['audit-nofollow-']);
 
 const WIN = process.platform === 'win32';
@@ -93,6 +94,15 @@ describe('fs-broker 43: a write open under audit never follows a link the check 
   const unstub = () => { while (stubbed.length > 0) { const [obj, key, was] = stubbed.pop(); obj[key] = was; } };
   afterEach(unstub);
 
+  it('which identities can\'t be told apart: only an unknown one at the check, against a file on its volume', () => {
+    const u = identity.untoldFile;
+    assert.strictEqual(u({dev: 7n, ino: 0n}, {dev: 7n, ino: 0n}), true, 'a volume with no file ids');
+    assert.strictEqual(u({dev: 7n, ino: 0n}, {dev: 7n, ino: 9n}), true, 'unknown at the check');
+    assert.strictEqual(u({dev: 7n, ino: 5n}, {dev: 7n, ino: 0n}), false, 'known at the check, unknown opened: a difference');
+    assert.strictEqual(u({dev: 7n, ino: 0n}, {dev: 8n, ino: 0n}), false, 'another volume: a difference');
+    assert.strictEqual(u(null, {dev: 7n, ino: 0n}), false);
+  });
+
   for (const mode of ['enforce', 'audit']) {
     for (const [name, there, op] of WRITES) {
       it(`${name}: a file swapped for a link out after the check writes nothing outside, reported (${mode})`, async function() {
@@ -105,9 +115,10 @@ describe('fs-broker 43: a write open under audit never follows a link the check 
           assert.ok(t.swapped(), 'the swap ran');
           assert.strictEqual(got, 'ENOENT', name);
           assert.strictEqual(fs.readFileSync(path.join(t.dirs.out, 'there'), 'utf8'), 'outside the roots', 'nothing written or cut outside');
-          // (Windows: the check after the open, whose rule names what it found)
-          if (WIN) assert.strictEqual(t.reports.length, 1, `reported: ${t.reports}`);
-          else assert.deepStrictEqual(t.reports, ['link-appeared /data/g'], 'reported as what it is');
+          // (Windows, which has no O_NOFOLLOW: the checks after the open,
+          // whose rule names what they found -- the link's file where a file
+          // was at the name at the check, the link itself where none was)
+          assert.deepStrictEqual(t.reports, [WIN && there ? 'escape /data/g' : 'link-appeared /data/g'], 'reported as what it is');
           assert.strictEqual(t.broker.fds.size, 0, 'no descriptor handed out');
         } finally { await t.done(); }
       });
@@ -162,9 +173,8 @@ describe('fs-broker 43: a write open under audit never follows a link the check 
           // says the descriptor is: Linux; elsewhere it stays, empty, never
           // removed by a path a host process could swap -- test 21)
           if (process.platform === 'linux') assert.deepStrictEqual(fs.readdirSync(t.dirs.out), ['there'], `${name}: nothing made outside`);
-          // (landed outside every root: an escape)
-          if (WIN) assert.strictEqual(t.reports.length, 1, `${name}: reported (${t.reports})`);
-          else assert.deepStrictEqual(t.reports, [`escape ${op[1][op[0] === 'copyFile' ? 1 : 0]}`], name);
+          // (landed outside every root: an escape, on every OS)
+          assert.deepStrictEqual(t.reports, [`escape ${op[1][op[0] === 'copyFile' ? 1 : 0]}`], name);
           assert.strictEqual(t.broker.fds.size, 0);
         } finally { await t.done(); }
       }
@@ -200,13 +210,15 @@ describe('fs-broker 43: a write open under audit never follows a link the check 
         fs.writeFileSync(path.join(t.dirs.data, 'g'), 'abcdef');
         stub(identity, 'sameKnownFile', () => false);
         stub(identity, 'differentKnownFile', () => false);
+        stub(identity, 'untoldFile', () => true);
         const got = await answer(t.broker.handle('writeFile', ['/data/g', 'X', 'r+']));
         assert.strictEqual(got, mode === 'enforce' ? 'ENOENT' : 'ok', 'untold');
         assert.strictEqual(fs.readFileSync(path.join(t.dirs.data, 'g'), 'utf8'), mode === 'enforce' ? 'abcdef' : 'Xbcdef', 'untold: written under audit only');
-        assert.deepStrictEqual(t.reports, ['escape /data/g'], 'untold: reported in both');
+        // (audit: once for the volume, as unverified -- not once a file)
+        assert.deepStrictEqual(t.reports, [mode === 'enforce' ? 'escape /data/g' : 'unverified /data/g'], 'untold: reported in both');
         t.reports.length = 0;
         assert.strictEqual(await answer(t.broker.handle('writeFile', ['/data/new', 'X', 'w'])), mode === 'enforce' ? 'ENOENT' : 'ok', 'untold, a create');
-        assert.deepStrictEqual(t.reports, ['escape /data/new'], 'untold, a create: reported');
+        assert.deepStrictEqual(t.reports, mode === 'enforce' ? ['escape /data/new'] : [], 'untold, a create: enforce reports its refusal; audit has reported the volume');
         assert.strictEqual(t.broker.fds.size, 0);
       } finally {
         unstub();
@@ -232,6 +244,119 @@ describe('fs-broker 43: a write open under audit never follows a link the check 
       } finally { await u.done(); }
     });
 
+    // (under audit, untold writes on one volume spend one report, not the
+    // broker's budget: a refusal after many of them is still reported --
+    // enforce refuses each, every refusal its own report)
+    if (mode === 'audit') it(`many writes whose identity can't be told report their volume once; a refusal after them is still reported (${mode})`, async() => {
+      const t = await setup(mode, null);
+      try {
+        stub(identity, 'sameKnownFile', () => false);
+        stub(identity, 'differentKnownFile', () => false);
+        stub(identity, 'untoldFile', () => true);
+        for (let i = 0; i < 120; i++) await answer(t.broker.handle('writeFile', [`/data/n${i}`, 'X', 'w']));
+        unstub();
+        assert.deepStrictEqual(t.reports, ['unverified /data/n0']);
+        fs.writeFileSync(path.join(t.dirs.data, 'g'), 'abcdef');
+        t.broker.hooks.afterCheck = async(syscall, host) => {
+          if (String(host) !== path.join(t.dirs.data, 'g')) return;
+          t.broker.hooks.afterCheck = null;
+          fs.writeFileSync(path.join(t.dirs.data, 'other'), 'other!');
+          fs.renameSync(path.join(t.dirs.data, 'other'), host);
+        };
+        assert.strictEqual(await answer(t.broker.handle('writeFile', ['/data/g', 'Y', 'r+'])), 'ENOENT');
+        assert.ok(t.reports.includes('escape /data/g'), `reported (${t.reports.length} reports)`);
+      } finally { await t.done(); }
+    });
+
+    // (and the other way round: a budget already spent still lets a
+    // volume's one report through)
+    if (mode === 'audit') it(`a volume whose writes can't be told is reported after the report budget is spent (${mode})`, async() => {
+      const t = await setup(mode, null);
+      try {
+        for (let i = 0; i < 200; i++) t.broker.report('escape', `/data/spent-${i}`);
+        assert.strictEqual(t.reports[t.reports.length - 1], 'suppressed ', 'the budget is spent');
+        stub(identity, 'sameKnownFile', () => false);
+        stub(identity, 'differentKnownFile', () => false);
+        stub(identity, 'untoldFile', () => true);
+        assert.strictEqual(await answer(t.broker.handle('writeFile', ['/data/n', 'X', 'w'])), 'ok');
+        assert.strictEqual(t.reports[t.reports.length - 1], 'unverified /data/n');
+      } finally { await t.done(); }
+    });
+
+    // (a file the check saw with a known identity, opened as one whose
+    // volume gives none -- a link swapped in to a share that reports file
+    // index 0, say, and a plain file swapped back before any look at the
+    // name: what was opened can't be shown to be what was checked, so it
+    // refuses, in both modes. The same where nothing was at the name at the
+    // check: the name's own known identity after the open against the
+    // opened file's unknown one)
+    it(`a known identity at the check, an unknown one opened: refused, nothing written (${mode})`, async() => {
+      const open = fsp.open;
+      const t = await setup(mode, null);
+      try {
+        fs.writeFileSync(path.join(t.dirs.data, 'g'), 'abcdef');
+        stub(fsp, 'open', async(...a) => {
+          const fh = await open.apply(fsp, a);
+          const stat = fh.stat;
+          fh.stat = async(o) => {
+            const st = await stat.call(fh, o);
+            if (o != null && o.bigint === true) st.ino = 0n;
+            return st;
+          };
+          return fh;
+        });
+        assert.strictEqual(await answer(t.broker.handle('writeFile', ['/data/g', 'X', 'r+'])), 'ENOENT', 'a file there');
+        assert.strictEqual(fs.readFileSync(path.join(t.dirs.data, 'g'), 'utf8'), 'abcdef', 'nothing written');
+        assert.strictEqual(await answer(t.broker.handle('writeFile', ['/data/new', 'X', 'w'])), 'ENOENT', 'nothing there at the check');
+        // (the file the refused create made is removed only when it can be
+        // told to be that very file: here it stays, empty, as the security
+        // model's no-file-ids item says)
+        assert.strictEqual(fs.readFileSync(path.join(t.dirs.data, 'new'), 'utf8'), '', 'the new, empty file stays');
+        assert.deepStrictEqual(t.reports, ['escape /data/g', 'escape /data/new']);
+        assert.strictEqual(t.broker.fds.size, 0);
+      } finally { await t.done(); }
+    });
+
+    // (a file in the missing name's place, landed there in the race, is
+    // refused by its own identity in both modes: a hard link to a denied
+    // file, a file with more than one link, and a folder on the way made a
+    // link to a read-only root -- under audit as test 21 pins under enforce)
+    it(`a write where nothing was at the check, a denied file, a hard link or a read-only folder landed in its place: refused (${mode})`, async function() {
+      if (!canLink(this)) return;
+      const base = tmp.mkdtemp('audit-nofollow-');
+      const dirs = {app: path.join(base, 'app'), data: path.join(base, 'data'), tmp: path.join(base, 'tmp'), ro: path.join(base, 'ro')};
+      Object.values(dirs).forEach((d) => fs.mkdirSync(d));
+      fs.writeFileSync(path.join(dirs.data, 'denied-secret'), 'denied');
+      fs.writeFileSync(path.join(dirs.data, 'plain'), 'plain');
+      fs.writeFileSync(path.join(dirs.ro, 'config'), 'ro');
+      const namespace = createNamespace({moduleRoot: dirs.app, dataDir: dirs.data, tmpDir: dirs.tmp,
+        declared: [{path: dirs.ro, access: 'r'}], protectedPaths: []});
+      await namespace.prepare();
+      const reports = [];
+      let landed = null;
+      const hooks = {afterCheck: async(syscall, host) => {
+        if (landed == null) return;
+        const l = landed;
+        landed = null;
+        l(String(host));
+      }};
+      const broker = new FsBroker({name: 'm', mode, namespace, cwd: '/', hooks, report: (rule, target) => reports.push(`${rule} ${target}`),
+        denied: new DeniedSet([path.join(dirs.data, 'denied-secret')])});
+      try {
+        landed = (host) => fs.linkSync(path.join(dirs.data, 'denied-secret'), host);
+        assert.strictEqual(await answer(broker.handle('writeFile', ['/data/hard', 'X', 'w'])), 'EACCES', 'a denied file');
+        assert.strictEqual(fs.readFileSync(path.join(dirs.data, 'denied-secret'), 'utf8'), 'denied');
+        landed = (host) => fs.linkSync(path.join(dirs.data, 'plain'), host);
+        assert.strictEqual(await answer(broker.handle('writeFile', ['/data/hl', 'X', 'a'])), 'EACCES', 'a hard link');
+        assert.strictEqual(fs.readFileSync(path.join(dirs.data, 'plain'), 'utf8'), 'plain');
+        landed = (host) => fs.symlinkSync(dirs.ro, path.dirname(host), 'dir');
+        assert.strictEqual(await answer(broker.handle('writeFile', ['/data/late/config', 'X', 'r+'])), 'ENOENT', 'a read-only folder');
+        assert.strictEqual(fs.readFileSync(path.join(dirs.ro, 'config'), 'utf8'), 'ro');
+        assert.deepStrictEqual(reports, ['denied /data/hard', 'denied /data/hl', 'escape /data/late/config']);
+        assert.strictEqual(broker.fds.size, 0);
+      } finally { await broker.closeAll(); }
+    });
+
     it(`a file swapped for a link out after the check, where identities can't be told, is still not followed (${mode})`, async function() {
       if (fs.constants.O_NOFOLLOW === undefined) return this.skip(); // (Windows: the checks after the open alone, which can't tell here -- a stated limit)
       if (!canLink(this)) return;
@@ -240,6 +365,7 @@ describe('fs-broker 43: a write open under audit never follows a link the check 
         fs.writeFileSync(path.join(t.dirs.data, 'g'), 'abcdef');
         stub(identity, 'sameKnownFile', () => false);
         stub(identity, 'differentKnownFile', () => false);
+        stub(identity, 'untoldFile', () => true);
         assert.strictEqual(await answer(t.broker.handle('writeFile', ['/data/g', 'X', 'r+'])), 'ENOENT');
         assert.ok(t.swapped(), 'the swap ran');
         assert.strictEqual(fs.readFileSync(path.join(t.dirs.out, 'there'), 'utf8'), 'outside the roots');
@@ -261,6 +387,7 @@ describe('fs-broker 43: a write open under audit never follows a link the check 
         fs.writeFileSync(path.join(t.dirs.data, 'g'), 'abcdef');
         stub(identity, 'sameKnownFile', () => false);
         stub(identity, 'differentKnownFile', () => false);
+        stub(identity, 'untoldFile', () => true);
         stub(fsp, 'open', (p, fl, m) => open.call(fsp, p, typeof fl === 'number' ? fl & ~NF : fl, m));
         assert.strictEqual(await answer(t.broker.handle('writeFile', ['/data/g', 'X', 'r+'])), 'ENOENT');
         assert.ok(t.swapped(), 'the swap ran');
@@ -282,6 +409,7 @@ describe('fs-broker 43: a write open under audit never follows a link the check 
       try {
         stub(identity, 'sameKnownFile', () => false);
         stub(identity, 'differentKnownFile', () => false);
+        stub(identity, 'untoldFile', () => true);
         stub(fsp, 'open', (p, fl, m) => open.call(fsp, p, typeof fl === 'number' ? fl & ~NF : fl, m));
         assert.strictEqual(await answer(t.broker.handle('writeFile', ['/data/g', 'X', 'w'])), 'ENOENT');
         assert.ok(t.swapped(), 'the swap ran');
@@ -314,6 +442,7 @@ describe('fs-broker 43: a write open under audit never follows a link the check 
         };
         stub(identity, 'sameKnownFile', () => false);
         stub(identity, 'differentKnownFile', () => false);
+        stub(identity, 'untoldFile', () => true);
         stub(fsp, 'readlink', (p, ...a) => (String(p).startsWith('/proc/self/fd/') ? Promise.reject(Object.assign(new Error('ENOENT'), {code: 'ENOENT'})) : readlink.call(fsp, p, ...a)));
         assert.strictEqual(await answer(t.broker.handle('writeFile', ['/data/sub/f', 'X', 'r+'])), 'ENOENT');
         assert.ok(swapped, 'the swap ran');

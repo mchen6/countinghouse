@@ -326,10 +326,14 @@ and file id. On a volume that reports no file id (0), as some network
 shares do, it can't, so under `enforce` an open there is refused
 (`ENOENT`, reported as `escape`) rather than guessed at. That covers an
 existing file, and a create too, which is refused after the file is made:
-the new, empty file stays. Under `audit` such an open for writing is
-reported the same way and goes through, unless the file is known to have
-been replaced (refused) or, on Linux and macOS, a link was swapped in (not
-followed).
+the new, empty file stays. Under `audit` such an open for writing goes
+through. The first one on each volume is logged as a write that couldn't
+be checked, not one found to escape. Later ones on that volume aren't
+logged again until the module's worker starts again; each session's worker
+logs its own. It is still refused if the file is known to have been
+replaced, if the name held a file with a known file id when checked but
+opens as one without, or if a link was swapped in at its name (on Windows,
+apart from the race under the accepted limits below).
 
 **Under `audit` a module changes nothing outside its own area through
 `fs`** (maintainer's decision, 2026-11-15). Its own area for writes is its `/data`, its `/tmp` and what it
@@ -345,7 +349,8 @@ A symlink made inside the namespace that points outside it is refused
 at a file's name between the broker's check and an open for writing is not
 followed, under `audit` as under `enforce`: the open is refused (`ENOENT`,
 or `ELOOP` to a module's own `O_NOFOLLOW`) and reported as `link-appeared`
-(on Windows, which has no `O_NOFOLLOW`, as `escape`).
+(on Windows, which has no `O_NOFOLLOW`, as `escape` when the broker's
+check had seen a file with a known file id at that name).
 Under `audit`, an open for reading can still follow such a link,
 unreported.
 
