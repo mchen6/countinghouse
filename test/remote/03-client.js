@@ -874,16 +874,17 @@ describe('remote 03: the client', function() {
     ];
     for (const [label, make] of servers) {
       const target = make();
-      await new Promise((resolve) => target.listen(REDIRECT_PORT, '127.0.0.1', resolve));
-      c = createRemoteClient(https, null, {timeoutMs: 10000, maxBytes: 1024 * 1024, debug: true});
+      // (stopped on every path, a failed listen included)
       try {
+        await new Promise((resolve, reject) => { target.once('error', reject); target.listen(REDIRECT_PORT, '127.0.0.1', resolve); });
+        c = createRemoteClient(https, null, {timeoutMs: 10000, maxBytes: 1024 * 1024, debug: true});
         const e = await c.call('echo_text', {}).then(() => null, (err) => err);
         assert.ok(e != null && e.code === 'REMOTE_UNREACHABLE', `${label}: ${e && e.code}: ${e && e.message}`);
         assert.ok(e.message.includes('the connection to the remote failed (EPROTO)') && !e.message.includes('SSL routines'), `${label}: ${e.message}`);
       } finally {
-        await c.close();
+        if (c != null) await c.close();
         c = null;
-        await new Promise((resolve) => target.close(resolve));
+        if (target.listening) await new Promise((resolve) => target.close(resolve));
       }
     }
   });
