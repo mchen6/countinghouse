@@ -253,7 +253,7 @@ describe('fs-broker 43: a write open under audit never follows a link the check 
         stub(identity, 'sameKnownFile', () => false);
         stub(identity, 'differentKnownFile', () => false);
         stub(identity, 'untoldFile', () => true);
-        for (let i = 0; i < 120; i++) await answer(t.broker.handle('writeFile', [`/data/n${i}`, 'X', 'w']));
+        for (let i = 0; i < 120; i++) assert.strictEqual(await answer(t.broker.handle('writeFile', [`/data/n${i}`, 'X', 'w'])), 'ok', `/data/n${i}`);
         unstub();
         assert.deepStrictEqual(t.reports, ['unverified /data/n0']);
         fs.writeFileSync(path.join(t.dirs.data, 'g'), 'abcdef');
@@ -265,6 +265,33 @@ describe('fs-broker 43: a write open under audit never follows a link the check 
         };
         assert.strictEqual(await answer(t.broker.handle('writeFile', ['/data/g', 'Y', 'r+'])), 'ENOENT');
         assert.ok(t.reports.includes('escape /data/g'), `reported (${t.reports.length} reports)`);
+      } finally { await t.done(); }
+    });
+
+    // (once for each volume, by its device id: writes on two volumes report
+    // both, each once)
+    if (mode === 'audit') it(`writes whose identity can't be told on two volumes report each volume once (${mode})`, async() => {
+      const open = fsp.open;
+      const t = await setup(mode, null);
+      try {
+        stub(identity, 'sameKnownFile', () => false);
+        stub(identity, 'differentKnownFile', () => false);
+        stub(identity, 'untoldFile', () => true);
+        // (the opened file's volume: one for the names starting with a,
+        // another for those with b)
+        stub(fsp, 'open', async(...a) => {
+          const fh = await open.apply(fsp, a);
+          const stat = fh.stat;
+          const dev = path.basename(String(a[0])).startsWith('b') ? 2n : 1n;
+          fh.stat = async(o) => {
+            const st = await stat.call(fh, o);
+            if (o != null && o.bigint === true) st.dev = dev;
+            return st;
+          };
+          return fh;
+        });
+        for (const n of ['a1', 'a2', 'b1', 'a3', 'b2']) assert.strictEqual(await answer(t.broker.handle('writeFile', [`/data/${n}`, 'X', 'w'])), 'ok', n);
+        assert.deepStrictEqual(t.reports, ['unverified /data/a1', 'unverified /data/b1']);
       } finally { await t.done(); }
     });
 

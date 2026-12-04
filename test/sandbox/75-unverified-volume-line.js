@@ -12,6 +12,7 @@
 // enforce the broker never reports `unverified` (it refuses such a write,
 // as `escape`): the line for any other rule is pinned in both modes.
 const assert = require('assert');
+const fs     = require('fs');
 const os     = require('os');
 const path   = require('path');
 
@@ -72,5 +73,81 @@ describe('sandbox 75: an unverified volume is logged as what it is', function() 
       });
     });
   }
+  // (what the module chose -- its folder's name, the path it wrote --
+  // goes to the operator's log cleaned: a bidi override or a C1 control a
+  // space, as module-text cleans a line)
+  it('a module\'s folder name and path are cleaned on the way to the log (audit)', (done) => {
+    options.setOptions({workerThread: true, moduleSandbox: 'audit', moduleDataPath: path.join(tmp.mkdtemp('ch-unverified-75-'), 'store')});
+    const odd = path.join(tmp.mkdtemp('ch-unverified-75-'), 'probe\u202e-\u0085x');
+    fs.cpSync(PROBE, odd, {recursive: true});
+    let report = null;
+    fsBroker.createForWorker = function(cfg) {
+      report = cfg.report;
+      return createForWorker.apply(this, arguments);
+    };
+    const ModuleManager = require('../../lib/module-manager');
+    new ModuleManager().validateModuleSandboxed(odd, 20000, (err) => {
+      if (err) return done(err);
+      try {
+        said.length = 0;
+        report('escape', '/data/\u202ed');
+        report('unverified', '/data/a\u202eb\u009bc');
+        assert.deepStrictEqual(said, [['I', 'validate: probe - x file escape /data/ d'],
+          ['E', "validate: probe - x can't verify writes on the volume holding /data/a b c (it gives no file ids) -- " +
+            "audit lets them through, and later ones there that can't be checked aren't reported again; enforce would refuse them"]]);
+        return done();
+      } catch (e) { return done(e); }
+    });
+  });
+
+  // (the module's own worker and a session's: the report each start hands
+  // its broker, taken as the broker is made, then the start refused there,
+  // so no worker runs)
+  const refusedAfter = (got) => function(cfg) {
+    got.report = cfg.report;
+    return Promise.reject(Object.assign(new Error('test: no worker'), {code: 'TEST_NO_WORKER'}));
+  };
+  const linesOf = (report) => {
+    said.length = 0;
+    report('escape', '/data/g');
+    report('unverified', '/data/n0');
+    return said.slice();
+  };
+  const sandboxLines = [['I', 'module sandbox: validate-probe file escape /data/g'],
+    ['E', "module sandbox: validate-probe can't verify writes on the volume holding /data/n0 (it gives no file ids) -- " +
+      "audit lets them through, and later ones there that can't be checked aren't reported again; enforce would refuse them"]];
+  it('the report a module\'s own worker\'s broker is given (audit)', (done) => {
+    options.setOptions({workerThread: true, moduleSandbox: 'audit', moduleDataPath: path.join(tmp.mkdtemp('ch-unverified-75-'), 'store')});
+    const got = {};
+    fsBroker.createForWorker = refusedAfter(got);
+    // (the spec the spawn builds, released here: a spawn whose broker
+    // isn't made doesn't release it itself)
+    const specs = require('../../lib/module-spec');
+    const build = specs.build;
+    let built = null;
+    specs.build = async function() { built = await build.apply(this, arguments); return built; };
+    const ModuleManager = require('../../lib/module-manager');
+    new ModuleManager().spawnModuleWorker(PROBE, 'validate-probe', '1.0.0', (err) => {
+      specs.build = build;
+      if (built != null) specs.release(built);
+      try {
+        assert.ok(err != null, 'the start was refused');
+        assert.strictEqual(typeof(got.report), 'function', 'the spawn reached its broker');
+        assert.deepStrictEqual(linesOf(got.report), sandboxLines);
+        return done();
+      } catch (e) { return done(e); }
+    });
+  });
+  it('the report a session\'s worker\'s broker is given (audit)', async() => {
+    options.setOptions({workerThread: true, moduleSandbox: 'audit', moduleDataPath: path.join(tmp.mkdtemp('ch-unverified-75-'), 'store')});
+    const got = {};
+    fsBroker.createForWorker = refusedAfter(got);
+    const ModuleManager = require('../../lib/module-manager');
+    const sess = {sid: 's1', record: {moduleSpec: null}};
+    await assert.rejects(new ModuleManager().startSessionWorker('validate-probe', PROBE, null, sess, {take: () => true}, 'validate-probe\0s1', () => {}, null),
+      (e) => e.code === 'TEST_NO_WORKER');
+    assert.strictEqual(typeof(got.report), 'function', 'the start reached its broker');
+    assert.deepStrictEqual(linesOf(got.report), sandboxLines);
+  });
   tmp.hooks();
 });
