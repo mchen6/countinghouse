@@ -64,6 +64,10 @@ function held(fh, method) {
 
 describe('fs-broker 42: a descriptor gives back only what is still counted', function() {
   this.timeout(20000);
+  // (a test that stubs fs.promises.lstat restores it in its finally; this
+  // restores it after every test as well)
+  const realLstat = fs.promises.lstat;
+  afterEach(() => { fs.promises.lstat = realLstat; });
 
   for (const mode of ['enforce', 'audit']) {
     it(`a file unlinked while open, then truncated through its descriptor, gives nothing back twice (${mode})`, async () => {
@@ -619,13 +623,19 @@ describe('fs-broker 42: a descriptor gives back only what is still counted', fun
       } finally { await t.done(); }
     });
 
-    it(`a write past the end through an append descriptor is charged at its position, as where a system honours it: over on Linux (${mode})`, async () => {
+    it(`a write past the end through an append descriptor is charged at the end on Linux, where it lands, and at its position elsewhere (${mode})`, async () => {
       const t = await setup(mode);
       try {
         await t.h('writeFile', ['/data/a', Buffer.alloc(100), 'w', 0o666]);
         const fd = await t.h('open', ['/data/a', 'a']);
-        await t.h('write', [fd, Buffer.alloc(10), 1000]);
-        assert.ok(t.quota.bytes >= 1010, `counted ${t.quota.bytes}`);
+        // (a small write at a far position: on Linux never refused for it)
+        await t.h('write', [fd, Buffer.alloc(10), 1e9]);
+        if (process.platform === 'linux') {
+          assert.strictEqual(fs.statSync(path.join(t.dirs.data, 'a')).size, 110);
+          assert.deepStrictEqual(t.used(), [110, 1]);
+        } else {
+          assert.ok(t.quota.bytes >= fs.statSync(path.join(t.dirs.data, 'a')).size, `counted ${t.quota.bytes}`);
+        }
         await t.h('close', [fd]);
       } finally { await t.done(); }
     });
@@ -755,6 +765,82 @@ describe('fs-broker 42: a descriptor gives back only what is still counted', fun
         } finally { await t.done(); }
       });
     }
+
+    it(`a cut that measured its file empty, beside an append that then landed, is reconciled (${mode})`, async () => {
+      const t = await setup(mode);
+      try {
+        await t.h('writeFile', ['/data/keep', Buffer.alloc(700), 'w', 0o666]);
+        await t.h('writeFile', ['/data/a', Buffer.alloc(0), 'w', 0o666]);
+        const fb = await t.h('open', ['/data/a', 'r+']);
+        const fa = await t.h('open', ['/data/a', 'a']);
+        const gate = held(t.broker.fds.get(fb).fh, 'truncate');
+        const cut = t.h('ftruncate', [fb, 0]);
+        await gate.reached;
+        await t.h('write', [fa, Buffer.alloc(500), null]);
+        gate.open();
+        await cut;
+        assert.strictEqual(fs.statSync(path.join(t.dirs.data, 'a')).size, 0);
+        assert.deepStrictEqual(t.used(), [700, 2]);
+        await t.h('close', [fa]);
+        await t.h('close', [fb]);
+      } finally { await t.done(); }
+    });
+
+    it(`a truncating reopen that measured its file empty, beside an append that then landed, is reconciled (${mode})`, async () => {
+      const t = await setup(mode);
+      const openNoting = t.broker.openNoting;
+      try {
+        await t.h('writeFile', ['/data/keep', Buffer.alloc(700), 'w', 0o666]);
+        await t.h('writeFile', ['/data/a', Buffer.alloc(0), 'w', 0o666]);
+        const fa = await t.h('open', ['/data/a', 'a']);
+        // (the reopen's own cut held after its measure)
+        let gate = null;
+        t.broker.openNoting = async function(...args) {
+          const o = await openNoting.apply(this, args);
+          t.broker.openNoting = openNoting;
+          gate = held(o.fh, 'truncate');
+          return o;
+        };
+        const reopen = t.h('open', ['/data/a', 'w']);
+        while (gate == null) await new Promise((res) => setImmediate(res));
+        await gate.reached;
+        await t.h('write', [fa, Buffer.alloc(500), null]);
+        gate.open();
+        await t.h('close', [await reopen]);
+        assert.strictEqual(fs.statSync(path.join(t.dirs.data, 'a')).size, 0);
+        assert.deepStrictEqual(t.used(), [700, 2]);
+        await t.h('close', [fa]);
+      } finally { t.broker.openNoting = openNoting; await t.done(); }
+    });
+
+    it(`a copy that grew its file, beside an append that landed before its cut, is reconciled (${mode})`, async () => {
+      const t = await setup(mode);
+      const openNoting = t.broker.openNoting;
+      try {
+        await t.h('writeFile', ['/data/keep', Buffer.alloc(700), 'w', 0o666]);
+        await t.h('writeFile', ['/data/src', Buffer.alloc(1500), 'w', 0o666]);
+        await t.h('writeFile', ['/data/a', Buffer.alloc(1000), 'w', 0o666]);
+        const fa = await t.h('open', ['/data/a', 'a']);
+        // (the copy's cut of its destination, its second open, held)
+        let n = 0;
+        let gate = null;
+        t.broker.openNoting = async function(...args) {
+          const o = await openNoting.apply(this, args);
+          if (++n === 2) { t.broker.openNoting = openNoting; gate = held(o.fh, 'truncate'); }
+          return o;
+        };
+        const copy = t.h('copyFile', ['/data/src', '/data/a', 0]);
+        while (gate == null) await new Promise((res) => setImmediate(res));
+        await gate.reached;
+        await t.h('write', [fa, Buffer.alloc(500), null]);
+        gate.open();
+        await copy;
+        assert.strictEqual(fs.statSync(path.join(t.dirs.data, 'a')).size, 1500);
+        assert.deepStrictEqual(t.used(), [700 + 1500 + 1500, 3]);
+        assert.deepStrictEqual(t.used(), onDisk(t.dirs.data));
+        await t.h('close', [fa]);
+      } finally { t.broker.openNoting = openNoting; await t.done(); }
+    });
 
     it(`a window whose first change read its size after another began gives nothing back: over (${mode})`, async () => {
       const t = await setup(mode);
@@ -996,7 +1082,7 @@ describe('fs-broker 42: a descriptor gives back only what is still counted', fun
       } finally { await t.done(); }
     });
 
-    it(`a read at an offset (a number or a bigint) leaves the position; any other position is answered as the running Node answers it (${mode})`, async () => {
+    it(`a read at an offset (a number or a bigint) leaves the position; any other position is answered with the running Node's code (${mode})`, async () => {
       const t = await setup(mode);
       try {
         await t.h('writeFile', ['/data/a', Buffer.from('0123456789'), 'w', 0o666]);
