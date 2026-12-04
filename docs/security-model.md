@@ -2329,11 +2329,16 @@ the main thread's, not the module's (spec:
   header's scheme, such as `Bearer`), as written, URL-encoded (upper- or
   lower-case, or with `/` left as is), or base64 (standard or URL-safe,
   padded or not), and any of those with `/` written `\/`, as JSON may write
-  it. Not caught in an answer: a credential under 8 characters, a part of
-  one cut short, an echo with its spacing or case changed, `+` written for a
-  space, base64 wrapped at 76 columns, a form that holds it inside more text
-  before encoding (base64 of `user:<token>`, say), or one escaped another
-  way (an `=` written `\u003d`). The runtime's own log lines and errors
+  it. An answer nested more than 256 levels deep fails the call as
+  `REMOTE_PROTOCOL`, whether or not the remote is sent a credential. Not
+  caught in an answer: a credential under 8 characters, a part of one cut
+  short, an echo with its case changed or with a space or a hidden
+  character inside one of its parts (one with only the spacing between its
+  parts changed still has each part of 8 or more characters replaced, and
+  its shorter parts left), `+` written for a space, base64 wrapped at 76
+  columns, a form that holds it inside more text before encoding (base64 of
+  `user:<token>`, say), or one escaped another way (an `=` written
+  `\u003d`). The runtime's own log lines and errors
   about a remote are scrubbed further: every run of whitespace, hidden
   characters and other characters that print as nothing is made one space,
   and the credential is then replaced whether or not one space sits between
@@ -2351,12 +2356,16 @@ the main thread's, not the module's (spec:
   itself, page by page. A page over `--remoteMaxBytes` bytes fails as
   `REMOTE_RESULT_TOO_LARGE`. The listing is held to 100 pages, 2,048 tools,
   and 4,194,304 characters in all of the tools' names and input schemas and
-  the pages' cursors, each counted as JSON; past any of these it fails as
+  the pages' cursors, each counted as JSON in UTF-16 code units, as
+  JavaScript counts a string (a character outside the Basic Multilingual
+  Plane, such as an emoji, counts as 2); past any of these it fails as
   `REMOTE_PROTOCOL`. Each tool must have a name and an input schema of type
   object, MCP's rule, which the SDK already enforced; one that doesn't fails
-  the listing as `REMOTE_PROTOCOL` too. The load line says the code and
-  which bound or rule. The runtime compiles none of the schemas a remote
-  lists.
+  the listing as `REMOTE_PROTOCOL` too. So does an input schema nested more
+  than 256 levels deep, and, where the remote is sent a credential, a schema
+  with two keys that are the same once the credential is replaced. The load
+  line says the code and which bound or rule. The runtime compiles none of
+  the schemas a remote lists.
 - **The tools it is used for.** A remote declares `tools`, and one that
   names none is refused at load: the runtime calls no other tool on it with
   the credential, and refuses any other before the call is charged or the
