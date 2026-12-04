@@ -656,6 +656,62 @@ describe('fs-broker 42: a descriptor gives back only what is still counted', fun
       } finally { await t.done(); }
     });
 
+    it(`a read at the descriptor's position (-1, as a number or a bigint) moves the position a later write is charged from (${mode})`, async () => {
+      const t = await setup(mode);
+      try {
+        await t.h('writeFile', ['/data/a', Buffer.alloc(100), 'w', 0o666]);
+        for (const here of [-1, -1n]) {
+          const fd = await t.h('open', ['/data/a', 'r+']);
+          const size = fs.statSync(path.join(t.dirs.data, 'a')).size;
+          await t.h('read', [fd, size, here]);
+          await t.h('write', [fd, Buffer.alloc(50), null]);
+          const now = fs.statSync(path.join(t.dirs.data, 'a')).size;
+          assert.strictEqual(now, size + 50);
+          assert.deepStrictEqual(t.used(), [now, 1], `charged after a read at ${String(here)}`);
+          await t.h('close', [fd]);
+        }
+      } finally { await t.done(); }
+    });
+
+    it(`a read at an offset (a number or a bigint) leaves the position; one Node refuses is refused (${mode})`, async () => {
+      const t = await setup(mode);
+      try {
+        await t.h('writeFile', ['/data/a', Buffer.from('0123456789'), 'w', 0o666]);
+        const fd = await t.h('open', ['/data/a', 'r']);
+        assert.strictEqual(Buffer.from(await t.h('read', [fd, 2, 3n])).toString(), '34');
+        assert.strictEqual(Buffer.from(await t.h('read', [fd, 2, 5])).toString(), '56');
+        assert.strictEqual(Buffer.from(await t.h('read', [fd, 2, null])).toString(), '01');
+        for (const bad of [-2, 1.5, '4', 2 ** 53, NaN, {}]) await assert.rejects(t.h('read', [fd, 2, bad]), {code: 'EINVAL'});
+        await t.h('close', [fd]);
+      } finally { await t.done(); }
+    });
+
+    it(`a cut beside an unlink of a directory, which removes nothing, gives back (${mode})`, async () => {
+      const t = await setup(mode);
+      try {
+        await t.h('mkdir', ['/data/d', {recursive: false}]);
+        await t.h('writeFile', ['/data/d/x', Buffer.alloc(100), 'w', 0o666]);
+        const fd = await t.h('open', ['/data/a', 'w']);
+        await t.h('write', [fd, Buffer.alloc(500), null]);
+        const run = t.broker.run;
+        let release;
+        let arrived;
+        const gate = new Promise((res) => { release = res; });
+        const reached = new Promise((res) => { arrived = res; });
+        t.broker.run = async function(placed, syscall, fn, ...rest) {
+          if (syscall === 'unlink') { t.broker.run = run; arrived(); await gate; }
+          return run.call(this, placed, syscall, fn, ...rest);
+        };
+        const refused = t.h('unlink', ['/data/d']).then(() => null, (e) => e);
+        await reached;
+        await t.h('ftruncate', [fd, 0]);
+        release();
+        assert.ok((await refused) != null, 'the unlink of a directory is refused');
+        assert.deepStrictEqual(t.used(), [100, 3]);
+        await t.h('close', [fd]);
+      } finally { await t.done(); }
+    });
+
     it(`a truncating open whose file a cut emptied after the open measured it gives nothing back again (${mode})`, async () => {
       const t = await setup(mode);
       try {
