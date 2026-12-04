@@ -239,5 +239,10 @@ describe('stdio 38: modules in place, server-free (M4 Task 2)', function() {
       settingsTool.ceilingForControl(() => ({state: 'untrusted', file: '/etc/countinghouse/ceiling.json', problem: 'writable by others'}));
       assert.strictEqual(mip.moduleCeilingRefusal(names).code, 'SETTING_CEILING_UNTRUSTED');
     });
+
+    it('a ceiling --hardened can\'t read refuses, said as --hardened\'s', () => {
+      settingsTool.ceilingForControl(() => ({state: 'untrusted', file: '/etc/countinghouse/ceiling.json', problem: 'it cannot be examined under --hardened (ERR_ACCESS_DENIED)', hardened: true}));
+      assert.strictEqual(mip.moduleCeilingRefusal(names).code, 'SETTING_CEILING_HARDENED');
+    });
   });
 });
