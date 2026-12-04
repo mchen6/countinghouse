@@ -414,6 +414,35 @@ describe('fs-broker 39: a failed resolution tells nothing of what is outside', f
     });
   }
 
+  // (a declared root not there at spawn, a supported case: missing inside
+  // it, as the kernel says -- mkdir -p makes it when it is writable, and a
+  // read-only one refuses as /app does. One displaced by a link stays
+  // outside: the pin above)
+  for (const mode of ['enforce', 'audit']) {
+    it(`a declared root missing at spawn is missing inside it: mkdir -p makes it, a read-only one refuses (${mode})`, async function() {
+      if (WIN) return this.skip(); // (declared folders by their drive-letter paths: the namespace's Windows cases)
+      const base = fs.realpathSync(tmp.mkdtemp('broker-resolve-'));
+      const dirs = {app: path.join(base, 'app'), data: path.join(base, 'data'), tmp: path.join(base, 'tmp')};
+      Object.values(dirs).forEach((d) => fs.mkdirSync(d));
+      const rw = path.join(base, 'later-rw');
+      const ro = path.join(base, 'later-r');
+      const namespace = createNamespace({moduleRoot: dirs.app, dataDir: dirs.data, tmpDir: dirs.tmp, mode,
+        declared: [{path: rw, access: 'rw'}, {path: ro, access: 'r'}], protectedPaths: []});
+      await namespace.prepare();
+      const reports = [];
+      const broker = new FsBroker({name: 'm', mode, namespace, cwd: '/', report: (rule, target) => reports.push(`${rule} ${target}`)});
+      try {
+        assert.strictEqual(await answer(broker.handle('stat', [`${rw}/x`])), 'ENOENT');
+        await broker.handle('mkdir', [`${rw}/sub/deeper`, {recursive: true}]);
+        assert.ok(fs.statSync(path.join(rw, 'sub', 'deeper')).isDirectory(), 'made');
+        assert.deepStrictEqual(reports, [], 'nothing reported');
+        assert.strictEqual(await answer(broker.handle('mkdir', [`${ro}/sub`, {recursive: true}])), mode === 'enforce' ? 'EROFS' : 'EACCES');
+        assert.ok(!fs.existsSync(ro), 'nothing made');
+        assert.deepStrictEqual(reports, [`${mode === 'enforce' ? 'readonly' : 'denied'} ${ro}/sub`]);
+      } finally { await broker.closeAll(); }
+    });
+  }
+
   // (a failure with no errno -- a code the system doesn't know, or none:
   // never taken for a missing name, so never placed)
   for (const mode of ['enforce', 'audit']) {
@@ -444,11 +473,21 @@ describe('fs-broker 39: a failed resolution tells nothing of what is outside', f
         fs.mkdirSync(path.join(t.dirs.out, 'dir'));
         if (!linkOrSkip(this, path.join(t.dirs.out, 'dir'), path.join(t.dirs.data, 'l'), 'dir')) return;
         t.broker.now = () => 1e6;
-        await answer(t.broker.handle('stat', ['/data/l/m/x']));
-        assert.ok(t.reports.includes('escape /data/l/m/x'), t.reports.join(', '));
+        let walks = 0;
+        const walk = t.broker.failsWhere;
+        t.broker.failsWhere = async function(...a) {
+          walks++;
+          return walk.apply(this, a);
+        };
+        for (const leaf of ['/data/l/m/x', '/data/l/m/x2']) {
+          await answer(t.broker.handle('stat', [leaf]));
+          assert.ok(t.reports.includes(`escape ${leaf}`), t.reports.join(', '));
+        }
+        assert.strictEqual(walks, 1, 'the answer kept');
         await t.broker.handle('unlink', ['/data/l']);
         await t.broker.handle('mkdir', ['/data/l']);
         assert.strictEqual(await answer(t.broker.handle('stat', ['/data/l/m/y'])), 'ENOENT');
+        assert.strictEqual(walks, 2, 'walked again after the change');
         assert.ok(!t.reports.includes('escape /data/l/m/y'), t.reports.join(', '));
       } finally { await t.done(); }
     });

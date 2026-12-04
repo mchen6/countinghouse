@@ -9,7 +9,7 @@ const assert = require('assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const {execFileSync, spawn} = require('child_process');
+const {execFileSync, spawn, spawnSync} = require('child_process');
 
 const ROOT = fs.realpathSync(path.join(__dirname, '..', '..'));
 
@@ -58,6 +58,54 @@ describe('fs-broker 10: permission grants that share a prefix', function() {
       realpaths.send(child, {[dir]: dir});
     });
     assert.strictEqual(out, dir);
+  });
+
+  // A path that fails to resolve under a module root Node refuses to look
+  // at itself is judged as one inside it, as without the grants: nothing
+  // reported as leading outside, /app still read-only.
+  it('a failed resolution under a module root that is such a granted directory answers as inside', function() {
+    base = fs.realpathSync(fs.mkdtempSync(path.join(os.homedir(), '.ch-perm-')));
+    const dir = path.join(base, 'ch');
+    fs.mkdirSync(dir);
+    for (const d of ['data', 'tmp']) fs.mkdirSync(path.join(`${dir}_data`, 'm', d), {recursive: true});
+    const code = `const {createNamespace} = require(${JSON.stringify(path.join(ROOT, 'lib', 'fs-broker', 'namespace'))});
+      const {FsBroker} = require(${JSON.stringify(path.join(ROOT, 'lib', 'fs-broker', 'broker'))});
+      const dir = ${JSON.stringify(dir)};
+      (async () => {
+        const fsp = require('fs/promises');
+        const refused = await fsp.realpath(dir).then(() => false, (e) => e.code === 'ERR_ACCESS_DENIED');
+        const got = {refused};
+        for (const mode of ['enforce', 'audit']) {
+          const namespace = createNamespace({moduleRoot: dir, dataDir: dir + '_data/m/data', tmpDir: dir + '_data/m/tmp', declared: [], protectedPaths: [], mode});
+          await namespace.prepare();
+          const reports = [];
+          const broker = new FsBroker({name: 'm', mode, namespace, cwd: '/', report: (rule, target) => reports.push(rule + ' ' + target)});
+          const answers = [];
+          for (const [op, args] of [['stat', ['/app/node_modules/x/package.json']], ['stat', ['/app/missing']], ['stat', ['/app']], ['mkdir', ['/app/a/b', {recursive: true}]]]) {
+            answers.push(await broker.handle(op, args).then(() => 'ok', (e) => e.code));
+          }
+          got[mode] = {answers, reports};
+          await broker.closeAll();
+        }
+        console.log(JSON.stringify(got));
+      })();`;
+    const run = spawnSync(process.execPath, ['--permission', `--allow-fs-read=${ROOT}`, `--allow-fs-read=${dir}`, `--allow-fs-read=${dir}_data`,
+      `--allow-fs-write=${dir}`, `--allow-fs-write=${dir}_data`, '-e', code], {encoding: 'utf8'});
+    // (some versions -- 22.16, 24.0 -- end the process on the refusal of a
+    // stat of the directory itself, past any catch: the namespace can't be
+    // prepared there, whatever the broker does)
+    if (run.status !== 0 && /ERR_ACCESS_DENIED/.test(run.stderr) && /namespace\.js/.test(run.stderr)) {
+      this.test.title += ` -- skipped: Node ${process.version} ends the process on a stat of the directory itself`;
+      return this.skip();
+    }
+    assert.strictEqual(run.status, 0, run.stderr);
+    const out = JSON.parse(run.stdout.trim());
+    if (!out.refused) this.test.title += ` -- Node ${process.version} allows the directory itself: checked as a plain root`;
+    // (/app itself answers ENOENT where Node refuses to look at it, as it
+    // did before the walk checked roots)
+    const app = out.refused ? 'ENOENT' : 'ok';
+    assert.deepStrictEqual(out.enforce, {answers: ['ENOENT', 'ENOENT', app, 'EROFS'], reports: ['readonly /app/a/b']});
+    assert.deepStrictEqual(out.audit, {answers: ['ENOENT', 'ENOENT', app, 'EACCES'], reports: ['denied /app/a/b']});
   });
 
   // A module must not choose its own /app: a package.json that is a symlink
