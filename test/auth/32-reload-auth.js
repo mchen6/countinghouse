@@ -141,6 +141,8 @@ describe('auth 32: reloading the auth config without a restart', function() {
     fs.writeFileSync(authPath, '{ not json', {mode: 0o600});
     const r = await reload(ADMIN);
     assert.notStrictEqual(r.status, 200);
+    // (the provider's own reload failed: nothing changed, the answer says so)
+    assert.strictEqual(r.body.code, 'AUTH_RELOAD_INVALID', JSON.stringify(r.body));
     assert.match(JSON.stringify(r.body), /not valid JSON/);
     noKeys(r.body);
     assert.strictEqual((await invokeAs(ALICE)).status, 200, 'the old config was dropped');
@@ -243,27 +245,204 @@ describe('auth 32: a reload whose identity rebuild fails still tells the listens
   let keptReload;
   before(() => {
     kept = require('../helpers/options-scope').snapshot();
-    keptRebuild = identity.rebuild;
+    keptRebuild = identity.rebuildBounded;
     provider = auth.getAuthProvider();
     keptReload = provider.reload;
   });
   after(() => {
-    identity.rebuild = keptRebuild;
+    identity.rebuildBounded = keptRebuild;
     provider.reload = keptReload;
     require('../helpers/options-scope').restore(kept);
   });
   it('the listener runs, and the error is the answer', async () => {
     provider.reload = (cb) => cb(null, {ok: true, entries: 0, changed: 0});
-    identity.rebuild = () => Promise.reject(Object.assign(new Error('rebuild failed'), {code: 'X'}));
+    identity.rebuildBounded = () => Promise.reject(Object.assign(new Error('rebuild failed'), {code: 'X'}));
     let told = 0;
     const off = auth.onReloaded(() => { told += 1; });
     try {
-      const err = await new Promise((resolve) => auth.reloadAuth((e) => resolve(e)));
+      const [err, , stage] = await new Promise((resolve) => auth.reloadAuth((...a) => resolve(a)));
       assert.ok(err != null && err.message === 'rebuild failed', String(err));
       assert.strictEqual(told, 1);
+      // (reloaded, the index not rebuilt: its own answer, never "unchanged")
+      assert.strictEqual(stage, 'index');
+      assert.strictEqual(auth.reloadRefusal(err, stage).code, 'AUTH_RELOAD_INDEX_FAILED');
     } finally {
       off();
     }
+  });
+});
+
+// A reload's rebuild of the id index has the start's deadline (lib/identity.js
+// BUILD_DEADLINE_MS, 90 s, above couchdb's own bound on its list): a provider
+// whose list never answers gets the reload its refusal, never an admin's
+// request left without an answer. The grants reloaded all the same (#531's
+// high, L4). Before, the reload waited forever.
+const NEVER_LISTED = 'the auth provider did not list its entries within 90 s';
+// (business's words: the configuration and its grants are in force)
+const INDEX_FAILED_TEXT = 'The auth configuration was reloaded and its grants are in force, but the key index could not be rebuilt -- it stays as it was until the provider\'s list is read; check the auth provider and reload again';
+// (what the process's identity answered before the suite: the next describe
+// checks it answers the same after, so the suite's test index never outlives it)
+const PROBE = `k${require('crypto').randomBytes(12).toString('hex')}`;
+let probedBefore;
+describe('auth 32: a reload whose provider never lists its entries is refused at the deadline', function() {
+  this.timeout(60000);
+  const auth = require('../../lib/auth');
+  const identity = require('../../lib/identity');
+  before(() => { probedBefore = identity.idForKey(PROBE); });
+  let kept;
+  let keptIdentity;
+  let provider;
+  let keptReload;
+  let keptEntries;
+  // (registered before useIdentity's, so the state kept is the process's
+  // own, not the test's index: whichever after() runs first, the process
+  // is left as it was found)
+  before(() => {
+    kept = require('../helpers/options-scope').snapshot();
+    keptIdentity = identity.stateForTests();
+    provider = auth.getAuthProvider();
+    keptReload = provider.reload;
+    keptEntries = provider.entries;
+  });
+  after(() => {
+    provider.reload = keptReload;
+    provider.entries = keptEntries;
+    // (the provider's own error opened an outage in lib/auth: closed, so a
+    // later file's first failure is said as its own)
+    auth.resetOutagesForTests();
+    keptIdentity.restore();
+    require('../helpers/options-scope').restore(kept);
+  });
+  // (an index with its secret, as a running server's: ids for keys)
+  require('../helpers/identity-scope').useIdentity([]);
+  // (the provider's read is not cancelled at the deadline: one that answers
+  // later still updates the index, unless a newer read applied first --
+  // rebuild's generation check; business's CHANGELOG line says so)
+  it('in the process: the reload\'s answer is the deadline\'s reason, the listens are told, and a later answer still updates the index', async () => {
+    provider.reload = (cb) => cb(null, {ok: true, entries: 0, changed: 0});
+    let answerLate = null;
+    provider.entries = (cb) => { answerLate = cb; /* no answer before the deadline */ };
+    // (the deadline passes at once: an injected clock; a real Timeout as its handle)
+    identity.stateForTests().setClock({now: () => Date.now(), setTimeout: (fn, ms) => setTimeout(fn, ms === identity.BUILD_DEADLINE_MS ? 0 : ms)});
+    let told = 0;
+    const off = auth.onReloaded(() => { told += 1; });
+    try {
+      // (bounded: before, no answer ever came)
+      const answer = await Promise.race([new Promise((resolve) => auth.reloadAuth((...a) => resolve(a))),
+        new Promise((resolve) => setTimeout(() => resolve(['no answer within 5 s']), 5000))]);
+      const got = answer[0];
+      assert.ok(got instanceof Error, String(got));
+      assert.deepStrictEqual([got.code, got.message, answer[2]], ['IDENTITY_BUILD_TIMEOUT', NEVER_LISTED, 'index']);
+      assert.strictEqual(auth.reloadRefusal(got, answer[2]).code, 'AUTH_RELOAD_INDEX_FAILED');
+      assert.strictEqual(told, 1);
+      // (the answer, after the deadline: the index has its key)
+      const LATE = `k${require('crypto').randomBytes(12).toString('hex')}`;
+      assert.ok(typeof(answerLate) === 'function', 'the reload read the provider\'s list');
+      assert.strictEqual(identity.lookup(identity.idForKey(LATE)), null, 'premise: not indexed before its answer');
+      answerLate(null, [{apiKey: LATE, userName: 'late', isAdmin: false}]);
+      const late = identity.lookup(identity.idForKey(LATE));
+      assert.ok(late != null && late.userName === 'late', 'a later answer updates the index');
+    } finally {
+      off();
+    }
+  });
+
+  // (every failure of the rebuild is the index's own answer, each case
+  // CHANGELOG names; a provider whose own reload fails changed nothing:
+  // AUTH_RELOAD_INVALID. The timeout's case is the one above.)
+  it('in the process: a list that is not one, none, an entry that can\'t be read, the provider\'s own error, or two entries for one id is the index\'s failure; a provider\'s own reload failure is not', async () => {
+    const DUP = `k${require('crypto').randomBytes(12).toString('hex')}`;
+    const later = (list) => (cb) => setImmediate(() => cb(null, list));
+    const cases = [
+      ['not a list', later({not: 'a list'}), /not with a list of entries/],
+      ['no list', (cb) => setImmediate(() => cb(null)), /not with a list of entries/],
+      // (an id with no text: String() of it throws, a TypeError)
+      ['an entry that can\'t be read', later([{apiKey: DUP, userName: 'a', id: Object.create(null)}]), /Cannot convert object to primitive value/],
+      // (lib/auth's guard answers a provider's failure by the catalogue's text,
+      // its own words never said: SYSTEM_ERROR_USERDB_NA)
+      ['the provider\'s own error', (cb) => setImmediate(() => cb(new Error('the store is down'))), /^User database unavailable$/],
+      ['two entries for one id', later([{apiKey: DUP, userName: 'a'}, {apiKey: DUP, userName: 'b'}]), /yield the same id/]];
+    // (the real deadline: the case above set it to pass at once, and none of
+    // these may meet it -- each answers by its own failure, never the timer's)
+    identity.stateForTests().setClock({now: () => Date.now(), setTimeout: (fn, ms) => setTimeout(fn, ms)});
+    provider.reload = (cb) => cb(null, {ok: true, entries: 1, changed: 0});
+    for (const [label, entries, why] of cases) {
+      provider.entries = entries;
+      const [err, , stage] = await new Promise((resolve) => auth.reloadAuth((...a) => resolve(a)));
+      assert.ok(err != null && why.test(err.message), `${label}: ${String(err)}`);
+      if (label === 'an entry that can\'t be read') assert.ok(err instanceof TypeError, String(err));
+      const refused = auth.reloadRefusal(err, stage);
+      assert.deepStrictEqual([refused.code, refused.message.includes(INDEX_FAILED_TEXT), refused.message.includes(err.message)], ['AUTH_RELOAD_INDEX_FAILED', true, true], label);
+      assert.ok(!refused.message.includes('the store is down'), label);
+      // (an operator's to fix: a clash or a non-list fails alike on every retry)
+      assert.strictEqual(refused.retryable, false, label);
+    }
+    provider.reload = (cb) => cb(Object.assign(new Error('the file is not valid JSON'), {code: 'AUTH_RELOAD_INVALID'}));
+    const [failed, , failedStage] = await new Promise((resolve) => auth.reloadAuth((...a) => resolve(a)));
+    assert.strictEqual(failedStage, undefined);
+    const refused = auth.reloadRefusal(failed, failedStage);
+    assert.deepStrictEqual([refused.code, /not valid JSON/.test(refused.message)], ['AUTH_RELOAD_INVALID', true]);
+  });
+
+  describe('a server', () => {
+    const tmp2 = require('../helpers/test-tmp').forFile(['ch-reload-auth-never-']);
+    const PORT2 = testPort(9852);
+    const URL2 = `http://127.0.0.1:${PORT2}`;
+    let base2 = null;
+    let file2 = null;
+    let server2 = null;
+    const write2 = (aliceDevices) => fs.writeFileSync(file2, JSON.stringify({
+      [ADMIN]: {userName: 'admin', devices: ['*'], admin: true},
+      [ALICE]: {userName: 'alice', devices: aliceDevices}
+    }), {mode: 0o600});
+    const invokeAs2 = (key) => request(URL2).post(`/devices/${DEVICE_ID}/invoke-action`).set('X-CH-Key', key)
+      .send({serviceID: SERVICE, actionName: 'echo', input: {foo: [{item1: 'x'}], bar: 'y'}}).timeout(15000);
+    const toolsOf2 = async (key) => {
+      const r = await request(URL2).post('/mcp').set('X-CH-Key', key).set('Accept', 'application/json, text/event-stream')
+        .send({jsonrpc: '2.0', id: 2, method: 'tools/list', params: {}}).timeout(15000);
+      assert.ok(r.body.result != null, JSON.stringify(r.body));
+      return r.body.result.tools.map((t) => t.name);
+    };
+    before(async () => {
+      base2 = tmp2.mkdtemp('ch-reload-auth-never-');
+      file2 = path.join(base2, 'auth.json');
+      write2([]);
+      server2 = await startServer(PORT2, ['--workerThread', '--moduleSandbox', 'enforce', '--authoringTools', '--authProvider', 'file', '--authConfigPath', file2,
+        '--loadModule', path.join(ROOT, 'pre-installed-packages', 'echo-device-module')],
+      {env: {NODE_OPTIONS: `--require ${JSON.stringify(path.join(ROOT, 'test', 'fixtures', 'auth-provider-preload.js'))}`, CH_TEST_PROVIDER: 'reloadnever'}});
+    });
+    after(() => { stopServer(server2); });
+    it('POST /reload-auth and countinghouse_reload_auth answer AUTH_RELOAD_INDEX_FAILED with the deadline\'s reason; the reloaded grants are in force', async () => {
+      const ECHO = 'echo_device_echoservice_echo';
+      assert.strictEqual((await invokeAs2(ALICE)).body.code, 'MODULE_NOT_LISTED', 'premise: no grant before the reload');
+      assert.ok(!(await toolsOf2(ALICE)).includes(ECHO), 'premise: not listed before the reload');
+      write2([DEVICE_ID]);
+      const r = await request(URL2).post('/reload-auth').set('X-CH-Key', ADMIN).send({}).timeout(15000);
+      assert.strictEqual(r.body.code, 'AUTH_RELOAD_INDEX_FAILED', JSON.stringify(r.body));
+      assert.ok(JSON.stringify(r.body).includes(INDEX_FAILED_TEXT), JSON.stringify(r.body));
+      assert.ok(JSON.stringify(r.body).includes(NEVER_LISTED), JSON.stringify(r.body));
+      noKeys(r.body);
+      // (the grant the file added is in force, the reload refused all the same:
+      // a call it allows answers, and the key's tools/list shows the tool)
+      const allowed = await invokeAs2(ALICE);
+      assert.strictEqual(allowed.status, 200, JSON.stringify(allowed.body));
+      assert.ok((await toolsOf2(ALICE)).includes(ECHO), 'the reloaded grant lists the tool');
+      const t = await request(URL2).post('/mcp').set('X-CH-Key', ADMIN).set('Accept', 'application/json, text/event-stream')
+        .send({jsonrpc: '2.0', id: 1, method: 'tools/call', params: {name: 'countinghouse_reload_auth', arguments: {}}}).timeout(15000);
+      const res = t.body.result;
+      assert.ok(res != null && res.isError === true, JSON.stringify(t.body));
+      assert.strictEqual(res._meta['countinghouse/code'], 'AUTH_RELOAD_INDEX_FAILED', JSON.stringify(res));
+      assert.ok(JSON.stringify(res).includes(INDEX_FAILED_TEXT), JSON.stringify(res));
+      assert.ok(JSON.stringify(res).includes(NEVER_LISTED), JSON.stringify(res));
+      noKeys(t.body);
+    });
+    tmp2.hooks();
+  });
+});
+
+describe('auth 32: the deadline\'s suite leaves the identity as it found it', () => {
+  it('a key\'s id is what it was before that suite', () => {
+    assert.strictEqual(require('../../lib/identity').idForKey(PROBE), probedBefore);
   });
 });
 
