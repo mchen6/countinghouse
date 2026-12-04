@@ -8,8 +8,12 @@
 const HELPER = require.resolve('./sandbox-server');
 
 exports.mochaHooks = {
+  // (waits for each stopped server's exit, at most 5 s each: private-home.js, the next root hook, removes the run's
+  // home after this)
   afterAll() {
+    this.timeout(15000);
     const helper = require.cache[HELPER];
-    if (helper != null && typeof helper.exports.stopAll === 'function') helper.exports.stopAll();
+    if (helper != null && typeof helper.exports.stopAll === 'function') return helper.exports.stopAll();
+    return undefined;
   }
 };

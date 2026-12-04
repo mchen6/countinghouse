@@ -1,8 +1,9 @@
 const fs = require('fs');
 const cp = require('child_process');
-const {stopServer} = require('./helpers/sandbox-server');
+const {stopServer, track} = require('./helpers/sandbox-server');
 const {redisUrlFor} = require('./helpers/test-env');
 const {testPort} = require('./helpers/test-env');
+const PORT = testPort(9527);
 
 const testFiles = fs.readdirSync(`${__dirname}/job-control`);
 
@@ -19,7 +20,7 @@ describe("Start job control tests in multi thread mode", function () {
       "--bindAddr",
       "127.0.0.1",
       "--port",
-      String(testPort(9527)),
+      String(PORT),
       "--workerThread",
       "--debug",
       "--debugKey",
@@ -30,7 +31,9 @@ describe("Start job control tests in multi thread mode", function () {
       "./pre-installed-packages/echo-device-module",
       "--loadModule",
       "./pre-installed-packages/echo-device-client-module"
-    ], {silent: true, detached: true});
+    ], {silent: true, detached: true, windowsHide: true});
+    // (recorded with the helper's own servers: the exit-time stop and the root afterAll cover it too)
+    track(child.proc, PORT);
     // the sub-tests wait for the server's ready line in this (see
     // test/helpers/wait-for-ready.js); captured from the moment of the fork
     child.proc.stdout.on('data', (chunk) => { child.log += chunk; });

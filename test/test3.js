@@ -1,9 +1,10 @@
 const fs = require('fs');
 const cp = require('child_process');
-const {stopServer} = require('./helpers/sandbox-server');
+const {stopServer, track} = require('./helpers/sandbox-server');
 const request = require('supertest');
 const {testPort} = require('./helpers/test-env');
-const url = `http://127.0.0.1:${testPort(9527)}`;
+const PORT = testPort(9527);
+const url = `http://127.0.0.1:${PORT}`;
 
 const testFiles = fs.readdirSync(`${__dirname}/load-module`);
 
@@ -21,7 +22,7 @@ describe("Start load module test in single thread mode", function () {
       "--bindAddr",
       "127.0.0.1",
       "--port",
-      String(testPort(9527)),
+      String(PORT),
       "--debug",
       "--debugKey",
       "aabbcc",
@@ -29,7 +30,9 @@ describe("Start load module test in single thread mode", function () {
       "./pre-installed-packages/echo-device-module",
       "--loadModule",
       "./pre-installed-packages/echo-device-client-module"
-    ], {silent: true, detached: true});
+    ], {silent: true, detached: true, windowsHide: true});
+    // (recorded with the helper's own servers: the exit-time stop and the root afterAll cover it too)
+    track(child.proc, PORT);
     // the sub-tests wait for the server's ready line in this (see
     // test/helpers/wait-for-ready.js); captured from the moment of the fork
     child.proc.stdout.on('data', (chunk) => { child.log += chunk; });

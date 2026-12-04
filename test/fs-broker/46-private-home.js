@@ -28,7 +28,8 @@ const under = (p, dir) => { const r = path.relative(dir, p); return r === '' || 
 
 describe('fs-broker 46: every mocha run writes into a home of its own', function() {
   this.timeout(60000);
-  const tmp = forFile(['ph46-']);
+  // (the module's tree outside the repository, as a module a runtime loads is: test-tmp's os.tmpdir() base)
+  const tmp = forFile(['ph46-'], {base: os.tmpdir()});
 
   it('HOME and USERPROFILE name the run\'s own home, outside the repository and the temp directory', () => {
     const home = privateHome.home();
@@ -38,8 +39,30 @@ describe('fs-broker 46: every mocha run writes into a home of its own', function
       assert.notStrictEqual(process.env[v], privateHome.original[v], `${v} is not the run's original`);
     }
     assert.strictEqual(os.homedir(), home);
-    assert.strictEqual(path.dirname(home), fs.realpathSync.native(privateHome.realHome()));
+    // (in the real home, or, where it can't take one, the folder that holds the checkout)
+    const place = privateHome.madeIn();
+    assert.ok(privateHome.places().includes(place), String(place));
+    assert.strictEqual(path.dirname(home), fs.realpathSync.native(place));
     assert.ok(!under(home, ROOT) && !under(home, fs.realpathSync.native(os.tmpdir())), home);
+  });
+
+  // (a real home that can't take one -- unset, read-only, missing -- gives the folder that holds the checkout; the run
+  // doesn't fail for it. In a child, so this run's own home is untouched)
+  it('a real home that can\'t take one gives the folder that holds the checkout, removed after', () => {
+    const {spawnSync} = require('child_process');
+    const missing = path.join(tmp.mkdtemp('ph46-'), 'no-such-home');
+    const helper = path.join(ROOT, 'test', 'helpers', 'private-home.js');
+    const script = `const ph = require(${JSON.stringify(helper)}); ph.mochaHooks.beforeAll();
+const made = {home: ph.home(), madeIn: ph.madeIn(), env: process.env.HOME}; ph.mochaHooks.afterAll();
+made.left = require('fs').existsSync(made.home); console.log(JSON.stringify(made));`;
+    const r = spawnSync(process.execPath, ['-e', script], {env: Object.assign({}, process.env, {HOME: missing, USERPROFILE: missing}),
+      encoding: 'utf8', timeout: 30000, windowsHide: true});
+    assert.strictEqual(r.status, 0, r.stderr);
+    const made = JSON.parse(r.stdout.trim().split('\n').pop());
+    assert.strictEqual(made.madeIn, path.dirname(ROOT));
+    assert.strictEqual(path.dirname(made.home), fs.realpathSync.native(path.dirname(ROOT)));
+    assert.strictEqual(made.env, made.home);
+    assert.ok(made.left === false, `${made.home} was removed`);
   });
 
   describe('a server started with no --moduleDataPath', () => {
