@@ -37,10 +37,10 @@ describe('fs-broker 40: the quota counts a write where it lands', function() {
   this.timeout(20000);
 
   for (const mode of ['enforce', 'audit']) {
-    // (an operator's link in either form, absolute or relative; through the
-    // relative one, whose ".." climbs out of the folder holding it, a
-    // mkdir -p of a folder not there yet isn't tried here: the walk that
-    // places it answers as outside, a follow-up)
+    // (an operator's link in either form, absolute or relative: a relative
+    // one's ".." climbs out of the folder holding it and straight back into
+    // /data, and a mkdir -p of a folder not there yet through it is placed
+    // where it leads, as through the absolute one)
     for (const form of ['absolute', 'relative']) it(`a write through a declared folder's ${form} link into /data is counted (${mode})`, async function() {
       if (WIN) return this.skip(); // (a declared folder by its drive-letter path: the namespace's Windows cases)
       const t = await setup(mode);
@@ -54,14 +54,12 @@ describe('fs-broker 40: the quota counts a write where it lands', function() {
         await t.broker.handle('write', [fd, Buffer.alloc(300), null]);
         await t.broker.handle('close', [fd]);
         assert.deepStrictEqual([t.quota.bytes, t.quota.entries], [800, 2], 'open and write');
-        if (form === 'absolute') {
-          await t.broker.handle('mkdir', [`${via}/a/b`, {recursive: true}]);
-          assert.deepStrictEqual([t.quota.bytes, t.quota.entries], [800, 4], 'mkdir -p');
-          assert.ok(fs.existsSync(path.join(t.dirs.data, 'a', 'b')));
-        }
+        await t.broker.handle('mkdir', [`${via}/a/b`, {recursive: true}]);
+        assert.deepStrictEqual([t.quota.bytes, t.quota.entries], [800, 4], 'mkdir -p');
+        assert.ok(fs.existsSync(path.join(t.dirs.data, 'a', 'b')));
         await t.broker.handle('unlink', [`${via}/f`]);
         await t.broker.handle('unlink', [`${via}/g`]);
-        if (form === 'absolute') await t.broker.handle('rm', [`${via}/a`, {recursive: true}]);
+        await t.broker.handle('rm', [`${via}/a`, {recursive: true}]);
         assert.deepStrictEqual([t.quota.bytes, t.quota.entries], [0, 0], 'given back');
       } finally { await t.done(); }
     });
@@ -142,11 +140,7 @@ describe('fs-broker 40: the quota counts a write where it lands', function() {
             ['truncate', [`${via}/u1`, 100], [100, 1]],
             ['unlink', ['/data/u1'], [0, 0]]]
         };
-        // (through the relative link no mkdir -p of a folder not there yet:
-        // the follow-up above)
-        const through = (args) => typeof(args[0]) === 'string' && args[0].startsWith(via);
         for (const [label, steps] of Object.entries(pairs)) {
-          if (form === 'relative' && steps.some(([op, args]) => op === 'mkdir' && through(args))) continue;
           for (const [op, args, want] of steps) await step(`${label}: ${op} ${args[0]}`, op, args, want);
         }
         // (by a descriptor opened through the link: an open that truncates,
@@ -178,19 +172,16 @@ describe('fs-broker 40: the quota counts a write where it lands', function() {
         const fd = await t.broker.handle('open', ['/data/to-decl/g', 'w']);
         await t.broker.handle('write', [fd, Buffer.alloc(300), null]);
         await t.broker.handle('close', [fd]);
-        // (a mkdir -p through the absolute form only: through the relative
-        // one, whose ".." climbs out of /data on the way, the walk that
-        // places a path not there yet answers as outside -- a follow-up)
-        if (form === 'absolute') {
-          await t.broker.handle('mkdir', ['/data/to-decl/a/b', {recursive: true}]);
-          assert.ok(fs.existsSync(path.join(t.dirs.decl, 'a', 'b')));
-        }
+        // (a mkdir -p through either form: the relative one's ".." climbs
+        // out of /data and straight back into the declared folder)
+        await t.broker.handle('mkdir', ['/data/to-decl/a/b', {recursive: true}]);
+        assert.ok(fs.existsSync(path.join(t.dirs.decl, 'a', 'b')));
         assert.deepStrictEqual([t.quota.bytes, t.quota.entries], [0, 0], 'nothing landed in /data');
         // (and its removal gives nothing back that wasn't counted)
         fs.writeFileSync(path.join(t.dirs.data, 'own'), Buffer.alloc(100));
         t.quota.settle(0, 0, 100, 1);
         await t.broker.handle('unlink', ['/data/to-decl/f']);
-        if (form === 'absolute') await t.broker.handle('rm', ['/data/to-decl/a', {recursive: true}]);
+        await t.broker.handle('rm', ['/data/to-decl/a', {recursive: true}]);
         assert.deepStrictEqual([t.quota.bytes, t.quota.entries], [100, 1], 'the count of /data\'s own file stands');
       } finally { await t.done(); }
     });
