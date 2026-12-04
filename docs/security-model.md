@@ -2208,7 +2208,9 @@ and the short list of what the in-process sandbox cannot give.
   The quota counts a write where it lands, as its measurement at start-up
   does. A link the operator made between a declared folder and `/data` or
   `/tmp` neither takes a write that lands in `/data` or `/tmp` out of the
-  count nor adds one that lands in a declared folder.
+  count nor adds one that lands in a declared folder. That holds too when a
+  module moves a link the operator made, which can change where a relative
+  link leads.
 - **A stuck host operation delays a restart by at most 35 s.** After that
   the next start goes ahead and logs what was still running; a late write
   can land in the fresh `/tmp`, or leave the quota count a little off.
