@@ -234,4 +234,25 @@ describe('sandbox 19: --hardened precomputed real paths', function() {
       process.removeListener('uncaughtException', onUncaught);
     }
   });
+
+  // Any other failure of the write is said, by its code alone (the child,
+  // short of a whole hand-over, refuses to serve; only the parent knows why).
+  // EPIPE and ECONNRESET, a child that ended, are its exit's to say.
+  it('another failure of the hand-over\'s write is said in one line, by its code', async () => {
+    const {Writable} = require('stream');
+    const said = [];
+    const error = console.error;
+    console.error = (...a) => { said.push(a.join(' ')); };
+    try {
+      for (const code of ['EIO', 'EPIPE', 'ECONNRESET']) {
+        const stream = new Writable({write(chunk, enc, done) { done(Object.assign(new Error('the write failed'), {code})); }});
+        const closed = new Promise((resolve) => stream.on('close', resolve));
+        realpaths.send({stdio: [null, null, null, stream]}, {'/a/private/path': '/real'}, {});
+        await closed;
+      }
+    } finally {
+      console.error = error;
+    }
+    assert.deepStrictEqual(said, ['--hardened: the hand-over to the relaunched server could not be written (EIO)']);
+  });
 });

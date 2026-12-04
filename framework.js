@@ -40,28 +40,37 @@ process.stderr.on('error', (e) => { if (!brokenPipe(e)) throw e; });
 // A throw while the top level below runs -- before anything is served --
 // ends the start, exit 1 and one line: only logged, the process would end 0,
 // and whoever started it (a shell, ch-local, the --hardened parent, which
-// exits with its child's code) would see a start that worked. Once the top level has run, a throw is logged and the server
+// exits with its child's code) would see a start that worked. So does one
+// in serve(), once the id index is built (couldNotStart, at its call below).
+// Once the top level has run, any other throw is logged and the server
 // serves on; so too, once a --hardened first process has relaunched the
 // server (its top level ends there, below). (A refusal at the start is exit 2
 // and its own line, above and below.)
 var topLevelRan = false;
-process.on('uncaughtException', function(e) {
-  if (topLevelRan !== true) {
-    // (its first line, cleaned of control and bidi characters as text a
-    // module supplies is, and cut at 500: no module has run yet -- modules
-    // load once serving starts -- but a message can quote an operator's file
-    // or a path; if module-text itself is what failed to load, the same
-    // characters are made spaces here, as there)
-    var said = String((e != null && typeof(e.message) === 'string') ? e.message : e).split(/\r?\n/)[0];
-    var shown;
-    try {
-      shown = require('./lib/module-text').moduleLine(said, 500);
-    } catch (x) {
-      shown = said.replace(/[\u0000-\u001f\u007f-\u009f\u2028-\u202e\u2066-\u2069\u200e\u200f\u061c]/g, ' ').replace(/ {2,}/g, ' ').trim().slice(0, 500);
-    }
-    console.error('countinghouse could not start: ' + shown);
-    process.exit(1);
+// (the error's first line, cleaned of control and bidi characters as text a
+// module supplies is, and cut at 500: no module has run yet -- modules load
+// once serving starts -- but a message can quote an operator's file or a
+// path; if module-text itself is what failed to load, the same characters
+// are made spaces here, and the cut keeps a surrogate pair whole, as there;
+// a value with no text to show, or an empty first line, says so)
+function couldNotStart(e) {
+  var said = '';
+  try {
+    said = String((e != null && typeof(e.message) === 'string') ? e.message : e).split(/\r?\n/)[0];
+  } catch (x) {
+    said = '';
   }
+  var shown;
+  try {
+    shown = require('./lib/module-text').moduleLine(said, 500);
+  } catch (x) {
+    shown = said.replace(/[\u0000-\u001f\u007f-\u009f\u2028-\u202e\u2066-\u2069\u200e\u200f\u061c]/g, ' ').replace(/ {2,}/g, ' ').trim().slice(0, 500).replace(/[\ud800-\udbff]$/, '').trimEnd();
+  }
+  console.error('countinghouse could not start: ' + (shown !== '' ? shown : 'an error with no message'));
+  process.exit(1);
+}
+process.on('uncaughtException', function(e) {
+  if (topLevelRan !== true) couldNotStart(e);
   console.error('Error: ' + e.stack);
 });
 
@@ -814,7 +823,10 @@ var denied = deniedResolved();
 // the job queue's server id claimed, or refused (exit 2) before anything is
 // served (lib/server-claim.js; the Redis runner's only)
 var claimDecided = (options.workerThread === true && options.store !== 'local') ? require('./lib/store').jobs.claimServerId().decided : Promise.resolve();
-identityReady.then(function() { return Promise.all([denied, claimDecided]).then(serve); }, function(e) {
+// (a throw in serve() is a failed start too: nothing is served yet, and its
+// rejection would otherwise reach the handler above only once the top level
+// has run, to be logged)
+identityReady.then(function() { return Promise.all([denied, claimDecided]).then(serve).then(null, couldNotStart); }, function(e) {
   // (the provider's own reason, when this is lib/auth's guard answering in
   // the catalogue's words with the provider's error as its cause; else the
   // error's own message: the Reviewer's high review of #448, 8)
