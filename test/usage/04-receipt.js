@@ -116,14 +116,13 @@ describe('the receipt on a tools/call result', () => {
   });
 });
 
-// A failed or refused call that reached a server gets a receipt too (what
-// was read, and that only the answer's text reached the model); one that
-// read nothing gets none. It names a code only when it is the runtime's
-// catalogue code: a module's own code is never named. While a server call
-// still runs, the figures are a floor. A success's sentence is unchanged.
-describe('the receipt on a failed or refused call', () => {
+// A receipt only on a successful call: a failed or refused call gets none,
+// whatever it read, and its Out record is kept all the same. A success
+// answered while a server call it made still runs has a floor receipt
+// (complete: false). A success's sentence is unchanged.
+describe('a failed or refused call has no receipt; a success\'s may be a floor', () => {
   const {RESULT_KIND, RESULT_ORIGIN} = require('../../lib/countinghouse-error');
-  const {FAILURE_WORDS} = require('../../lib/usage/receipt');
+  const {WORDS} = require('../../lib/usage');
   let t;
   beforeEach(() => { t = Date.parse('2026-12-03T10:00:00Z'); });
   const usage = () => createUsage({usageDir: null, pid: 1, startMs: 1, now: () => t++});
@@ -136,77 +135,54 @@ describe('the receipt on a failed or refused call', () => {
   const readOne = (u, call, bytes = 12000) => u.recordIn(call, {server: 'github', module: 'ch-access-github', tool: 'actions_list', bytes, ms: 1, outcome: 'ok', credential: 'GITHUB_TOKEN'});
   const finish = (u, call, r) => finishToolCall({usage: u, call, result: r, role: 'scenario', tool: 'ci_failure_triage', startedMs: t, now: () => t});
 
-  it('a refusal the module raised (kind caller) reads as refused, never naming the module\'s code', () => {
-    const u = usage();
-    const call = u.beginCall({scenario: 'p', tool: 'ci_failure_triage', caller: 'u_a'});
-    readOne(u, call);
-    const text = 'RUN_NOT_FOUND: run 9 is not among the last 50 runs of a/b';
-    const r = finish(u, call, failed(text, 'RUN_NOT_FOUND', {origin: 'module', kind: 'caller'}));
-    assert.strictEqual(r.content.length, 2);
-    assert.strictEqual(r.content[0].text, text);
-    assert.strictEqual(r.content[1].text, `read 11.7 KB in 1 call to github; ${FAILURE_WORDS.refused}; ${FAILURE_WORDS.tail}.`);
-    assert.ok(!r.content[1].text.includes('RUN_NOT_FOUND'), r.content[1].text);
-    assert.deepStrictEqual(r._meta['countinghouse/receipt'], {calls: 1, bytesIn: 12000, bytesOut: Buffer.byteLength(text), servers: ['github']});
-    assert.strictEqual(r._meta['countinghouse/code'], 'RUN_NOT_FOUND');
-  });
-
-  it('an error with the runtime\'s catalogue code names it', () => {
-    const u = usage();
-    const call = u.beginCall({scenario: 'p', tool: 't', caller: 'u_a'});
-    readOne(u, call);
-    const r = finish(u, call, failed('the output could not be checked in time', 'VALIDATION_TIMEOUT'));
-    assert.strictEqual(r.content[1].text, `read 11.7 KB in 1 call to github; ${FAILURE_WORDS.coded('VALIDATION_TIMEOUT')}; ${FAILURE_WORDS.tail}.`);
-  });
-
-  it('an error with a module\'s own code, or none, reads as failed, the code never named', () => {
-    for (const [code, opts] of [['PROBE_BROKEN', {origin: 'module'}], [undefined, {}], ['RUN_NOT_FOUND', {}]]) {
+  it('a refusal and an error that read a server carry no receipt; their Out records are kept', () => {
+    for (const [code, opts, outcome] of [['RUN_NOT_FOUND', {origin: 'module', kind: 'caller'}, 'refused'], ['VALIDATION_TIMEOUT', {}, 'error'],
+      ['PROBE_BROKEN', {origin: 'module'}, 'error'], [undefined, {}, 'error']]) {
       const u = usage();
-      const call = u.beginCall({scenario: 'p', tool: 't', caller: 'u_a'});
+      const call = u.beginCall({scenario: 'p', tool: 'ci_failure_triage', caller: 'u_a'});
       readOne(u, call);
-      const r = finish(u, call, failed('it broke', code, opts));
-      assert.strictEqual(r.content[1].text, `read 11.7 KB in 1 call to github; ${FAILURE_WORDS.failed}; ${FAILURE_WORDS.tail}.`, String(code));
-      if (code != null) assert.ok(!r.content[1].text.includes(code), r.content[1].text);
+      const text = `${code}: it did not work`;
+      const r = finish(u, call, failed(text, code, opts));
+      assert.deepStrictEqual(r.content, [{type: 'text', text}], String(code));
+      assert.ok(r._meta == null || r._meta['countinghouse/receipt'] === undefined, String(code));
+      const out = u.records().find((x) => x.server == null);
+      assert.deepStrictEqual([out.outcome, out.bytesOut], [outcome, Buffer.byteLength(text)], String(code));
     }
   });
 
-  it('a failed or refused call that read nothing gets no receipt', () => {
-    for (const opts of [{origin: 'module', kind: 'caller'}, {}]) {
-      const u = usage();
-      const call = u.beginCall({scenario: 'p', tool: 't', caller: 'u_a'});
-      const r = finish(u, call, failed('no', 'SYSTEM_ERROR', opts));
-      assert.strictEqual(r.content.length, 1);
-      assert.ok(r._meta['countinghouse/receipt'] === undefined);
-    }
-  });
-
-  it('a cancelled call\'s failure gets no receipt: no answer is sent to carry it', () => {
+  it('a failure while a server call still runs carries none either', () => {
     const u = usage();
     const call = u.beginCall({scenario: 'p', tool: 't', caller: 'u_a'});
     readOne(u, call);
-    const r = finishToolCall({usage: u, call, result: failed('no', 'DEVICE_NOT_RESPONDING'), role: 'scenario', tool: 't', startedMs: t, now: () => t, outcome: 'cancelled'});
+    const release = u.serverCallBegun(call);
+    const r = finish(u, call, failed('timed out', 'DEVICE_NOT_RESPONDING'));
     assert.strictEqual(r.content.length, 1);
     assert.ok(r._meta['countinghouse/receipt'] === undefined);
-    assert.strictEqual(u.records().find((x) => x.server == null).outcome, 'cancelled');
+    release();
   });
 
-  it('a non-scenario tool\'s failure gets no receipt, as its success gets none', () => {
-    const u = usage();
-    const call = u.beginCall({scenario: 'p', tool: 't', caller: 'u_a'});
-    readOne(u, call);
-    const r = finishToolCall({usage: u, call, result: failed('no', 'SYSTEM_ERROR'), role: null, tool: 't', startedMs: t, now: () => t});
-    assert.strictEqual(r.content.length, 1);
-  });
-
-  it('a server call still running makes the figures a floor, on a failure and on a success', () => {
-    for (const r0 of [failed('timed out', 'SYSTEM_ERROR'), {isError: false, content: [{type: 'text', text: '{}'}]}]) {
+  it('a cancelled call gets no receipt, its result a failure or not', () => {
+    for (const r0 of [failed('no', 'DEVICE_NOT_RESPONDING'), {isError: false, content: [{type: 'text', text: '{}'}]}]) {
       const u = usage();
       const call = u.beginCall({scenario: 'p', tool: 't', caller: 'u_a'});
       readOne(u, call);
+      const r = finishToolCall({usage: u, call, result: r0, role: 'scenario', tool: 't', startedMs: t, now: () => t, outcome: 'cancelled'});
+      assert.strictEqual(r.content.length, 1, String(r0.isError));
+      assert.ok(r._meta == null || r._meta['countinghouse/receipt'] === undefined, String(r0.isError));
+      assert.strictEqual(u.records().find((x) => x.server == null).outcome, 'cancelled');
+    }
+  });
+
+  it('a server call still running makes a success\'s figures a floor', () => {
+    for (const [read, words] of [[true, `read ${WORDS.floor}11.7 KB in 1 call to github ${WORDS.running}`], [false, `${WORDS.noneYet} ${WORDS.running}`]]) {
+      const u = usage();
+      const call = u.beginCall({scenario: 'p', tool: 't', caller: 'u_a'});
+      if (read) readOne(u, call);
       const release = u.serverCallBegun(call);
       assert.strictEqual(u.serverCallsRunning(call), 1);
-      const r = finish(u, call, r0);
+      const r = finish(u, call, {isError: false, content: [{type: 'text', text: '{}'}]});
       const said = r.content[r.content.length - 1].text;
-      assert.ok(said.includes(`read ${FAILURE_WORDS.floor}11.7 KB in 1 call to github ${FAILURE_WORDS.running}`), said);
+      assert.strictEqual(said.indexOf(`${words}; `), 0, said);
       assert.strictEqual(r._meta['countinghouse/receipt'].complete, false);
       // the call that ends after the answer: released once, never counted below zero, and never recorded
       release();
