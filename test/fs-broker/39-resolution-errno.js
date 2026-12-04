@@ -459,6 +459,31 @@ describe('fs-broker 39: a failed resolution tells nothing of what is outside', f
         assert.ok(reports.includes(`escape ${deep}/a`), reports.join(', '));
       } finally { await broker.closeAll(); }
     });
+
+    // (a missing name is placed by its own path, as a missing leaf is: a
+    // read-only root not there yet, reached through a link of the module's
+    // own in the root around it, is still read-only)
+    it(`a read-only root missing at spawn, reached through an own link in the writable root around it, stays read-only (${mode})`, async function() {
+      if (WIN) return this.skip(); // (declared folders by their drive-letter paths: the namespace's Windows cases)
+      const base = fs.realpathSync(tmp.mkdtemp('broker-resolve-'));
+      const dirs = {app: path.join(base, 'app'), data: path.join(base, 'data'), tmp: path.join(base, 'tmp'), proj: path.join(base, 'proj')};
+      Object.values(dirs).forEach((d) => fs.mkdirSync(d));
+      const ro = path.join(dirs.proj, 'ro');
+      const namespace = createNamespace({moduleRoot: dirs.app, dataDir: dirs.data, tmpDir: dirs.tmp, mode, protectedPaths: [],
+        declared: [{path: dirs.proj, access: 'rw'}, {path: ro, access: 'r'}]});
+      await namespace.prepare();
+      const reports = [];
+      const broker = new FsBroker({name: 'm', mode, namespace, cwd: '/', report: (rule, target) => reports.push(`${rule} ${target}`)});
+      try {
+        await broker.handle('symlink', ['.', `${dirs.proj}/l`]);
+        const want = mode === 'enforce' ? 'EROFS' : 'EACCES';
+        for (const p of [`${dirs.proj}/l/ro/a`, `${dirs.proj}/l/ro`]) {
+          assert.strictEqual(await answer(broker.handle('mkdir', [p, {recursive: p.endsWith('/a')}])), want, p);
+          assert.ok(reports.includes(`${mode === 'enforce' ? 'readonly' : 'denied'} ${p}`), `${p}: ${reports.join(', ')}`);
+        }
+        assert.ok(!fs.existsSync(ro), 'nothing made');
+      } finally { await broker.closeAll(); }
+    });
   }
 
   // (Node's permission model refusing to look at a path -- under
@@ -490,10 +515,13 @@ describe('fs-broker 39: a failed resolution tells nothing of what is outside', f
         fs.mkdirSync(path.join(dirs.out, 'dir', 'inner'));
         fs.writeFileSync(path.join(dirs.out, 'dir', 'inner', 'file-there'), 'outside the roots');
         fsp.realpath = refusing([inner], realpath);
-        // (the root itself: neither moved nor replaced -- its own check is
-        // refused, so the call never runs)
-        await assert.rejects(broker.handle('rename', [inner, `${dirs.proj}/inner-moved`]));
-        await assert.rejects(broker.handle('rename', [`${dirs.proj}/hl`, inner]));
+        // (the root itself, by its name or as the name a rename lands on:
+        // its own check answers as outside -- Node refuses to look at it,
+        // and a root the module can write holds its parent -- so the call
+        // never runs; a root is busy to a rename besides)
+        const out = mode === 'enforce' ? 'ENOENT' : 'EACCES';
+        await assert.rejects(broker.handle('rename', [inner, `${dirs.proj}/inner-moved`]), (e) => e.code === out);
+        await assert.rejects(broker.handle('rename', [`${dirs.proj}/hl`, inner]), (e) => e.code === out);
         assert.ok(fs.statSync(inner).isDirectory() && !fs.lstatSync(inner).isSymbolicLink(), 'the root as it was');
         // (its parent displaced by the operator's link: outside)
         await broker.handle('rename', [`${dirs.proj}/sub`, `${dirs.proj}/sub-moved`]);
@@ -507,6 +535,37 @@ describe('fs-broker 39: a failed resolution tells nothing of what is outside', f
           for (const leaf of leaves) await answer(broker.handle('stat', [leaf]));
         }
         for (const leaf of leaves) assert.ok(reports.includes(`escape ${leaf}`), `${leaf}: ${reports.join(', ')}`);
+      } finally {
+        fsp.realpath = realpath;
+        await broker.closeAll();
+      }
+    });
+
+    // (the climb: a refused root under a read-only root, itself inside one
+    // the module can write, is outside too; under a read-only root in no
+    // writable one it is in place)
+    it(`a root Node refuses to look at, under a read-only root inside a writable one, is outside; with no writable root above, in place (${mode})`, async function() {
+      if (WIN) return this.skip(); // (declared folders by their drive-letter paths: the namespace's Windows cases)
+      const base = fs.realpathSync(tmp.mkdtemp('broker-resolve-'));
+      const dirs = {app: path.join(base, 'app'), data: path.join(base, 'data'), tmp: path.join(base, 'tmp'), proj: path.join(base, 'proj'), lone: path.join(base, 'lone')};
+      Object.values(dirs).forEach((d) => fs.mkdirSync(d));
+      const held = path.join(dirs.proj, 'mid', 'inner');
+      const free = path.join(dirs.lone, 'inner');
+      for (const d of [held, free]) fs.mkdirSync(d, {recursive: true});
+      const namespace = createNamespace({moduleRoot: dirs.app, dataDir: dirs.data, tmpDir: dirs.tmp, mode, protectedPaths: [],
+        declared: [{path: dirs.proj, access: 'rw'}, {path: path.dirname(held), access: 'r'}, {path: held, access: 'rw'}, {path: dirs.lone, access: 'r'}, {path: free, access: 'rw'}]});
+      await namespace.prepare();
+      const reports = [];
+      const broker = new FsBroker({name: 'm', mode, namespace, cwd: '/', report: (rule, target) => reports.push(`${rule} ${target}`)});
+      const realpath = fsp.realpath;
+      try {
+        fsp.realpath = refusing([held, free], realpath);
+        assert.strictEqual(await answer(broker.handle('mkdir', [`${held}/a/b`, {recursive: true}])), mode === 'enforce' ? 'ENOENT' : 'EACCES');
+        assert.ok(!fs.existsSync(path.join(held, 'a')), 'nothing made');
+        assert.ok(reports.includes(`escape ${held}/a/b`), reports.join(', '));
+        await broker.handle('mkdir', [`${free}/a/b`, {recursive: true}]);
+        assert.ok(fs.statSync(path.join(free, 'a', 'b')).isDirectory(), 'made');
+        assert.ok(!reports.some((r) => r.includes(free)), reports.join(', '));
       } finally {
         fsp.realpath = realpath;
         await broker.closeAll();
