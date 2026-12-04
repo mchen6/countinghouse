@@ -437,6 +437,74 @@ describe('remote 03: the client', function() {
     assert.strictEqual(await codeOf(c.list()), 'REMOTE_PROTOCOL');
   });
 
+  // (the error says the runtime's own words, which the load line logs: never the remote's cursor)
+  it('a repeated cursor is said as such, without the cursor', async () => {
+    const cursor = ['own', 'cursor', 'text'].join('-');
+    server.listed = [{name: 'a', inputSchema: {type: 'object'}}];
+    server.nextCursor = cursor;
+    try {
+      c = client();
+      const e = await c.list().then(() => null, (err) => err);
+      assert.ok(e != null && e.code === 'REMOTE_PROTOCOL' && e.message.includes('tools/list repeated a cursor'), e && e.message);
+      assert.ok(!e.message.includes(cursor), e.message);
+    } finally {
+      server.nextCursor = undefined;
+    }
+  });
+
+  // (a cursor is held until the listing ends, to find one repeated: 100 pages of a 16 MB cursor each was 1.6 GB on
+  // main, with no tool listed)
+  it('a nextCursor counts toward MAX_LISTING_CHARS: one past it is refused at its own page', async () => {
+    const {MAX_LISTING_CHARS} = require('../../lib/remote/client');
+    server.listed = [];
+    server.nextCursor = 'c'.repeat(MAX_LISTING_CHARS);
+    try {
+      c = client();
+      server.methods.length = 0;
+      const e = await c.list().then(() => null, (err) => err);
+      assert.ok(e != null && e.code === 'REMOTE_PROTOCOL' && e.message.includes(`more than ${MAX_LISTING_CHARS} characters`), e && e.message);
+      assert.strictEqual(server.methods.filter((m) => m === 'tools/list').length, 1);
+    } finally {
+      server.nextCursor = undefined;
+    }
+  });
+
+  it('exactly MAX_TOOLS tools, and exactly MAX_LISTING_CHARS characters, are listed; one more character is not', async () => {
+    const {MAX_TOOLS, MAX_LISTING_CHARS} = require('../../lib/remote/client');
+    server.listed = Array.from({length: MAX_TOOLS}, (_, i) => ({name: `t${i}`, inputSchema: {type: 'object'}}));
+    c = client();
+    assert.strictEqual((await c.list()).length, MAX_TOOLS);
+    // (counted: the name and the inputSchema, each as JSON)
+    const base = JSON.stringify('w').length + JSON.stringify({type: 'object', description: ''}).length;
+    server.listed = [{name: 'w', inputSchema: {type: 'object', description: 'd'.repeat(MAX_LISTING_CHARS - base)}}];
+    assert.strictEqual((await c.list()).length, 1);
+    server.listed = [{name: 'w', inputSchema: {type: 'object', description: 'd'.repeat(MAX_LISTING_CHARS - base + 1)}}];
+    const e = await c.list().then(() => null, (err) => err);
+    assert.ok(e != null && e.code === 'REMOTE_PROTOCOL' && e.message.includes(`more than ${MAX_LISTING_CHARS} characters`), e && e.message);
+  });
+
+  it('a listing of exactly MAX_PAGES pages is listed; one more page is refused, naming the bound', async () => {
+    const {MAX_PAGES} = require('../../lib/remote/client');
+    assert.ok(Number.isInteger(MAX_PAGES) && MAX_PAGES > 0, 'exported');
+    server.pageSize = 1;
+    server.setMode('paged');
+    c = client();
+    server.listed = Array.from({length: MAX_PAGES}, (_, i) => ({name: `p${i}`, inputSchema: {type: 'object'}}));
+    assert.strictEqual((await c.list()).length, MAX_PAGES);
+    server.listed = Array.from({length: MAX_PAGES + 1}, (_, i) => ({name: `p${i}`, inputSchema: {type: 'object'}}));
+    server.methods.length = 0;
+    const e = await c.list().then(() => null, (err) => err);
+    assert.ok(e != null && e.code === 'REMOTE_PROTOCOL' && e.message.includes(`past ${MAX_PAGES} pages`), e && e.message);
+    assert.strictEqual(server.methods.filter((m) => m === 'tools/list').length, MAX_PAGES);
+  });
+
+  // (a page is read under the same byte cap as a call's answer, before anything in it is counted)
+  it('a tools/list page over maxBytes is REMOTE_RESULT_TOO_LARGE', async () => {
+    server.listed = [{name: 'w', inputSchema: {type: 'object', description: 'd'.repeat(256 * 1024)}}];
+    c = client({maxBytes: 64 * 1024});
+    assert.strictEqual(await codeOf(c.list()), 'REMOTE_RESULT_TOO_LARGE');
+  });
+
   // (listTools had the SDK compile every tool's outputSchema with Ajv,
   // synchronously on main, with no bound on the tools or their size)
   it('a tool\'s outputSchema is never compiled at listing: one Ajv cannot compile lists all the same', async () => {
@@ -555,6 +623,45 @@ describe('remote 03: the client', function() {
     }
     // (the long part alone, as a server writes back a bare token)
     assert.strictEqual(sc(`saw ${long}`), 'saw <credential>');
+  });
+
+  // (the collapse is one regular expression over the whole text, which can be a body of --remoteMaxBytes: it
+  // returns, it never runs out of backtrack stack)
+  it('a 16 MB run of spaces and joiners is scrubbed, and returns', () => {
+    const token = Array.from({length: 40}, (_, i) => 'QRSTUVWXYZ'[i % 10]).join('');
+    const sc = createRemoteClient(remote(PORT), {header: 'Authorization', value: `Bearer ${token}`, scheme: 'Bearer', source: 'CH_TEST_REMOTE_TOKEN'}, {debug: true}).scrub;
+    const out = sc(`${' ​\t‍'.repeat(4 * 1024 * 1024)}Bearer ${token}`);
+    assert.strictEqual(out, ' <credential>');
+  });
+
+  // (a default-ignorable code point is drawn as nothing, so a log line holding one between two characters of the
+  // credential shows the credential; module-text keeps these, the scrub must join over them)
+  it('the credential is scrubbed when split by any default-ignorable code point', () => {
+    const short = ['ab', 'c1', '23'].join('');
+    const sc = createRemoteClient(remote(PORT), {header: 'Authorization', value: `Bearer ${short}`, scheme: '', source: 'CH_TEST_REMOTE_TOKEN'}, {debug: true}).scrub;
+    for (const ch of ['᠋', '᠍', '᠏', '⁪', '⁯', '឴', '឵', '\u{1bca0}', '\u{1bca3}', '￰', '￸',
+      '\u{e0080}', '\u{e00ff}', '\u{e01f0}', '\u{e0fff}']) {
+      const name = `U+${ch.codePointAt(0).toString(16)}`;
+      assert.strictEqual(sc(`bad: Bearer${ch}${short} end`), 'bad: <credential> end', name);
+      assert.strictEqual(sc(`bad: Bearer ab${ch}c123 end`), 'bad: <credential> end', name);
+    }
+  });
+
+  // (a value with a / is written \/ by JSON; one with its own doubled space is made one space by the collapse
+  // first, so neither its exact form nor the spread matched)
+  it('a credential with a / is scrubbed when echoed as JSON writes it, its spaces doubled', () => {
+    const sc = createRemoteClient(remote(PORT), {header: 'Authorization', value: 'Key  ab/cd', scheme: '', source: 'CH_TEST_REMOTE_TOKEN'}, {debug: true}).scrub;
+    for (const v of ['Key  ab\\/cd', 'Key ab\\/cd', 'Key  ab/cd', 'Key\tab\\/cd']) assert.strictEqual(sc(`x ${v} y`), 'x <credential> y', v);
+    const declared = createRemoteClient(remote(PORT), {header: 'Authorization', value: 'Bearer ab/cd12efgh', scheme: 'Bearer', source: 'CH_TEST_REMOTE_TOKEN'}, {debug: true}).scrub;
+    for (const v of ['ab\\/cd12efgh', 'ab\\/cd12  efgh', 'ab/cd12efgh']) assert.strictEqual(declared(`x ${v} y`), 'x <credential> y', v);
+  });
+
+  // (each replacement is final: a later pattern never rewrites the <credential> an earlier one put in)
+  it('a credential that is part of "<credential>" is replaced once, never inside the marker', () => {
+    for (const value of ['red', 'dent', 'ential>']) {
+      const sc = createRemoteClient(remote(PORT), {header: 'Authorization', value, scheme: '', source: 'CH_TEST_REMOTE_TOKEN'}, {debug: true}).scrub;
+      assert.strictEqual(sc(`saw ${value} here`), 'saw <credential> here', value);
+    }
   });
 
   // Code review of step 4: a call that reaches a client after close() (a

@@ -126,6 +126,27 @@ describe('remote 06: tools/list at load, in the registry', function() {
     assert.strictEqual(remote.headers.length - listings, 1, 'no listing at the second call');
   });
 
+  // (the code alone left an operator unable to tell a bound the runtime holds the listing to from a remote that
+  // answered garbage: the load line says the runtime's own message)
+  it('a failed listing\'s load line says why, in the runtime\'s words', async () => {
+    remote = await startRemoteServer(REMOTE);
+    remote.listed = [{name: 'echo_text', inputSchema: {type: 'string'}}];
+    const LOG = require('../../lib/logger');
+    const lines = [];
+    const savedI = LOG.I;
+    LOG.I = (line) => { lines.push(String(line)); savedI(line); };
+    try {
+      registry.register('listing-probe', PROBE);
+      assert.strictEqual(await registry.listing('listing-probe', 'probe'), null);
+    } finally {
+      LOG.I = savedI;
+    }
+    const failed = lines.filter((l) => l.includes('tools/list failed'));
+    assert.strictEqual(failed.length, 1, lines.join('\n'));
+    assert.ok(failed[0].includes('tools/list failed (REMOTE_PROTOCOL: ') && failed[0].includes('needs a string name and an inputSchema of type object')
+      && failed[0].endsWith('); one attempt at the first call'), failed[0]);
+  });
+
   // Reviewer, 2026-11-11: allowed but unset, the remote is disabled for
   // calls, and the listing runs without a credential; a disallowed one is
   // not contacted at all.
