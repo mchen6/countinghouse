@@ -75,10 +75,54 @@ describe('fs-broker 44: a recursive mkdir that fails part-way keeps what it made
       try {
         // (a file where a folder is asked: ENOTDIR or EEXIST at once, nothing made)
         await t.h('writeFile', ['/data/f', Buffer.alloc(1), 'w', 0o666]);
-        await assert.rejects(t.h('mkdir', ['/data/f/a/b', {recursive: true}]));
+        await assert.rejects(t.h('mkdir', ['/data/f/a/b', {recursive: true}]), {code: 'ENOTDIR'});
         assert.deepStrictEqual(t.used(), [1, 1]);
         assert.deepStrictEqual(t.used(), [1, entriesUnder(t.dirs.data)]);
       } finally { await t.done(); }
+    });
+
+    it(`a mkdir -p whose first folder it can't search counts that folder alone (${mode})`, async function() {
+      // (POSIX, not as root: root searches any folder. Mode 0: the mkdir
+      // makes m, then can't make m/n in it, and m/n can't be read)
+      if (process.platform === 'win32' || process.getuid() === 0) this.skip();
+      const t = await setup(mode);
+      const m = path.join(t.dirs.data, 'm');
+      try {
+        await assert.rejects(t.h('mkdir', ['/data/m/n/y', {recursive: true, mode: 0}]), {code: 'EACCES'});
+        assert.deepStrictEqual(t.used(), [0, 1]);
+      } finally { if (fs.existsSync(m)) fs.chmodSync(m, 0o755); await t.done(); }
+    });
+
+    it(`a name a failed mkdir -p was to make that holds a file now is not counted (${mode})`, async() => {
+      const t = await setup(mode);
+      const mkdir = fs.promises.mkdir;
+      try {
+        // (another writer puts a file at r, and the mkdir is refused there)
+        fs.promises.mkdir = async function(p, o) {
+          fs.writeFileSync(path.join(t.dirs.data, 'r'), 'x');
+          const e = new Error('ENOTDIR'); e.code = 'ENOTDIR'; throw e;
+        };
+        await assert.rejects(t.h('mkdir', ['/data/r/s', {recursive: true}]), {code: 'ENOTDIR'});
+        fs.promises.mkdir = mkdir;
+        assert.deepStrictEqual(t.used(), [0, 0]);
+      } finally { fs.promises.mkdir = mkdir; await t.done(); }
+    });
+
+    it(`a folder whose status can't be read counts, and ends the count: over, by one at most (${mode})`, async() => {
+      const t = await setup(mode);
+      const lstat = fs.promises.lstat;
+      const x = path.join(t.dirs.data, 'q', 'x');
+      try {
+        // (q/x answers EIO to every status read: the mkdir makes q and q/x
+        // and is refused at its leaf)
+        fs.promises.lstat = async function(p, o) {
+          if (p === x) { const e = new Error('EIO'); e.code = 'EIO'; throw e; }
+          return lstat.call(this, p, o);
+        };
+        await assert.rejects(t.h('mkdir', [`/data/q/x/${LONG}`, {recursive: true}]), {code: 'ENAMETOOLONG'});
+        fs.promises.lstat = lstat;
+        assert.deepStrictEqual(t.used(), [0, 2]);
+      } finally { fs.promises.lstat = lstat; await t.done(); }
     });
   }
 });
