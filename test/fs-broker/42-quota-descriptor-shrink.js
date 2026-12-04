@@ -62,6 +62,19 @@ function held(fh, method) {
   return {reached, open: () => release()};
 }
 
+// Waits, a bounded number of turns, until the window on a descriptor's file
+// has noted n changes: a later one has taken its note (and waits, if the
+// first's size read is out)
+async function notedChanges(t, fd, n) {
+  const key = t.broker.fds.get(fd).key;
+  for (let i = 0; i < 5000; i++) {
+    const rec = t.broker.sizeChanges.get(key);
+    if (rec != null && rec.gen >= n) return;
+    await new Promise((res) => setImmediate(res));
+  }
+  assert.fail(`no change ${n} noted on the file`);
+}
+
 describe('fs-broker 42: a descriptor gives back only what is still counted', function() {
   this.timeout(20000);
   // (a test that stubs fs.promises.lstat or rm restores it in its finally;
@@ -876,6 +889,7 @@ describe('fs-broker 42: a descriptor gives back only what is still counted', fun
           await gate.reached;
           const cut = t.h('ftruncate', [fb, 0]);
           if (method === 'stat') {
+            await notedChanges(t, fa, 2);
             for (let i = 0; i < 20; i++) await new Promise((res) => setImmediate(res));
             assert.strictEqual(cutReads, 0, 'the cut waits for the first read');
           } else {
@@ -909,6 +923,7 @@ describe('fs-broker 42: a descriptor gives back only what is still counted', fun
         // (a growth to 1500 noted while the first change's read is out: it
         // lands only once that read has returned 1000)
         const grow = t.h('write', [fb, Buffer.alloc(500), 1000]);
+        await notedChanges(t, fa, 2);
         for (let i = 0; i < 20; i++) await new Promise((res) => setImmediate(res));
         assert.strictEqual(fs.statSync(path.join(t.dirs.data, 'a')).size, 1000, 'the growth waits for the first read');
         gateS.open();
@@ -923,6 +938,113 @@ describe('fs-broker 42: a descriptor gives back only what is still counted', fun
         assert.strictEqual(t.broker.sizeChanges.size, 0);
         for (const fd of [fa, fb, fc]) await t.h('close', [fd]);
       } finally { await t.done(); }
+    });
+
+    // (a path change noted while the window's first size read is out: it
+    // waits for that read, holding its lock)
+    const waiters = {
+      'a copy onto it': (t) => t.h('copyFile', ['/data/src', '/data/a', 0]),
+      'a truncating open': async (t) => { await t.h('close', [await t.h('open', ['/data/a', 'w'])]); }
+    };
+    for (const [name, start] of Object.entries(waiters)) {
+      it(`${name}, noted while the window's first size read is out, waits for it and is reconciled (${mode})`, async () => {
+        const t = await setup(mode);
+        try {
+          await t.h('writeFile', ['/data/keep', Buffer.alloc(700), 'w', 0o666]);
+          await t.h('writeFile', ['/data/src', Buffer.alloc(1500), 'w', 0o666]);
+          await t.h('writeFile', ['/data/a', Buffer.alloc(1000), 'w', 0o666]);
+          const fa = await t.h('open', ['/data/a', 'a']);
+          const gate = held(t.broker.fds.get(fa).fh, 'stat');
+          const w = t.h('write', [fa, Buffer.alloc(100), null]);
+          await gate.reached;
+          const c = start(t);
+          await notedChanges(t, fa, 2);
+          for (let i = 0; i < 20; i++) await new Promise((res) => setImmediate(res));
+          assert.strictEqual(fs.statSync(path.join(t.dirs.data, 'a')).size, 1000, 'it waits for the first read');
+          gate.open();
+          await w;
+          await c;
+          assert.deepStrictEqual(t.used(), onDisk(t.dirs.data));
+          assert.strictEqual(t.broker.sizeChanges.size, 0);
+          await t.h('close', [fa]);
+        } finally { await t.done(); }
+      });
+    }
+
+    it(`a truncating open waiting for the window's first size read truncates nothing once the broker closed (${mode})`, async () => {
+      const t = await setup(mode);
+      try {
+        await t.h('writeFile', ['/data/a', Buffer.alloc(1000), 'w', 0o666]);
+        const fa = await t.h('open', ['/data/a', 'a']);
+        const gate = held(t.broker.fds.get(fa).fh, 'stat');
+        const w = t.h('write', [fa, Buffer.alloc(100), null]).catch((e) => e);
+        await gate.reached;
+        const o = t.h('open', ['/data/a', 'w']);
+        await notedChanges(t, fa, 2);
+        const closing = t.broker.closeAll();
+        gate.open();
+        await assert.rejects(o, (e) => e.code === 'EIO');
+        await w;
+        await closing;
+        assert.strictEqual(fs.statSync(path.join(t.dirs.data, 'a')).size, 1000);
+      } finally { await t.done(); }
+    });
+
+    it(`a copy whose destination a host swapped after its first look sets no base at once: a change beside it is not held for the copy (${mode})`, async () => {
+      const t = await setup(mode);
+      const lstat = fs.promises.lstat;
+      const openNoting = t.broker.openNoting;
+      let gate = null;
+      try {
+        await t.h('writeFile', ['/data/src', Buffer.alloc(1500), 'w', 0o666]);
+        await t.h('writeFile', ['/data/a', Buffer.alloc(1000), 'w', 0o666]);
+        fs.writeFileSync(path.join(t.dirs.data, 'h'), Buffer.alloc(10));
+        const fa = await t.h('open', ['/data/a', 'r+']);
+        const at = path.join(t.dirs.data, 'a');
+        // (the copy's note taken, its next look at the name finds the host's
+        // file there; then the copy held at its source's open, which comes
+        // after that look)
+        const sizeChange = t.broker.sizeChange;
+        let noted = false;
+        t.broker.sizeChange = function(key) { noted = true; delete t.broker.sizeChange; return sizeChange.call(this, key); };
+        let swapped = false;
+        fs.promises.lstat = async function(p, o) {
+          if (noted && !swapped && p === at) { swapped = true; fs.renameSync(path.join(t.dirs.data, 'h'), at); }
+          return lstat.call(this, p, o);
+        };
+        let release;
+        let arrived;
+        const opened = new Promise((res) => { arrived = res; });
+        gate = {open: () => release()};
+        const go = new Promise((res) => { release = res; });
+        t.broker.openNoting = async function(...args) {
+          t.broker.openNoting = openNoting;
+          arrived();
+          await go;
+          return openNoting.apply(this, args);
+        };
+        // (under enforce the swapped destination may be refused: either way)
+        const copy = t.h('copyFile', ['/data/src', '/data/a', 0]).catch((e) => e);
+        await opened;
+        fs.promises.lstat = lstat;
+        assert.strictEqual(swapped, true, 'the host swapped the destination');
+        // (a write through a descriptor on the file the copy noted: answered
+        // while the copy is held -- bounded, so a wait fails here)
+        const w = t.h('write', [fa, Buffer.alloc(100), 0]).then(() => 'written');
+        const bound = new Promise((res) => setTimeout(() => res('held for the copy'), 10000));
+        assert.strictEqual(await Promise.race([w, bound]), 'written');
+        gate.open();
+        gate = null;
+        await copy;
+        assert.strictEqual(t.broker.sizeChanges.size, 0);
+        await t.h('close', [fa]);
+      } finally {
+        fs.promises.lstat = lstat;
+        delete t.broker.sizeChange;
+        t.broker.openNoting = openNoting;
+        if (gate != null) gate.open();
+        await t.done();
+      }
     });
 
     it(`a window whose first size read throws has no base: a cut beside gives nothing back, over (${mode})`, async () => {
@@ -945,17 +1067,24 @@ describe('fs-broker 42: a descriptor gives back only what is still counted', fun
           await gate;
           throw Object.assign(new Error('EIO'), {code: 'EIO'});
         };
+        const fc = await t.h('open', ['/data/a', 'a']);
         const w = t.h('write', [fa, Buffer.alloc(100), null]);
         await reached;
+        // (the cut waits for the read, then is held at its cut while an
+        // append of 500 lands in the same window: no base, so none of it is
+        // given back)
+        const gateT = held(t.broker.fds.get(fb).fh, 'truncate');
         const cut = t.h('ftruncate', [fb, 0]);
         release();
         await assert.rejects(w, (e) => e.code === 'EIO');
+        await gateT.reached;
+        await t.h('write', [fc, Buffer.alloc(500), null]);
+        gateT.open();
         await cut;
         assert.strictEqual(fs.statSync(path.join(t.dirs.data, 'a')).size, 0);
-        assert.deepStrictEqual(t.used(), [1700, 2]);
+        assert.deepStrictEqual(t.used(), [2200, 2]);
         assert.strictEqual(t.broker.sizeChanges.size, 0);
-        await t.h('close', [fa]);
-        await t.h('close', [fb]);
+        for (const fd of [fa, fb, fc]) await t.h('close', [fd]);
       } finally { await t.done(); }
     });
 
@@ -1209,7 +1338,7 @@ describe('fs-broker 42: a descriptor gives back only what is still counted', fun
       } finally { await t.done(); }
     });
 
-    it(`the reconcile reads through a descriptor still open on the file, never one closed whose number was reused (${mode})`, async () => {
+    it(`the reconcile reads through a descriptor still open on the file, never one closed whose number was reused (${mode})`, async function() {
       const t = await setup(mode);
       let other = null;
       try {
@@ -1230,9 +1359,13 @@ describe('fs-broker 42: a descriptor gives back only what is still counted', fun
         other = await fs.promises.open(path.join(t.dirs.tmp, 'h'), 'r');
         // (where the number was reused -- the lowest free one, unless another
         // file in this process took it first -- a read through it would be
-        // another file's; the rest holds either way, so a number not reused
-        // here is no failure)
-        if (other.fd !== number) console.log(`      (the number ${number} was not reused here: the reuse case is not exercised)`);
+        // another file's: the case this test is for. Not reused here, it is
+        // pending, never passed)
+        if (other.fd !== number) {
+          gate.open();
+          await w;
+          this.skip();
+        }
         const closing = t.h('close', [fa]);
         gate.open();
         await w;
@@ -1242,7 +1375,7 @@ describe('fs-broker 42: a descriptor gives back only what is still counted', fun
       } finally { if (other != null) await other.close(); await t.done(); }
     });
 
-    it(`a reconcile with no descriptor left that can read the file gives nothing back: over, never another file's size (${mode})`, async () => {
+    it(`a reconcile with no descriptor left that can read the file gives nothing back: over, never another file's size (${mode})`, async function() {
       const t = await setup(mode);
       let other = null;
       try {
@@ -1261,9 +1394,13 @@ describe('fs-broker 42: a descriptor gives back only what is still counted', fun
         other = await fs.promises.open(path.join(t.dirs.tmp, 'h'), 'r');
         // (where the number was reused -- the lowest free one, unless another
         // file in this process took it first -- a read through it would be
-        // another file's; the rest holds either way, so a number not reused
-        // here is no failure)
-        if (other.fd !== number) console.log(`      (the number ${number} was not reused here: the reuse case is not exercised)`);
+        // another file's: the case this test is for. Not reused here, it is
+        // pending, never passed)
+        if (other.fd !== number) {
+          gate.open();
+          await w;
+          this.skip();
+        }
         // (the append's descriptor answers no exact status from here on)
         const stat = fhA.stat;
         fhA.stat = function(o) {
