@@ -61,7 +61,7 @@ one) as well as the ports it binds.
 | `test/auth/25-job-schedulers.js` | 9670 |
 | `test/auth/30-no-keys-reach-modules.js` | 9631 |
 | `test/auth/31-identity.js` | 9646–9649 |
-| `test/auth/32-reload-auth.js` | 9628 |
+| `test/auth/32-reload-auth.js` | 9628, 9852 |
 | `test/auth/33-jobs-authorized-at-run.js` | 9641 |
 | `test/auth/34-job-bounds.js` | 9642 |
 | `test/auth/40-no-metering-in-workers.js` | 9650 |
