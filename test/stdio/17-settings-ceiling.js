@@ -188,6 +188,21 @@ describe('stdio 17: the operator\'s ceiling (part 3, section 4)', () => {
     const denied = (code) => Object.assign(fakeFs(ROOTDIRS), {lstatSync: () => { const e = new Error(code); e.code = code; throw e; }});
     const hard = readCeiling({platform: 'linux', fs: denied('ERR_ACCESS_DENIED'), permission: true});
     assert.deepStrictEqual(hard, {state: 'untrusted', file: '/etc/countinghouse/ceiling.json', problem: 'it cannot be examined under --hardened (ERR_ACCESS_DENIED)', hardened: true});
+    // (a refusal after the first look -- a directory above it, its real path, the open -- is --hardened's too, where a
+    // grant covers the file but not all above it)
+    const later = (code) => Object.assign(fakeFs(Object.assign({}, ROOTDIRS, {'/etc/countinghouse/ceiling.json': {uid: 0, mode: 0o644, text: GOOD}})),
+      {realpathSync: {native: () => { const e = new Error(code); e.code = code; throw e; }}});
+    assert.deepStrictEqual(readCeiling({platform: 'linux', fs: later('ERR_ACCESS_DENIED'), permission: true}),
+      {state: 'untrusted', file: '/etc/countinghouse/ceiling.json', problem: 'it cannot be examined under --hardened (ERR_ACCESS_DENIED)', hardened: true});
+    assert.deepStrictEqual(readCeiling({platform: 'linux', fs: later('EACCES'), permission: true}),
+      {state: 'untrusted', file: '/etc/countinghouse/ceiling.json', problem: 'it cannot be examined (EACCES)'});
+    // (Windows: the access list is read by PowerShell, which --hardened refuses to start)
+    const winFs = fakeFs({'C:\\ProgramData\\countinghouse': {dir: true}, 'C:\\ProgramData\\countinghouse\\ceiling.json': {text: GOOD}});
+    const refusedAcl = (code) => () => { const e = new Error(code); e.code = code; throw e; };
+    assert.deepStrictEqual(readCeiling({platform: 'win32', programData: 'C:\\ProgramData', fs: winFs, acl: refusedAcl('ERR_ACCESS_DENIED'), permission: true}),
+      {state: 'untrusted', file: 'C:\\ProgramData\\countinghouse\\ceiling.json', problem: 'its access list could not be read under --hardened (ERR_ACCESS_DENIED)', hardened: true});
+    assert.match(readCeiling({platform: 'win32', programData: 'C:\\ProgramData', fs: winFs, acl: refusedAcl('ERR_ACCESS_DENIED'), permission: false}).problem,
+      /^its access list could not be read \(ERR_ACCESS_DENIED\)$/);
     for (const [code, permission] of [['EACCES', true], ['EACCES', false], ['ERR_ACCESS_DENIED', false]]) {
       const r = readCeiling({platform: 'linux', fs: denied(code), permission});
       assert.deepStrictEqual(r, {state: 'untrusted', file: '/etc/countinghouse/ceiling.json', problem: `it cannot be examined (${code}); it and its directory must be readable by every user`}, `${code} ${permission}`);
