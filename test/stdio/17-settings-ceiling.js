@@ -7,7 +7,7 @@ const assert = require('assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const {readCeiling, aclProblem, parse, ceilingFile} = require('../../lib/settings-ceiling');
+const {readCeiling, untrustedRefusal, aclProblem, parse, ceilingFile} = require('../../lib/settings-ceiling');
 
 const ADMINS = 'S-1-5-32-544';
 const SYSTEM = 'S-1-5-18';
@@ -203,6 +203,30 @@ describe('stdio 17: the operator\'s ceiling (part 3, section 4)', () => {
       {state: 'untrusted', file: 'C:\\ProgramData\\countinghouse\\ceiling.json', problem: 'its access list could not be read under --hardened (ERR_ACCESS_DENIED)', hardened: true});
     assert.match(readCeiling({platform: 'win32', programData: 'C:\\ProgramData', fs: winFs, acl: refusedAcl('ERR_ACCESS_DENIED'), permission: false}).problem,
       /^its access list could not be read \(ERR_ACCESS_DENIED\)$/);
+    // (no file: its directory is looked at -- an ordinary user could have made
+    // it -- and that look, or on Windows the directory's access list, can be
+    // refused by --hardened too, where a grant covers the file but not the
+    // directory; outside the permission model the directory's words stay)
+    const noFileDirDenied = (code) => Object.assign(fakeFs(ROOTDIRS), {lstatSync: (p) => {
+      const e = new Error(code); e.code = p === '/etc/countinghouse/ceiling.json' ? 'ENOENT' : code; throw e;
+    }});
+    const dirHard = readCeiling({platform: 'linux', fs: noFileDirDenied('ERR_ACCESS_DENIED'), permission: true});
+    assert.deepStrictEqual(dirHard,
+      {state: 'untrusted', file: '/etc/countinghouse/ceiling.json', problem: 'its directory cannot be examined under --hardened (ERR_ACCESS_DENIED)', hardened: true});
+    assert.strictEqual(untrustedRefusal(dirHard).code, 'SETTING_CEILING_HARDENED');
+    const dirPlain = readCeiling({platform: 'linux', fs: noFileDirDenied('ERR_ACCESS_DENIED'), permission: false});
+    assert.deepStrictEqual(dirPlain,
+      {state: 'untrusted', file: '/etc/countinghouse/ceiling.json', problem: 'its directory cannot be examined (ERR_ACCESS_DENIED)'});
+    assert.strictEqual(untrustedRefusal(dirPlain).code, 'SETTING_CEILING_UNTRUSTED');
+    const winNoFile = fakeFs({'C:\\ProgramData\\countinghouse': {dir: true}});
+    const winDirHard = readCeiling({platform: 'win32', programData: 'C:\\ProgramData', fs: winNoFile, acl: refusedAcl('ERR_ACCESS_DENIED'), permission: true});
+    assert.deepStrictEqual(winDirHard,
+      {state: 'untrusted', file: 'C:\\ProgramData\\countinghouse\\ceiling.json', problem: 'its directory\'s access list could not be read under --hardened (ERR_ACCESS_DENIED)', hardened: true});
+    assert.strictEqual(untrustedRefusal(winDirHard).code, 'SETTING_CEILING_HARDENED');
+    const winDirPlain = readCeiling({platform: 'win32', programData: 'C:\\ProgramData', fs: winNoFile, acl: refusedAcl('ERR_ACCESS_DENIED'), permission: false});
+    assert.deepStrictEqual(winDirPlain,
+      {state: 'untrusted', file: 'C:\\ProgramData\\countinghouse\\ceiling.json', problem: 'its directory\'s access list could not be read (ERR_ACCESS_DENIED)'});
+    assert.strictEqual(untrustedRefusal(winDirPlain).code, 'SETTING_CEILING_UNTRUSTED');
     for (const [code, permission] of [['EACCES', true], ['EACCES', false], ['ERR_ACCESS_DENIED', false]]) {
       const r = readCeiling({platform: 'linux', fs: denied(code), permission});
       assert.deepStrictEqual(r, {state: 'untrusted', file: '/etc/countinghouse/ceiling.json', problem: `it cannot be examined (${code}); it and its directory must be readable by every user`}, `${code} ${permission}`);
