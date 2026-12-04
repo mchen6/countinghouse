@@ -35,6 +35,25 @@ const ALLOWED = () => allowance({'https://api.githubcopilot.com': ['COUNTINGHOUS
 const tmpDirs = require('../helpers/test-tmp').forFile(['ch-remote-02'], {base: require('os').tmpdir()});
 
 describe('remote 02: the credential allowance', () => {
+  // (fetch sends a header through Headers, which takes HTTP whitespace off the value's ends: what is sent, and so every
+  // form the cleaners build, is the value without it)
+  it('a value with whitespace at its ends is sent and cleaned as it is sent, without it', () => {
+    const {cleanerFor} = require('../../lib/remote/client');
+    const c = resolveCredential(GH, {COUNTINGHOUSE_GITHUB_TOKEN: `\t ${TOKEN}\r\n`}, ALLOWED());
+    assert.strictEqual(c.value, `Bearer ${TOKEN}`);
+    const bare = remoteFor('https://api.githubcopilot.com/mcp/', {env: 'COUNTINGHOUSE_GITHUB_TOKEN', scheme: ''});
+    // (a value of two short parts: only the whole value's forms catch an encoded echo of it)
+    const spaced = ['Ab12', 'Cd34'].join(' ');
+    const s = resolveCredential(bare, {COUNTINGHOUSE_GITHUB_TOKEN: ` ${spaced}\n`}, ALLOWED());
+    assert.strictEqual(s.value, spaced);
+    const {cleanDeep, scrub} = cleanerFor(s);
+    assert.strictEqual(cleanDeep(`saw ${encodeURIComponent(spaced)} here`), 'saw <credential> here');
+    assert.strictEqual(scrub(`saw ${Buffer.from(spaced).toString('base64')} here`), 'saw <credential> here');
+    // (nothing left once it is taken off: no credential to send, as unset)
+    assert.deepStrictEqual(resolveCredential(GH, {COUNTINGHOUSE_GITHUB_TOKEN: ' \t\n'}, ALLOWED()),
+      {missing: 'unset', variable: 'COUNTINGHOUSE_GITHUB_TOKEN', origin: 'https://api.githubcopilot.com'});
+  });
+
   it('reads env when allowed for the exact origin', () => {
     const c = resolveCredential(GH, {COUNTINGHOUSE_GITHUB_TOKEN: TOKEN, GITHUB_TOKEN: OTHER}, ALLOWED());
     assert.deepStrictEqual(c, {header: 'Authorization', value: `Bearer ${TOKEN}`, scheme: 'Bearer', source: 'COUNTINGHOUSE_GITHUB_TOKEN'});

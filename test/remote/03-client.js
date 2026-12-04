@@ -652,7 +652,7 @@ describe('remote 03: the client', function() {
   it('a credential with a / is scrubbed when echoed as JSON writes it, its spaces doubled', () => {
     const sc = createRemoteClient(remote(PORT), {header: 'Authorization', value: 'Key  ab/cd', scheme: '', source: 'CH_TEST_REMOTE_TOKEN'}, {debug: true}).scrub;
     for (const v of ['Key  ab\\/cd', 'Key ab\\/cd', 'Key  ab/cd', 'Key\tab\\/cd']) assert.strictEqual(sc(`x ${v} y`), 'x <credential> y', v);
-    const declared = createRemoteClient(remote(PORT), {header: 'Authorization', value: 'Bearer ab/cd12efgh', scheme: 'Bearer', source: 'CH_TEST_REMOTE_TOKEN'}, {debug: true}).scrub;
+    const declared = createRemoteClient(remote(PORT), {header: 'Authorization', value: ['Bearer ab', '/cd12efgh'].join(''), scheme: 'Bearer', source: 'CH_TEST_REMOTE_TOKEN'}, {debug: true}).scrub;
     for (const v of ['ab\\/cd12efgh', 'ab\\/cd12  efgh', 'ab/cd12efgh']) assert.strictEqual(declared(`x ${v} y`), 'x <credential> y', v);
   });
 
@@ -669,6 +669,7 @@ describe('remote 03: the client', function() {
   // the runtime's words, so no text the remote chose reaches a module or the log)
   it('a connection failure is said in the runtime\'s words unless it is a plain socket error', () => {
     const {failureText} = require('../../lib/remote/client');
+    const {ownError} = require('../../lib/remote/own-error');
     assert.strictEqual(typeof(failureText), 'function', 'exported');
     const hostile = ['hostile', 'san', 'text'].join('-');
     const sys = (code, message, fields) => Object.assign(new Error(message), {code}, fields);
@@ -679,8 +680,11 @@ describe('remote 03: the client', function() {
       [sys('ECONNRESET', 'socket hang up'), 'socket hang up'],
       [sys('ETIMEDOUT', 'connect ETIMEDOUT 10.0.0.1:443', {syscall: 'connect'}), 'connect ETIMEDOUT 10.0.0.1:443'],
       [sys('EAI_AGAIN', 'getaddrinfo EAI_AGAIN host.invalid', {syscall: 'getaddrinfo'}), 'getaddrinfo EAI_AGAIN host.invalid'],
-      [Object.assign(new Error('no answer within 5 ms'), {remoteCode: 'REMOTE_TIMEOUT'}), 'no answer within 5 ms'],
-      [Object.assign(new Error(`wrapped: ${hostile}`), {cause: Object.assign(new Error('the runtime\'s own'), {remoteCode: 'REMOTE_UNREACHABLE'})}), 'the runtime\'s own'],
+      [ownError('no answer within 5 ms', 'REMOTE_TIMEOUT'), 'no answer within 5 ms'],
+      [Object.assign(new Error(`wrapped: ${hostile}`), {cause: ownError('the runtime\'s own', 'REMOTE_UNREACHABLE')}), 'the runtime\'s own'],
+      // (a remoteCode the runtime didn't mark is anyone's: never trusted, on the error or its cause)
+      [Object.assign(new Error(hostile), {remoteCode: 'REMOTE_TIMEOUT'}), 'the connection to the remote failed (no code)'],
+      [Object.assign(new Error(hostile), {cause: Object.assign(new Error(hostile), {remoteCode: 'REMOTE_TIMEOUT', code: 'EFORGED'})}), 'the connection to the remote failed (EFORGED)'],
       // (a certificate's failure, whatever its text)
       [sys('ERR_TLS_CERT_ALTNAME_INVALID', `Hostname/IP does not match certificate's altnames: Host: host.invalid. is not in the cert's altnames: DNS:${hostile}`,
         {reason: `Host: host.invalid. is not in the cert's altnames: DNS:${hostile}`, host: 'host.invalid'}), 'the remote\'s TLS certificate was refused (ERR_TLS_CERT_ALTNAME_INVALID)'],
@@ -713,23 +717,63 @@ describe('remote 03: the client', function() {
     assert.strictEqual(failureText(aggregate([Object.assign(new Error(hostile), {code: 'ECONNREFUSED'}), attempt('10.0.0.2')])), 'connect ECONNREFUSED 10.0.0.2:443');
     assert.strictEqual(failureText(aggregate([Object.assign(new Error(hostile), {code: 'ERR_TLS_CERT_ALTNAME_INVALID', syscall: 'connect'}), hostile, null])),
       'the connection to the remote failed (ECONNREFUSED)');
+    // (no code of its own: the attempts say it)
+    assert.strictEqual(failureText(new AggregateError([attempt('10.0.0.3')], '')), 'connect ECONNREFUSED 10.0.0.3:443');
+    // (only Node's shape: an AggregateError, its message empty, its own code a socket code or none)
+    assert.strictEqual(failureText(Object.assign(new AggregateError([attempt('10.0.0.4')], hostile), {code: 'ECONNREFUSED'})), 'the connection to the remote failed (ECONNREFUSED)');
+    assert.strictEqual(failureText(Object.assign(new AggregateError([attempt('10.0.0.5')], ''), {code: 'EFUTURE'})), 'the connection to the remote failed (EFUTURE)');
+    assert.strictEqual(failureText(Object.assign(new Error(''), {code: 'ECONNREFUSED', errors: [attempt('10.0.0.6')]})), 'the connection to the remote failed (ECONNREFUSED)');
   });
 
   // (a TLS failure that is not a certificate's is said as a connection's; every certificate failure is
   // REMOTE_UNREACHABLE, said as a certificate's)
   it('a certificate\'s failure is said as one, and only a certificate\'s', () => {
     const {failureText, codeFor} = require('../../lib/remote/client');
-    for (const code of ['ERR_TLS_CERT_ALTNAME_INVALID', 'CERT_HAS_EXPIRED', 'CERT_UNTRUSTED', 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY',
-      'UNABLE_TO_GET_ISSUER_CERT', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'CRL_HAS_EXPIRED', 'ERROR_IN_CERT_NOT_AFTER_FIELD',
-      'DEPTH_ZERO_SELF_SIGNED_CERT', 'SELF_SIGNED_CERT_IN_CHAIN', 'INVALID_CA', 'PATH_LENGTH_EXCEEDED', 'INVALID_PURPOSE', 'HOSTNAME_MISMATCH']) {
+    const {X509_VERIFY_CODES} = require('../../lib/countinghouse-error').CountinghouseError;
+    assert.ok(X509_VERIFY_CODES.length === 28);
+    for (const code of X509_VERIFY_CODES.concat(['ERR_TLS_CERT_ALTNAME_INVALID', 'ERR_TLS_CERT_ALTNAME_FORMAT'])) {
       const e = Object.assign(new Error('x'), {code});
       assert.strictEqual(codeFor(e), 'REMOTE_UNREACHABLE', code);
       assert.strictEqual(failureText(e), `the remote's TLS certificate was refused (${code})`, code);
     }
-    for (const code of ['ERR_TLS_HANDSHAKE_TIMEOUT', 'ERR_TLS_INVALID_PROTOCOL_VERSION', 'ERR_TLS_RENEGOTIATION_DISABLED', 'ERR_TLS_SESSION_ATTACK']) {
+    // (a handshake's own failure, Node's or OpenSSL's: a connection's, unreachable)
+    for (const code of ['ERR_TLS_HANDSHAKE_TIMEOUT', 'ERR_TLS_INVALID_PROTOCOL_VERSION', 'ERR_TLS_RENEGOTIATION_DISABLED', 'ERR_TLS_SESSION_ATTACK',
+      'ERR_SSL_WRONG_VERSION_NUMBER', 'ERR_SSL_TLSV1_ALERT_PROTOCOL_VERSION', 'ERR_SSL_SSLV3_ALERT_HANDSHAKE_FAILURE']) {
       const e = Object.assign(new Error('x'), {code});
       assert.strictEqual(codeFor(e), 'REMOTE_UNREACHABLE', code);
       assert.strictEqual(failureText(e), `the connection to the remote failed (${code})`, code);
+    }
+    // (an exact list: a code that only looks like a verify code is no certificate's, and not a network failure)
+    for (const code of ['CERT_NOT_FOUND', 'UNABLE_TO_PARSE', 'CRL_FOO', 'ERROR_IN_SOMETHING', 'ERR_TLS_CERTAIN']) {
+      const e = Object.assign(new Error('x'), {code});
+      assert.notStrictEqual(failureText(e), `the remote's TLS certificate was refused (${code})`, code);
+    }
+    assert.strictEqual(codeFor(Object.assign(new Error('x'), {code: 'CERT_NOT_FOUND'})), 'REMOTE_PROTOCOL');
+  });
+
+  // (through the client's own failure(): each class as a call meets it on the way, met at the lookup)
+  it('each class of connection failure reaches the call\'s error as its code and text, never the remote\'s', async () => {
+    const hostile = ['hostile', 'san', 'text'].join('-');
+    const attempt = (address) => Object.assign(new Error(`connect ECONNREFUSED ${address}:443`), {code: 'ECONNREFUSED', syscall: 'connect'});
+    const named = parseRemotes({countinghouse: {remotes: [{name: 'probe', transport: 'streamable-http', url: 'https://remote.invalid/mcp', tools: ['echo_text']}]}},
+      {debug: true}).remotes[0];
+    const cases = [
+      [Object.assign(new AggregateError([attempt('10.0.0.1'), attempt('::1')], ''), {code: 'ECONNREFUSED'}), 'REMOTE_UNREACHABLE', 'connect ECONNREFUSED 10.0.0.1:443'],
+      [Object.assign(new Error(hostile), {code: 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY'}), 'REMOTE_UNREACHABLE', 'the remote\'s TLS certificate was refused (UNABLE_TO_GET_ISSUER_CERT_LOCALLY)'],
+      [Object.assign(new Error(hostile), {code: 'ERR_SSL_WRONG_VERSION_NUMBER', library: 'SSL routines'}), 'REMOTE_UNREACHABLE', 'the connection to the remote failed (ERR_SSL_WRONG_VERSION_NUMBER)'],
+      // (a remoteCode nobody marked: the remote's, said as no reason)
+      [Object.assign(new Error(hostile), {remoteCode: 'REMOTE_TIMEOUT', code: 'EFORGED'}), 'REMOTE_PROTOCOL', null]
+    ];
+    for (const [thrown, code, text] of cases) {
+      const client = createRemoteClient(named, CREDENTIAL, {timeoutMs: 10000, maxBytes: 1024 * 1024, debug: true, resolve: (host, opts, cb) => cb(thrown)});
+      try {
+        const e = await client.call('echo_text', {}).then(() => null, (err) => err);
+        assert.ok(e != null && e.code === code, `${thrown.code}: ${e && e.code}: ${e && e.message}`);
+        assert.ok(!e.message.includes(hostile), e.message);
+        if (text != null) assert.ok(e.message.includes(text), e.message);
+      } finally {
+        await client.close();
+      }
     }
   });
 

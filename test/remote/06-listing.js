@@ -147,6 +147,46 @@ describe('remote 06: tools/list at load, in the registry', function() {
       && failed[0].endsWith('); one attempt at the first call'), failed[0]);
   });
 
+  // (every rule a listing can fail says which on the load line: a schema nested past the bound, with a credential or
+  // none, and two keys that clean to one; never a stack overflow's words)
+  const failedLine = async (listed, {credential = true} = {}) => {
+    remote = await startRemoteServer(REMOTE);
+    remote.listed = listed;
+    const LOG = require('../../lib/logger');
+    const lines = [];
+    const savedI = LOG.I;
+    LOG.I = (line) => { lines.push(String(line)); savedI(line); };
+    if (!credential) delete process.env.CH_TEST_REMOTE_TOKEN;
+    try {
+      registry.register('listing-probe', PROBE);
+      assert.strictEqual(await registry.listing('listing-probe', 'probe'), null, 'not listed');
+    } finally {
+      LOG.I = savedI;
+      process.env.CH_TEST_REMOTE_TOKEN = TOKEN;
+    }
+    const failed = lines.filter((l) => l.includes('tools/list failed'));
+    assert.strictEqual(failed.length, 1, lines.join('\n'));
+    return failed[0];
+  };
+  const nested = (levels) => {
+    let v = {type: 'object'};
+    for (let i = 0; i < levels; i++) v = {type: 'object', properties: {a: v}};
+    return v;
+  };
+  for (const credential of [true, false]) {
+    for (const levels of [200, 1500]) {
+      it(`a schema nested ${levels} levels fails the listing, said as the bound (${credential ? 'a credential' : 'none'})`, async () => {
+        const line = await failedLine([{name: 'echo_text', inputSchema: nested(levels)}], {credential});
+        assert.ok(line.includes('tools/list failed (REMOTE_PROTOCOL: ') && line.includes('nested deeper than 256 levels')
+          && !line.includes('call stack'), line);
+      });
+    }
+  }
+  it('two keys that clean to one fail the listing, said as that', async () => {
+    const line = await failedLine([{name: 'echo_text', inputSchema: {type: 'object', properties: {[`x${TOKEN}`]: {}, 'x<credential>': {}}}}]);
+    assert.ok(line.includes('tools/list failed (REMOTE_PROTOCOL: ') && line.includes('names the credential in two keys') && !line.includes(TOKEN), line);
+  });
+
   // Reviewer, 2026-11-11: allowed but unset, the remote is disabled for
   // calls, and the listing runs without a credential; a disallowed one is
   // not contacted at all.
