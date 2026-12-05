@@ -136,7 +136,8 @@ describe('sandbox 78: --hardened refuses a granted path that holds a *', functio
     // it, never a server)
     fs.writeFileSync(path.join(top, 'file'), '');
     const child = require('child_process').spawn(process.execPath, [path.join(__dirname, '..', '..', 'framework.js'),
-      '--workerThread', '--hardened', '--debug', '--debugKey', 'k', '--port', String(testPort(9863)),
+      // (the refusal comes before any module: under either mode)
+      '--workerThread', '--moduleSandbox', 'enforce', '--hardened', '--debug', '--debugKey', 'k', '--port', String(testPort(9863)),
       '--modulePath', path.join(top, 'file', 'modules'), '--moduleDataPath', data], {cwd: top, detached: true, stdio: ['ignore', 'pipe', 'pipe']});
     group = child.pid;
     const r = {stdout: '', stderr: ''};
