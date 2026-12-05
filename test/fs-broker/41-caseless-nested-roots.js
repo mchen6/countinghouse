@@ -23,6 +23,11 @@ const caseless = (dir) => {
   try { return fs.existsSync(path.join(dir, 'CASE-PROBE')); } finally { fs.unlinkSync(made); }
 };
 
+// (a folder as a module declares it: on Windows POSIX-absolute, naming that
+// path on the runtime's current drive -- docs/security-model.md, #204)
+const declaredAs = (p) => (WIN ? p.slice(2).split(path.sep).join('/') : p);
+const sameDrive = (p) => !WIN || p.slice(0, 2).toUpperCase() === process.cwd().slice(0, 2).toUpperCase();
+
 // outer: 'data' (the module's /data) or 'proj' (a declared rw folder);
 // inner: declared inside it, with its access; missing: not made at spawn;
 // sub: a rw root declared inside the inner one (subMissing: not made at
@@ -32,6 +37,8 @@ const caseless = (dir) => {
 async function setup(ctx, mode, {outer, access = 'r', missing = false, sub = false, subMissing = false, cased = false, quota = false, anyVolume = false}) {
   const base = tmp.mkdtemp('caseless-');
   if (!anyVolume && caseless(base) === cased) { ctx.skip(); return null; }
+  // (on Windows a declared folder is on the runtime's current drive)
+  if (outer === 'proj' && !sameDrive(base)) { ctx.skip(); return null; }
   const dirs = {app: path.join(base, 'app'), data: path.join(base, 'data'), tmp: path.join(base, 'tmp'), proj: path.join(base, 'proj')};
   Object.values(dirs).forEach((d) => fs.mkdirSync(d));
   dirs.inner = path.join(dirs[outer], 'vendor');
@@ -42,13 +49,15 @@ async function setup(ctx, mode, {outer, access = 'r', missing = false, sub = fal
   fs.writeFileSync(path.join(dirs[outer], 'a'), 'a');
   const reports = [];
   const report = (rule, target) => reports.push(`${rule} ${target}`);
-  const declared = [{path: dirs.inner, access}];
+  // (with /data the outer root, every folder by its host path, as before)
+  const as = outer === 'proj' ? declaredAs : (p) => p;
+  const declared = [{path: as(dirs.inner), access}];
   if (sub) {
     dirs.sub = path.join(dirs.inner, 'sub');
     if (!subMissing) fs.mkdirSync(dirs.sub);
-    declared.push({path: dirs.sub, access: 'rw'});
+    declared.push({path: as(dirs.sub), access: 'rw'});
   }
-  if (outer === 'proj') declared.unshift({path: dirs.proj, access: 'rw'});
+  if (outer === 'proj') declared.unshift({path: declaredAs(dirs.proj), access: 'rw'});
   const namespace = createNamespace({moduleRoot: dirs.app, dataDir: dirs.data, tmpDir: dirs.tmp, declared, protectedPaths: [], mode});
   await namespace.prepare();
   assert.deepStrictEqual(namespace.refused || [], [], 'every root kept');
@@ -56,11 +65,15 @@ async function setup(ctx, mode, {outer, access = 'r', missing = false, sub = fal
   const broker = new FsBroker({name: 'm', mode, namespace, cwd: '/', report, quota: q});
   // the module's names: the outer root by its own spelling, the inner by
   // its own and by another case
-  const at = outer === 'data' ? '/data' : dirs.proj.split(path.sep).join('/');
+  const at = outer === 'data' ? '/data' : declaredAs(dirs.proj).split(path.sep).join('/');
   return {dirs, broker, reports, quota: q, own: `${at}/vendor`, other: `${at}/VENDOR`, at, done: () => broker.closeAll()};
 }
 
-const outers = WIN ? ['data'] : ['data', 'proj'];
+// ('data' stands for a writable root the namespace holds roots in; a
+// module can't declare a folder inside its own /data -- under
+// --moduleDataPath, a protected path -- so 'proj', one declared inside
+// another, is the layout a module meets)
+const outers = ['data', 'proj'];
 
 describe('fs-broker 41: a root declared inside a writable one, on a case-insensitive volume', function() {
   this.timeout(20000);
@@ -131,6 +144,21 @@ describe('fs-broker 41: a root declared inside a writable one, on a case-insensi
         for (const [op, args] of [['mkdir', [t.other]], ['mkdir', [`${t.other}/a`, {recursive: true}]]]) {
           const got = await t.broker.handle(op, args).then(() => 'ok', (e) => e.code);
           assert.strictEqual(got, refused, `${op} ${args[0]}`);
+        }
+        assert.deepStrictEqual(fs.readdirSync(t.dirs.data).sort(), ['a'], 'nothing made');
+      } finally { await t.done(); }
+    });
+
+    // (a default-ignorable code point in the name -- U+200B, which a
+    // casefolded folder or HFS+ skips when it compares names -- is the
+    // root's name too)
+    it(`a read-only root not there at spawn isn't made by a name with an ignorable code point in it (${mode})`, async function() {
+      const t = await setup(this, mode, {outer: 'data', missing: true});
+      if (t == null) return;
+      try {
+        for (const p of ['/data/ven\u200Bdor', '/data/VEN\u200Bdor/a']) {
+          const got = await t.broker.handle('mkdir', [p, {recursive: true}]).then(() => 'ok', (e) => e.code);
+          assert.strictEqual(got, refused, JSON.stringify(p));
         }
         assert.deepStrictEqual(fs.readdirSync(t.dirs.data).sort(), ['a'], 'nothing made');
       } finally { await t.done(); }
@@ -323,12 +351,15 @@ describe('fs-broker 41: a root declared inside a writable one, where cases are t
 
     // (the stated limit: an inner root that can't be read is judged by the
     // name, folded as broadly as any volume folds, so on a volume that tells
-    // cases apart a folder by another case is refused too)
+    // cases apart a folder by another case, or with an ignorable code point
+    // in its name, is refused too)
     it(`a read-only root not there at spawn: a folder by another case is refused, another name isn't (${mode})`, async function() {
       const t = await setup(this, mode, {outer: 'data', missing: true, cased: true});
       if (t == null) return;
       try {
         assert.strictEqual(await call(t, 'mkdir', [t.other]), refused, 'by another case');
+        // (and one with a default-ignorable code point in it, U+00AD)
+        assert.strictEqual(await call(t, 'mkdir', ['/data/ven\u00ADdor']), refused, 'with an ignorable code point');
         assert.strictEqual(await call(t, 'mkdir', ['/data/other']), 'ok', 'another name');
         assert.deepStrictEqual(fs.readdirSync(t.dirs.data).sort(), ['a', 'other']);
       } finally { await t.done(); }
@@ -367,7 +398,23 @@ describe('fs-broker 41: a root declared inside a writable one, where cases are t
         // /data/V (ENOTDIR): whatever stopped the look, not the root
         const at = [data.real, 'V', '..', 'VENDOR'].join(path.sep);
         await assert.rejects(fs.promises.lstat(at), {code: 'ENOTDIR'});
-        assert.strictEqual(await t.broker.isInnerRoot(n, at, ['VENDOR'], ['vendor']), false);
+        // (the read-only root inside the writable /data, whose names fold
+        // alike: only the failed look keeps it from being reached)
+        assert.strictEqual(await t.broker.isInnerRoot(n, at, ['VENDOR'], ['vendor'], data), false);
+      } finally { await t.done(); }
+    });
+    // (asked directly: a folder there by another case, the root itself
+    // missing: two names on this volume, so not the root)
+    it(`a missing inner root isn't reached by a folder of another case (${mode})`, async function() {
+      const t = await setup(this, mode, {outer: 'data', missing: true, cased: true});
+      if (t == null) return;
+      try {
+        fs.mkdirSync(path.join(t.dirs.data, 'VENDOR'));
+        const data = t.broker.ns.roots.find((r) => r.name === 'data');
+        const [n] = t.broker.innerRoots(data);
+        await assert.rejects(fs.promises.lstat(n.real), {code: 'ENOENT'});
+        const at = [data.real, 'VENDOR'].join(path.sep);
+        assert.strictEqual(await t.broker.isInnerRoot(n, at, ['VENDOR'], ['vendor'], data), false);
       } finally { await t.done(); }
     });
 
@@ -398,6 +445,136 @@ describe('fs-broker 41: a root declared inside a writable one, where cases are t
       }
       assert.deepStrictEqual(fs.readdirSync(path.join(t.dirs.inner, 'SUB')), []);
       assert.deepStrictEqual(fs.readdirSync(t.dirs.sub), ['f']);
+    });
+  }
+
+  // (a win32 namespace on every OS, this machine's disk under it: a folder
+  // whose namespace path holds a "\" is refused, and a last ".." can take
+  // the whole prefix back to a root's own name -- refused, as one named
+  // plainly is, where the folder holding that name is in no root; nothing
+  // is made on the host, beside the root or in the read-only root above it)
+  for (const mode of ['enforce', 'audit']) {
+    it(`mkdtemp back to a root's own name past a folder the namespace refuses (${mode}, a win32 namespace on every OS)`, async() => {
+      const base = tmp.mkdtemp('caseless-');
+      const dirs = {app: path.join(base, 'app'), data: path.join(base, 'data'), tmp: path.join(base, 'tmp'), srv: path.join(base, 'srv')};
+      Object.values(dirs).forEach((d) => fs.mkdirSync(d));
+      dirs.proj = path.join(dirs.srv, 'proj');
+      fs.mkdirSync(dirs.proj);
+      const namespace = createNamespace({moduleRoot: dirs.app, dataDir: dirs.data, tmpDir: dirs.tmp,
+        declared: [{path: dirs.srv, access: 'r'}, {path: dirs.proj, access: 'rw'}], protectedPaths: [], platform: 'win32', mode});
+      await namespace.prepare();
+      namespace.hostPath = path;
+      assert.deepStrictEqual(namespace.refused || [], [], 'every root kept');
+      const broker = new FsBroker({name: 'm', mode, namespace, cwd: '/app', report: () => {}});
+      const fsp = require('fs/promises');
+      const mkdtemp = fsp.mkdtemp;
+      const made = [];
+      fsp.mkdtemp = function(p) { made.push(p); return mkdtemp.apply(this, arguments); };
+      try {
+        const proj = dirs.proj.split(path.sep).join('/');
+        for (const prefix of ['\\x/../../data/y\\z/..', `${proj}/y\\z/..`]) {
+          const got = await broker.handle('mkdtemp', [prefix]).then((r) => `made ${r}`, (e) => e.code);
+          assert.strictEqual(got, mode === 'enforce' ? 'EROFS' : 'EACCES', prefix);
+        }
+        assert.deepStrictEqual(made, [], 'nothing made on the host');
+        assert.deepStrictEqual(fs.readdirSync(base).sort(), ['app', 'data', 'srv', 'tmp']);
+        assert.deepStrictEqual(fs.readdirSync(dirs.srv), ['proj']);
+      } finally {
+        fsp.mkdtemp = mkdtemp;
+        await broker.closeAll();
+      }
+    });
+  }
+
+  // (an inner root no longer at its real path -- its parent moved by the
+  // module and an operator's link put in its place -- is never looked at
+  // through that link: what is or isn't at the link's target can't change
+  // an answer. On a volume with no file ids, where names decide)
+  for (const mode of ['enforce', 'audit']) {
+    it(`an inner root whose real path now leads elsewhere: the answer is the same whatever is there (${mode}, no file ids)`, async function() {
+      if (WIN) return this.skip(); // (declared folders by their drive-letter paths: the namespace's Windows cases)
+      const answers = [];
+      for (const there of [true, false]) {
+        const base = fs.realpathSync(tmp.mkdtemp('caseless-'));
+        if (caseless(base)) return this.skip(); // (proj/SUB beside proj/sub: a volume that tells cases apart)
+        const dirs = {app: path.join(base, 'app'), data: path.join(base, 'data'), tmp: path.join(base, 'tmp'), out: path.join(base, 'outside'), proj: path.join(base, 'proj')};
+        Object.values(dirs).forEach((d) => fs.mkdirSync(d));
+        const inner = path.join(dirs.proj, 'sub', 'inner');
+        fs.mkdirSync(inner, {recursive: true});
+        const namespace = createNamespace({moduleRoot: dirs.app, dataDir: dirs.data, tmpDir: dirs.tmp, mode,
+          declared: [{path: dirs.proj, access: 'rw'}, {path: inner, access: 'r'}], protectedPaths: []});
+        await namespace.prepare();
+        const reports = [];
+        const broker = new FsBroker({name: 'm', mode, namespace, cwd: '/', report: (r, v) => reports.push(`${r} ${v.replace(dirs.proj.split(path.sep).join('/'), '<proj>')}`)});
+        const saved = identity.known;
+        try {
+          fs.mkdirSync(path.join(dirs.out, 'dir', there ? 'inner' : 'else'), {recursive: true});
+          fs.symlinkSync(path.join(dirs.out, 'dir'), path.join(dirs.proj, 'hl'), 'dir');
+          // (the module moves the inner root's parent away, puts the link
+          // in its place, and makes a folder by another case beside it)
+          await broker.handle('rename', [`${dirs.proj}/sub`, `${dirs.proj}/sub-moved`]);
+          await broker.handle('rename', [`${dirs.proj}/hl`, `${dirs.proj}/sub`]);
+          await broker.handle('mkdir', [`${dirs.proj}/SUB`]);
+          assert.ok(fs.lstatSync(path.join(dirs.proj, 'sub')).isSymbolicLink(), 'a link where the parent was');
+          assert.ok(fs.statSync(path.join(dirs.proj, 'SUB')).isDirectory(), 'the folder by another case');
+          reports.length = 0;
+          identity.known = () => false;
+          const got = await broker.handle('mkdir', [`${dirs.proj}/SUB/inner`]).then(() => 'made', (e) => e.code);
+          answers.push(`${got} ${reports.join(', ')}`);
+        } finally {
+          identity.known = saved;
+          await broker.closeAll();
+        }
+      }
+      assert.strictEqual(answers[0], answers[1], `with the name there: ${answers[0]}; without: ${answers[1]}`);
+      // (judged in the read-only root by its folded name, never past it)
+      assert.strictEqual(answers[0], mode === 'enforce' ? 'EROFS readonly <proj>/SUB/inner' : 'EACCES denied <proj>/SUB/inner');
+    });
+  }
+
+  // (a root Node's permission model refuses to look at itself -- nodejs/
+  // node#66812, its realpath answering ERR_ACCESS_DENIED, stubbed here as
+  // test 10 can't reach it: a directory inside another grant is no grant of
+  // its own -- is in place only where no writable root holds its parent.
+  // mkdtemp right in it, with or without a trailing separator: inside a
+  // writable root, refused as outside (under audit reported), nothing made;
+  // inside a read-only one, made by its real path from spawn)
+  for (const [outerAccess, mode] of [['rw', 'enforce'], ['rw', 'audit'], ['r', 'enforce'], ['r', 'audit']]) {
+    it(`mkdtemp right in a root Node refuses to look at, inside a${outerAccess === 'rw' ? ' writable' : ' read-only'} root (${mode})`, async function() {
+      if (WIN) return this.skip(); // (declared folders by their drive-letter paths: the namespace's Windows cases)
+      const base = fs.realpathSync(tmp.mkdtemp('caseless-'));
+      const dirs = {app: path.join(base, 'app'), data: path.join(base, 'data'), tmp: path.join(base, 'tmp'), w: path.join(base, 'w')};
+      Object.values(dirs).forEach((d) => fs.mkdirSync(d));
+      const inner = path.join(dirs.w, 'inner');
+      fs.mkdirSync(inner);
+      const namespace = createNamespace({moduleRoot: dirs.app, dataDir: dirs.data, tmpDir: dirs.tmp, mode,
+        declared: [{path: dirs.w, access: outerAccess}, {path: inner, access: 'rw'}], protectedPaths: []});
+      await namespace.prepare();
+      const reports = [];
+      const broker = new FsBroker({name: 'm', mode, namespace, cwd: '/', report: (r, v) => reports.push(`${r} ${v.replace(inner, '<inner>')}`)});
+      const fsp = require('fs/promises');
+      const realpath = fsp.realpath;
+      fsp.realpath = function(p) {
+        if (p === inner) return Promise.reject(Object.assign(new Error(`Access to this API has been restricted: ${p}`), {code: 'ERR_ACCESS_DENIED'}));
+        return realpath.apply(this, arguments);
+      };
+      try {
+        const got = [];
+        for (const prefix of [`${inner}/job-`, `${inner}/`]) got.push(await broker.handle('mkdtemp', [prefix]).then(() => 'ok', (e) => e.code));
+        if (outerAccess === 'rw') {
+          // (under audit an outside write is reported and never made)
+          assert.deepStrictEqual({got, reports}, mode === 'enforce' ?
+            {got: ['ENOENT', 'ENOENT'], reports: ['escape <inner>']} :
+            {got: ['EACCES', 'EACCES'], reports: ['escape <inner>', 'denied <inner>']});
+          assert.deepStrictEqual(fs.readdirSync(inner), []);
+        } else {
+          assert.deepStrictEqual({got, reports}, {got: ['ok', 'ok'], reports: []});
+          assert.strictEqual(fs.readdirSync(inner).length, 2);
+        }
+      } finally {
+        fsp.realpath = realpath;
+        await broker.closeAll();
+      }
     });
   }
 

@@ -165,6 +165,18 @@ describe('fs-broker 36: Node\'s own answers, through the broker (the final pass,
           assert.ok(made.r.startsWith(`/data/${name}`) && made.r.length === `/data/${name}`.length + 6, made.r);
           assert.ok(fs.statSync(path.join(t.dirs.data, path.posix.basename(made.r))).isDirectory(), made.r);
         }
+        // (a file URL whose path ends in a separator once read -- a query
+        // dropped, a "." segment -- names the folder to make it in)
+        if (!WIN) {
+          fs.mkdirSync(path.join(t.dirs.data, 'sub'));
+          for (const href of ['file:///data/sub/?q', 'file:///data/sub/%2e']) {
+            const made = await got(href);
+            assert.strictEqual(made.code, 'ok', href);
+            assert.ok(made.r.startsWith('/data/sub/') && made.r.length === '/data/sub/'.length + 6, `${href}: ${made.r}`);
+            assert.ok(fs.statSync(path.join(t.dirs.data, 'sub', path.posix.basename(made.r))).isDirectory(), made.r);
+          }
+          assert.deepStrictEqual(fs.readdirSync(t.dirs.data).filter((n) => n.startsWith('sub')), ['sub'], 'nothing made beside it');
+        }
         // (the quota full: judged after the folder is placed, before
         // anything is made)
         t.quota.entries = t.quota.maxEntries;
