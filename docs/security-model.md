@@ -352,14 +352,16 @@ traffic only. What `enforce` refuses beyond them, the lockdown reports under `au
 and then allows: `child_process` and the other blocked built-ins,
 `worker_threads`, `process.dlopen` and native addons, and `process.binding`.
 Under `--hardened`, `audit` refuses those too, as `enforce` does, along with
-Node's diagnostic reports, taking over a descriptor, compile caches and loader hooks, since each gets
-past the file broker. What `audit` still reports and allows either goes
+Node's diagnostic reports, taking over a descriptor, compile caches, loader
+hooks and sending signals, since each gets past the file broker. What `audit` still reports and allows either goes
 through the broker or reaches no file: a load from outside the module's
-root, the network and source maps. Under `audit` a module can still send
-signals to any process the system user owns, its own runtime and the
-ch-local daemon included; this is reported, not refused. Without `--hardened`, through those built-ins and native code a module can start a process or
-a thread the sandbox does not hold, or run native code, and so read the always-denied files and the
-protected paths, or change anything the OS user can. Only `enforce` confines
+root, the network and source maps. Without `--hardened`, a module can
+start a process or a thread the sandbox does not hold through those
+built-ins, run native code, or send signals to any process the system user
+owns, its own runtime and the ch-local daemon included. SIGUSR1 opens Node's
+debugger in a Node process that doesn't block it, its own runtime included.
+Through any of these it can read the always-denied files and the protected
+paths, or change anything the OS user can. Only `enforce` confines
 a module, and `enforce` too is a sandbox, not a security boundary: a module
 that escapes it runs with the runtime's rights. The runtime's own default is `--moduleSandbox enforce`; `audit` is an
 operator's explicit choice, and on Windows with no free drive letter the
@@ -2347,11 +2349,13 @@ and the short list of what the in-process sandbox cannot give.
   change any module's settings, within what each module declares and never
   past a value the operator's ceiling fixes, turn a module on or off (its
   `enabled.*` row), and rewrite the history the confirm rule reads. Under
-  `enforce` no module can write them. Under `audit` no module can either.
-  With `--hardened`, `audit` refuses everything that gets past the file
-  broker, as `enforce` does, including a thread the sandbox doesn't hold
-  (`worker_threads`) and Node's diagnostic report
-  (`process.report.writeReport`).
+  `enforce` no module can write them. Under `audit` without `--hardened` a
+  module can, in two ways. It can start a thread the sandbox doesn't hold
+  (`worker_threads`), which writes with the server's rights. And Node's
+  diagnostic report (`process.report.writeReport`) writes a file of Node's
+  own content past the sandbox, which is reported, not stopped. With
+  `--hardened`, `audit` refuses both, as it refuses everything that gets
+  past the file broker.
   Under `--hardened`, a settings file's folder that also holds the
   `--remoteCredentials` file, a module-settings or module-policy file, the
   device config, the held-back list (`--heldBackFile`), or the records of

@@ -628,8 +628,9 @@ if (options.hardened === true) {
   logger.I('module sandbox: hardened -- running under --permission; modules must live under ' + options.modulePath);
   if (options.moduleSandbox === 'audit') {
     logger.I('module sandbox: audit under --hardened refuses what would get past the file broker (built-ins the sandbox leaves out, ' +
-      'such as threads and child processes; native code; process.binding; taking over a descriptor; diagnostic reports; compile caches; ' +
-      'loader hooks). Everything else, apart from the runtime\'s own Redis, is reported and allowed.');
+      'such as threads and child processes; native code; process.binding; taking over a descriptor; sending signals; diagnostic reports; ' +
+      'compile caches; loader hooks). Writes outside a module\'s own folders are refused under audit as under enforce; everything else, ' +
+      'apart from the runtime\'s own Redis, is reported and allowed.');
   }
 }
 
