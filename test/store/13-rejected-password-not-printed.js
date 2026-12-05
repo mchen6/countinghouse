@@ -29,7 +29,7 @@ const {startServer, stopServer} = require('../helpers/sandbox-server');
 // restarted Redis does. -> {server, counts, dropAll}
 const INFO = '# Server\r\nredis_version:7.2.0\r\nloading:0\r\n';
 function rejectingRedis(port) {
-  const counts = {auths: 0, connections: 0, accepting: false};
+  const counts = {auths: 0, connections: 0, accepting: false, taken: 0};
   const socks = new Set();
   const server = net.createServer((sock) => {
     counts.connections++;
@@ -45,6 +45,7 @@ function rejectingRedis(port) {
         buffered = buffered.subarray(command.length);
         const name = String(command.name).toLowerCase();
         if (counts.accepting) {
+          if (name === 'auth') counts.taken++;
           if (name === 'auth' || name === 'select' || name === 'client') sock.write('+OK\r\n');
           else if (name === 'ping') sock.write('+PONG\r\n');
           else if (name === 'info') sock.write(`$${Buffer.byteLength(INFO)}\r\n${INFO}\r\n`);
@@ -102,6 +103,7 @@ describe('store 13: a Redis password the Redis rejects is never printed', functi
       assert.ok(password.length >= 24, `the password is ${password.length} characters`);
       redis.counts.auths = 0;
       redis.counts.connections = 0;
+      redis.counts.taken = 0;
       redis.counts.accepting = takenFirst;
       const url = `redis://:${password}@127.0.0.1:${testPort(9855)}`;
       let server = null;
@@ -109,9 +111,10 @@ describe('store 13: a Redis password the Redis rejects is never printed', functi
         server = await startServer(testPort(9856), ['--workerThread', '--moduleSandbox', 'enforce', '--store', 'redis', '--redisUrl', url],
           {env: {COUNTINGHOUSE_TEST_REQUIRE_THREAD_FLAG: '0'}});
         if (takenFirst) {
-          // served with the password taken; then the Redis refuses it, and drops every connection
-          await waitFor(() => redis.counts.connections >= 6, 30000);
-          await new Promise((r) => setTimeout(r, 1000));
+          // served with the password taken (the store's clients, the claim's and BullMQ's each logged in); then the
+          // Redis refuses it, and drops every connection: each of those clients is refused on its reconnect
+          await waitFor(() => redis.counts.taken >= 6, 30000);
+          assert.ok(redis.counts.taken >= 6, `the stand-in took ${redis.counts.taken} AUTH`);
           redis.counts.connections = 0;
           redis.counts.accepting = false;
           redis.dropAll();

@@ -66,7 +66,14 @@ describe('store 12: a --redisUrl is read one way, and what node_redis would send
     'a query with a password': `redis://127.0.0.1:1?password=${secret}`,
     // (not a URL at all: WHATWG takes no user before an empty host; refused as
     // not a Redis URL, its user and password never shown)
-    'unix, with a user and password': `unix://${user}:${secret}@/run/redis/redis.sock`
+    'unix, with a user and password': `unix://${user}:${secret}@/run/redis/redis.sock`,
+    // (url.parse reads a path's leading // or /\ as a host, and /// as 127.0.0.1:6379; its dot segments, which WHATWG
+    // removes, as the database)
+    'a host given as a path, //': '//127.0.0.1:1/5',
+    'a host given as a path, /\\': '/\\127.0.0.1:1/5',
+    'a path with an empty host, ///': '///run/redis/redis.sock',
+    'a database behind a dot segment': 'redis://127.0.0.1:1/5/..',
+    'a database of percent-encoded dots': 'redis://127.0.0.1:1/%2e%2e'
   });
 
   // (two clients each, of two databases, as the store's parts ask: where each
@@ -130,6 +137,14 @@ describe('store 12: a --redisUrl is read one way, and what node_redis would send
       assert.strictEqual(redisUrlProblem(ok), null, ok);
     }
     assert.strictEqual(redisUrlProblem('unix://'), require('../../lib/redis-url').NOT_A_REDIS_URL);
+    // (the path as written, which node_redis reads, not WHATWG's with its dot segments removed)
+    assert.strictEqual(redisUrlProblem('redis://host:6379/5/..'),
+      '--redisUrl redis://host:6379/5/.. can\'t choose a database: the store uses its own. Give redis://host:6379.');
+    // (a path node_redis reads as a host, or where the two parsers part)
+    for (const no of ['//host:6380/5', '/\\host:6380/5', '///run/redis.sock', 'redis://host:6379#x', 'redis://host:6379\\5',
+      'redis://host:6379/\t5']) {
+      assert.strictEqual(redisUrlProblem(no), require('../../lib/redis-url').NOT_A_REDIS_URL, JSON.stringify(no));
+    }
   });
 
   // Each form names a listener of this test's, a Redis stand-in on a port
@@ -158,7 +173,10 @@ describe('store 12: a --redisUrl is read one way, and what node_redis would send
       'a database, with a user and password': `redis://${user}:${secret}@${at}/5`,
       'a query naming a socket': `redis://${at}/?path=${encodeURIComponent(sock)}`,
       'a query with a password': `redis://${at}?password=${secret}`,
-      'unix, with a user and password': `unix://${user}:${secret}@${encoded}`
+      'unix, with a user and password': `unix://${user}:${secret}@${encoded}`,
+      'a host given as a path, //': `//${at}/5`,
+      'a host given as a path, /\\': `/\\${at}/5`,
+      'a database behind a dot segment': `redis://${at}/5/..`
     };
     const wrong = [];
     try {
@@ -207,21 +225,28 @@ describe('store 12: a --redisUrl is read one way, and what node_redis would send
   describe('the job queue', () => {
     const options = require('../../lib/cli-options');
     const LOG = require('../../lib/logger');
+    const jobControl = require('../../lib/job-control');
     let redisUrl;
     let logE;
     let logged;
+    // (initJobProcess sets the process-wide interface before it reads the URL; a queue an earlier file built is put
+    // aside, so "no queue is built" is this case's own)
+    let saved;
     before(() => {
       redisUrl = options.redisUrl;
       logE = LOG.E;
       LOG.E = (e) => { logged.push(e); return e; };
+      saved = {cdifInterface: jobControl.cdifInterface, jobQueue: jobControl.jobQueue};
+      jobControl.jobQueue = null;
     });
     after(() => {
       options.redisUrl = redisUrl;
       LOG.E = logE;
+      jobControl.cdifInterface = saved.cdifInterface;
+      jobControl.jobQueue = saved.jobQueue;
     });
 
     it('refuses each with that line, logged and returned; no queue is built', () => {
-      const jobControl = require('../../lib/job-control');
       const {redisUrlProblem} = require('../../lib/redis-url');
       const wrong = [];
       for (const [form, url] of Object.entries(refused())) {
