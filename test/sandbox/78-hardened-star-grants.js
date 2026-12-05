@@ -4,9 +4,10 @@
 // a wildcard: a grant on /srv/ch/data* reaches /srv/ch/data-other and
 // /srv/ch/database too. So no granted path may hold one: the start is
 // refused, naming what gave the path -- an option and the path it resolves
-// to, or, for a dependency of the installation found by its real path, its
-// kind alone, never a path under it. A folder the start would make is refused
-// before it is made when its own path holds the *.
+// to; for a dependency of the installation found by its real path, its
+// package name when npm would allow it, else its kind alone; for a file of
+// countinghouse itself, that -- never a path under it. A folder the start
+// would make is refused before it is made when its own path holds the *.
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
@@ -59,26 +60,60 @@ describe('sandbox 78: --hardened refuses a granted path that holds a *', functio
     assert.ok(!flags.some((f) => f.includes('*')), flags.join(' '));
   });
 
-  it('a dependency found by its real path is named by its kind, never by a path under it', function() {
-    if (WIN) return this.skip(); // (no Windows file name holds a *)
+  // (an install whose own lib/, or one dependency, is found by its real path under a folder holding a *)
+  const WILD = 'Node\'s permission model reads a * as a wildcard, so the grant would reach more than that folder.';
+  const installWith = (dep, ownLib) => {
     const top = tmp.mkdtemp('ch-star78-');
     const install = path.join(top, 'install');
-    const away = path.join(top, 'st*r', 'dep');
     fs.mkdirSync(path.join(install, 'node_modules'), {recursive: true});
-    fs.mkdirSync(away, {recursive: true});
-    fs.writeFileSync(path.join(install, 'package.json'), JSON.stringify({name: 'countinghouse', dependencies: {dep: '1.0.0'}}));
-    fs.writeFileSync(path.join(away, 'package.json'), JSON.stringify({name: 'dep', version: '1.0.0'}));
-    fs.symlinkSync(away, path.join(install, 'node_modules', 'dep'));
+    fs.writeFileSync(path.join(install, 'package.json'), JSON.stringify({name: 'countinghouse', dependencies: dep != null ? {[dep]: '1.0.0'} : {}}));
+    if (dep != null) {
+      const away = path.join(top, 'st*r', 'dep');
+      fs.mkdirSync(away, {recursive: true});
+      fs.writeFileSync(path.join(away, 'package.json'), JSON.stringify({name: dep, version: '1.0.0'}));
+      // (a scoped name's @scope folder first)
+      fs.mkdirSync(path.dirname(path.join(install, 'node_modules', dep)), {recursive: true});
+      fs.symlinkSync(away, path.join(install, 'node_modules', dep));
+    }
+    if (ownLib) {
+      const away = path.join(top, 'st*r', 'lib');
+      fs.mkdirSync(away, {recursive: true});
+      fs.symlinkSync(away, path.join(install, 'lib'));
+    }
     const said = refusalOf(() => hardened.permissionFlags(Object.assign({}, base, {modulePath: path.join(top, 'm'), moduleDataPath: path.join(top, 'd')}), install, top));
     assert.ok(typeof(said) === 'string', 'refused');
-    assert.strictEqual(said, '--hardened: a dependency of countinghouse is installed, by its real path, under a folder whose name holds a *. Node\'s permission model reads a * as a wildcard, so the grant would reach more than that folder. Install countinghouse where no folder\'s name holds a *, or run without --hardened.');
     assert.ok(!said.includes('st*r') && !said.includes(top), said);
+    return said;
+  };
+
+  it('a dependency found by its real path is named by its package name, never by a path under it', function() {
+    if (WIN) return this.skip(); // (no Windows file name holds a *)
+    for (const name of ['dep', '@scope/dep-x.y_z~']) {
+      assert.strictEqual(installWith(name, false), `--hardened: a dependency of countinghouse (${name}) is installed, by its real path, under a folder whose name holds a *. ${WILD} Move or relink that dependency, or countinghouse, so that no folder in its real path holds a *, or run without --hardened.`);
+    }
   });
 
-  it('starRefusal: the first path holding a *; a dependency (null) by its kind alone', () => {
+  it('a dependency whose name npm would not allow is named by its kind alone', function() {
+    if (WIN) return this.skip(); // (no Windows file name holds a *)
+    for (const name of ['De p', 'd\u001b[2Jx']) {
+      const said = installWith(name, false);
+      assert.strictEqual(said, `--hardened: a dependency of countinghouse, whose name can't be shown, is installed, by its real path, under a folder whose name holds a *. ${WILD} Look for a * in the real paths of the folders in countinghouse's node_modules. Move or relink that dependency, or countinghouse, so that no folder in its real path holds a *, or run without --hardened.`);
+    }
+  });
+
+  it('a file of countinghouse itself found by its real path is named so', function() {
+    if (WIN) return this.skip(); // (no Windows file name holds a *)
+    assert.strictEqual(installWith(null, true), `--hardened: a file of countinghouse itself is installed, by its real path, under a folder whose name holds a *. ${WILD} Move or relink countinghouse so that no folder in its real path holds a *, or run without --hardened.`);
+  });
+
+  it('starRefusal: the first path holding a *; a dependency or a file of countinghouse by its kind', () => {
     assert.strictEqual(hardened.starRefusal([['--modulePath', '/m'], ['--moduleDataPath', '/d']]), null);
-    const dep = hardened.starRefusal([['--modulePath', '/m'], [null, '/x*y/node_modules/z']]);
-    assert.ok(dep.startsWith('--hardened: a dependency of countinghouse is installed') && !dep.includes('/x*y'), dep);
+    const dep = hardened.starRefusal([['--modulePath', '/m'], [{dependency: 'z'}, '/x*y/node_modules/z']]);
+    assert.ok(dep.startsWith('--hardened: a dependency of countinghouse (z) is installed') && !dep.includes('/x*y'), dep);
+    const nameless = hardened.starRefusal([[{dependency: null}, '/x*y/node_modules/z']]);
+    assert.ok(nameless.startsWith('--hardened: a dependency of countinghouse, whose name can\'t be shown,') && !nameless.includes('/x*y'), nameless);
+    const own = hardened.starRefusal([[{own: true}, '/x*y/lib']]);
+    assert.ok(own.startsWith('--hardened: a file of countinghouse itself is installed') && !own.includes('/x*y'), own);
     const first = hardened.starRefusal([['--modulePath', '/m*'], ['--moduleDataPath', '/d*']]);
     assert.strictEqual(first, '--hardened: --modulePath (/m*) has a * in its path. Node\'s permission model reads a * as a wildcard, so the grant would reach every path that starts with /m. Use a path without a *, or run without --hardened.');
   });
