@@ -333,7 +333,7 @@ if (process.permission != null) {
   // own grants, unless the model is audit-only (lib/hardened-launch.js
   // byHandRefusal)
   if (options.hardened === true && !require('./lib/hardened-realpaths').received()) {
-    var byHandRefusal = require('./lib/hardened-launch').byHandRefusal(process.execArgv, process.env, process.argv.slice(2));
+    var byHandRefusal = require('./lib/hardened-launch').byHandRefusal(process.execArgv, process.argv.slice(2));
     if (byHandRefusal != null) {
       console.error(byHandRefusal);
       process.exit(2);

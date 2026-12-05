@@ -17,9 +17,14 @@ const workerEntry = require('../../lib/fs-broker/worker-entry');
 const {testPort} = require('../helpers/test-env');
 const tmp = require('../helpers/test-tmp').forFile(['ch-nopt79-']);
 
-// Whether this Node runs a script with a config file of flags after it (Node
-// 22.16 can't read its path; no runtime is started here)
-const takesConfigAfter = (conf) => require('child_process').spawnSync(process.execPath, ['-e', '0', `--experimental-config-file=${conf}`], {encoding: 'utf8', timeout: 20000}).status === 0;
+// Whether this Node runs a script that has a config file of flags after it
+// (Node 22.16 reads the file's path wrongly and stops before the script; a
+// one-line script of its own, no runtime started)
+const takesConfigAfter = (conf) => {
+  const script = path.join(path.dirname(conf), 'probe.js');
+  fs.writeFileSync(script, '');
+  return require('child_process').spawnSync(process.execPath, [script, `--experimental-config-file=${conf}`], {encoding: 'utf8', timeout: 20000}).status === 0;
+};
 
 describe('sandbox 79: --hardened refuses a NODE_OPTIONS that holds a permission flag', function() {
   this.timeout(30000);
@@ -127,8 +132,9 @@ describe('sandbox 79: --hardened refuses a NODE_OPTIONS that holds a permission 
     for (const argv of [['-r', './x.js'], ['-e', 'x'], ['-']]) assert.strictEqual(hardened.commandLineRefusal(argv), null, argv.join(' '));
   });
 
-  // Node 22 and 24 read a config file of flags from anywhere on the command
-  // line, after the script too; the words after it are passed on as well
+  // Some Node versions (24.21, say) read a config file of flags from
+  // anywhere on the command line, after the script too; the words after it
+  // are passed on as well
   it('after framework.js: a config file of flags is refused, naming the flag; anything else is not looked at', () => {
     const rows = [
       [['--hardened', '--experimental-config-file=/c.json'], '--experimental-config-file'],
@@ -150,19 +156,21 @@ describe('sandbox 79: --hardened refuses a NODE_OPTIONS that holds a permission 
   // (node --permission by hand) keeps the operator's own grants, by design;
   // but under --permission-audit nothing is refused, so --hardened stops it,
   // and a config file of flags, which may set that unseen, stops it too
+  // (in NODE_OPTIONS both are nodeOptionsRefusal's, above, asked first)
   it('by hand under the permission model: --permission-audit, or a config file of flags, is refused; the operator\'s own grants are not', () => {
     const AUDIT = '--hardened: this process runs under --permission-audit, which reports what Node\'s permission model would refuse and refuses nothing. Start node without it, or run without --hardened.';
     const config = (flag) => `--hardened: this process runs under Node's permission model with ${flag} on its command line, a file of flags that could switch on --permission-audit, which refuses nothing. Start node without it, or run without --hardened.`;
-    assert.strictEqual(hardened.byHandRefusal(['--permission-audit'], {}, []), AUDIT);
-    assert.strictEqual(hardened.byHandRefusal(['--permission_audit'], {}, []), AUDIT);
-    assert.strictEqual(hardened.byHandRefusal([], {NODE_OPTIONS: '--max-old-space-size=512 "--permission-audit"'}, []), AUDIT);
-    assert.strictEqual(hardened.byHandRefusal([], {NODE_OPTIONS: '--permission_audit'}, []), AUDIT);
-    assert.strictEqual(hardened.byHandRefusal(['--experimental-config-file=/c.json'], {}, []), config('--experimental-config-file'));
-    assert.strictEqual(hardened.byHandRefusal(['--experimental-default-config-file'], {}, []), config('--experimental-default-config-file'));
-    assert.strictEqual(hardened.byHandRefusal([], {}, ['--hardened', '--config-file=/c.json']), config('--config-file'));
-    for (const [execArgv, env] of [[['--permission', '--allow-fs-read=*', '--allow-worker', '--allow-child-process'], {}], [[], {NODE_OPTIONS: '--permission --allow-fs-read=*'}],
-      [['--permission'], {NODE_OPTIONS: '--require /srv/permission-audit/x.js'}], [[], {}]]) {
-      assert.strictEqual(hardened.byHandRefusal(execArgv, env, ['--hardened', '--workerThread']), null, `${execArgv.join(' ')} ${JSON.stringify(env)}`);
+    assert.strictEqual(hardened.byHandRefusal(['--permission-audit'], []), AUDIT);
+    assert.strictEqual(hardened.byHandRefusal(['--permission_audit'], []), AUDIT);
+    assert.strictEqual(hardened.byHandRefusal(['-permission-audit'], []), AUDIT);
+    assert.strictEqual(hardened.byHandRefusal(['--experimental-config-file=/c.json'], []), config('--experimental-config-file'));
+    assert.strictEqual(hardened.byHandRefusal(['--experimental-default-config-file'], []), config('--experimental-default-config-file'));
+    assert.strictEqual(hardened.byHandRefusal([], ['--hardened', '--config-file=/c.json']), config('--config-file'));
+    // (in NODE_OPTIONS, refused before this check is asked)
+    assert.ok(String(refusal('--permission-audit')).startsWith('--hardened: NODE_OPTIONS holds --permission-audit, '));
+    assert.ok(String(refusal('--experimental-config-file=/c.json')).startsWith('--hardened: NODE_OPTIONS holds --experimental-config-file, '));
+    for (const execArgv of [['--permission', '--allow-fs-read=*', '--allow-worker', '--allow-child-process'], ['--permission', '--require', '/srv/permission-audit/x.js'], []]) {
+      assert.strictEqual(hardened.byHandRefusal(execArgv, ['--hardened', '--workerThread']), null, execArgv.join(' '));
     }
   });
 
