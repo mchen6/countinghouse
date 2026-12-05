@@ -82,9 +82,21 @@ async function pair(ctx, mode) {
   const t = await tree(ctx);
   if (t == null) return null;
   const declared = [{path: declaredAs(t.W), access: 'rw'}, {path: declaredAs(t.R), access: 'r'}];
-  const a = await spawnOne(t.base, mode, declared, 'shared-a');
-  const b = await spawnOne(t.base, mode, declared, 'shared-a');
+  const [a, b] = await spawnAll(t.base, mode, [[declared, 'shared-a'], [declared, 'shared-a']]);
   return Object.assign(t, {a, b, all: [a, b]});
+}
+
+// Several spawns, [[declared, name]]: each closed again when a later one
+// fails (no broker left registered in the process's shared locks)
+async function spawnAll(base, mode, list) {
+  const made = [];
+  try {
+    for (const [declared, name] of list) made.push(await spawnOne(base, mode, declared, name));
+  } catch (e) {
+    await closeAll(made);
+    throw e;
+  }
+  return made;
 }
 
 // A's change of the link W/L, through its own broker: a new link renamed
@@ -235,8 +247,7 @@ describe('fs-broker 49: brokers sharing a writable root share its lock', functio
       it('a broker whose read-only root is inside another\'s writable one waits for that one\'s change', async function() {
         const t = await tree(this);
         if (t == null) return;
-        const x = await spawnOne(t.base, mode, [{path: declaredAs(t.W), access: 'rw'}], 'shared-w');
-        const y = await spawnOne(t.base, mode, [{path: declaredAs(t.R), access: 'r'}], 'shared-r');
+        const [x, y] = await spawnAll(t.base, mode, [[[{path: declaredAs(t.W), access: 'rw'}], 'shared-w'], [[{path: declaredAs(t.R), access: 'r'}], 'shared-r']]);
         try {
           let during = null;
           atAct = {op: 'rename', host: path.join(t.W, 'L', 'vendor', 'file'), fn: async() => {
@@ -251,8 +262,14 @@ describe('fs-broker 49: brokers sharing a writable root share its lock', functio
         const one = await tree(this);
         if (one == null) return;
         const other = await tree(this);
-        const p = await spawnOne(one.base, mode, [{path: declaredAs(one.W), access: 'rw'}], 'apart-p');
-        const q = await spawnOne(other.base, mode, [{path: declaredAs(other.W), access: 'rw'}], 'apart-q');
+        const [p] = await spawnAll(one.base, mode, [[[{path: declaredAs(one.W), access: 'rw'}], 'apart-p']]);
+        let q;
+        try {
+          [q] = await spawnAll(other.base, mode, [[[{path: declaredAs(other.W), access: 'rw'}], 'apart-q']]);
+        } catch (e) {
+          await closeAll([p]);
+          throw e;
+        }
         try {
           let during = null;
           atAct = {op: 'rename', host: path.join(one.W, 'L', 'vendor', 'file'), fn: async() => {
@@ -267,8 +284,7 @@ describe('fs-broker 49: brokers sharing a writable root share its lock', functio
       it('brokers that only read the same folder never wait for each other', async function() {
         const t = await tree(this);
         if (t == null) return;
-        const p = await spawnOne(t.base, mode, [{path: declaredAs(t.R), access: 'r'}], 'reads-p');
-        const q = await spawnOne(t.base, mode, [{path: declaredAs(t.R), access: 'r'}], 'reads-q');
+        const [p, q] = await spawnAll(t.base, mode, [[[{path: declaredAs(t.R), access: 'r'}], 'reads-p'], [[{path: declaredAs(t.R), access: 'r'}], 'reads-q']]);
         try {
           // (p's own change, in its own /data, under way: q's look in the
           // folder both only read goes on)
@@ -287,8 +303,7 @@ describe('fs-broker 49: brokers sharing a writable root share its lock', functio
         if (one == null) return;
         const other = await tree(this);
         const declared = [{path: declaredAs(one.W), access: 'rw'}, {path: declaredAs(other.W), access: 'rw'}];
-        const a = await spawnOne(one.base, mode, declared, 'both-a');
-        const b = await spawnOne(one.base, mode, declared, 'both-b');
+        const [a, b] = await spawnAll(one.base, mode, [[declared, 'both-a'], [declared, 'both-b']]);
         try {
           const got = await Promise.all([
             a.call('copyFile', [path.join(one.W, 'm', 'evil'), path.join(other.W, 'from-one')]),
@@ -296,6 +311,129 @@ describe('fs-broker 49: brokers sharing a writable root share its lock', functio
           assert.deepStrictEqual(got, ['ok', 'ok']);
         } finally { await closeAll([a, b]); }
       });
+
+      // (a broker that can only read a folder another can write never holds
+      // its lock alone: its change in its own /data excludes neither the
+      // writer's nor another reader's look there)
+      it('a reader\'s own change elsewhere never holds a folder it only reads alone: the writer\'s and another reader\'s looks there go on', async function() {
+        const t = await tree(this);
+        if (t == null) return;
+        const [x, p, q] = await spawnAll(t.base, mode, [[[{path: declaredAs(t.W), access: 'rw'}], 'reads-w'],
+          [[{path: declaredAs(t.R), access: 'r'}], 'reads-p'], [[{path: declaredAs(t.R), access: 'r'}], 'reads-q']]);
+        try {
+          let during = null;
+          atAct = {op: 'rename', host: path.join(p.fsb.dirs.data, 'two'), fn: async() => {
+            during = [await settledOrWaiting(q.call('stat', [path.join(t.R, 'file')]), q),
+              await settledOrWaiting(x.call('stat', [path.join(t.R, 'file')]), x)];
+          }};
+          assert.strictEqual(await p.call('writeFile', ['/data/one', 'x']), 'ok');
+          assert.strictEqual(await p.call('rename', ['/data/one', '/data/two']), 'ok');
+          assert.deepStrictEqual(during, ['settled', 'settled']);
+        } finally { await closeAll([x, p, q]); }
+      });
+
+      // (the writer's change made, then the writer closed, so the folder's
+      // lock is gone: the reader's next call still looks again)
+      it('a real path a reader cached is dropped when the writer that changed it has closed since', async function() {
+        const t = await tree(this);
+        if (t == null) return;
+        for (const [d, text] of [['one', '1\n'], ['two', '2\n']]) {
+          fs.mkdirSync(path.join(t.R, d));
+          fs.writeFileSync(path.join(t.R, d, 'f'), text);
+        }
+        fs.symlinkSync('one', path.join(t.R, 'cur'));
+        const [x, y] = await spawnAll(t.base, mode, [[[{path: declaredAs(t.W), access: 'rw'}], 'cache-w'], [[{path: declaredAs(t.R), access: 'r'}], 'cache-r']]);
+        let closed = false;
+        try {
+          const through = path.join(t.R, 'cur', 'f');
+          assert.strictEqual(String(await y.fsb.broker.handle('readFile', [through])), '1\n');
+          assert.strictEqual(await x.call('symlink', ['two', path.join(t.R, 'next')]), 'ok');
+          assert.strictEqual(await x.call('rename', [path.join(t.R, 'next'), path.join(t.R, 'cur')]), 'ok');
+          await closeAll([x]);
+          closed = true;
+          assert.strictEqual(String(await y.fsb.broker.handle('readFile', [through])), '2\n', 'read where the link leads now');
+        } finally { await closeAll(closed ? [y] : [x, y]); }
+      });
+
+      it('a call that waited for another broker\'s lock while its own broker closed never runs', async function() {
+        const t = await tree(this);
+        if (t == null) return;
+        const [x, y] = await spawnAll(t.base, mode, [[[{path: declaredAs(t.W), access: 'rw'}], 'gone-x'], [[{path: declaredAs(t.W), access: 'rw'}], 'gone-y']]);
+        try {
+          let during = null;
+          let made = null;
+          atAct = {op: 'rename', host: path.join(t.W, 'L', 'vendor', 'file'), fn: async() => {
+            made = y.call('mkdir', [path.join(t.W, 'made')]);
+            during = await settledOrWaiting(made, y);
+            // (y's worker ends while its call waits)
+            y.fsb.broker.closeAll();
+          }};
+          assert.strictEqual(await x.call('rename', [path.join(t.W, 'm', 'evil'), path.join(t.W, 'L', 'vendor', 'file')]), 'ok');
+          assert.strictEqual(during, 'waits');
+          assert.strictEqual(await made, 'EIO');
+          assert.strictEqual(fs.existsSync(path.join(t.W, 'made')), false, 'nothing made for a broker that closed');
+        } finally { await closeAll([x, y]); }
+      });
+
+      // (under --hardened the namespace resolves a declared folder by the
+      // real path its parent handed over: lib/hardened-realpaths.js; here a
+      // path that isn't there, handed over as leading into W)
+      it('a spawn whose folder reaches a shared one by a real path handed over waits for a change there', async function() {
+        const t = await pair(this, mode);
+        if (t == null) return;
+        const known = require('../../lib/hardened-realpaths');
+        const saved = {has: known.has, realpathSync: known.realpathSync};
+        const alias = path.join(t.base, 'alias', 'vendor');
+        let c = null;
+        try {
+          const isAlias = (p) => p === alias || p === declaredAs(alias);
+          known.has = (p) => isAlias(p) || saved.has(p);
+          known.realpathSync = (p) => (isAlias(p) ? t.R : saved.realpathSync(p));
+          let during = null;
+          let spawning = null;
+          atAct = {op: 'rename', host: path.join(t.W, 'L', 'vendor', 'file'), fn: async() => {
+            spawning = spawnOne(t.base, mode, [{path: declaredAs(alias), access: 'r'}], 'shared-alias').then((w) => { c = w; }, (e) => e);
+            during = await settledOrWaiting(spawning, t.a);
+          }};
+          assert.strictEqual(await t.b.call('rename', [path.join(t.W, 'm', 'evil'), path.join(t.W, 'L', 'vendor', 'file')]), 'ok');
+          await spawning;
+          assert.strictEqual(during, 'waits', 'the spawn walked a folder handed over as inside W while a sibling changed W');
+        } finally {
+          known.has = saved.has;
+          known.realpathSync = saved.realpathSync;
+          await closeAll(t.all.concat(c != null ? [c] : []));
+        }
+      });
+
+      // (a writable folder declared before it is there, through an
+      // operator's link outside the shared folder (to it) or inside it (out
+      // of it): it takes the lock of the folder it will be made in, placed
+      // by its nearest folder that is there)
+      for (const [where, link, held] of [['outside, leading to the shared folder', (t) => path.join(t.base, 'toW'), (t) => t.W],
+        ['inside the shared folder, leading out of it', (t) => path.join(t.W, 'out'), (t) => path.join(t.base, 'O')]]) {
+        it(`a writable folder not there yet, declared through an operator's link ${where}, waits for a change in the folder it will be made in`, async function() {
+          const t = await tree(this);
+          if (t == null) return;
+          fs.mkdirSync(path.join(t.base, 'O', 'm'), {recursive: true});
+          fs.writeFileSync(path.join(t.base, 'O', 'm', 'evil'), 'evil\n');
+          fs.symlinkSync(path.join(t.base, 'O'), path.join(t.W, 'out'));
+          fs.symlinkSync(t.W, path.join(t.base, 'toW'));
+          const shared = held(t);
+          const later = path.join(link(t), 'later');
+          const [x, y] = await spawnAll(t.base, mode, [[[{path: declaredAs(shared), access: 'rw'}], 'placed-x'], [[{path: declaredAs(later), access: 'rw'}], 'placed-y']]);
+          try {
+            let during = null;
+            let made = null;
+            atAct = {op: 'rename', host: path.join(shared, 'moved'), fn: async() => {
+              made = y.call('mkdir', [later]);
+              during = await settledOrWaiting(made, y);
+            }};
+            assert.strictEqual(await x.call('rename', [path.join(shared, 'm', 'evil'), path.join(shared, 'moved')]), 'ok');
+            await made;
+            assert.strictEqual(during, 'waits', 'the folder made while the shared one changed');
+          } finally { await closeAll([x, y]); }
+        });
+      }
 
       it('closed brokers leave none of their roots\' locks behind', async function() {
         const t = await pair(this, mode);
@@ -307,6 +445,27 @@ describe('fs-broker 49: brokers sharing a writable root share its lock', functio
       });
     });
   }
+
+  // (a key whose last broker closed, registered again: its last change is
+  // never a value a broker already saw)
+  it('a root\'s lock dropped and registered again never repeats a change count a broker saw', async () => {
+    const {RootLocks} = require('../../lib/fs-broker/root-locks');
+    const locks = new RootLocks('linux');
+    const seen = new Map();
+    const once = async() => {
+      const drop = locks.register([{real: '/srv/w', host: '/srv/w'}]);
+      const keys = locks.keysOver(['/srv/w']);
+      const held = await locks.acquire(keys, new Set(keys));
+      locks.release(held);
+      const after = await locks.acquire(keys, null);
+      const moved = locks.changed(after, seen);
+      locks.release(after);
+      drop();
+      return moved;
+    };
+    assert.strictEqual(await once(), true);
+    assert.strictEqual(await once(), true, 'the second registration\'s change seen as one');
+  });
 
   outTmp.hooks();
 });
