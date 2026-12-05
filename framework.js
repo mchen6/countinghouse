@@ -329,10 +329,11 @@ if (process.permission != null) {
     console.error(e.message);
     process.exit(2);
   }
-  // --hardened under the model with no hand-over (by hand): the operator's
-  // own grants, unless the model is audit-only (lib/hardened-launch.js
-  // byHandRefusal)
-  if (options.hardened === true && !require('./lib/hardened-realpaths').received()) {
+  // --hardened under the model: by hand, the operator's own grants, unless
+  // the model is audit-only or a file of flags may make it so unseen
+  // (lib/hardened-launch.js byHandRefusal); the relaunched server's flags
+  // and words are its launcher's, already asked
+  if (options.hardened === true) {
     var byHandRefusal = require('./lib/hardened-launch').byHandRefusal(process.execArgv, process.argv.slice(2));
     if (byHandRefusal != null) {
       console.error(byHandRefusal);

@@ -17,15 +17,6 @@ const workerEntry = require('../../lib/fs-broker/worker-entry');
 const {testPort} = require('../helpers/test-env');
 const tmp = require('../helpers/test-tmp').forFile(['ch-nopt79-']);
 
-// Whether this Node runs a script that has a config file of flags after it
-// (Node 22.16 reads the file's path wrongly and stops before the script; a
-// one-line script of its own, no runtime started)
-const takesConfigAfter = (conf) => {
-  const script = path.join(path.dirname(conf), 'probe.js');
-  fs.writeFileSync(script, '');
-  return require('child_process').spawnSync(process.execPath, [script, `--experimental-config-file=${conf}`], {encoding: 'utf8', timeout: 20000}).status === 0;
-};
-
 describe('sandbox 79: --hardened refuses a NODE_OPTIONS that holds a permission flag', function() {
   this.timeout(30000);
   const refusal = (text) => hardened.nodeOptionsRefusal({NODE_OPTIONS: text});
@@ -146,6 +137,20 @@ describe('sandbox 79: --hardened refuses a NODE_OPTIONS that holds a permission 
     for (const [args, flag] of rows) {
       assert.strictEqual(hardened.commandLineRefusal([], args), `--hardened: the command line after the script holds ${flag}, which some Node versions read there too, as a file of flags that could loosen Node's permission model for the server. Remove it, or run without --hardened.`, args.join(' '));
     }
+    // (an env file there: every Node reads it, and its NODE_OPTIONS shows in
+    // neither the environment nor execArgv)
+    const ENV = (flag) => `--hardened: the command line after the script holds ${flag}, which Node reads there too, as an env file whose NODE_OPTIONS could loosen Node's permission model for the server. Remove it, or run without --hardened.`;
+    for (const [args, flag] of [[['--env-file=/e.env'], '--env-file'], [['--env-file', '/e.env'], '--env-file'], [['--hardened', '--env-file-if-exists=/e.env'], '--env-file-if-exists'],
+      [['--env_file=/e.env'], '--env-file']]) {
+      assert.strictEqual(hardened.commandLineRefusal([], args), ENV(flag), args.join(' '));
+    }
+    // (by the start of the word, as some Node versions read
+    // --experimental-default-config-file there; every flag-file name so)
+    for (const [args, flag] of [[['--experimental-default-config-fileX'], '--experimental-default-config-file'], [['--experimental-default-config-file-x'], '--experimental-default-config-file'],
+      [['--experimental-default-config-file=x'], '--experimental-default-config-file'], [['--experimental-config-fileX=/c.json'], '--experimental-config-file'], [['--config-file1=/c.json'], '--config-file']]) {
+      assert.strictEqual(hardened.commandLineRefusal([], args), `--hardened: the command line after the script holds ${flag}, which some Node versions read there too, as a file of flags that could loosen Node's permission model for the server. Remove it, or run without --hardened.`, args.join(' '));
+    }
+    assert.strictEqual(hardened.commandLineRefusal([], ['--env-fileX=/e.env']), ENV('--env-file'));
     // (the runtime's own options, and a path or value that holds the words)
     for (const args of [['--hardened', '--workerThread'], ['--allow-child-process'], ['--modulePath', '/srv/config-file/m'], ['--debugKey=--config-file'], ['-experimental-config-file']]) {
       assert.strictEqual(hardened.commandLineRefusal([], args), null, args.join(' '));
@@ -159,13 +164,21 @@ describe('sandbox 79: --hardened refuses a NODE_OPTIONS that holds a permission 
   // (in NODE_OPTIONS both are nodeOptionsRefusal's, above, asked first)
   it('by hand under the permission model: --permission-audit, or a config file of flags, is refused; the operator\'s own grants are not', () => {
     const AUDIT = '--hardened: this process runs under --permission-audit, which reports what Node\'s permission model would refuse and refuses nothing. Start node without it, or run without --hardened.';
-    const config = (flag) => `--hardened: this process runs under Node's permission model with ${flag} on its command line, a file of flags that could switch on --permission-audit, which refuses nothing. Start node without it, or run without --hardened.`;
+    const config = (flag) => `--hardened: this process runs under Node's permission model with ${flag} on its command line, a file Node reads settings or flags from, whose contents don't show in the process, so --hardened can't tell what the model refuses. Start node without it, or run without --hardened.`;
     assert.strictEqual(hardened.byHandRefusal(['--permission-audit'], []), AUDIT);
     assert.strictEqual(hardened.byHandRefusal(['--permission_audit'], []), AUDIT);
     assert.strictEqual(hardened.byHandRefusal(['-permission-audit'], []), AUDIT);
     assert.strictEqual(hardened.byHandRefusal(['--experimental-config-file=/c.json'], []), config('--experimental-config-file'));
     assert.strictEqual(hardened.byHandRefusal(['--experimental-default-config-file'], []), config('--experimental-default-config-file'));
     assert.strictEqual(hardened.byHandRefusal([], ['--hardened', '--config-file=/c.json']), config('--config-file'));
+    // (an env file after the script, read by every Node, whose NODE_OPTIONS
+    // shows nowhere; a config file's name by its start)
+    assert.strictEqual(hardened.byHandRefusal([], ['--hardened', '--env-file=/e.env']), config('--env-file'));
+    assert.strictEqual(hardened.byHandRefusal([], ['--env-file-if-exists', '/e.env']), config('--env-file-if-exists'));
+    assert.strictEqual(hardened.byHandRefusal([], ['--experimental-default-config-file-x']), config('--experimental-default-config-file'));
+    // (an env file before the script sets NODE_OPTIONS in the environment,
+    // where nodeOptionsRefusal reads it)
+    assert.strictEqual(hardened.byHandRefusal(['--env-file=/e.env'], []), null);
     // (in NODE_OPTIONS, refused before this check is asked)
     assert.ok(String(refusal('--permission-audit')).startsWith('--hardened: NODE_OPTIONS holds --permission-audit, '));
     assert.ok(String(refusal('--experimental-config-file=/c.json')).startsWith('--hardened: NODE_OPTIONS holds --experimental-config-file, '));
@@ -182,11 +195,21 @@ describe('sandbox 79: --hardened refuses a NODE_OPTIONS that holds a permission 
   afterEach(() => {
     while (groups.length > 0) { try { process.kill(-groups.pop(), 'SIGKILL'); } catch (e) { /* gone */ } }
   });
+  // (a variable given as undefined is left out: Node reads an env file's
+  // NODE_OPTIONS only where the variable isn't set, even to '')
+  const envOf = (env) => {
+    const e = Object.assign({}, process.env, env);
+    for (const k of Object.keys(env)) if (env[k] === undefined) delete e[k];
+    return e;
+  };
+  // (a by-hand start past the check stops at the module data folder it
+  // can't make: exit 2, naming it)
+  const PAST_THE_CHECK = (r) => r.status === 2 && r.stderr.includes('--moduleDataPath ') && r.stderr.includes(' cannot be created or is not writable');
   const start = (nodeFlags, top, env, after = []) => new Promise((resolve) => {
     const child = require('child_process').spawn(process.execPath, nodeFlags.concat([path.join(__dirname, '..', '..', 'framework.js'),
       '--workerThread', '--moduleSandbox', 'enforce', '--hardened', '--debug', '--debugKey', 'k', '--port', String(testPort(9864)),
       '--modulePath', path.join(top, 'file', 'modules'), '--moduleDataPath', path.join(top, 'data')], after),
-    {cwd: top, detached: true, stdio: ['ignore', 'pipe', 'pipe'], env: Object.assign({}, process.env, env)});
+    {cwd: top, detached: true, stdio: ['ignore', 'pipe', 'pipe'], env: envOf(env)});
     groups.push(child.pid);
     const r = {stdout: '', stderr: ''};
     child.stdout.on('data', (d) => { r.stdout += d; });
@@ -217,17 +240,19 @@ describe('sandbox 79: --hardened refuses a NODE_OPTIONS that holds a permission 
     assert.deepStrictEqual(fs.readdirSync(top), ['file'], 'nothing made');
   });
 
-  // (a config file of flags after framework.js: where this Node reads one
-  // there and runs the script -- Node 22.16 can't read its path -- the start
-  // exits 2 at the check; the file is empty, so it sets nothing)
+  // (a config file of flags after the script, by a path relative to the
+  // start's folder; the file is empty, so it sets nothing. Some Node 22.16
+  // builds garble the path and stop before the script runs (exit 9,
+  // "Cannot read configuration from"): the check never ran, so that run is
+  // skipped, never counted as the check's refusal)
   it('end to end: a config file of flags after framework.js stops the start', async function() {
     this.timeout(45000);
     const top = tmp.mkdtemp('ch-nopt79-');
     fs.writeFileSync(path.join(top, 'file'), '');
     const conf = path.join(tmp.mkdtemp('ch-nopt79-conf-'), 'empty.json');
     fs.writeFileSync(conf, '{}');
-    if (!takesConfigAfter(conf)) return this.skip();
-    const r = await start([], top, {NODE_OPTIONS: ''}, [`--experimental-config-file=${conf}`]);
+    const r = await start([], top, {NODE_OPTIONS: ''}, [`--experimental-config-file=${path.relative(top, conf)}`]);
+    if (r.status === 9 && r.stderr.includes('Cannot read configuration from')) return this.skip();
     assert.strictEqual(r.status, 2, `${r.stdout}\n${r.stderr}`);
     assert.ok(r.stderr.includes('--hardened: the command line after the script holds --experimental-config-file, '), r.stderr);
     assert.deepStrictEqual(fs.readdirSync(top), ['file'], 'nothing made');
@@ -243,6 +268,34 @@ describe('sandbox 79: --hardened refuses a NODE_OPTIONS that holds a permission 
     assert.strictEqual(r.status, 2, `${r.stdout}\n${r.stderr}`);
     assert.ok(r.stderr.includes('--hardened: this process runs under --permission-audit, '), r.stderr);
     assert.deepStrictEqual(fs.readdirSync(top), ['file'], 'nothing made');
+  });
+  // (an env file after the script, NODE_OPTIONS unset so Node applies the
+  // file's; it sets a harmless limit)
+  it('end to end: an env file after the script stops the start, and by hand under the permission model', async function() {
+    this.timeout(75000);
+    const top = tmp.mkdtemp('ch-nopt79-');
+    fs.writeFileSync(path.join(top, 'file'), '');
+    fs.writeFileSync(path.join(top, 'p.env'), 'NODE_OPTIONS=--max-http-header-size=1111\n');
+    const r = await start([], top, {NODE_OPTIONS: undefined}, ['--env-file=p.env']);
+    assert.strictEqual(r.status, 2, `${r.stdout}\n${r.stderr}`);
+    assert.ok(r.stderr.includes('--hardened: the command line after the script holds --env-file, which Node reads there too, '), r.stderr);
+    assert.deepStrictEqual(fs.readdirSync(top).sort(), ['file', 'p.env'], 'nothing made');
+    const h = await start(['--permission', '--allow-fs-read=*'], top, {NODE_OPTIONS: undefined}, ['--env-file=p.env']);
+    assert.strictEqual(h.status, 2, `${h.stdout}\n${h.stderr}`);
+    assert.ok(h.stderr.includes('--hardened: this process runs under Node\'s permission model with --env-file on its command line, '), h.stderr);
+    assert.deepStrictEqual(fs.readdirSync(top).sort(), ['file', 'p.env'], 'nothing made');
+  });
+
+  // (before the script an env file's NODE_OPTIONS lands in the environment,
+  // where nodeOptionsRefusal reads it: one with none goes past the check)
+  it('end to end: by hand under the permission model, an env file before the script with no NODE_OPTIONS goes past the check', async function() {
+    this.timeout(45000);
+    const top = tmp.mkdtemp('ch-nopt79-');
+    fs.writeFileSync(path.join(top, 'file'), '');
+    fs.writeFileSync(path.join(top, 'q.env'), 'CH79_UNUSED=1\n');
+    const r = await start(['--permission', '--allow-fs-read=*', '--env-file=q.env'], top, {NODE_OPTIONS: undefined});
+    assert.ok(!r.stderr.includes('--hardened: this process runs under') && !r.stderr.includes('--hardened: NODE_OPTIONS holds'), r.stderr);
+    assert.ok(PAST_THE_CHECK(r), `${r.status}\n${r.stderr}`);
   });
   tmp.hooks();
 });
