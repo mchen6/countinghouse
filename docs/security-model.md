@@ -1500,9 +1500,10 @@ messages, a resource's and a template's title and description, and a
 question's dialog. Each hidden character becomes a space, so no two words
 are joined by what was hidden between them. These are characters a model
 reads and a person doesn't see: controls, line separators, bidi controls,
-zero-width characters, tags, variation selectors and fillers. They form
-countinghouse's one class, `lib/conditions-why.json`'s `hiddenClass`, the
-same one ch-local checks.
+zero-width characters, tags, variation selectors and fillers, the class
+in `lib/conditions-why.json`'s `hiddenClass` that ch-local checks too, and
+every other default-ignorable code point (Unicode's
+`Default_Ignorable_Code_Point`), which shows as nothing as well.
 - A prompt's message keeps its `\n` and `\t`.
 - An emoji keeps its joiner (U+200D between two pictographic characters)
   and its VS-16 (right after one).
