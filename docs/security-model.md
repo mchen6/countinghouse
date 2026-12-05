@@ -301,9 +301,11 @@ should be, a folder that can't be searched, or too many links on the way)
 gets the kernel's own answer only when the broker finds the failure inside
 the module's folders, and it looks only there: a file of the module's own
 on the way answers `ENOTDIR`. Anywhere else the path answers as one that
-leads outside: `ENOENT` under `enforce`; under `audit` a read gets the
-kernel's answer from the check and is reported, and a write is refused
-`EACCES`. So under `enforce`, whatever lies out there (a file, a folder, a
+leads outside: `ENOENT` under `enforce`; under `audit` a read is reported
+and gets the error the system gives that read, looking no further along the
+path than the check did. If that look succeeds, the folder can't be looked
+at, or Node's permission model refuses the check, the check's own answer
+stands. A write is refused `EACCES`. So under `enforce`, whatever lies out there (a file, a folder, a
 loop or nothing), the module gets the same answer. The broker follows links
 on the way as the kernel does (as many as the system allows: 40 on Linux,
 32 on macOS) while they stay in the module's folders. A link whose `..`
@@ -1533,12 +1535,19 @@ messages, a resource's and a template's title and description, and a
 question's dialog. Each hidden character becomes a space, so no two words
 are joined by what was hidden between them. These are characters a model
 reads and a person doesn't see: controls, line separators, bidi controls,
-zero-width characters, tags, variation selectors and fillers. They form
-countinghouse's one class, `lib/conditions-why.json`'s `hiddenClass`, the
-same one ch-local checks.
+zero-width characters, tags, variation selectors and fillers, the class
+in `lib/conditions-why.json`'s `hiddenClass` that ch-local checks too, and
+every other default-ignorable code point (Unicode's
+`Default_Ignorable_Code_Point`), which shows as nothing as well.
 - A prompt's message keeps its `\n` and `\t`.
 - An emoji keeps its joiner (U+200D between two pictographic characters)
   and its VS-16 (right after one).
+- A Mongolian variation selector right after a Mongolian letter is part
+  of the word's spelling, so one is kept; a second in a row becomes a
+  space. Where the letter has no form for that selector, the selector shows
+  as nothing. So two values a module declares (two enum members, say) can
+  look the same to a person and still differ: the word with the selector
+  and without it, or with a different one.
 - A resource's name is an identifier, by the meta-schema.
 - A completion candidate is a value the client sends back, so one with a
   hidden character is left out rather than changed.

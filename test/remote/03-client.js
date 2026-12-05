@@ -695,7 +695,7 @@ describe('remote 03: the client', function() {
   });
 
   // (a default-ignorable code point is drawn as nothing, so a log line holding one between two characters of the
-  // credential shows the credential; module-text keeps these, the scrub must join over them)
+  // credential shows the credential; the scrub joins over every one, whatever cleans the line after it)
   it('the credential is scrubbed when split by any default-ignorable code point', () => {
     const short = ['ab', 'c1', '23'].join('');
     const sc = createRemoteClient(remote(PORT), {header: 'Authorization', value: `Bearer ${short}`, scheme: '', source: 'CH_TEST_REMOTE_TOKEN'}, {debug: true}).scrub;
