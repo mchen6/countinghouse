@@ -226,7 +226,8 @@ describe('sandbox 19: --hardened precomputed real paths', function() {
       const child = spawn(process.execPath, ['-e', 'process.exit(3)'], {stdio: ['ignore', 'ignore', 'ignore', 'pipe']});
       const exited = new Promise((resolve, reject) => { child.on('error', reject); child.on('exit', resolve); });
       const links = {};
-      for (let i = 0; i < 20000; i++) links[`/links/${i}/${'x'.repeat(200)}`] = ['/real'];
+      // (some 3.4 MB: far past the buffer, within the bound the parent checks)
+      for (let i = 0; i < 15000; i++) links[`/links/${i}/${'x'.repeat(200)}`] = ['/real'];
       realpaths.send(child, {}, links);
       assert.strictEqual(await exited, 3);
       // (fd 3 ends with the child: its write failed, or was dropped)
@@ -264,6 +265,17 @@ describe('sandbox 19: --hardened precomputed real paths', function() {
       console.error = error;
     }
     assert.deepStrictEqual(said, ['--hardened: the hand-over to the relaunched server could not be written (EIO)']);
+  });
+
+  // A hand-over past the bound the child reads is the parent's to refuse,
+  // naming its size, before any child is made; one at the bound is written.
+  it('a hand-over past the bound the relaunched server reads is refused by the parent, naming its size; one at it is written', () => {
+    const MAX = 4 * 1024 * 1024;
+    const room = MAX - realpaths.handOverText({'/p': ''}, {}).length;
+    const at = realpaths.handOverText({'/p': 'x'.repeat(room)}, {});
+    assert.strictEqual(Buffer.byteLength(at), MAX);
+    assert.throws(() => realpaths.handOverText({'/p': 'x'.repeat(room + 1)}, {}),
+      (e) => e.message === `--hardened: the real paths and links of the server's grants come to ${MAX + 1} bytes, more than the ${MAX} the relaunched server reads: the start is refused`);
   });
 
   // The operator's ceiling travels on fd 3 too, the parent's read, and the
