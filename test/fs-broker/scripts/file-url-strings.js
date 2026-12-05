@@ -33,6 +33,10 @@ module.exports = async () => {
   out.absoluteString = said(() => fs.readFileSync('file:///app/x.txt', 'utf8'));
   out.otherScheme = said(() => fs.readFileSync(new URL('https://example.invalid/x'), 'utf8'));
   out.tmpUrl = said(() => fs.readFileSync(new URL('file:///tmp/y'), 'utf8'));
+  // (mkdtemp's prefix: a URL object's path decoded -- a query dropped, a "." segment read -- and a string as it is)
+  out.mkdtempUrls = ['file:///data/a%20b-', 'file:///data/caf%C3%A9-', 'file:///data/sub/?q', 'file:///data/sub/%2e']
+    .map((href) => said(() => fs.mkdtempSync(new URL(href))).asked[0]);
+  out.mkdtempString = said(() => fs.mkdtempSync('file:///data/a%20b-')).asked[0];
   // (the separator as the path's own, once a URL is its path: a fragment is not part of it, so the link itself; a
   // query is not either, so the separator before it stays, and asks for where the link leads)
   out.lstatFragment = said(() => fs.lstatSync(new URL('file:///data/link#/')));

@@ -46,7 +46,9 @@ describe('fs-broker 47: a string that starts with file: is a path, as Node reads
       assert.deepStrictEqual(r.tmpUrl, {value: 'from the broker', asked: ['readFile /tmp/y']});
       assert.deepStrictEqual(r.lstatFragment.asked, ['lstat /data/link'], 'a fragment is not part of the path: the link');
       assert.deepStrictEqual(r.lstatQuery.asked, ['lstat /data/link/'], 'the separator before a query stays');
+      assert.deepStrictEqual(r.mkdtempUrls, ['mkdtemp /data/a b-', 'mkdtemp /data/caf\u00e9-', 'mkdtemp /data/sub/', 'mkdtemp /data/sub/']);
     }
+    assert.strictEqual(r.mkdtempString, 'mkdtemp file:///data/a%20b-');
     // (bytes: the path they spell, with a module's Buffer.from replaced)
     assert.deepStrictEqual(r.bytes.asked, ['lstat /data/b'], JSON.stringify(r.bytes));
     // (a string: as it is)
