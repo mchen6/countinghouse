@@ -564,10 +564,10 @@ any module code). Stops:
   neither makes a socket nor learns what is there; logged under `audit`,
   with the name as the bind takes it (a relative one resolved from the
   process's directory), cut to 200 characters. The bind on the Pipe handle
-  prototype, where every such listen ends, is locked in every mode, so a
-  module can't replace it. If the Node in use has no bind on its Pipe
-  handle, the module does not start under `enforce`. The main thread,
-  where the runtime's own session socket listens, is not affected.
+  prototype, where every such listen ends, is locked under `audit` and
+  `enforce`, so a module can't replace it. If the Node in use has no bind
+  on its Pipe handle, the module does not start under `enforce`. The main
+  thread, where the runtime's own session socket listens, is not affected.
   Listening on a TCP port is unchanged;
 - the Redis endpoint (R2-1, part 2: `--redisUrl`'s host and port): refused
   with `EACCES` in `audit` and `enforce`, under its configured host in every
