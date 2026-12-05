@@ -710,7 +710,8 @@ takes only a relative target with no `..` segment, and only when the target
 really leads inside its root, following any link on the way (an absolute
 target, a `..`, or a target that leads outside is `EPERM`); `chmod` strips
 setuid, setgid and sticky bits; a cross-root
-`rename` answers `EXDEV`. Under `enforce` a module whose `/data` or `/tmp`
+`rename` answers `EXDEV`. Under `enforce`, and under `audit` with
+`--hardened`, a module whose `/data` or `/tmp`
 holds a symlink with an absolute target, or a hard link to a file that also
 has a name outside its `/data` and `/tmp`, does not start until the operator
 removes it (the log names the entries). The disk quota (`diskMb`, `diskEntries`, one pool for

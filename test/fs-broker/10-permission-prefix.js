@@ -216,6 +216,36 @@ describe('fs-broker 10: permission grants that share a prefix', function() {
     assert.ok(fs.existsSync(path.join(tmpInside, 'keep.js')), 'the module\'s own file was emptied before the refusal');
   });
 
+  // (a hard link in its /data to a file outside: the broker judges a write
+  // there by the name, inside /data, and the write lands on the file
+  // outside. The spawn walk finds it; under audit with --hardened it refuses
+  // the spawn, as under enforce)
+  it('under audit with --hardened, a hard link in /data to a file outside refuses the spawn, as under enforce', async function() {
+    if (process.platform === 'win32') return this.skip();
+    const {createForWorker} = require('../../lib/fs-broker');
+    base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-fsb10-hard-')));
+    const mod = path.join(base, 'modules', 'm');
+    const store = path.join(base, 'store');
+    fs.mkdirSync(mod, {recursive: true});
+    fs.writeFileSync(path.join(mod, 'package.json'), '{"name": "m"}');
+    const spawn = (mode, hardened, said) => createForWorker({name: 'm', mode, modulePath: mod, declared: [],
+      options: {moduleDataPath: store, modulePath: path.join(base, 'modules'), hardened}, report: (rule, target) => said.push([rule, target])});
+    const first = await spawn('audit', false, []);
+    await first.bridge.close();
+    fs.writeFileSync(path.join(base, 'outside.txt'), 'theirs');
+    fs.linkSync(path.join(base, 'outside.txt'), path.join(store, 'm', 'data', 'held.txt'));
+    const said = [];
+    const again = await spawn('audit', false, said);
+    await again.bridge.close();
+    assert.ok(said.some(([rule]) => rule === 'links'), JSON.stringify(said));
+    let code = null;
+    try {
+      const fsb = await spawn('audit', true, []);
+      await fsb.bridge.close();
+    } catch (e) { code = e.code; }
+    assert.strictEqual(code, 'MODULE_SANDBOX_REFUSED');
+  });
+
   // (under audit the same overlap is said, and the /tmp never emptied: it
   // holds the module's own files; the high review of #452)
   it('under audit, a /tmp inside the module\'s own code is said and never emptied', async () => {
