@@ -958,8 +958,22 @@ files with the runtime stopped.
 (`--permission`) with read access to the install directory, `--modulePath`,
 `--moduleDataPath` and the configured config files, and write access to
 `--modulePath`, `--moduleDataPath`, `--storePath` under `--store local` (read
-too), and the SQLite auth directory. This
-applies to the whole process, **main thread included**, so it limits what
+too), and the SQLite auth directory. With `--settingsFile`, the settings
+file's folder is granted read and write too, where the settings tool writes
+beside the file, but only when it is a folder of the file's own (a file in
+the store needs nothing more): a start is refused when that folder is a file
+system root, has a `*` in its path, is or holds your home folder (the
+environment's and the account's), is or holds countinghouse's installation,
+the module folder or the module data folder, holds the store, is inside
+countinghouse's own code (the folders its package installs) or the code of
+its dependencies, or holds a link anywhere inside it (a symbolic link, a
+junction, or a hard link to a file outside it), or more than 10,000
+entries, too many to check. Each is compared by its real path and by the folder's
+identity, so one folder reached by two paths is still that folder, and a
+protected folder, or a folder above one, mounted anywhere inside the
+settings file's folder refuses the start as well. The server then writes the file through that real path,
+and a file in the store through the store's own `--storePath` spelling.
+This applies to the whole process, **main thread included**, so it limits what
 any module can reach on the host even under `audit`, but cannot separate a
 module from countinghouse's own data in the directories the process may
 read. Every module must live under `--modulePath`. Node 24 has no network
@@ -1191,10 +1205,29 @@ path with a minimal environment. Not checked, because each needs root or an
 administrator to set: macOS extended ACLs (`chmod +a`). A Windows
 conditional access rule, which the ACL's rules do not list, fails closed.
 
-On Windows, `--hardened` cannot verify the ceiling, so no loosening is
-allowed: the permission model refuses the PowerShell the ACL check needs, the
-ceiling reads as one that cannot be trusted, and it fails closed. (The
-identity secret, and the server id beside it, are checked by the
+Under `--hardened`, the server runs under the permission model, which
+refuses it the ceiling's file and the checks above (the directories' owners,
+and on Windows the PowerShell the ACL check needs). So the first process,
+before it relaunches the server, reads and checks the ceiling as any start
+does, and hands the server its read on the same channel as the real paths
+(file descriptor 3): a trusted ceiling's values, or why it can't be trusted
+or read. The server goes by that read and nothing else, never an argument.
+But an environment variable tells a relaunched server to read that
+descriptor, so whoever starts `node --permission` by hand, with that
+variable set and a descriptor of their own, runs the server under whatever
+ceiling they hand it. The ceiling binds a server the first process
+relaunches, and a server started without the permission model. It doesn't
+bind someone who starts the server by hand that way, who controls its
+environment and command line anyway. A hand-over that carries no ceiling, or
+one that is not a ceiling, fails closed (`SETTING_CEILING_HARDENED`); text
+that does not parse as a ceiling reads as one that cannot be trusted, never
+as no ceiling. The read is the start's, and the watch above reads the same
+hand-over again: a ceiling changed while a `--hardened` server runs takes
+effect at its next start. A call's time limit, when the start gives none,
+is any start's default by that read: 60 seconds, never above a trusted
+ceiling's bound; under a ceiling that can't be trusted or read, or with no
+ceiling handed over, 30 seconds and 16 MiB (fail closed).
+(The identity secret, and the server id beside it, are checked by the
 `--hardened` parent before it relaunches under the permission model; the
 child takes those same files only, unchanged.)
 
@@ -2290,6 +2323,27 @@ and the short list of what the in-process sandbox cannot give.
   links, whose names extend each other, and is refused. npm installs and a
   symlinked `node_modules` work under `--hardened`, and pnpm installs work
   without it.
+- **`--hardened` and the settings file's folder.** Under `--hardened` with
+  `--moduleSandbox off`, any module can write the settings file and the
+  history beside it, wherever they sit: `--hardened` limits the server, and
+  under `off` modules run with the server's rights. A module could then
+  change any module's settings, within what each module declares and never
+  past a value the operator's ceiling fixes, turn a module on or off (its
+  `enabled.*` row), and rewrite the history the confirm rule reads. Under
+  `enforce` no module can write them. Under `audit` a module can, in two
+  ways. It can start a thread the sandbox doesn't hold (`worker_threads`,
+  which the relaunched server is granted), which writes with the server's
+  rights. And Node's diagnostic report (`process.report.writeReport`)
+  writes a file of Node's own content past the sandbox, which is reported,
+  not stopped.
+  Under `--hardened`, a settings file's folder that also holds the
+  `--remoteCredentials` file, a module-settings or module-policy file, the
+  device config, the held-back list (`--heldBackFile`), or the records of
+  ch-local's that the settings tool reads beside the settings file
+  (`modules.json`, `own.json`, `upgrade-available.json`) is granted write
+  too, so the server could rewrite what it holds (module code given with
+  `--modulesRoot`, and the session directory, can't be used with
+  `--hardened`). Keep the settings file in a folder apart from them.
 - **Resource limits can misfire.** When the main thread's own check runs
   late (a long synchronous task, or a paused VM), it restarts the clock
   instead of blaming the worker. A main thread that is busy without
