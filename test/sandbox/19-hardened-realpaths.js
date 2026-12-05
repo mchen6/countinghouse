@@ -9,6 +9,7 @@ const fs = require('fs');
 const path = require('path');
 const {spawn} = require('child_process');
 const realpaths = require('../../lib/hardened-realpaths');
+const {readerFlags} = require('../../lib/hardened-launch');
 const {mkdtemp} = require('../helpers/test-tmp');
 
 const ROOT = path.join(__dirname, '..', '..');
@@ -21,8 +22,8 @@ const LIB = path.join(ROOT, 'lib', 'hardened-realpaths');
 function childGives(grants, known, links, ask, ceiling, settingsFile) {
   return new Promise((resolve, reject) => {
     const code = `const r = require(${JSON.stringify(LIB)}); r.receive(); process.stdout.write(JSON.stringify(${ask}));`;
-    // (--allow-worker: the relaunch's own, which reads the hand-over through a worker)
-    const flags = ['--permission', '--allow-worker'].concat(grants.map((g) => `--allow-fs-read=${g}`), [`--allow-fs-read=${path.dirname(LIB)}`]);
+    // (the relaunch's own grants for reading the hand-over)
+    const flags = ['--permission'].concat(readerFlags(), grants.map((g) => `--allow-fs-read=${g}`), [`--allow-fs-read=${path.dirname(LIB)}`]);
     const child = spawn(process.execPath, flags.concat(['-e', code]),
       {env: Object.assign({}, process.env, realpaths.childEnv()), stdio: ['ignore', 'pipe', 'pipe', 'pipe']});
     let out = '';
@@ -49,7 +50,7 @@ function childSees(grants, known, ask) {
 function childTakes(text) {
   return new Promise((resolve, reject) => {
     const code = `const r = require(${JSON.stringify(LIB)}); let out; try { r.receive(); out = {took: r.received()}; } catch (e) { out = {threw: String(e && e.message)}; } process.stdout.write(JSON.stringify(out));`;
-    const child = spawn(process.execPath, ['--permission', `--allow-fs-read=${path.dirname(LIB)}`, '--allow-worker', '-e', code],
+    const child = spawn(process.execPath, ['--permission', `--allow-fs-read=${path.dirname(LIB)}`, ...readerFlags(), '-e', code],
       {env: Object.assign({}, process.env, realpaths.childEnv()), stdio: ['ignore', 'pipe', 'pipe', 'pipe']});
     let out = '';
     let err = '';
@@ -175,7 +176,7 @@ describe('sandbox 19: --hardened precomputed real paths', function() {
     base = mkdtemp('realpaths-');
     const {INITIALIZE} = require('../helpers/stdio-client');
     const entry = path.join(ROOT, 'bin', 'countinghouse-stdio.js');
-    const child = spawn(process.execPath, ['--permission', '--allow-fs-read=*', `--allow-fs-write=${base}`, '--allow-worker', '--allow-child-process', entry,
+    const child = spawn(process.execPath, ['--permission', '--allow-fs-read=*', `--allow-fs-write=${base}`, ...readerFlags(), '--allow-child-process', entry,
       '--workerThread', '--moduleSandbox', 'enforce', '--store', 'local', '--storePath', path.join(base, 'store'), '--modulePath', path.join(base, 'modules'),
       '--moduleDataPath', path.join(base, 'module_data')],
     {env: Object.assign({}, process.env, realpaths.childEnv()), stdio: ['pipe', 'pipe', 'pipe', 'pipe']});

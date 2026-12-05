@@ -47,11 +47,12 @@ describe('fs-broker 10: permission grants that share a prefix', function() {
     fs.mkdirSync(dir);
     fs.mkdirSync(`${dir}_data`);
     const realpaths = require('../../lib/hardened-realpaths');
+    const {readerFlags} = require('../../lib/hardened-launch');
     const code = `require(${JSON.stringify(path.join(ROOT, 'lib', 'hardened-realpaths'))}).receive();
       try { console.log(require(${JSON.stringify(path.join(ROOT, 'lib', 'fs-broker'))}).realDir(${JSON.stringify(dir)})); } catch (e) { console.log(e.code); }`;
     const out = await new Promise((resolve) => {
-      // (--allow-worker: the relaunch's own, which reads the hand-over through a worker)
-      const child = spawn(process.execPath, ['--permission', `--allow-fs-read=${ROOT}`, `--allow-fs-read=${dir}`, `--allow-fs-read=${dir}_data`, '--allow-worker', '-e', code],
+      // (the relaunch's own grants for reading the hand-over)
+      const child = spawn(process.execPath, ['--permission', `--allow-fs-read=${ROOT}`, `--allow-fs-read=${dir}`, `--allow-fs-read=${dir}_data`, ...readerFlags(), '-e', code],
         {env: Object.assign({}, process.env, realpaths.childEnv()), stdio: ['ignore', 'pipe', 'ignore', 'pipe']});
       let text = '';
       child.stdout.on('data', (c) => { text += c; });

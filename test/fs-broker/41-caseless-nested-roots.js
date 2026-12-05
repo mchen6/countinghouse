@@ -543,8 +543,8 @@ describe('fs-broker 41: a root declared inside a writable one, where cases are t
     });
   }
 
-  // (an inner root no longer at its real path -- its parent moved by the
-  // module and an operator's link put in its place -- is never looked at
+  // (an inner root no longer at its real path -- its parent moved and an
+  // operator's link put in its place -- is never looked at
   // through that link: what is or isn't at the link's target can't change
   // an answer. A missing name, on a volume with no file ids, where names
   // decide; and a folder the module made by the name, before the move,
@@ -575,10 +575,12 @@ describe('fs-broker 41: a root declared inside a writable one, where cases are t
           }
           fs.mkdirSync(path.join(dirs.out, 'dir', there ? 'inner' : 'else'), {recursive: true});
           fs.symlinkSync(path.join(dirs.out, 'dir'), path.join(dirs.proj, 'hl'), 'dir');
-          // (the module moves the inner root's parent away, puts the link
-          // in its place, and makes a folder by another case beside it)
-          await broker.handle('rename', [`${dirs.proj}/sub`, `${dirs.proj}/sub-moved`]);
-          await broker.handle('rename', [`${dirs.proj}/hl`, `${dirs.proj}/sub`]);
+          // (the inner root's parent moved away and the link put in its
+          // place -- by the host: the module's own rename of a folder on the
+          // way is busy, test/fs-broker/48 -- and a folder by another case
+          // made beside it by the module)
+          fs.renameSync(path.join(dirs.proj, 'sub'), path.join(dirs.proj, 'sub-moved'));
+          fs.renameSync(path.join(dirs.proj, 'hl'), path.join(dirs.proj, 'sub'));
           if (!present) await broker.handle('mkdir', [`${dirs.proj}/SUB`]);
           assert.ok(fs.lstatSync(path.join(dirs.proj, 'sub')).isSymbolicLink(), 'a link where the parent was');
           assert.ok(fs.statSync(path.join(dirs.proj, 'SUB')).isDirectory(), 'the folder by another case');

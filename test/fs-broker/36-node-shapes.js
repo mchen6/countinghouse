@@ -29,7 +29,7 @@ const WIN = process.platform === 'win32';
 // (Node 26 refuses rmdir's recursive, true or false: what this Node does)
 const RMDIR_REFUSES = (() => { try { fs.rmdirSync('', {recursive: false}); } catch (e) { return e.code === 'ERR_INVALID_ARG_VALUE' && /recursive/.test(e.message); } return false; })();
 
-async function setup(mode, {guarded = true, quota = null} = {}) {
+async function setup(mode, {guarded = true, quota = null, cwd = '/'} = {}) {
   const base = tmp.mkdtemp('broker-shapes-');
   const dirs = {app: path.join(base, 'app'), data: path.join(base, 'data'), tmp: path.join(base, 'tmp'), log: path.join(base, 'log')};
   Object.values(dirs).forEach((d) => fs.mkdirSync(d));
@@ -40,7 +40,7 @@ async function setup(mode, {guarded = true, quota = null} = {}) {
   const report = (rule, target) => reports.push(`${rule} ${target}`);
   // (a quota as createForWorker gives one: the walk's counts, enforce's own)
   const q = quota != null ? new Quota(Object.assign({}, quota, {enforce: mode === 'enforce', report})) : null;
-  const broker = new FsBroker({name: 'm', mode, namespace, cwd: '/', report, quota: q,
+  const broker = new FsBroker({name: 'm', mode, namespace, cwd, report, quota: q,
     ...(guarded ? {installSecrets: path.join(base, 'no-install'), deniedTrees: []} : {})});
   return {base, dirs, broker, reports, quota: q, done: () => broker.closeAll()};
 }
@@ -157,25 +157,33 @@ describe('fs-broker 36: Node\'s own answers, through the broker (the final pass,
         e = await got('/data/f/x');
         // (Windows answers a path through a file as missing)
         assert.deepStrictEqual([e.code, e.path], [WIN ? 'ENOENT' : 'ENOTDIR', '/data/f/x']);
-        // (a file URL's last name decoded, as Node's mkdtemp takes it; on
-        // Windows a file URL without a drive names no path)
-        if (!WIN) for (const [href, name] of [['file:///data/a%20b-', 'a b-'], ['file:///data/caf%C3%A9-', 'caf\u00e9-']]) {
-          const made = await got(href);
-          assert.strictEqual(made.code, 'ok', href);
-          assert.ok(made.r.startsWith(`/data/${name}`) && made.r.length === `/data/${name}`.length + 6, made.r);
-          assert.ok(fs.statSync(path.join(t.dirs.data, path.posix.basename(made.r))).isDirectory(), made.r);
-        }
-        // (a file URL whose path ends in a separator once read -- a query
-        // dropped, a "." segment -- names the folder to make it in)
+        // (a string that starts with file: is a path, as Node's mkdtemp reads
+        // one -- a relative one, here from the cwd /, so a folder outside
+        // every root: Node's ENOENT under enforce, audit's EACCES for a write
+        // outside the module's area -- never a URL decoded: /data/sub is
+        // there, so a decoded prefix would be made. A URL object is its path
+        // in the worker, before the broker: fs-broker 47. POSIX: on Windows
+        // a ":" or "?" in a name is the namespace's own refusal)
         if (!WIN) {
           fs.mkdirSync(path.join(t.dirs.data, 'sub'));
-          for (const href of ['file:///data/sub/?q', 'file:///data/sub/%2e']) {
-            const made = await got(href);
-            assert.strictEqual(made.code, 'ok', href);
-            assert.ok(made.r.startsWith('/data/sub/') && made.r.length === '/data/sub/'.length + 6, `${href}: ${made.r}`);
-            assert.ok(fs.statSync(path.join(t.dirs.data, 'sub', path.posix.basename(made.r))).isDirectory(), made.r);
+          const before = fs.readdirSync(t.dirs.data).sort();
+          for (const href of ['file:///data/a%20b-', 'file:///data/caf%C3%A9-', 'file:///data/sub/?q', 'file:///data/sub/%2e']) {
+            e = await got(href);
+            assert.deepStrictEqual([e.code, e.path], [mode === 'enforce' ? 'ENOENT' : 'EACCES', path.posix.resolve('/', href)], href);
           }
-          assert.deepStrictEqual(fs.readdirSync(t.dirs.data).filter((n) => n.startsWith('sub')), ['sub'], 'nothing made beside it');
+          assert.deepStrictEqual(fs.readdirSync(t.dirs.data).sort(), before, 'nothing made');
+          assert.deepStrictEqual(fs.readdirSync(path.join(t.dirs.data, 'sub')), [], 'nothing made in sub');
+          // (the paths a URL object of them names, as the worker hands them
+          // over: made where they name, nothing beside)
+          for (const [prefix, folder, last] of [['/data/a b-', '', 'a b-'], ['/data/caf\u00e9-', '', 'caf\u00e9-'], ['/data/sub/', 'sub', '']]) {
+            const made = await got(prefix);
+            assert.strictEqual(made.code, 'ok', prefix);
+            const name = path.posix.basename(made.r);
+            assert.ok(made.r === `/data/${folder ? `${folder}/` : ''}${name}` && name.startsWith(last) && name.length === last.length + 6, `${prefix}: ${made.r}`);
+            assert.ok(fs.statSync(path.join(t.dirs.data, folder, name)).isDirectory(), made.r);
+          }
+          assert.strictEqual(fs.readdirSync(t.dirs.data).length, before.length + 2, 'two made in data, nothing beside');
+          assert.strictEqual(fs.readdirSync(path.join(t.dirs.data, 'sub')).length, 1, 'one made in sub');
         }
         // (the quota full: judged after the folder is placed, before
         // anything is made)
@@ -183,6 +191,27 @@ describe('fs-broker 36: Node\'s own answers, through the broker (the final pass,
         e = await got('/data/job');
         if (mode === 'enforce') assert.deepStrictEqual([e.code, e.path], ['ENOSPC', '/data/job']);
         else assert.strictEqual(e.code, 'ok', 'audit reports the quota and makes it');
+      } finally { await t.done(); }
+    });
+  }
+
+  // (a file: string from a cwd where the folder it spells exists: made
+  // there, its names as written -- "%20", "%2e" and "?q" are characters of
+  // the name, as in Node's own mkdtemp. POSIX: ":" in a name)
+  for (const mode of ['enforce', 'audit']) {
+    it(`${mode}: a mkdtemp prefix that starts with file: is the relative path it spells, never a URL`, async function() {
+      if (WIN) return this.skip();
+      const t = await setup(mode, {cwd: '/data'});
+      try {
+        const spelled = path.join(t.dirs.data, 'file:', 'data', 'sub');
+        fs.mkdirSync(spelled, {recursive: true});
+        for (const [prefix, folder, last] of [['file:///data/a%20b-', 'data', 'a%20b-'], ['file:///data/caf%C3%A9-', 'data', 'caf%C3%A9-'], ['file:///data/sub/?q', 'data/sub', '?q'], ['file:///data/sub/%2e', 'data/sub', '%2e']]) {
+          const made = await t.broker.handle('mkdtemp', [prefix]);
+          const name = path.posix.basename(made);
+          assert.ok(made === `/data/file:/${folder}/${name}` && name.startsWith(last) && name.length === last.length + 6, `${prefix}: ${made}`);
+          assert.ok(fs.statSync(path.join(t.dirs.data, 'file:', ...folder.split('/'), name)).isDirectory(), made);
+        }
+        assert.deepStrictEqual(fs.readdirSync(t.dirs.data).sort(), ['f', 'file:'], 'nothing made at the path a URL would name');
       } finally { await t.done(); }
     });
   }

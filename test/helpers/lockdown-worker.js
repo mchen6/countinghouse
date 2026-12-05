@@ -5,8 +5,8 @@ const path = require('path');
 const {spawnSync} = require('child_process');
 
 const LOCKDOWN = path.join(__dirname, '..', '..', 'lib', 'module-lockdown.js');
-const PERMISSION = ['--permission', '--allow-worker', '--allow-fs-read=*']
-  .concat(process.allowedNodeEnvironmentFlags.has('--allow-net') ? ['--allow-net'] : []);
+// (the relaunch's own worker and network grants, lib/hardened-launch.js)
+const PERMISSION = ['--permission'].concat(require('../../lib/hardened-launch').readerFlags(), ['--allow-fs-read=*']);
 
 // body is an async function body. parentPort is taken first: the lockdown
 // refuses worker_threads once installed.

@@ -29,7 +29,7 @@ new port adds its row here in the same PR, so the next allocation is a diff.
 | 9834–9839 | B (2026-11-27): validation 38, sandbox 73, auth 64 and 65 |
 | 9840–9849 | B (2026-11-27): questions 09; metering 07 (9843, 9844); usage 30 (9845, 9846); usage 31 (9847, 9848, 9849) |
 | 9840–9849 | B (2026-11-27): questions 09; metering 07 (9843, 9844); usage 30 (9845, 9846) |
-| 9860–9869 | B (2026-12-04): fs-broker 46 (9860) |
+| 9860–9869 | B (2026-12-04): fs-broker 46 (9860), fs-broker 47 (9861–9862) |
 | 10840–10849 | C: run-local with CH_TEST_PORT_BASE=10840, its servers and its private Redis (10849) (2026-11-16) |
 
 ## By file
@@ -118,6 +118,7 @@ one) as well as the ports it binds.
 | `test/fs-broker/29-handle-stream-close.js` | 9758 |
 | `test/fs-broker/45-write-positions.js` | 9731 |
 | `test/fs-broker/46-private-home.js` | 9860 |
+| `test/fs-broker/47-file-url-strings.js` | 9861–9862 |
 | `test/job-control/test001.js` | 9527 |
 | `test/load-module/test001.js` | 9527 |
 | `test/load-module/test002.js` | 9527 |
@@ -178,6 +179,7 @@ one) as well as the ports it binds.
 | `test/remote/10-hardened-install.js` | 9699, 9726 |
 | `test/remote/11-hop-then-remote.js` | 9742–9743 |
 | `test/remote/16-charge-bound.js` | 9828 |
+| `test/remote/20-rpc-code-logged.js` | 9865 |
 | `test/sandbox/01-modes.js` | 9605 |
 | `test/sandbox/02-permissions.js` | 9606, 9850 |
 | `test/sandbox/04-load-time.js` | 9607 |
