@@ -1,4 +1,5 @@
 const request = require('supertest');
+const path = require('path');
 const {deviceIDForName} = require('../../lib/call-address');
 const {testPort} = require('../helpers/test-env');
 
@@ -52,7 +53,8 @@ const url = `http://127.0.0.1:${testPort(9527)}`;
       // against the teardown+recreate window.
       request(url).post('/restart-module')
       .set('X-CH-Key', 'aabbcc') // /restart-module is now admin-gated (lib/routes/admin-only.js) -- shared with test8.js's server, same debugKey
-      .send({path: './pre-installed-packages/echo-device-module', name: 'echo-device-module', version: '1.3.0'})
+      // (from the root: the server's working directory is a folder of the test's own)
+      .send({path: path.join(__dirname, '..', '..', 'pre-installed-packages', 'echo-device-module'), name: 'echo-device-module', version: '1.3.0'})
       .end(() => {}); // response timing isn't needed -- the race calls below are what matters
 
       // The window opens when the old worker has ended (it may take up to 3 s

@@ -565,8 +565,9 @@ any module code). Stops:
   the kinds whose `open(fd)` is guarded; Node's `listen` takes a TCP handle
   as one and reads another's descriptor): a module has no need to listen
   on one;
-- the Redis endpoint (R2-1, part 2: `--redisUrl`'s host and port): refused
-  with `EACCES` in `audit` and `enforce`, under its configured host in every
+- the Redis endpoint (R2-1, part 2: `--redisUrl`'s host and port, or its
+  socket): refused with `EACCES` in `audit` and `enforce`, under its
+  configured host in every
   spelling of that address (`10.5` for `10.0.0.5`, and its IPv4-mapped and
   IPv4-compatible forms), an empty host (Node's `localhost`), any 127/8,
   `0.0.0.0`, `::1` or `::` literal in every form the resolver accepts
@@ -575,8 +576,13 @@ any module code). Stops:
   (`localhost`, any name under `.localhost`, `localhost.localdomain`,
   `localhost4`, `localhost6`, `localhost4.localdomain4`,
   `localhost6.localdomain6`, `ip6-localhost`, `ip6-loopback`). A
-  Unix-socket Redis is refused under every spelling of its path (`..`,
-  `//`, relative). A host given by a name is refused by that name, and by
+  Unix-socket Redis, given to `--redisUrl` as the socket's path itself, is
+  refused under every spelling of that path (`..`, `//`, relative), and
+  under the path it resolves to when each module's worker starts. The
+  start refuses a `--redisUrl` that is a `unix:` or `redis+unix:` URL, or
+  that carries a database number or a query: the store's client would read
+  each as a different Redis from the one denied here. A host given by a
+  name is refused by that name, and by
   every address the main thread resolves it to (the system resolver and DNS
   together, before the first module loads and every 5 minutes; an address
   once denied stays denied, and a running worker is told each new one), at
@@ -592,8 +598,10 @@ any module code). Stops:
   machine (a LAN IP), an address of the Redis host name that no resolution
   has returned yet (a round-robin name with more addresses than an answer
   lists, a name that moved, or one that did not resolve at start until the
-  next refresh reaches the worker), and a symlink or hard link to the
-  socket are not denied until the network broker (parts 3 and 4);
+  next refresh reaches the worker), and a different path to the socket: a
+  symlink or hard link (one the system already has, or one the module
+  makes), or a `/proc/self/root/…` spelling of it, are not denied until the
+  network broker (parts 3 and 4);
 - `CHUtil.loadFile` outside the module's own directory.
 
 Each override is non-writable and non-configurable. `net`, `http` and the
@@ -2210,10 +2218,27 @@ and the short list of what the in-process sandbox cannot give.
   remains: Node decodes a posted message on receipt, so a worker that did
   hold a port could have every message it queued decoded, even after it is
   ended; under `off` the bound is cooperative only.
-- **No network permission is enforced yet.** A module can open outbound
-  connections with `net`/`http`/`https`/`fetch` until parts 3 and 4,
-  including to Unix-socket paths (`net.connect(path)`,
+- **No network permission is enforced yet.** Until the network broker (parts
+  3 and 4), a module can open outbound connections with
+  `net`/`http`/`https`/`fetch`/`WebSocket`, including to any Unix socket or
+  Windows named pipe the system user can reach (`net.connect(path)`,
   `http.request({socketPath})`), which the file namespace does not cover.
+  Under `audit` and `enforce`, the runtime's own Redis socket is the
+  exception: a connection to it by the path `--redisUrl` gives, or by the
+  path that one resolves to when each module's worker starts, is refused
+  and reported; a different path to the same socket still reaches it (see
+  the Redis endpoint). Examples: the Docker daemon's socket, which it can
+  connect to if the system user can
+  ([Docker documents](https://docs.docker.com/engine/install/linux-postinstall/)
+  that its `docker` group, which gives a user access to that socket, grants
+  root-level privileges); ssh-agent's, through which it can sign with the
+  user's SSH keys; the desktop session's D-Bus; any countinghouse runtime's
+  session socket or pipe, this one's included, guarded only by its
+  handshake. By connecting to a path it can also learn whether any file or
+  folder exists there, under `enforce` too. Apart from that exception, a
+  connection made with `fetch` or `WebSocket` isn't reported at all; the
+  others show at most the "uses" notice for the network module it loads
+  (`net`, `http`, …). `--hardened` doesn't change this.
 - **The `CHUtil.request` host check is not the network boundary.** The check
   on `CHUtil.request` governs only that
   convenience route. Code running in the module's worker can also interfere
@@ -2225,7 +2250,9 @@ and the short list of what the in-process sandbox cannot give.
 - **Under `audit` and `off`, nothing outside the namespace is hidden.** A
   module may read outside paths (under `audit` it may not write them), the
   loader's lookups answer truthfully, and a module may learn whether a host
-  path exists, and its type. Under `enforce` those lookups answer missing.
+  path exists, and its type. Under `enforce` those lookups answer missing,
+  except that connecting to a path still shows whether something exists
+  there (see "No network permission is enforced yet").
 - **Host processes can race the checks.** A process outside countinghouse
   writing inside a module's data directory or a declared path at the same
   moment can swap a path between the broker's check and the operation. Under

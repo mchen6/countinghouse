@@ -1,6 +1,11 @@
 const fs = require('fs');
+const {pinRootAuth} = require('../helpers/root-auth');
+const cwdTmp = require('../helpers/test-tmp').forFile(['ch-dpc05-cwd-']);
 const {deviceIDForName} = require('../../lib/call-address');
-const {startServer, shutdownThenStop} = require('../helpers/sandbox-server');
+const path = require('path');
+const {ROOT, startServer, shutdownThenStop} = require('../helpers/sandbox-server');
+// (a module named from the root, which is no longer the server's working directory)
+const fromRoot = (a) => (a.startsWith('./') ? path.join(ROOT, a) : a);
 const request = require('supertest');
 const {testPort} = require('../helpers/test-env');
 
@@ -21,6 +26,11 @@ const url = `http://127.0.0.1:${testPort(9527)}`;
 // (16) to actually exercise queueing with a request burst this test can
 // reasonably send.
 describe('direct-peer-channels 05: backpressure queueing is correct, not just fast', function() {
+  const rootPin = pinRootAuth();
+  // (the server's working directory, a folder of this file's own: it makes
+  // its demo auth.json there, never in the repository root)
+  let serverCwd = null;
+  before(() => { serverCwd = cwdTmp.mkdtemp('ch-dpc05-cwd-'); });
   this.timeout(0);
 
   // started on the run's own port (testPort), stopped in after() whatever
@@ -30,7 +40,7 @@ describe('direct-peer-channels 05: backpressure queueing is correct, not just fa
   before(async function() {
     this.timeout(0);
     console.log('starting countinghouse with --directPeerChannelsMaxConcurrency 2...');
-    server = await startServer(testPort(9527), '--workerThread --debug --directPeerChannels --directPeerChannelsMaxConcurrency 2 --loadModule ./pre-installed-packages/perf-callee-demo --loadModule ./pre-installed-packages/perf-caller-demo'.split(/\s+/).filter(Boolean), {nodeArgs: ['--expose-gc']});
+    server = await startServer(testPort(9527), '--workerThread --debug --directPeerChannels --directPeerChannelsMaxConcurrency 2 --loadModule ./pre-installed-packages/perf-callee-demo --loadModule ./pre-installed-packages/perf-caller-demo'.split(/\s+/).filter(Boolean).map(fromRoot), {cwd: serverCwd, nodeArgs: ['--expose-gc']});
   });
 
   after(() => {
@@ -59,4 +69,6 @@ describe('direct-peer-channels 05: backpressure queueing is correct, not just fa
       });
     }
   });
+  cwdTmp.hooks();
+  rootPin.hooks();
 });

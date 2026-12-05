@@ -467,9 +467,11 @@ if (options.store === 'local' && options.redisUrlExplicit === true) {
   console.error('--store local keeps no Redis, and --redisUrl names one: choose one');
   process.exit(2);
 }
-// a --redisUrl that isn't a Redis URL: refused, naming the option, never its value (lib/redis-url.js)
-if (options.store === 'redis' && require('./lib/redis-url').redisUrlOf(options.redisUrl) == null) {
-  console.error(require('./lib/redis-url').NOT_A_REDIS_URL);
+// a --redisUrl the store can't use: refused, with what to give instead, never its user, password or query
+// (lib/redis-url.js)
+var redisUrlProblem = options.store === 'redis' ? require('./lib/redis-url').redisUrlProblem(options.redisUrl) : null;
+if (redisUrlProblem != null) {
+  console.error(redisUrlProblem);
   process.exit(2);
 }
 var bindAddress = require('./lib/bind-address');
@@ -499,6 +501,11 @@ if (options.hardened === true && process.permission == null) {
   try {
     hardenedLaunch.prepareGrants(options, process.cwd());
   } catch (e) {
+    // (a path it may not grant: said as it is)
+    if (e != null && typeof(e.refusal) === 'string') {
+      console.error(e.refusal);
+      process.exit(2);
+    }
     console.error('--hardened: cannot create the module folder ' + options.modulePath + ' or the module data directory ' +
       options.moduleDataPath + ': ' + e.message + ' -- set --modulePath and --moduleDataPath to writable directories');
     process.exit(2);
@@ -513,7 +520,8 @@ if (options.hardened === true && process.permission == null) {
   try {
     hardenedFlags = hardenedLaunch.permissionFlags(options, __dirname, process.cwd(), realpathRecorder.realpath, hardenedGranted);
   } catch (e) {
-    // the settings file's folder, which may not be granted write
+    // a path it may not grant (the settings file's folder; a * in any
+    // granted path): said as it is
     if (e == null || typeof(e.refusal) !== 'string') throw e;
     console.error(e.refusal);
     process.exit(2);
