@@ -275,7 +275,7 @@ describe('sandbox 19: --hardened precomputed real paths', function() {
     const at = realpaths.handOverText({'/p': 'x'.repeat(room)}, {});
     assert.strictEqual(Buffer.byteLength(at), MAX);
     assert.throws(() => realpaths.handOverText({'/p': 'x'.repeat(room + 1)}, {}),
-      (e) => e.message === `--hardened: the real paths and links of the server's grants come to ${MAX + 1} bytes, more than the ${MAX} the relaunched server reads: the start is refused`);
+      (e) => e.message === `--hardened: the server's grants (their real paths and links) come to ${MAX + 1} bytes, more than the 4,194,304 the relaunched server reads, so the start is refused. Run without --hardened, and tell us at https://github.com/mchen6/countinghouse/issues.`);
   });
 
   // The operator's ceiling travels on fd 3 too, the parent's read, and the
