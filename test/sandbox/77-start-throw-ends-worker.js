@@ -29,13 +29,31 @@ describe('sandbox 77: a start that throws after its worker exists ends it, and a
   let forWorker = null;
   let createForWorker = null;
   let armed = false;
+  let endWith = null;
+  // (the reasons a worker's end is given, and every log line: neither holds any part of the value that failed)
+  let ends = [];
+  let logged = [];
+  // (in the function's own source, which a clone error's message renders)
+  const MARKER = 'ch-77-not-cloneable-marker';
   before(() => {
     LOG.createLogger();
     was = {workerThread: options.workerThread, moduleSandbox: options.moduleSandbox, moduleDataPath: options.moduleDataPath,
       moduleLoadTimeoutMs: options.moduleLoadTimeoutMs, E: LOG.E, I: LOG.I};
-    LOG.E = (e) => e;
-    LOG.I = (m) => m;
+    LOG.E = (e) => {
+      logged.push(String(e && e.message));
+      return e;
+    };
+    LOG.I = (m) => {
+      logged.push(String(m));
+      return m;
+    };
     forWorker = options.getOptionsForWorker;
+    const WorkerMessage = require('../../lib/worker-message');
+    endWith = WorkerMessage.prototype.endWith;
+    WorkerMessage.prototype.endWith = function(code, name, reason) {
+      ends.push(String(reason));
+      return endWith.apply(this, arguments);
+    };
     createForWorker = fsBroker.createForWorker;
   });
   // (each case under both modes: the start is refused the same way in each)
@@ -44,6 +62,8 @@ describe('sandbox 77: a start that throws after its worker exists ends it, and a
   };
   beforeEach(() => {
     armed = false;
+    ends = [];
+    logged = [];
     fsBroker.createForWorker = async function() {
       const made = await createForWorker.apply(this, arguments);
       armed = true;
@@ -52,7 +72,7 @@ describe('sandbox 77: a start that throws after its worker exists ends it, and a
     // (what the main thread posts to the module's worker first: a function in it, which a post can't clone)
     options.getOptionsForWorker = function() {
       const given = forWorker.apply(this, arguments);
-      return armed ? Object.assign(given, {notCloneable: () => {}}) : given;
+      return armed ? Object.assign(given, {notCloneable: () => 'ch-77-not-cloneable-marker'}) : given;
     };
   });
   afterEach(() => {
@@ -60,6 +80,7 @@ describe('sandbox 77: a start that throws after its worker exists ends it, and a
     fsBroker.createForWorker = createForWorker;
   });
   after(() => {
+    require('../../lib/worker-message').prototype.endWith = endWith;
     LOG.E = was.E;
     LOG.I = was.I;
     options.setOptions({workerThread: was.workerThread, moduleSandbox: was.moduleSandbox, moduleDataPath: was.moduleDataPath});
@@ -96,6 +117,13 @@ describe('sandbox 77: a start that throws after its worker exists ends it, and a
     });
     return Promise.race([entry.exited.then(() => 'exited'), bound]).finally(() => clearTimeout(timer));
   };
+  // (the refusal and the worker's end say why by the error's name, never with the value that failed, which a clone
+  // error's message renders)
+  const saysNoValue = (err) => {
+    for (const said of [err.message, ...ends, ...logged]) assert.ok(!said.includes(MARKER), `no part of the value: ${said}`);
+    assert.ok(/its options could not be sent to its worker \(DataCloneError\)/.test(err.message), err.message);
+    assert.ok(ends.some((r) => r.includes('its options could not be sent to its worker (DataCloneError)')), `the end says why: ${ends}`);
+  };
 
   for (const mode of ['audit', 'enforce']) {
     it(`${mode}: its worker is ended at once, not when the load's timer fires`, async() => {
@@ -108,6 +136,7 @@ describe('sandbox 77: a start that throws after its worker exists ends it, and a
       assert.strictEqual(run.tracked.length, 1, 'one worker was made');
       try {
         assert.strictEqual(await exitWithin(run.tracked[0], 15000), 'exited', 'the worker was ended with the refusal');
+        saysNoValue(err);
       } finally {
         await run.tracked[0].terminate();
       }
@@ -124,6 +153,7 @@ describe('sandbox 77: a start that throws after its worker exists ends it, and a
         // (once the worker has exited, whatever ended it has answered: the refusal's end, or the timer's)
         assert.strictEqual(await exitWithin(run.tracked[0], 15000), 'exited', 'the worker ended');
         assert.deepStrictEqual(run.answers.map((e) => e && e.code), ['LOAD_MODULE_FAIL'], 'one answer');
+        saysNoValue(err);
       } finally {
         await run.tracked[0].terminate();
       }
@@ -144,6 +174,7 @@ describe('sandbox 77: a start that throws after its worker exists ends it, and a
         try {
           assert.strictEqual(await exitWithin(run.tracked[0], 15000), 'exited', 'the worker ended');
           assert.deepStrictEqual(run.answers.map((e) => e && e.code), ['LOAD_MODULE_FAIL'], 'one answer');
+          saysNoValue(err);
         } finally {
           await run.tracked[0].terminate();
         }
