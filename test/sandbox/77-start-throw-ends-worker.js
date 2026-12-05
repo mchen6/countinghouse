@@ -9,6 +9,7 @@
 // (Not before: the validators' own workers, which the spec's checks start,
 // are sent the same options.)
 const assert = require('assert');
+const fs     = require('fs');
 const os     = require('os');
 const path   = require('path');
 
@@ -66,8 +67,9 @@ describe('sandbox 77: a start that throws after its worker exists ends it, and a
     validators.closeShared();
   });
 
-  // A spawn of the probe: every answer it gives, and the worker the lifecycle tracked for it.
-  const spawn = () => {
+  // A spawn of the probe (for a session, with that session's record): every answer it gives, and the worker the
+  // lifecycle tracked for it.
+  const spawn = (session) => {
     const mm = new (require('../../lib/module-manager'))();
     const tracked = [];
     const track = mm.lifecycle.track;
@@ -77,10 +79,12 @@ describe('sandbox 77: a start that throws after its worker exists ends it, and a
     };
     const answers = [];
     const first = new Promise((resolve) => {
-      mm.spawnModuleWorker(PROBE, 'validate-probe', '1.0.0', (err) => {
+      const answered = (err) => {
         answers.push(err);
         resolve(err);
-      });
+      };
+      if (session == null) mm.spawnModuleWorker(PROBE, 'validate-probe', '1.0.0', answered);
+      else mm.spawnModuleWorker(PROBE, 'validate-probe', '1.0.0', answered, () => true, false, session);
     });
     return {answers, first, tracked};
   };
@@ -122,6 +126,29 @@ describe('sandbox 77: a start that throws after its worker exists ends it, and a
         assert.deepStrictEqual(run.answers.map((e) => e && e.code), ['LOAD_MODULE_FAIL'], 'one answer');
       } finally {
         await run.tracked[0].terminate();
+      }
+    });
+    // (a session's worker starts through the same startWorker, from its module's record: lib/module-manager.js
+    // startSessionWorker)
+    it(`${mode}: a session's worker too: ended, and its load answered once`, async() => {
+      inMode(mode);
+      options.moduleLoadTimeoutMs = 300;
+      const specs = require('../../lib/module-spec');
+      const record = {hostPackageInfo: JSON.parse(fs.readFileSync(path.join(PROBE, 'package.json'), 'utf8')), hostDeviceIDs: [],
+        settings: null, moduleSpec: await specs.build(PROBE, 'validate-probe')};
+      try {
+        const run = spawn({sid: 'a'.repeat(32), record: record});
+        const err = await run.first;
+        assert.ok(err != null && err.code === 'LOAD_MODULE_FAIL', `the start was refused: ${err && err.code}`);
+        assert.strictEqual(run.tracked.length, 1, 'one worker was made');
+        try {
+          assert.strictEqual(await exitWithin(run.tracked[0], 15000), 'exited', 'the worker ended');
+          assert.deepStrictEqual(run.answers.map((e) => e && e.code), ['LOAD_MODULE_FAIL'], 'one answer');
+        } finally {
+          await run.tracked[0].terminate();
+        }
+      } finally {
+        specs.release(record.moduleSpec);
       }
     });
   }
