@@ -10,6 +10,9 @@
 // checked too: no 12 characters of it in a row may show.
 // A password the Redis took and later refuses (changed on the Redis while
 // the runtime runs: every client's reconnect is refused) is checked too.
+// So is an ACL user given with the password (AUTH's first argument then):
+// an old redis://<password>@host is read as a user, so the user is never
+// shown either.
 // The Redis is this test's own stand-in on a testPort, which answers AUTH
 // with WRONGPASS and anything else with NOAUTH (or, while it accepts, AUTH
 // and the handshake's commands as a Redis would, anything else an error); it counts the connections
@@ -93,19 +96,22 @@ describe('store 13: a Redis password the Redis rejects is never printed', functi
   before(async() => { redis = await rejectingRedis(testPort(9855)); });
   after(() => { if (redis != null) redis.server.close(); });
 
-  // (the password as given, and a near miss of it, as a typo makes one)
+  // (the password as given, and a near miss of it, as a typo makes one; an ACL user with them, which an old
+  // redis://<password>@host now names: neither is shown either)
   const real = crypto.randomBytes(12).toString('hex');
-  const cases = [['the password given', real, false], ['a near miss of it', `${real.slice(0, -1)}x`, false],
-    ['a password the Redis took, then refuses on every reconnect', real, true]];
-  for (const [label, password, takenFirst] of cases) {
-    it(`${label}: the Redis's refusal is said, and no part of the password shows in stdout, stderr or the log`, async() => {
-      // (long enough that a 12-character run of it is a real check)
+  const name = `u${crypto.randomBytes(12).toString('hex')}`;
+  const cases = [['the password given', '', real, false], ['a user, and a near miss of the password', name, `${real.slice(0, -1)}x`, false],
+    ['a user and password the Redis took, then refuses on every reconnect', name, real, true]];
+  for (const [label, userName, password, takenFirst] of cases) {
+    it(`${label}: the Redis's refusal is said, and no part of the user or password shows in stdout, stderr or the log`, async() => {
+      // (long enough that a 12-character run of each is a real check)
       assert.ok(password.length >= 24, `the password is ${password.length} characters`);
+      assert.ok(userName === '' || userName.length >= 24, `the user is ${userName.length} characters`);
       redis.counts.auths = 0;
       redis.counts.connections = 0;
       redis.counts.taken = 0;
       redis.counts.accepting = takenFirst;
-      const url = `redis://:${password}@127.0.0.1:${testPort(9855)}`;
+      const url = `redis://${userName}:${password}@127.0.0.1:${testPort(9855)}`;
       let server = null;
       try {
         server = await startServer(testPort(9856), ['--workerThread', '--moduleSandbox', 'enforce', '--store', 'redis', '--redisUrl', url],
@@ -124,14 +130,16 @@ describe('store 13: a Redis password the Redis rejects is never printed', functi
         const output = server.output;
         assert.ok(redis.counts.connections >= 24 && /WRONGPASS/.test(output),
           `the stand-in refused ${redis.counts.auths} AUTH on ${redis.counts.connections} connections`);
-        // (a piece of the password: any 12 characters of it in a row)
+        // (a piece of the user or password: any 12 characters of either in a row)
         const pieces = [];
-        for (let i = 0; i + 12 <= password.length; i++) pieces.push(password.slice(i, i + 12));
+        for (const secret of [password, userName]) {
+          for (let i = 0; i + 12 <= secret.length; i++) pieces.push(secret.slice(i, i + 12));
+        }
         const shown = pieces.filter((p) => output.includes(p));
-        // (the failure shows where, every piece masked: never the password itself)
+        // (the failure shows where, every piece masked: never the user or password itself)
         const at = shown.length === 0 ? -1 : output.indexOf(shown[0]);
-        const masked = pieces.reduce((text, p) => text.split(p).join('<password>'), output.slice(Math.max(0, at - 600), at + 200));
-        assert.ok(shown.length === 0, `${shown.length} pieces of the password shown, the first here: ${masked}`);
+        const masked = pieces.reduce((text, p) => text.split(p).join('<masked>'), output.slice(Math.max(0, at - 600), at + 200));
+        assert.ok(shown.length === 0, `${shown.length} pieces of the user or password shown, the first here: ${masked}`);
       } finally {
         stopServer(server);
       }
