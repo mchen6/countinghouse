@@ -1,4 +1,5 @@
 const fs = require('fs');
+const {pinRootAuth} = require('./helpers/root-auth');
 const exec = require('child_process').exec;
 const waitForReady = require('./helpers/wait-for-ready');
 const request = require('supertest');
@@ -22,6 +23,7 @@ const peerChannelTestFiles = fs.readdirSync(`${__dirname}/direct-peer-channels`)
 global.COUNTINGHOUSE_TEST8_PARTS = true;
 
 describe("Test started in COUNTINGHOUSE multi-thread mode with --directPeerChannels", () => {
+  const rootPin = pinRootAuth();
   // (kept for after(): the private home is removed once the run ends, so the
   // server's exit is waited for, bounded, after its /shutdown)
   let server = null;
@@ -72,4 +74,5 @@ describe("Test started in COUNTINGHOUSE multi-thread mode with --directPeerChann
       gone.then(() => done());
     });
   });
+  rootPin.hooks();
 });

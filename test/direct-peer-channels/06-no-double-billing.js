@@ -1,4 +1,5 @@
 const {startServer, shutdownThenStop} = require('../helpers/sandbox-server');
+const {pinRootAuth} = require('../helpers/root-auth');
 const {deviceIDForName} = require('../../lib/call-address');
 const request = require('supertest');
 const {testPort} = require('../helpers/test-env');
@@ -175,6 +176,7 @@ function runBillingAssertion(done) {
 }
 
 describe('direct-peer-channels 06: composite-demo does not double-bill (--directPeerChannels on)', function() {
+  const rootPin = pinRootAuth();
   this.timeout(0);
 
   // started on the run's own port (testPort), stopped in after() whatever
@@ -195,9 +197,11 @@ describe('direct-peer-channels 06: composite-demo does not double-bill (--direct
   it('a 2-hop composite call bills exactly 2, and bill still shows 2 independent records', (done) => {
     runBillingAssertion(done);
   });
+  rootPin.hooks();
 });
 
 describe('direct-peer-channels 06b: composite-demo does not double-bill (--no-directPeerChannels)', function() {
+  const rootPin = pinRootAuth();
   this.timeout(0);
 
   // started on the run's own port (testPort), stopped in after() whatever
@@ -218,4 +222,5 @@ describe('direct-peer-channels 06b: composite-demo does not double-bill (--no-di
   it('a 2-hop composite call bills exactly 2, and bill still shows 2 independent records', (done) => {
     runBillingAssertion(done);
   });
+  rootPin.hooks();
 });

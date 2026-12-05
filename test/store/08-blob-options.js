@@ -5,6 +5,7 @@
 // --resourceQuotaItems (1024). One stored value is at most three quarters of
 // --maxOutputBytes. Anything else exits 2 at start, naming the option.
 const assert = require('assert');
+const {pinRootAuth} = require('../helpers/root-auth');
 const path = require('path');
 const {spawnSync} = require('child_process');
 const {testPort} = require('../helpers/test-env');
@@ -29,6 +30,7 @@ function start(args) {
 }
 
 describe('store 08: the result store\'s options (M5)', function() {
+  const rootPin = pinRootAuth();
   this.timeout(60000);
 
   it('the defaults follow the store', () => {
@@ -118,4 +120,5 @@ describe('store 08: the result store\'s options (M5)', function() {
       assert.match(r.stderr, new RegExp(`--${name} must be`));
     });
   }
+  rootPin.hooks();
 });

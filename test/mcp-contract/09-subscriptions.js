@@ -10,6 +10,7 @@
 // on each; closing the stream cancels; a graceful end is a result with
 // resultType "complete".
 const assert = require('assert');
+const {pinRootAuth} = require('../helpers/root-auth');
 const http = require('http');
 const path = require('path');
 const express = require('express');
@@ -25,6 +26,7 @@ const until = async(test, ms = 3000) => {
 };
 
 describe('subscriptions/listen (#231)', () => {
+  const rootPin = pinRootAuth();
   describe('the hub', () => {
     let tools;
     let hub;
@@ -437,4 +439,5 @@ describe('subscriptions/listen (#231)', () => {
       req.destroy();
     });
   });
+  rootPin.hooks();
 });

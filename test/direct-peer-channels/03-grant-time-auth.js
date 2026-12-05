@@ -1,4 +1,5 @@
 const fs = require('fs');
+const {pinRootAuth} = require('../helpers/root-auth');
 const {deviceIDForName} = require('../../lib/call-address');
 const {startServer, shutdownThenStop} = require('../helpers/sandbox-server');
 const request = require('supertest');
@@ -23,6 +24,7 @@ const url = `http://127.0.0.1:${testPort(9527)}`;
 // file's own before()/after() collided with test8.js's own server spawn on
 // the same port, producing a confusing unrelated-looking failure).
 describe('direct-peer-channels 03: grant-time authorization (D3)', function() {
+  const rootPin = pinRootAuth();
   this.timeout(0);
 
   // started on the run's own port (testPort), stopped in after() whatever
@@ -68,4 +70,5 @@ describe('direct-peer-channels 03: grant-time authorization (D3)', function() {
       return done();
     });
   });
+  rootPin.hooks();
 });

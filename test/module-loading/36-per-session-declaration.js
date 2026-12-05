@@ -7,6 +7,7 @@
 // an operator's restart that changes the state is refused
 // MODULE_STATE_CHANGED before anything is unloaded.
 const assert = require('assert');
+const {pinRootAuth} = require('../helpers/root-auth');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -19,6 +20,7 @@ const NAME = 'per-session-module';
 const pkgWith = (state) => (state === undefined ? {name: NAME, version: '1.0.0'} : {name: NAME, version: '1.0.0', countinghouse: {state}});
 
 describe('module-loading 36: a module\'s state declaration (R1)', function() {
+  const rootPin = pinRootAuth();
   this.timeout(120000);
 
   describe('lib/module-state.js', () => {
@@ -201,4 +203,5 @@ describe('module-loading 36: a module\'s state declaration (R1)', function() {
       }
     });
   });
+  rootPin.hooks();
 });

@@ -1,4 +1,5 @@
 const fs = require('fs');
+const {pinRootAuth} = require('../helpers/root-auth');
 const {deviceIDForName} = require('../../lib/call-address');
 const {startServer, shutdownThenStop} = require('../helpers/sandbox-server');
 const request = require('supertest');
@@ -21,6 +22,7 @@ const url = `http://127.0.0.1:${testPort(9527)}`;
 // (16) to actually exercise queueing with a request burst this test can
 // reasonably send.
 describe('direct-peer-channels 05: backpressure queueing is correct, not just fast', function() {
+  const rootPin = pinRootAuth();
   this.timeout(0);
 
   // started on the run's own port (testPort), stopped in after() whatever
@@ -59,4 +61,5 @@ describe('direct-peer-channels 05: backpressure queueing is correct, not just fa
       });
     }
   });
+  rootPin.hooks();
 });

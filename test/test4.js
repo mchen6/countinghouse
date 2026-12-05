@@ -1,4 +1,5 @@
 const fs = require('fs');
+const {pinRootAuth} = require('./helpers/root-auth');
 const cp = require('child_process');
 const {stopServer, track} = require('./helpers/sandbox-server');
 const request = require('supertest');
@@ -9,6 +10,7 @@ const url = `http://127.0.0.1:${PORT}`;
 const testFiles = fs.readdirSync(`${__dirname}/load-module`);
 
 describe("Start load module test in multi thread mode", function () {
+  const rootPin = pinRootAuth();
   this.timeout(0);
   // (the sub-tests take this at registration and read its log; the server is
   // forked in before(), once the run's private home is in place -- forked at
@@ -49,5 +51,6 @@ describe("Start load module test in multi thread mode", function () {
   testFiles.forEach((file) => {
     require(`./load-module/${file}`)(child, false);
   });
+  rootPin.hooks();
 });
 

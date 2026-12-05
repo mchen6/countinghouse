@@ -8,6 +8,7 @@
 // took a BSON body. An application/bson body is refused 415 on every route;
 // it is not parsed or kept, only discarded as it arrives.
 const assert = require('assert');
+const {pinRootAuth} = require('../helpers/root-auth');
 const {startServer, stopServer} = require('../helpers/sandbox-server');
 const {testPort} = require('../helpers/test-env');
 
@@ -35,6 +36,7 @@ function postRaw(port, route, type, size, full) {
 }
 
 describe('auth 20: request body limits', function() {
+  const rootPin = pinRootAuth();
   this.timeout(120000);
   let server = null;
   afterEach(() => { stopServer(server); server = null; });
@@ -159,4 +161,5 @@ describe('auth 20: request body limits', function() {
     assert.ok(!/node_modules|\bat \S+ \(/.test(rest.text), `a stack: ${rest.text}`);
     assert.strictEqual(JSON.parse(rest.text).code, 'REQUEST_INVALID');
   });
+  rootPin.hooks();
 });

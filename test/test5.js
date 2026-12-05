@@ -1,4 +1,5 @@
 const fs = require('fs');
+const {pinRootAuth} = require('./helpers/root-auth');
 const cp = require('child_process');
 const {stopServer, track} = require('./helpers/sandbox-server');
 const {redisUrlFor} = require('./helpers/test-env');
@@ -8,6 +9,7 @@ const PORT = testPort(9527);
 const testFiles = fs.readdirSync(`${__dirname}/job-control`);
 
 describe("Start job control tests in multi thread mode", function () {
+  const rootPin = pinRootAuth();
   this.timeout(0);
   // (the sub-tests take this at registration and read its log; the server is
   // forked in before(), once the run's private home is in place -- forked at
@@ -50,5 +52,6 @@ describe("Start job control tests in multi thread mode", function () {
   testFiles.forEach((file) => {
     require(`./job-control/${file}`)(child, false);
   });
+  rootPin.hooks();
 });
 

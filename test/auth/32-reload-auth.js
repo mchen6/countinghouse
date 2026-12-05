@@ -4,6 +4,7 @@
 // and the answer names what is wrong by entry position, never by key. The
 // answer is counts only: {ok, entries, changed}.
 const assert  = require('assert');
+const {pinRootAuth} = require('../helpers/root-auth');
 const {deviceIDForName} = require('../../lib/call-address');
 const fs      = require('fs');
 const os      = require('os');
@@ -65,6 +66,7 @@ const noKeyPieces = (text, where) => {
 };
 
 describe('auth 32: reloading the auth config without a restart', function() {
+  const rootPin = pinRootAuth();
   this.timeout(60000);
   let base = null;
   let authPath = null;
@@ -203,9 +205,11 @@ describe('auth 32: reloading the auth config without a restart', function() {
       assert.deepStrictEqual(revoked.body.error, {code: -32602, message: 'unknown tool: echo_device_echoservice_echo; countinghouse_overview shows what is installed here and which tools you can use'});
     });
   }
+  rootPin.hooks();
 });
 
 describe('auth 32: a syntax error at startup is logged without the file\'s contents', () => {
+  const rootPin = pinRootAuth();
   it('names a line and column, and no part of a key', () => {
     const base = fs.mkdtempSync(path.join(os.homedir(), '.ch-reload-auth-start-'));
     try {
@@ -232,11 +236,13 @@ describe('auth 32: a syntax error at startup is logged without the file\'s conte
       fs.rmSync(base, {recursive: true, force: true});
     }
   });
+  rootPin.hooks();
 });
 
 // (#531's high, L4) the grants are in force once the provider reloaded: a
 // failed identity rebuild after it still tells the listens
 describe('auth 32: a reload whose identity rebuild fails still tells the listens', () => {
+  const rootPin = pinRootAuth();
   const auth = require('../../lib/auth');
   const identity = require('../../lib/identity');
   let kept;
@@ -270,6 +276,7 @@ describe('auth 32: a reload whose identity rebuild fails still tells the listens
       off();
     }
   });
+  rootPin.hooks();
 });
 
 // A reload's rebuild of the id index has the start's deadline (lib/identity.js
@@ -285,6 +292,7 @@ const INDEX_FAILED_TEXT = 'The auth configuration was reloaded and its grants ar
 const PROBE = `k${require('crypto').randomBytes(12).toString('hex')}`;
 let probedBefore;
 describe('auth 32: a reload whose provider never lists its entries is refused at the deadline', function() {
+  const rootPin = pinRootAuth();
   this.timeout(60000);
   const auth = require('../../lib/auth');
   const identity = require('../../lib/identity');
@@ -438,15 +446,19 @@ describe('auth 32: a reload whose provider never lists its entries is refused at
     });
     tmp2.hooks();
   });
+  rootPin.hooks();
 });
 
 describe('auth 32: the deadline\'s suite leaves the identity as it found it', () => {
+  const rootPin = pinRootAuth();
   it('a key\'s id is what it was before that suite', () => {
     assert.strictEqual(require('../../lib/identity').idForKey(PROBE), probedBefore);
   });
+  rootPin.hooks();
 });
 
 describe('auth 32: providers without a file to re-read', () => {
+  const rootPin = pinRootAuth();
   it('CouchDB: a reload empties its cache', (done) => {
     let CouchDBAuthProvider = null;
     try { CouchDBAuthProvider = require('../../lib/couchdb-adapter/couchdb-auth-provider'); } catch (e) { return done(); }
@@ -473,4 +485,5 @@ describe('auth 32: providers without a file to re-read', () => {
       } catch (e) { return done(e); }
     });
   });
+  rootPin.hooks();
 });

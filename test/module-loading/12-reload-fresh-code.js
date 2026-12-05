@@ -11,6 +11,7 @@
 // Each server gets a fresh copy of test/fixtures/reload-fresh-code in a temp
 // directory, so the edits below never touch the repository.
 const assert  = require('assert');
+const {pinRootAuth} = require('../helpers/root-auth');
 const fs      = require('fs');
 const os      = require('os');
 const path    = require('path');
@@ -108,6 +109,7 @@ function expectGreeting(port, expected, done) {
 }
 
 describe('module reload runs the current code', function() {
+  const rootPin = pinRootAuth();
   this.timeout(60000);
 
   describe('under --workerThread', () => {
@@ -219,4 +221,5 @@ describe('module reload runs the current code', function() {
         `a dependency's console.log reached stdout in release mode:\n${server.output.slice(-1000)}`);
     });
   });
+  rootPin.hooks();
 });

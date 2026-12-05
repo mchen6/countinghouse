@@ -1,4 +1,5 @@
 const fs = require('fs');
+const {pinRootAuth} = require('./helpers/root-auth');
 const exec = require('child_process').exec;
 const waitForReady = require('./helpers/wait-for-ready');
 const request = require('supertest');
@@ -8,6 +9,7 @@ const url = `http://127.0.0.1:${testPort(9527)}`;
 const testFiles = fs.readdirSync(`${__dirname}/unit`);
 
 describe("Test started in COUNTINGHOUSE multi-thread mode", () => {
+  const rootPin = pinRootAuth();
   // (kept for after(): the private home is removed once the run ends, so the
   // server's exit is waited for, bounded, after its /shutdown)
   let server = null;
@@ -33,5 +35,6 @@ describe("Test started in COUNTINGHOUSE multi-thread mode", () => {
       gone.then(() => done());
     });
   });
+  rootPin.hooks();
 });
 

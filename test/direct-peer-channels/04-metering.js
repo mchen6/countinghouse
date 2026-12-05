@@ -1,4 +1,5 @@
 const fs = require('fs');
+const {pinRootAuth} = require('../helpers/root-auth');
 const {deviceIDForName} = require('../../lib/call-address');
 const {startServer, shutdownThenStop} = require('../helpers/sandbox-server');
 const request = require('supertest');
@@ -32,6 +33,7 @@ const url = `http://127.0.0.1:${testPort(9527)}`;
 // here keeps this test's assertion unambiguous: exactly one platform
 // metering charge should fire for exactly one hop.
 describe('direct-peer-channels 04: automatic metering on the direct path (D5)', function() {
+  const rootPin = pinRootAuth();
   this.timeout(0);
 
   // started on the run's own port (testPort), stopped in after() whatever
@@ -190,4 +192,5 @@ describe('direct-peer-channels 04: automatic metering on the direct path (D5)', 
       });
     });
   });
+  rootPin.hooks();
 });

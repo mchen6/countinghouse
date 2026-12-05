@@ -6,6 +6,7 @@
 // the top level has run is still only logged, the server serving on
 // (test/fixtures/toplevel-throw-preload.js makes both).
 const assert = require('assert');
+const {pinRootAuth} = require('../helpers/root-auth');
 const path = require('path');
 const net = require('net');
 const {spawn} = require('child_process');
@@ -17,6 +18,7 @@ const PORT = testPort(9851);
 const PRELOAD = ['-r', path.join(__dirname, '..', 'fixtures', 'toplevel-throw-preload.js')];
 
 describe('stdio 56: a throw at the top level ends the start non-zero, with one line', function() {
+  const rootPin = pinRootAuth();
   this.timeout(60000);
   let server = null;
   // (its whole group, ended or not: a first process that ended may have left
@@ -207,4 +209,5 @@ describe('stdio 56: a throw at the top level ends the start non-zero, with one l
       require('../helpers/test-tmp').remove(home);
     }
   });
+  rootPin.hooks();
 });

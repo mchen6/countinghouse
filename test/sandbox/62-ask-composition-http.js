@@ -6,6 +6,7 @@
 // own and calls its part (asks-part), which asks before it acts. The part is
 // unlisted: the dialog carries the scenario's name, never the part's.
 const assert = require('assert');
+const {pinRootAuth} = require('../helpers/root-auth');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -23,6 +24,7 @@ const FORMS = {'io.modelcontextprotocol/protocolVersion': '2026-07-28', 'io.mode
 const NO_FORMS = Object.assign({}, FORMS, {'io.modelcontextprotocol/clientCapabilities': {}});
 
 describe('sandbox 62: a part\'s question reaches the outer call\'s user, over HTTP (MCP completeness M14)', function() {
+  const rootPin = pinRootAuth();
   this.timeout(180000);
   let base = null;
   let server = null;
@@ -135,4 +137,5 @@ describe('sandbox 62: a part\'s question reaches the outer call\'s user, over HT
     assert.strictEqual(got.status, 200, JSON.stringify(got.body).slice(0, 400));
     assert.deepStrictEqual(got.body.output, {part: {asked: false, code: 'ASK_UNAVAILABLE'}}, JSON.stringify(got.body).slice(0, 400));
   });
+  rootPin.hooks();
 });
