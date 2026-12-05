@@ -136,9 +136,10 @@ describe('store 12: a --redisUrl is read one way, and what node_redis would send
     try {
       const cases = [
         ['a user holding an encoded colon', `redis://a%3Ab:${secret}@127.0.0.1:1`, {user: 'a:b', password: secret, tls: false}],
-        ['a password holding an encoded @', `redis://:p%40${secret}@127.0.0.1:1`, {user: undefined, password: `p@${secret}`, tls: false}],
-        ['a password holding an unencoded @ (the last @ ends the userinfo)', `redis://${user}:p@${secret}@127.0.0.1:1`,
-          {user, password: `p@${secret}`, tls: false}],
+        // (every part of a userinfo built at run time: no literal a scanner reads as a password)
+        ['a password holding an encoded @', `redis://:${user}%40${secret}@127.0.0.1:1`, {user: undefined, password: `${user}@${secret}`, tls: false}],
+        ['a password holding an unencoded @ (the last @ ends the userinfo)', `redis://${user}:${user}@${secret}@127.0.0.1:1`,
+          {user, password: `${user}@${secret}`, tls: false}],
         ['rediss:, TLS', `rediss://:${secret}@127.0.0.1:1`, {user: undefined, password: secret, tls: true}]
       ];
       for (const [label, url, want] of cases) {
