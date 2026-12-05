@@ -9,7 +9,7 @@ const fs = require('fs');
 const fsp = require('fs/promises');
 const path = require('path');
 const {createNamespace} = require('../../lib/fs-broker/namespace');
-const {FsBroker} = require('../../lib/fs-broker/broker');
+const {FsBroker, identity} = require('../../lib/fs-broker/broker');
 const tmp = require('../helpers/test-tmp').forFile(['nested-pinned-']);
 // (a spawn's folders outside the install, which no module may declare)
 const outTmp = require('../helpers/test-tmp').forFile(['nested-spawn-'], {base: require('os').tmpdir()});
@@ -128,6 +128,43 @@ describe('fs-broker 48: a read-only root inside a writable root is pinned there'
             assert.strictEqual(await answer(t.broker.handle('link', [`${t.V}/f`, `${t.V}/${at}`])), want, `link at ${at}`);
           }
           assert.ok(fs.statSync(path.join(t.W, 'x', 'vendor')).isDirectory());
+        } finally { await t.done(); }
+      });
+
+      it('on a volume with no file ids, a pinned place is busy whatever is there now', async function() {
+        const t = await setup(this, mode, [['ln/vendor', 'r']], (W) => {
+          fs.mkdirSync(path.join(W, 'real', 'vendor'), {recursive: true});
+          fs.symlinkSync('real', path.join(W, 'ln'), 'dir');
+        });
+        if (t == null) return;
+        const saved = identity.known;
+        try {
+          // (the host puts a folder where the pinned link was)
+          fs.unlinkSync(path.join(t.W, 'ln'));
+          fs.mkdirSync(path.join(t.W, 'ln'));
+          identity.known = () => false;
+          assert.strictEqual(await answer(t.broker.handle('rename', [`${t.V}/ln`, `${t.V}/ln2`])), 'EBUSY');
+          assert.strictEqual(await answer(t.broker.handle('rmdir', [`${t.V}/ln`])), 'EBUSY');
+        } finally {
+          identity.known = saved;
+          await t.done();
+        }
+      });
+
+      it('a name that can\'t be looked at, while any name is pinned, is busy', async function() {
+        if (WIN) return this.skip(); // (a look refused by a stub: the POSIX walk)
+        const t = await setup(this, mode, [['x/vendor', 'r']], (W) => {
+          fs.mkdirSync(path.join(W, 'x', 'vendor'), {recursive: true});
+          fs.mkdirSync(path.join(W, 'a', 'other'), {recursive: true});
+        });
+        if (t == null) return;
+        try {
+          // (in a folder that holds no pinned name)
+          const other = path.join(t.W, 'a', 'other');
+          refuse.lstat = (p) => p === other;
+          assert.strictEqual(await answer(t.broker.handle('rename', [`${t.V}/a/other`, `${t.V}/a/other2`])), 'EBUSY');
+          refuse.lstat = null;
+          assert.ok(fs.statSync(other).isDirectory());
         } finally { await t.done(); }
       });
 
@@ -289,6 +326,25 @@ describe('fs-broker 48: a read-only root inside a writable root is pinned there'
           refuse.lstat = null;
           assert.deepStrictEqual(ns.refusedAtStart, [{path: path.join(ln, 'vendor'),
             reason: `is inside ${t.V}, which the module can write, and its path can't be checked: ${ln} can't be checked (EACCES)`}]);
+        } finally { await t.done(); }
+      });
+
+      it('an inner root reached through a name outside W that can\'t be looked at, landing on W itself, is walked on and pinned', async function() {
+        if (WIN) return this.skip(); // (a look refused by a stub: the POSIX walk)
+        const t = await setup(this, mode, [], (W) => { fs.mkdirSync(path.join(W, 'a', 'vendor'), {recursive: true}); });
+        if (t == null) return;
+        const out = path.join(path.dirname(t.W), 'out');
+        fs.mkdirSync(out);
+        const ln = path.join(out, 'ln');
+        fs.symlinkSync(t.W, ln);
+        try {
+          refuse.lstat = (p) => p === ln;
+          const ns = createNamespace({moduleRoot: t.dirs.app, dataDir: t.dirs.data, tmpDir: t.dirs.tmp, mode,
+            declared: [{path: t.V, access: 'rw'}, {path: path.join(ln, 'a', 'vendor'), access: 'r'}], protectedPaths: []});
+          await ns.prepare();
+          refuse.lstat = null;
+          assert.deepStrictEqual(ns.refusedAtStart, []);
+          assert.deepStrictEqual(ns.pinned.map((a) => a.place), [path.join(t.W, 'a'), path.join(t.W, 'a', 'vendor')]);
         } finally { await t.done(); }
       });
 
