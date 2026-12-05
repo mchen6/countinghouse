@@ -9,6 +9,7 @@ const fs = require('fs');
 const path = require('path');
 const {spawn} = require('child_process');
 const realpaths = require('../../lib/hardened-realpaths');
+const {readerFlags} = require('../../lib/hardened-launch');
 const {mkdtemp} = require('../helpers/test-tmp');
 
 const ROOT = path.join(__dirname, '..', '..');
@@ -18,10 +19,11 @@ const LIB = path.join(ROOT, 'lib', 'hardened-realpaths');
 // fd 3 as the relaunch does, and the install's links with it (undefined:
 // none handed). It prints what the expression `ask` gives, with r the
 // library, read once its output has closed.
-function childGives(grants, known, links, ask) {
+function childGives(grants, known, links, ask, ceiling, settingsFile) {
   return new Promise((resolve, reject) => {
     const code = `const r = require(${JSON.stringify(LIB)}); r.receive(); process.stdout.write(JSON.stringify(${ask}));`;
-    const flags = ['--permission'].concat(grants.map((g) => `--allow-fs-read=${g}`), [`--allow-fs-read=${path.dirname(LIB)}`]);
+    // (the relaunch's own grants for reading the hand-over)
+    const flags = ['--permission'].concat(readerFlags(), grants.map((g) => `--allow-fs-read=${g}`), [`--allow-fs-read=${path.dirname(LIB)}`]);
     const child = spawn(process.execPath, flags.concat(['-e', code]),
       {env: Object.assign({}, process.env, realpaths.childEnv()), stdio: ['ignore', 'pipe', 'pipe', 'pipe']});
     let out = '';
@@ -29,7 +31,7 @@ function childGives(grants, known, links, ask) {
     child.stdout.on('data', (c) => { out += c; });
     child.stderr.on('data', (c) => { err += c; });
     child.on('close', () => { try { resolve(JSON.parse(out)); } catch (e) { reject(new Error(`the child printed ${JSON.stringify(out)}; stderr: ${err.slice(-2000)}`)); } });
-    realpaths.send(child, known, links);
+    realpaths.send(child, known, links, ceiling, settingsFile);
   });
 }
 
@@ -48,7 +50,7 @@ function childSees(grants, known, ask) {
 function childTakes(text) {
   return new Promise((resolve, reject) => {
     const code = `const r = require(${JSON.stringify(LIB)}); let out; try { r.receive(); out = {took: r.received()}; } catch (e) { out = {threw: String(e && e.message)}; } process.stdout.write(JSON.stringify(out));`;
-    const child = spawn(process.execPath, ['--permission', `--allow-fs-read=${path.dirname(LIB)}`, '-e', code],
+    const child = spawn(process.execPath, ['--permission', `--allow-fs-read=${path.dirname(LIB)}`, ...readerFlags(), '-e', code],
       {env: Object.assign({}, process.env, realpaths.childEnv()), stdio: ['ignore', 'pipe', 'pipe', 'pipe']});
     let out = '';
     let err = '';
@@ -174,7 +176,7 @@ describe('sandbox 19: --hardened precomputed real paths', function() {
     base = mkdtemp('realpaths-');
     const {INITIALIZE} = require('../helpers/stdio-client');
     const entry = path.join(ROOT, 'bin', 'countinghouse-stdio.js');
-    const child = spawn(process.execPath, ['--permission', '--allow-fs-read=*', `--allow-fs-write=${base}`, '--allow-worker', '--allow-child-process', entry,
+    const child = spawn(process.execPath, ['--permission', '--allow-fs-read=*', `--allow-fs-write=${base}`, ...readerFlags(), '--allow-child-process', entry,
       '--workerThread', '--moduleSandbox', 'enforce', '--store', 'local', '--storePath', path.join(base, 'store'), '--modulePath', path.join(base, 'modules'),
       '--moduleDataPath', path.join(base, 'module_data')],
     {env: Object.assign({}, process.env, realpaths.childEnv()), stdio: ['pipe', 'pipe', 'pipe', 'pipe']});
@@ -225,7 +227,8 @@ describe('sandbox 19: --hardened precomputed real paths', function() {
       const child = spawn(process.execPath, ['-e', 'process.exit(3)'], {stdio: ['ignore', 'ignore', 'ignore', 'pipe']});
       const exited = new Promise((resolve, reject) => { child.on('error', reject); child.on('exit', resolve); });
       const links = {};
-      for (let i = 0; i < 20000; i++) links[`/links/${i}/${'x'.repeat(200)}`] = ['/real'];
+      // (some 3.4 MB: far past the buffer, within the bound the parent checks)
+      for (let i = 0; i < 15000; i++) links[`/links/${i}/${'x'.repeat(200)}`] = ['/real'];
       realpaths.send(child, {}, links);
       assert.strictEqual(await exited, 3);
       // (fd 3 ends with the child: its write failed, or was dropped)
@@ -263,5 +266,44 @@ describe('sandbox 19: --hardened precomputed real paths', function() {
       console.error = error;
     }
     assert.deepStrictEqual(said, ['--hardened: the hand-over to the relaunched server could not be written (EIO)']);
+  });
+
+  // A hand-over past the bound the child reads is the parent's to refuse,
+  // naming its size, before any child is made; one at the bound is written.
+  it('a hand-over past the bound the relaunched server reads is refused by the parent, naming its size; one at it is written', () => {
+    const MAX = 4 * 1024 * 1024;
+    const room = MAX - realpaths.handOverText({'/p': ''}, {}).length;
+    const at = realpaths.handOverText({'/p': 'x'.repeat(room)}, {});
+    assert.strictEqual(Buffer.byteLength(at), MAX);
+    assert.throws(() => realpaths.handOverText({'/p': 'x'.repeat(room + 1)}, {}),
+      (e) => e.message === `--hardened: the server's grants (their real paths and links) come to ${MAX + 1} bytes, more than the 4,194,304 the relaunched server reads, so the start is refused. Run without --hardened, and tell us at https://github.com/mchen6/countinghouse/issues.`);
+  });
+
+  // The operator's ceiling travels on fd 3 too, the parent's read, and the
+  // relaunched server's readCeiling answers it without looking (granted no
+  // read on it, a look would be refused, ERR_ACCESS_DENIED): only the hand-over
+  // gives it, so none handed is a ceiling it can't read (fail closed).
+  it('the parent\'s read of the ceiling travels on fd 3, and is the relaunched server\'s read; none handed is one it can\'t read', async () => {
+    const ceiling = require('../../lib/settings-ceiling');
+    const ask = `(() => ({handed: r.ceiling() === undefined ? 'none' : r.ceiling(), read: require(${JSON.stringify(path.join(ROOT, 'lib', 'settings-ceiling'))}).readCeiling()}))()`;
+    const trusted = {state: 'trusted', file: '/etc/countinghouse/ceiling.json', ceiling: ceiling.parse('{"version":1,"requestTimeout":7000,"moduleSettings":{"w.units":{"fixed":"metric"}}}').ceiling};
+    for (const c of [{state: 'none'}, trusted, {state: 'untrusted', file: '/etc/countinghouse/ceiling.json', problem: 'the file is not owned by root'}]) {
+      const got = await childGives([], {}, {}, ask, ceiling.handOver(c));
+      assert.deepStrictEqual(got.handed, JSON.parse(JSON.stringify(ceiling.handOver(c))));
+      assert.deepStrictEqual(got.read, JSON.parse(JSON.stringify(c)), c.state);
+    }
+    const none = await childGives([], {}, {}, ask, undefined);
+    assert.deepStrictEqual(none, {handed: 'none', read: {state: 'untrusted', file: '/etc/countinghouse/ceiling.json', problem: 'the relaunching process handed the server no ceiling', hardened: true}});
+  });
+
+  // The settings file by the spelling of the folder the parent granted (its
+  // real path: lib/hardened-launch.js permissionFlags), for the server to
+  // reach it by; an absolute path or none.
+  it('the settings file\'s granted spelling travels on fd 3; none, or one not absolute, is none', async () => {
+    const ask = `(r.settingsFile() === undefined ? 'none' : r.settingsFile())`;
+    const file = path.join(path.parse(process.cwd()).root, 'srv', 'conf', 'settings.json');
+    assert.strictEqual(await childGives([], {}, {}, ask, undefined, file), file);
+    assert.strictEqual(await childGives([], {}, {}, ask, undefined, undefined), 'none');
+    assert.strictEqual(await childGives([], {}, {}, ask, undefined, path.join('conf', 'settings.json')), 'none');
   });
 });

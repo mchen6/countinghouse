@@ -182,19 +182,22 @@ describe('stdio 15: countinghouse_settings, spawned', function() {
     for (const [args, ceiling, line] of REFUSED) await refusedStart(['--hardened', ...args], ceiling, line);
   });
 
-  // Under --hardened the child can't read the ceiling and would start a cap
-  // not given at the runtime's own default (30 s, 16 MiB): the parent, which
-  // read a trusted bound below that, passes the bound on as the flag, so the
-  // child runs at it exactly, as a start without --hardened does, and nothing
-  // is said (the focused review of #681's fold, N2). (A ceiling holds whole
-  // seconds; a bound whose seconds wouldn't read back is stdio 14's.)
+  // Under --hardened the server holds the ceiling its parent read, handed
+  // over (lib/settings-ceiling.js handOver), and starts a cap not given under
+  // a trusted bound at the bound exactly, as a start without --hardened does,
+  // and nothing is said. Its parent passes no flag on: the bound below 30 s
+  // and 16 MiB is the server's own read of the hand-over. (Before, the parent
+  // passed the bound on as a flag, since the server couldn't read the ceiling.)
   it('with --settingsFile and --hardened, no cap given, under a trusted bound below the default: the server runs at the bound exactly', async function() {
     if (process.platform !== 'linux') this.skip();
     this.timeout(180000);
-    const served = async (ceiling, after = []) => {
+    // (the settings file in a folder of its own: --hardened refuses a start
+    // whose settings folder holds the module folders, lib/hardened-launch.js)
+    const served = async (ceiling) => {
+      fs.mkdirSync(path.join(home, 'conf'), {recursive: true});
       io = startStdio(['--workerThread', '--store', 'local', '--storePath', path.join(home, 'store'), '--modulePath', path.join(home, 'modules'),
-        '--moduleDataPath', path.join(home, 'module_data'), '--hardened', '--settingsFile', path.join(home, 'settings.json'),
-        '--moduleSandbox', 'enforce'].concat(after), {env: ceilingEnv(ceiling)});
+        '--moduleDataPath', path.join(home, 'module_data'), '--hardened', '--settingsFile', path.join(home, 'conf', 'settings.json'),
+        '--moduleSandbox', 'enforce'], {env: ceilingEnv(ceiling)});
       await io.request({...INITIALIZE, id: 1}, 30000);
       io.notify({jsonrpc: '2.0', method: 'notifications/initialized'});
       const got = await call(2, {action: 'get'});
@@ -208,12 +211,6 @@ describe('stdio 15: countinghouse_settings, spawned', function() {
     assert.deepStrictEqual([both.values, both.said], [[7000, 4194304], false], withoutRedisNoise(both.err));
     const whole = await served({version: 1, requestTimeout: 20000});
     assert.deepStrictEqual([whole.values, whole.said], [[20000, 16777216], false], withoutRedisNoise(whole.err));
-    // options end at `--` (cli-options, the stdio entry): the bound passed on
-    // goes before the start's own arguments, so a `--` among them can't put it
-    // out of reach and leave the server at its own defaults (the Reviewer's
-    // must-fix on the fold)
-    const ended = await served({version: 1, requestTimeout: 7000, maxOutputBytes: 4194304}, ['--']);
-    assert.deepStrictEqual([ended.values, ended.said], [[7000, 4194304], false], withoutRedisNoise(ended.err));
   });
 
   // The line about a ceiling not applied ("starting anyway") comes after the
@@ -266,16 +263,17 @@ describe('stdio 15: countinghouse_settings, spawned', function() {
   // ceiling: its true state and cause, never the child's (the Fable review of
   // #681, M2). The parent's read is the test's ceiling; the relaunched
   // child's is real (the preload stands aside there). A start under
-  // --permission by hand has no parent: it reads the ceiling itself (to serve
+  // --permission by hand, handed nothing, reads the ceiling itself (to serve
   // at all it needs reads above its install, lib/hardened-launch.js
-  // startProblem) and says its own line. The values applied are the same.
+  // startProblem) and says its own line. Both run the given value, 90 s.
   it('with --settingsFile, --hardened and --requestTimeout 90: the relaunched child says nothing, its parent says the ceiling\'s state; a start under --permission by hand says its own; both run 90', async function() {
     if (process.platform !== 'linux') this.skip();
     this.timeout(180000);
     const UNTRUSTED = `the operator's ceiling (${FILE}) can't be trusted (the file is not owned by root), so it was not applied to --requestTimeout 90; starting anyway`;
     const served = async (ceiling, nodeArgs) => {
+      fs.mkdirSync(path.join(home, 'conf'), {recursive: true});
       io = startStdio(['--workerThread', '--store', 'local', '--storePath', path.join(home, 'store'), '--modulePath', path.join(home, 'modules'),
-        '--moduleDataPath', path.join(home, 'module_data'), '--hardened', '--settingsFile', path.join(home, 'settings.json'), '--requestTimeout', '90',
+        '--moduleDataPath', path.join(home, 'module_data'), '--hardened', '--settingsFile', path.join(home, 'conf', 'settings.json'), '--requestTimeout', '90',
         '--moduleSandbox', 'enforce'], {env: ceilingEnv(ceiling), nodeArgs});
       await io.request({...INITIALIZE, id: 1}, 30000);
       io.notify({jsonrpc: '2.0', method: 'notifications/initialized'});
@@ -298,16 +296,18 @@ describe('stdio 15: countinghouse_settings, spawned', function() {
     assert.deepStrictEqual([relaunched.values, none.values, byHand.values], [[90000, 16777216], [90000, 16777216], [90000, 16777216]]);
   });
 
-  // Under --hardened the child, which serves, decides the timeout, and under
-  // --permission it can't examine the ceiling (no read is granted on it), so
-  // it starts at the runtime's own 30 s, whatever the host holds. The parent
-  // is given the test's ceiling, none; the child's read is the real one (the
-  // preload stands aside under --permission), so this is what it gives
-  // (framework.js; lib/settings-tool.js startTimeoutDefault).
-  it('with --settingsFile under --hardened, no --requestTimeout: the child can\'t examine the ceiling and runs at 30 s', async function() {
+  // Under --hardened the child, which serves, decides the timeout by the
+  // ceiling its parent read and handed over (lib/settings-ceiling.js
+  // handOver), as any start decides it: the parent is given the test's
+  // ceiling, none, so the child starts at any start's 60 s (framework.js;
+  // lib/settings-tool.js startTimeoutDefault). Before, it couldn't examine the
+  // ceiling and started at the runtime's own 30 s.
+  it('with --settingsFile under --hardened, no --requestTimeout: the child runs at any start\'s 60 s, by the ceiling handed over', async function() {
     // --hardened is tested on Linux (the sandbox jobs), as stdio 02 does
     if (process.platform !== 'linux') this.skip();
-    const file = path.join(home, 'settings.json');
+    // (in a folder of its own: --hardened refuses one that holds the module folders)
+    fs.mkdirSync(path.join(home, 'conf'), {recursive: true});
+    const file = path.join(home, 'conf', 'settings.json');
     io = startStdio(['--workerThread', '--store', 'local', '--storePath', path.join(home, 'store'),
       '--modulePath', path.join(home, 'modules'), '--moduleDataPath', path.join(home, 'module_data'), '--hardened', '--settingsFile', file,
       '--moduleSandbox', 'enforce'], {env: ceilingEnv('none')});
@@ -316,7 +316,7 @@ describe('stdio 15: countinghouse_settings, spawned', function() {
     const got = await call(2, {action: 'get'});
     assert.ok(got.result != null && !got.result.isError, `${JSON.stringify(got)}; ${withoutRedisNoise(io.err)}`);
     const r = got.result.structuredContent.settings.find((x) => x.name === 'requestTimeout');
-    assert.deepStrictEqual([r.value, r.default], [30000, 60000], JSON.stringify(r));
+    assert.deepStrictEqual([r.value, r.default], [60000, 60000], JSON.stringify(r));
   });
 
   // autoUpgrade as ch-local gives it at the start (--autoUpgrade): the tool shows the value given, the file's stored

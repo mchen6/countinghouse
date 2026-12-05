@@ -406,9 +406,9 @@ describe('fs-broker 39: a failed resolution tells nothing of what is outside', f
   }
 
   // (a root the walk starts from, or jumps into, that is no longer at its
-  // real path -- a declared root inside another, its parent moved by the
-  // module and an operator's link put in its place: the walk never looks
-  // through it)
+  // real path -- a declared root inside another, its parent moved on the
+  // host, which the module can't do (test/fs-broker/48), and an operator's
+  // link put in its place: the walk never looks through it)
   for (const mode of ['enforce', 'audit']) {
     it(`a declared root whose real path now leads elsewhere is outside to the walk (${mode})`, async function() {
       if (WIN) return this.skip(); // (declared folders by their drive-letter paths: the namespace's Windows cases)
@@ -428,8 +428,8 @@ describe('fs-broker 39: a failed resolution tells nothing of what is outside', f
         fs.mkdirSync(path.join(dirs.out, 'dir', 'inner'), {recursive: true});
         fs.writeFileSync(path.join(dirs.out, 'dir', 'inner', 'file-there'), 'outside the roots');
         if (!linkOrSkip(this, path.join(dirs.out, 'dir'), path.join(dirs.proj, 'hl'), 'dir')) return;
-        await broker.handle('rename', [`${dirs.proj}/sub`, `${dirs.proj}/sub-moved`]);
-        await broker.handle('rename', [`${dirs.proj}/hl`, `${dirs.proj}/sub`]);
+        fs.renameSync(path.join(dirs.proj, 'sub'), path.join(dirs.proj, 'sub-moved'));
+        fs.renameSync(path.join(dirs.proj, 'hl'), path.join(dirs.proj, 'sub'));
         const leaves = [`${inner}/file-there/x`, `${inner}/nothing-there/x`];
         // (under enforce one answer; under audit a read gets the check's own
         // answer, reported as one that leads outside)
@@ -492,7 +492,9 @@ describe('fs-broker 39: a failed resolution tells nothing of what is outside', f
 
     // (a missing name is placed by its own path, as a missing leaf is: a
     // read-only root not there yet, reached through a link of the module's
-    // own in the root around it, is still read-only)
+    // own in the root around it, is still read-only -- under audit, where
+    // such a root is said and kept (under enforce the spawn is refused:
+    // test/fs-broker/48), and at the broker under either)
     it(`a read-only root missing at spawn, reached through an own link in the writable root around it, stays read-only (${mode})`, async function() {
       if (WIN) return this.skip(); // (declared folders by their drive-letter paths: the namespace's Windows cases)
       const base = fs.realpathSync(tmp.mkdtemp('broker-resolve-'));
@@ -505,6 +507,7 @@ describe('fs-broker 39: a failed resolution tells nothing of what is outside', f
       const reports = [];
       const broker = new FsBroker({name: 'm', mode, namespace, cwd: '/', report: (rule, target) => reports.push(`${rule} ${target}`)});
       try {
+        assert.deepStrictEqual(namespace.refusedAtStart, [{path: ro, reason: `is inside ${dirs.proj}, which the module can write, and isn't there yet: create it before starting`}]);
         await broker.handle('symlink', ['.', `${dirs.proj}/l`]);
         const want = mode === 'enforce' ? 'EROFS' : 'EACCES';
         for (const p of [`${dirs.proj}/l/ro/a`, `${dirs.proj}/l/ro`]) {
