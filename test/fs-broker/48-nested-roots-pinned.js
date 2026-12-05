@@ -8,6 +8,7 @@ const assert = require('assert');
 const fs = require('fs');
 const fsp = require('fs/promises');
 const path = require('path');
+const util = require('util');
 const {createNamespace} = require('../../lib/fs-broker/namespace');
 const {FsBroker, identity} = require('../../lib/fs-broker/broker');
 const tmp = require('../helpers/test-tmp').forFile(['nested-pinned-']);
@@ -643,61 +644,107 @@ describe('fs-broker 48: a read-only root inside a writable root is pinned there'
       });
 
       // (Windows: the link target forms the walk follows, and those it
-      // refuses, as readlink gives them)
+      // refuses, as readlink gives them. Node (toNamespacedPath) gives
+      // CreateSymbolicLinkW a drive-qualified or root-relative target as
+      // \\?\C:\ ("\x" resolved on the working drive), a UNC one as
+      // \\?\UNC\, a \\?\ or \\.\ one as given, a relative or drive-relative
+      // one as it is; Windows stores an absolute one as \??\, resolving a
+      // drive-relative "C:x" from the drive's working directory; readlink
+      // (libuv) takes \??\ off before a drive, and gives \??\UNC\ as \\.
+      // Every form is checked, and every mismatch said at once)
       it('a link on the way in a form the walk doesn\'t follow is refused; the forms it follows are pinned (Windows)', async function() {
         if (!WIN) return this.skip();
-        const t = await setup(this, mode, [], (W) => { fs.mkdirSync(path.join(W, 'real', 'vendor'), {recursive: true}); });
+        const t = await setup(this, mode, [], (W) => {
+          fs.mkdirSync(path.join(W, 'real', 'vendor'), {recursive: true});
+          fs.mkdirSync(path.join(W, 'via'));
+        });
         if (t == null) return;
         const drive = t.W.slice(0, 2);
         const real = path.join(t.W, 'real');
-        // (a device path to a drive, \\.\C:\x, Windows stores as \??\C:\x,
-        // which readlink gives as C:\x: followed)
-        const followed = {relative: 'real', 'from a drive': real, 'from the root': real.slice(2), long: `\\\\?\\${real}`, device: `\\\\.\\${real}`};
-        const refused = {UNC: '\\\\127.0.0.1\\no-such-share\\x', 'long UNC': '\\\\?\\UNC\\127.0.0.1\\no-such-share\\x',
-          // (asked for \??\C:\x, Node makes the link to C:\??\C:\x: refused by its "?")
-          'NT namespace': `\\??\\${real}`, 'drive-relative': `${drive}real`};
+        const share = '\\\\127.0.0.1\\no-such-share\\x';
+        // [target asked for, what readlink gives back, followed]
+        const forms = {
+          relative: ['real', 'real', true],
+          'from a drive': [real, real, true],
+          // (resolved on the working drive, W's: never stored from the root)
+          'from the root': [real.slice(2), real, true],
+          long: [`\\\\?\\${real}`, real, true],
+          device: [`\\\\.\\${real}`, real, true],
+          // (made in W/via while the drive's working directory is W: read
+          // back as W\real, from the working directory, not the link's folder)
+          'drive-relative': [`${drive}real`, real, true],
+          UNC: [share, share, false],
+          'long UNC': ['\\\\?\\UNC\\127.0.0.1\\no-such-share\\x', share, false],
+          // (Node resolves it from the drive's root: C:\??\C:\x, refused by its "?")
+          'NT namespace': [`\\??\\${real}`, `${drive}\\??\\${real}`, false],
+        };
+        const wrong = [];
         try {
-          for (const [form, target] of Object.entries(Object.assign({}, followed, refused))) {
-            const ln = path.join(t.W, `ln-${form.replace(/ /g, '-')}`);
-            if (!hostLink(this, target, ln)) return;
-            const ns = createNamespace({moduleRoot: t.dirs.app, dataDir: t.dirs.data, tmpDir: t.dirs.tmp, mode,
-              declared: [{path: t.V, access: 'rw'}, {path: vjoin(t.V, `${path.basename(ln)}/vendor`), access: 'r'}], protectedPaths: []});
-            await ns.prepare();
-            const said = `${form} (${target}, read back as ${fs.readlinkSync(ln)})`;
-            if (Object.prototype.hasOwnProperty.call(followed, form)) {
-              assert.deepStrictEqual(ns.refusedAtStart, [], said);
-              assert.ok(ns.pinned.some((a) => a.link && a.place.toLowerCase() === ln.toLowerCase()), `${said}: the link pinned`);
-            } else {
-              assert.deepStrictEqual(ns.refusedAtStart, [{path: vjoin(t.V, `${path.basename(ln)}/vendor`),
-                reason: `is inside ${t.V}, which the module can write, and its path can't be checked: the link ${ln} leads somewhere in a form that isn't followed`}], said);
+          for (const [form, [target, back, follows]] of Object.entries(forms)) {
+            const name = `ln-${form.replace(/ /g, '-')}`;
+            const under = form === 'drive-relative' ? 'via/' : '';
+            const ln = path.join(t.W, under, name);
+            const inner = vjoin(t.V, `${under}${name}/vendor`);
+            try {
+              const cwd = process.cwd();
+              if (form === 'drive-relative') process.chdir(t.W);
+              // (hostLink skips the test where links can't be made)
+              try { hostLink(this, target, ln); } finally { process.chdir(cwd); }
+              const ns = createNamespace({moduleRoot: t.dirs.app, dataDir: t.dirs.data, tmpDir: t.dirs.tmp, mode,
+                declared: [{path: t.V, access: 'rw'}, {path: inner, access: 'r'}], protectedPaths: []});
+              await ns.prepare();
+              const read = fs.readlinkSync(ln);
+              const said = `${form} (${target}, read back as ${read})`;
+              if (read.toLowerCase() !== back.toLowerCase()) wrong.push(`${said}: read back expected as ${back}`);
+              const refusal = follows ? [] : [{path: inner,
+                reason: `is inside ${t.V}, which the module can write, and its path can't be checked: the link ${ln} leads somewhere in a form that isn't followed`}];
+              if (!util.isDeepStrictEqual(ns.refusedAtStart, refusal)) wrong.push(`${said}: refused ${JSON.stringify(ns.refusedAtStart)}, expected ${JSON.stringify(refusal)}`);
+              if (follows && !ns.pinned.some((a) => a.link && a.place.toLowerCase() === ln.toLowerCase())) wrong.push(`${said}: the link not pinned`);
+            } catch (e) {
+              // (a skip before any mismatch is the test's skip; else every
+              // form is still said)
+              if (e != null && e.constructor != null && e.constructor.name === 'Pending' && wrong.length === 0) throw e;
+              wrong.push(`${form} (${target}): ${e != null && e.code != null ? e.code : String(e)}`);
             }
           }
+          assert.deepStrictEqual(wrong, []);
         } finally { await t.done(); }
       });
 
-      // (Windows' rules on any host: Node makes a link asked to lead to
-      // \??\C:\x one to C:\??\C:\x, read back so; a "?" no name holds, so
-      // the target is a form that isn't followed, wherever the "?" is --
-      // never followed to a place not there, which an operator could only
-      // be told to create)
-      it('a link whose target has a "?" in it is a form that isn\'t followed (Windows\' rules)', async function() {
+      // (Windows' rules on any host, for targets read back that the forms
+      // row can't make there: Node makes a link asked to lead to \??\C:\x
+      // one to C:\??\C:\x, read back so, and a "?" no name holds, so the
+      // target is a form that isn't followed wherever the "?" is -- never
+      // followed to a place not there, which an operator could only be told
+      // to create. A drive-relative "C:x" and an NT-namespace target not
+      // before a drive or UNC are read back as stored, so a link made by
+      // other means than CreateSymbolicLinkW can have them. Every "\??\"
+      // target holds a "?", so the "?" check refuses that one too)
+      it('a link read back with a "?" in its target, drive-relative, or NT-namespace is a form that isn\'t followed (Windows\' rules)', async function() {
         const t = await setup(this, mode, [], (W) => {
           fs.mkdirSync(path.join(W, 'real', 'vendor'), {recursive: true});
           if (!hostLink(this, 'real', path.join(W, 'ln'))) return false;
         });
         if (t == null) return;
         const ln = path.join(t.W, 'ln');
+        const refusal = [{path: vjoin(t.V, 'ln/vendor'),
+          reason: `is inside ${t.V}, which the module can write, and its path can't be checked: the link ${ln} leads somewhere in a form that isn't followed`}];
+        // (the "??" partway, from W's parent: one from the root, "/??/...",
+        // is refused by the NT-namespace form already, never reaching the
+        // "?" check)
+        const targets = {'"?" partway': path.join(path.dirname(t.W), '??', t.W, 'real'), 'drive-relative': 'C:real',
+          'NT namespace, a volume': '\\??\\Volume{00000000-0000-0000-0000-000000000000}\\real'};
+        const got = {};
         try {
-          // (as Windows read it back: an absolute target with the "??" partway,
-          // from W's parent -- one from the root, "/??/...", is refused by the
-          // NT-namespace form already, never reaching the "?" check)
-          refuse.readlinkTo = (p) => (p === ln ? path.join(path.dirname(t.W), '??', t.W, 'real') : null);
-          const ns = createNamespace({moduleRoot: t.dirs.app, dataDir: t.dirs.data, tmpDir: t.dirs.tmp, mode, platform: 'win32',
-            declared: [{path: t.V, access: 'rw'}, {path: vjoin(t.V, 'ln/vendor'), access: 'r'}], protectedPaths: []});
-          ns.hostPath = path;
-          await ns.prepare();
-          assert.deepStrictEqual(ns.refusedAtStart, [{path: vjoin(t.V, 'ln/vendor'),
-            reason: `is inside ${t.V}, which the module can write, and its path can't be checked: the link ${ln} leads somewhere in a form that isn't followed`}]);
+          for (const [form, target] of Object.entries(targets)) {
+            refuse.readlinkTo = (p) => (p === ln ? target : null);
+            const ns = createNamespace({moduleRoot: t.dirs.app, dataDir: t.dirs.data, tmpDir: t.dirs.tmp, mode, platform: 'win32',
+              declared: [{path: t.V, access: 'rw'}, {path: vjoin(t.V, 'ln/vendor'), access: 'r'}], protectedPaths: []});
+            ns.hostPath = path;
+            await ns.prepare();
+            got[form] = ns.refusedAtStart;
+          }
+          assert.deepStrictEqual(got, Object.fromEntries(Object.keys(targets).map((f) => [f, refusal])));
         } finally { await t.done(); }
       });
 
