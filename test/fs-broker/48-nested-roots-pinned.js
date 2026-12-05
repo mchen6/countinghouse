@@ -401,6 +401,26 @@ describe('fs-broker 48: a read-only root inside a writable root is pinned there'
         } finally { await t.done(); }
       });
 
+      // (the writable root not there declared by a spelling the walk doesn't
+      // use: its real path is then that spelling, as on Windows one without
+      // a drive is, while the walk's places are resolved)
+      it('an inner root reached through a link to a writable root not there yet, declared by another spelling, is refused', async function() {
+        const t = await setup(this, mode, [], () => {});
+        if (t == null) return;
+        const base = path.dirname(t.W);
+        const ow = path.join(base, 'ow');
+        const ol = path.join(base, 'ol');
+        const owSpelled = `${declaredAs(base)}/./ow`;
+        try {
+          if (!hostLink(this, ow, ol)) return;
+          const ns = createNamespace({moduleRoot: t.dirs.app, dataDir: t.dirs.data, tmpDir: t.dirs.tmp, mode,
+            declared: [{path: owSpelled, access: 'rw'}, {path: vjoin(declaredAs(ol), 'x/vendor'), access: 'r'}], protectedPaths: []});
+          await ns.prepare();
+          assert.deepStrictEqual(ns.refusedAtStart, [{path: vjoin(declaredAs(ol), 'x/vendor'),
+            reason: `is inside ${owSpelled}, which the module can write, and isn't there yet: create it before starting`}]);
+        } finally { await t.done(); }
+      });
+
       // (outside every writable root, a walk that couldn't be finished may
       // lead into one; past a file, it can't)
       it('an inner root whose path can\'t be checked, inside no writable root, is refused; one past a file is not', async function() {
@@ -627,9 +647,11 @@ describe('fs-broker 48: a read-only root inside a writable root is pinned there'
         if (t == null) return;
         const drive = t.W.slice(0, 2);
         const real = path.join(t.W, 'real');
-        const followed = {relative: 'real', 'from a drive': real, 'from the root': real.slice(2), long: `\\\\?\\${real}`};
+        // (a device path to a drive, \\.\C:\x, Windows stores as \??\C:\x,
+        // which readlink gives as C:\x: followed)
+        const followed = {relative: 'real', 'from a drive': real, 'from the root': real.slice(2), long: `\\\\?\\${real}`, device: `\\\\.\\${real}`};
         const refused = {UNC: '\\\\127.0.0.1\\no-such-share\\x', 'long UNC': '\\\\?\\UNC\\127.0.0.1\\no-such-share\\x',
-          device: `\\\\.\\${real}`, 'NT namespace': `\\??\\${real}`, 'drive-relative': `${drive}real`};
+          'NT namespace': `\\??\\${real}`, 'drive-relative': `${drive}real`};
         try {
           for (const [form, target] of Object.entries(Object.assign({}, followed, refused))) {
             const ln = path.join(t.W, `ln-${form.replace(/ /g, '-')}`);
