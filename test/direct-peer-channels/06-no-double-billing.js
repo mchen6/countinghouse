@@ -1,4 +1,9 @@
-const {startServer, shutdownThenStop} = require('../helpers/sandbox-server');
+const path = require('path');
+const {ROOT, startServer, shutdownThenStop} = require('../helpers/sandbox-server');
+// (a module named from the root, which is no longer the server's working directory)
+const fromRoot = (a) => (a.startsWith('./') ? path.join(ROOT, a) : a);
+const {pinRootAuth} = require('../helpers/root-auth');
+const cwdTmp = require('../helpers/test-tmp').forFile(['ch-dpc06-cwd-']);
 const {deviceIDForName} = require('../../lib/call-address');
 const request = require('supertest');
 const {testPort} = require('../helpers/test-env');
@@ -175,6 +180,11 @@ function runBillingAssertion(done) {
 }
 
 describe('direct-peer-channels 06: composite-demo does not double-bill (--directPeerChannels on)', function() {
+  const rootPin = pinRootAuth();
+  // (the server's working directory, a folder of this file's own: it makes
+  // its demo auth.json there, never in the repository root)
+  let serverCwd = null;
+  before(() => { serverCwd = cwdTmp.mkdtemp('ch-dpc06-cwd-'); });
   this.timeout(0);
 
   // started on the run's own port (testPort), stopped in after() whatever
@@ -184,7 +194,7 @@ describe('direct-peer-channels 06: composite-demo does not double-bill (--direct
   before(async function() {
     this.timeout(0);
     console.log('starting countinghouse with --directPeerChannels for double-billing regression test...');
-    server = await startServer(testPort(9527), `--workerThread --debug --debugKey ${INTERNAL_API_KEY} --mcpToolCallCost 1 --directPeerChannels ${loadModuleArgs()}`.split(/\s+/).filter(Boolean), {nodeArgs: ['--expose-gc']});
+    server = await startServer(testPort(9527), `--workerThread --debug --debugKey ${INTERNAL_API_KEY} --mcpToolCallCost 1 --directPeerChannels ${loadModuleArgs()}`.split(/\s+/).filter(Boolean).map(fromRoot), {cwd: serverCwd, nodeArgs: ['--expose-gc']});
   });
 
   after(() => {
@@ -195,9 +205,16 @@ describe('direct-peer-channels 06: composite-demo does not double-bill (--direct
   it('a 2-hop composite call bills exactly 2, and bill still shows 2 independent records', (done) => {
     runBillingAssertion(done);
   });
+  cwdTmp.hooks();
+  rootPin.hooks();
 });
 
 describe('direct-peer-channels 06b: composite-demo does not double-bill (--no-directPeerChannels)', function() {
+  const rootPin = pinRootAuth();
+  // (the server's working directory, a folder of this file's own: it makes
+  // its demo auth.json there, never in the repository root)
+  let serverCwd = null;
+  before(() => { serverCwd = cwdTmp.mkdtemp('ch-dpc06-cwd-'); });
   this.timeout(0);
 
   // started on the run's own port (testPort), stopped in after() whatever
@@ -207,7 +224,7 @@ describe('direct-peer-channels 06b: composite-demo does not double-bill (--no-di
   before(async function() {
     this.timeout(0);
     console.log('starting countinghouse with --no-directPeerChannels for double-billing regression test...');
-    server = await startServer(testPort(9527), `--workerThread --debug --debugKey ${INTERNAL_API_KEY} --mcpToolCallCost 1 --no-directPeerChannels ${loadModuleArgs()}`.split(/\s+/).filter(Boolean), {nodeArgs: ['--expose-gc']});
+    server = await startServer(testPort(9527), `--workerThread --debug --debugKey ${INTERNAL_API_KEY} --mcpToolCallCost 1 --no-directPeerChannels ${loadModuleArgs()}`.split(/\s+/).filter(Boolean).map(fromRoot), {cwd: serverCwd, nodeArgs: ['--expose-gc']});
   });
 
   after(() => {
@@ -218,4 +235,6 @@ describe('direct-peer-channels 06b: composite-demo does not double-bill (--no-di
   it('a 2-hop composite call bills exactly 2, and bill still shows 2 independent records', (done) => {
     runBillingAssertion(done);
   });
+  cwdTmp.hooks();
+  rootPin.hooks();
 });

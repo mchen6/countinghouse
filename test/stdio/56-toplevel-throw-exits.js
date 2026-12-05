@@ -6,6 +6,8 @@
 // the top level has run is still only logged, the server serving on
 // (test/fixtures/toplevel-throw-preload.js makes both).
 const assert = require('assert');
+const {pinRootAuth} = require('../helpers/root-auth');
+const cwdTmp = require('../helpers/test-tmp').forFile(['ch-stdio56-cwd-']);
 const path = require('path');
 const net = require('net');
 const {spawn} = require('child_process');
@@ -17,6 +19,11 @@ const PORT = testPort(9851);
 const PRELOAD = ['-r', path.join(__dirname, '..', 'fixtures', 'toplevel-throw-preload.js')];
 
 describe('stdio 56: a throw at the top level ends the start non-zero, with one line', function() {
+  const rootPin = pinRootAuth();
+  // (the server's working directory, a folder of this file's own: it makes
+  // its demo auth.json there, never in the repository root)
+  let serverCwd = null;
+  before(() => { serverCwd = cwdTmp.mkdtemp('ch-stdio56-cwd-'); });
   this.timeout(60000);
   let server = null;
   // (its whole group, ended or not: a first process that ended may have left
@@ -33,7 +40,7 @@ describe('stdio 56: a throw at the top level ends the start non-zero, with one l
     ['./lib/countinghouse-device', 'a lib serve() loads']]) {
     it(`${what} failing at load ends the start with exit 1 and one cleaned line, no stack`, async () => {
       server = await startServer(PORT, ['--no-workerThread'],
-        {nodeArgs: PRELOAD, env: {CH_TEST_THROW_AT: at}, expectExit: true, exitWithinMs: 30000});
+        {cwd: serverCwd, nodeArgs: PRELOAD, env: {CH_TEST_THROW_AT: at}, expectExit: true, exitWithinMs: 30000});
       assert.strictEqual(server.exitCode, 1, server.output);
       // (serve()'s: it had begun, its listen said, a top-level require can't pass)
       const listened = server.output.indexOf('countinghouse listen on');
@@ -52,7 +59,7 @@ describe('stdio 56: a throw at the top level ends the start non-zero, with one l
   for (const [at, what] of [['./lib/route-manager', 'module-text'], ['./lib/route-manager,./lib/module-text', 'the fallback, module-text failing']]) {
     it(`a first line past 500 characters is cut at 500, a surrogate pair kept whole (${what})`, async () => {
       server = await startServer(PORT, ['--no-workerThread'],
-        {nodeArgs: PRELOAD, env: {CH_TEST_THROW_AT: at, CH_TEST_THROW_LONG: '1'}, expectExit: true, exitWithinMs: 30000});
+        {cwd: serverCwd, nodeArgs: PRELOAD, env: {CH_TEST_THROW_AT: at, CH_TEST_THROW_LONG: '1'}, expectExit: true, exitWithinMs: 30000});
       assert.strictEqual(server.exitCode, 1, server.output);
       const said = `a test's failure loading ./lib/route-manager `;
       const lines = server.output.split('\n').filter((l) => l.includes('a test\'s failure'));
@@ -64,7 +71,7 @@ describe('stdio 56: a throw at the top level ends the start non-zero, with one l
   // the handler, whose stack Node would print, exit 7)
   it('a thrown value with no text ends the start with exit 1 and a line that says so', async () => {
     server = await startServer(PORT, ['--no-workerThread'],
-      {nodeArgs: PRELOAD, env: {CH_TEST_THROW_AT: './lib/local-profile', CH_TEST_THROW_BARE: '1'}, expectExit: true, exitWithinMs: 30000});
+      {cwd: serverCwd, nodeArgs: PRELOAD, env: {CH_TEST_THROW_AT: './lib/local-profile', CH_TEST_THROW_BARE: '1'}, expectExit: true, exitWithinMs: 30000});
     assert.strictEqual(server.exitCode, 1, server.output);
     assert.ok(server.output.split('\n').includes('countinghouse could not start: an error with no message'), server.output);
     assert.ok(!/^\s+at /m.test(server.output), server.output);
@@ -84,7 +91,7 @@ describe('stdio 56: a throw at the top level ends the start non-zero, with one l
   // and the launcher passes its exit 1 on: never 0, a start that worked)
   it('--hardened: the relaunched server failing at load ends the launcher with exit 1 and the one line', async () => {
     server = await startServer(PORT, ['--workerThread', '--hardened', '--moduleSandbox', 'enforce'],
-      {nodeArgs: PRELOAD, env: {CH_TEST_THROW_AT: './lib/route-manager'}, expectExit: true, exitWithinMs: 30000});
+      {cwd: serverCwd, nodeArgs: PRELOAD, env: {CH_TEST_THROW_AT: './lib/route-manager'}, expectExit: true, exitWithinMs: 30000});
     assert.strictEqual(server.exitCode, 1, server.output);
     const said = server.output.split('\n').filter((l) => l.includes('a test\'s failure'));
     assert.deepStrictEqual(said, ['countinghouse could not start: a test\'s failure loading ./lib/route-manager [2J here'], server.output);
@@ -98,7 +105,7 @@ describe('stdio 56: a throw at the top level ends the start non-zero, with one l
   it('--hardened: a throw once the server was relaunched ends the launcher with exit 1, and the server with it', async function() {
     if (process.platform === 'win32') this.skip();
     server = await startServer(PORT, ['--workerThread', '--hardened', '--moduleSandbox', 'enforce'],
-      {nodeArgs: PRELOAD, env: {CH_TEST_THROW_IN_SEND: '1'}, expectExit: true, exitWithinMs: 30000});
+      {cwd: serverCwd, nodeArgs: PRELOAD, env: {CH_TEST_THROW_IN_SEND: '1'}, expectExit: true, exitWithinMs: 30000});
     assert.strictEqual(server.exitCode, 1, server.output);
     assert.ok(server.output.split('\n').includes('countinghouse could not start: a test\'s failure once the hand-over was written'), server.output);
     const gone = () => { try { process.kill(-server.pid, 0); return false; } catch (e) { return e.code === 'ESRCH'; } };
@@ -106,7 +113,7 @@ describe('stdio 56: a throw at the top level ends the start non-zero, with one l
   });
 
   it('a throw once the top level has run is logged, and the server serves on', async () => {
-    server = await startServer(PORT, ['--no-workerThread'], {nodeArgs: PRELOAD, env: {CH_TEST_THROW_LATER: '1'}});
+    server = await startServer(PORT, ['--no-workerThread'], {cwd: serverCwd, nodeArgs: PRELOAD, env: {CH_TEST_THROW_LATER: '1'}});
     await waitFor(() => server.output.includes('a test\'s failure after the top level'), 20000, 'the late throw logged',
       () => server.output.slice(-2000));
     assert.strictEqual(server.exitCode, null, server.output);
@@ -120,7 +127,7 @@ describe('stdio 56: a throw at the top level ends the start non-zero, with one l
   // alone)
   it('--hardened: a throw after the relaunch is logged in both processes, and the server serves on', async () => {
     server = await startServer(PORT, ['--workerThread', '--hardened', '--moduleSandbox', 'enforce'],
-      {nodeArgs: PRELOAD, env: {CH_TEST_THROW_LATER: '1'}});
+      {cwd: serverCwd, nodeArgs: PRELOAD, env: {CH_TEST_THROW_LATER: '1'}});
     for (const who of ['the first process', 'the relaunched server']) {
       await waitFor(() => server.output.includes(`a test's failure after the top level, in ${who}`), 20000, `the late throw logged in ${who}`,
         () => server.output.slice(-2000));
@@ -144,7 +151,7 @@ describe('stdio 56: a throw at the top level ends the start non-zero, with one l
     }
     assert.strictEqual(got, 'taken');
     try {
-      server = await startServer(PORT, ['--no-workerThread'], {expectExit: true, exitWithinMs: 30000});
+      server = await startServer(PORT, ['--no-workerThread'], {cwd: serverCwd, expectExit: true, exitWithinMs: 30000});
       assert.strictEqual(server.exitCode, 1, server.output);
       assert.ok(server.output.split('\n').some((l) => /^countinghouse could not start: listen EADDRINUSE/.test(l)), server.output);
       assert.ok(!/^\s+at /m.test(server.output), server.output);
@@ -156,7 +163,7 @@ describe('stdio 56: a throw at the top level ends the start non-zero, with one l
   // (the port's failure only while it is being bound: a server error once it
   // listens, as a failed accept is, is logged, and the server serves on)
   it('a server error once the port is bound is logged, and the server serves on', async () => {
-    server = await startServer(PORT, ['--no-workerThread'], {nodeArgs: PRELOAD, env: {CH_TEST_SERVER_ERROR: '1'}});
+    server = await startServer(PORT, ['--no-workerThread'], {cwd: serverCwd, nodeArgs: PRELOAD, env: {CH_TEST_SERVER_ERROR: '1'}});
     await waitFor(() => server.output.includes('a test\'s server error once listening'), 20000, 'the server error logged', () => server.output.slice(-2000));
     // (sent to couldNotStart, the line would be its one, the exit at once)
     assert.ok(!server.output.includes('could not start'), server.output);
@@ -175,7 +182,7 @@ describe('stdio 56: a throw at the top level ends the start non-zero, with one l
     // (the child's own exitCode, null while it runs)
     const child = spawn(process.execPath, PRELOAD.concat([path.join(ROOT, 'framework.js'), '--bindAddr', '127.0.0.1', '--port', String(PORT), '--no-workerThread'],
       redisArgsFor(['--no-workerThread'])),
-      {cwd: ROOT, env: Object.assign({}, process.env, {NODE_PATH: path.join(ROOT, 'lib'), CH_TEST_THROW_IN_LOAD: '1'}), stdio: ['ignore', 'pipe', 'pipe'], detached: true});
+      {cwd: serverCwd, env: Object.assign({}, process.env, {NODE_PATH: path.join(ROOT, 'lib'), CH_TEST_THROW_IN_LOAD: '1'}), stdio: ['ignore', 'pipe', 'pipe'], detached: true});
     child.output = '';
     child.stdout.on('data', (c) => { child.output += c; });
     child.stderr.on('data', (c) => { child.output += c; });
@@ -207,4 +214,6 @@ describe('stdio 56: a throw at the top level ends the start non-zero, with one l
       require('../helpers/test-tmp').remove(home);
     }
   });
+  cwdTmp.hooks();
+  rootPin.hooks();
 });

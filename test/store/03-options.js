@@ -76,14 +76,21 @@ describe('store 03: --store, --storePath, --meter (LM1 B2)', function() {
     }
   });
 
-  // (what both parsers -- WHATWG's, and node_redis's url.parse -- read alike, and a socket; nothing else)
-  it('a Redis URL is one both parsers read alike, or a socket', () => {
-    const {redisUrlOf} = require('../../lib/redis-url');
+  // (a URL the store's clients are given a connection from, which the legacy url.parse would read alike too, and a
+  // socket's path; nothing else. A unix: form, a database or a query is a Redis URL the store can't use: refused
+  // with its own line, store 12)
+  it('a Redis URL is one WHATWG and the legacy url.parse read alike, or a socket\'s path', () => {
+    const {redisUrlOf, redisUrlProblem, NOT_A_REDIS_URL} = require('../../lib/redis-url');
     const pw = ['p', 'w'].join('');
     for (const ok of ['redis://127.0.0.1:6379', `rediss://u:${pw}@redis.example.invalid:6380`, 'redis://[::1]:6379', `redis://:${pw}%40x@h`,
-      'redis+unix:///run/redis.sock', 'unix:///run/redis.sock', '/run/redis.sock']) assert.ok(redisUrlOf(ok) != null, ok);
+      '/run/redis.sock']) assert.ok(redisUrlOf(ok) != null, ok);
     for (const bad of ['redis://127.0.0.1:abc', 'http://127.0.0.1', 'redis://h%41:1', `redis://:${pw}%zz@h`, '', 'unix://', 'redis://', 'redis://_h:1']) {
       assert.strictEqual(redisUrlOf(bad), null, bad);
+      assert.strictEqual(redisUrlProblem(bad), NOT_A_REDIS_URL, bad);
+    }
+    for (const unusable of ['redis+unix:///run/redis.sock', 'unix:///run/redis.sock', 'redis://h:6379/5', 'redis://h:6379?db=5']) {
+      assert.strictEqual(redisUrlOf(unusable), null, unusable);
+      assert.ok(redisUrlProblem(unusable) != null && redisUrlProblem(unusable) !== NOT_A_REDIS_URL, unusable);
     }
   });
 
