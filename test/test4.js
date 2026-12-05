@@ -1,5 +1,9 @@
 const fs = require('fs');
+const {pinRootAuth} = require('./helpers/root-auth');
+const cwdTmp = require('./helpers/test-tmp').forFile(['ch-test4-cwd-']);
 const cp = require('child_process');
+const path = require('path');
+const ROOT = path.join(__dirname, '..');
 const {stopServer, track} = require('./helpers/sandbox-server');
 const request = require('supertest');
 const {testPort} = require('./helpers/test-env');
@@ -9,6 +13,11 @@ const url = `http://127.0.0.1:${PORT}`;
 const testFiles = fs.readdirSync(`${__dirname}/load-module`);
 
 describe("Start load module test in multi thread mode", function () {
+  const rootPin = pinRootAuth();
+  // (the server's working directory, a folder of this file's own: it makes
+  // its demo auth.json there, never in the repository root)
+  let serverCwd = null;
+  before(() => { serverCwd = cwdTmp.mkdtemp('ch-test4-cwd-'); });
   this.timeout(0);
   // (the sub-tests take this at registration and read its log; the server is
   // forked in before(), once the run's private home is in place -- forked at
@@ -17,7 +26,7 @@ describe("Start load module test in multi thread mode", function () {
   const child = {log: '', proc: null};
   before(() => {
     console.log('starting countinghouse...');
-    child.proc = cp.fork("./framework.js", [
+    child.proc = cp.fork(path.join(ROOT, 'framework.js'), [
       "--bindAddr",
       "127.0.0.1",
       "--port",
@@ -27,10 +36,10 @@ describe("Start load module test in multi thread mode", function () {
       "aabbcc",
       "--workerThread",
       "--loadModule",
-      "./pre-installed-packages/echo-device-module",
+      path.join(ROOT, 'pre-installed-packages', 'echo-device-module'),
       "--loadModule",
-      "./pre-installed-packages/echo-device-client-module"
-    ], {silent: true, detached: true, windowsHide: true});
+      path.join(ROOT, 'pre-installed-packages', 'echo-device-client-module')
+    ], {cwd: serverCwd, silent: true, detached: true, windowsHide: true});
     // (recorded with the helper's own servers: the exit-time stop and the root afterAll cover it too)
     track(child.proc, PORT);
     // the sub-tests wait for the server's ready line in this (see
@@ -49,5 +58,7 @@ describe("Start load module test in multi thread mode", function () {
   testFiles.forEach((file) => {
     require(`./load-module/${file}`)(child, false);
   });
+  cwdTmp.hooks();
+  rootPin.hooks();
 });
 

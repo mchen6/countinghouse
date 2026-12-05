@@ -1,5 +1,8 @@
 const fs = require('fs');
+const {pinRootAuth} = require('./helpers/root-auth');
+const cwdTmp = require('./helpers/test-tmp').forFile(['ch-test2-cwd-']);
 const exec = require('child_process').exec;
+const ROOT = require('path').join(__dirname, '..');
 const waitForReady = require('./helpers/wait-for-ready');
 const request = require('supertest');
 const {testPort, redisFlag} = require('./helpers/test-env');
@@ -8,13 +11,18 @@ const url = `http://127.0.0.1:${testPort(9527)}`;
 const testFiles = fs.readdirSync(`${__dirname}/unit`);
 
 describe("Test started in COUNTINGHOUSE single-thread mode", () => {
+  const rootPin = pinRootAuth();
+  // (the server's working directory, a folder of this file's own: it makes
+  // its demo auth.json there, never in the repository root)
+  let serverCwd = null;
+  before(() => { serverCwd = cwdTmp.mkdtemp('ch-test2-cwd-'); });
   // (kept for after(): the private home is removed once the run ends, so the
   // server's exit is waited for, bounded, after its /shutdown)
   let server = null;
   before(function (done) {
     this.timeout(0);
     console.log('starting countinghouse...');
-    server = exec(`"./bin/countinghouse" --no-workerThread --debug --bindAddr 127.0.0.1 --port ${testPort(9527)}${redisFlag()} --debugKey aabbcc --loadModule ./pre-installed-packages/echo-device-module --loadModule ./pre-installed-packages/echo-device-client-module`, (err, stdout, stderr) =>{console.log(err)});
+    server = exec(`"${ROOT}/bin/countinghouse" --no-workerThread --debug --bindAddr 127.0.0.1 --port ${testPort(9527)}${redisFlag()} --debugKey aabbcc --loadModule "${ROOT}/pre-installed-packages/echo-device-module" --loadModule "${ROOT}/pre-installed-packages/echo-device-client-module"`, {cwd: serverCwd}, (err, stdout, stderr) =>{console.log(err)});
     waitForReady(server, done);
   });
 
@@ -33,5 +41,7 @@ describe("Test started in COUNTINGHOUSE single-thread mode", () => {
       gone.then(() => done());
     });
   });
+  cwdTmp.hooks();
+  rootPin.hooks();
 });
 
