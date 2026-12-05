@@ -21,6 +21,11 @@ const declaredAs = (p) => (WIN ? p.slice(2).split(path.sep).join('/') : p);
 const sameDrive = (p) => !WIN || p.slice(0, 2).toUpperCase() === process.cwd().slice(0, 2).toUpperCase();
 const vjoin = (...parts) => path.posix.join(...parts);
 
+// (a link read or a look refused by the test: the stubs are the file's,
+// installed and restored in its hooks; a test only says which paths they
+// refuse, cleared after it)
+const refuse = {readlink: null, lstat: null};
+
 const answer = (pr) => pr.then(() => 'ok', (e) => e.code || String(e));
 
 // W, declared writable; the folders `inner` declares, each by a path
@@ -50,6 +55,27 @@ const hostLink = (ctx, target, at) => {
 
 describe('fs-broker 48: a read-only root inside a writable root is pinned there', function() {
   this.timeout(20000);
+
+  let real = null;
+  before(() => {
+    real = {readlink: fsp.readlink, lstat: fsp.lstat};
+    fsp.readlink = async(p, ...rest) => {
+      if (refuse.readlink != null && refuse.readlink(String(p))) throw Object.assign(new Error(`refused by the test: ${p}`), {code: 'EIO'});
+      return real.readlink.call(fsp, p, ...rest);
+    };
+    fsp.lstat = async(p, ...rest) => {
+      if (refuse.lstat != null && refuse.lstat(String(p))) throw Object.assign(new Error(`refused by the test: ${p}`), {code: 'EACCES'});
+      return real.lstat.call(fsp, p, ...rest);
+    };
+  });
+  afterEach(() => {
+    refuse.readlink = null;
+    refuse.lstat = null;
+  });
+  after(() => {
+    fsp.readlink = real.readlink;
+    fsp.lstat = real.lstat;
+  });
 
   for (const mode of ['enforce', 'audit']) {
     describe(mode, () => {
@@ -200,6 +226,16 @@ describe('fs-broker 48: a read-only root inside a writable root is pinned there'
         assert.deepStrictEqual(ns.refusedAtStart.map((r) => r.path), [vjoin(V, 'vendor')]);
       });
 
+      it('an inner root with a file on its way is refused as one that can\'t be checked, not one to create', async function() {
+        const t = await setup(this, mode, [['x/vendor', 'r']], (W) => { fs.writeFileSync(path.join(W, 'x'), 'a file'); });
+        if (t == null) return;
+        try {
+          const vendor = vjoin(t.V, 'x/vendor');
+          assert.deepStrictEqual(t.namespace.refusedAtStart, [{path: vendor,
+            reason: `is inside ${t.V}, which the module can write, and its path can't be checked: ${path.join(t.W, 'x', 'vendor')} can't be checked (ENOTDIR)`}]);
+        } finally { await t.done(); }
+      });
+
       it('an inner root whose path can\'t be checked is refused, and says what failed', async function() {
         if (WIN) return this.skip(); // (a link read refused by a stub: the POSIX walk)
         const t0 = await setup(this, mode, [], (W) => {
@@ -207,21 +243,14 @@ describe('fs-broker 48: a read-only root inside a writable root is pinned there'
           fs.symlinkSync('real', path.join(W, 'ln'));
         });
         const ln = path.join(t0.W, 'ln');
-        const readlink = fsp.readlink;
-        fsp.readlink = async(p, ...rest) => {
-          if (p === ln) throw Object.assign(new Error('refused by the test'), {code: 'EIO'});
-          return readlink.call(fsp, p, ...rest);
-        };
+        refuse.readlink = (p) => p === ln;
         try {
           const ns = createNamespace({moduleRoot: t0.dirs.app, dataDir: t0.dirs.data, tmpDir: t0.dirs.tmp, mode,
             declared: [{path: t0.W, access: 'rw'}, {path: path.join(ln, 'vendor'), access: 'r'}], protectedPaths: []});
           await ns.prepare();
           assert.deepStrictEqual(ns.refusedAtStart, [{path: path.join(ln, 'vendor'),
             reason: `is inside ${t0.W}, which the module can write, and its path can't be checked: the link ${ln} can't be read (EIO)`}]);
-        } finally {
-          fsp.readlink = readlink;
-          await t0.done();
-        }
+        } finally { await t0.done(); }
       });
 
       // (on a restart the links in W can be the module's own: past one, the
@@ -230,22 +259,37 @@ describe('fs-broker 48: a read-only root inside a writable root is pinned there'
         if (WIN) return this.skip(); // (a look refused by a stub: the POSIX walk)
         const t = await setup(this, mode, [], (W) => { fs.mkdirSync(path.join(W, 'odd-TEXT-dir', 'vendor'), {recursive: true}); });
         if (t == null) return;
-        const lstat = fsp.lstat;
         try {
           await t.broker.handle('symlink', ['odd-TEXT-dir', `${t.V}/ln`]);
-          fsp.lstat = async(p, ...rest) => {
-            if (String(p).includes('odd-TEXT')) throw Object.assign(new Error('refused by the test odd-TEXT'), {code: 'EACCES'});
-            return lstat.call(fsp, p, ...rest);
-          };
+          refuse.lstat = (p) => p.includes('odd-TEXT');
           const ns = createNamespace({moduleRoot: t.dirs.app, dataDir: t.dirs.data, tmpDir: t.dirs.tmp, mode,
             declared: [{path: t.V, access: 'rw'}, {path: vjoin(t.V, 'ln/vendor'), access: 'r'}], protectedPaths: []});
           await ns.prepare();
           assert.deepStrictEqual(ns.refusedAtStart, [{path: vjoin(t.V, 'ln/vendor'),
             reason: `is inside ${t.V}, which the module can write, and its path can't be checked`}]);
-        } finally {
-          fsp.lstat = lstat;
-          await t.done();
-        }
+        } finally { await t.done(); }
+      });
+
+      // (a name outside every writable root that can't be looked at is
+      // taken where realpath puts it; landing in W, that would skip the
+      // folders on the way there, left unpinned)
+      it('an inner root reached through a name outside W that can\'t be looked at, landing in W, is refused', async function() {
+        if (WIN) return this.skip(); // (a look refused by a stub: the POSIX walk)
+        const t = await setup(this, mode, [], (W) => { fs.mkdirSync(path.join(W, 'a', 'b', 'vendor'), {recursive: true}); });
+        if (t == null) return;
+        const out = path.join(path.dirname(t.W), 'out');
+        fs.mkdirSync(out);
+        const ln = path.join(out, 'ln');
+        fs.symlinkSync(path.join(t.W, 'a', 'b'), ln);
+        try {
+          refuse.lstat = (p) => p === ln;
+          const ns = createNamespace({moduleRoot: t.dirs.app, dataDir: t.dirs.data, tmpDir: t.dirs.tmp, mode,
+            declared: [{path: t.V, access: 'rw'}, {path: path.join(ln, 'vendor'), access: 'r'}], protectedPaths: []});
+          await ns.prepare();
+          refuse.lstat = null;
+          assert.deepStrictEqual(ns.refusedAtStart, [{path: path.join(ln, 'vendor'),
+            reason: `is inside ${t.V}, which the module can write, and its path can't be checked: ${ln} can't be checked (EACCES)`}]);
+        } finally { await t.done(); }
       });
 
       it('a writable root inside a writable one is neither refused nor pinned', async function() {
@@ -300,12 +344,8 @@ describe('fs-broker 48: a read-only root inside a writable root is pinned there'
     // (a link read refused by a stub, for the second)
     const stubbed = async(ctx, mode, fn) => {
       if (kind !== 'isn\'t there yet' && WIN) return ctx.skip(); // (the POSIX walk)
-      const readlink = fsp.readlink;
-      fsp.readlink = async(p, ...rest) => {
-        if (String(p).endsWith(`${path.sep}ln`)) throw Object.assign(new Error('refused by the test'), {code: 'EIO'});
-        return readlink.call(fsp, p, ...rest);
-      };
-      try { return await fn(); } finally { fsp.readlink = readlink; }
+      refuse.readlink = (p) => p.endsWith(`${path.sep}ln`);
+      return fn();
     };
     it(`enforce: a read-only folder inside a writable one that ${kind} refuses the spawn, saying why`, async function() {
       await stubbed(this, 'enforce', async() => {
