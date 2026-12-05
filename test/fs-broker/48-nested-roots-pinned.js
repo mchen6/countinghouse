@@ -24,7 +24,7 @@ const vjoin = (...parts) => path.posix.join(...parts);
 // (a link read or a look refused by the test: the stubs are the file's,
 // installed and restored in its hooks; a test only says which paths they
 // refuse, or that file ids are none, cleared after it)
-const refuse = {readlink: null, lstat: null, ids: false, realpath: null, realpathTo: null, stat: null};
+const refuse = {readlink: null, lstat: null, ids: false, realpath: null, realpathTo: null, stat: null, code: 'EACCES'};
 // (the host paths symlink and link were asked of the system at, this test)
 const reached = [];
 
@@ -64,7 +64,7 @@ describe('fs-broker 48: a read-only root inside a writable root is pinned there'
     // (refuse.realpath: refused; refuse.realpathTo: another answer, or null)
     fsp.realpath = async(p, ...rest) => {
       const at = String(p);
-      if (refuse.realpath != null && refuse.realpath(at)) throw Object.assign(new Error(`refused by the test: ${at}`), {code: 'EACCES'});
+      if (refuse.realpath != null && refuse.realpath(at)) throw Object.assign(new Error(`refused by the test: ${at}`), {code: refuse.code});
       const to = refuse.realpathTo != null ? refuse.realpathTo(at) : null;
       return to != null ? to : real.realpath.call(fsp, p, ...rest);
     };
@@ -81,7 +81,7 @@ describe('fs-broker 48: a read-only root inside a writable root is pinned there'
       return real.readlink.call(fsp, p, ...rest);
     };
     fsp.lstat = async(p, ...rest) => {
-      if (refuse.lstat != null && refuse.lstat(String(p))) throw Object.assign(new Error(`refused by the test: ${p}`), {code: 'EACCES'});
+      if (refuse.lstat != null && refuse.lstat(String(p))) throw Object.assign(new Error(`refused by the test: ${p}`), {code: refuse.code});
       return real.lstat.call(fsp, p, ...rest);
     };
   });
@@ -92,6 +92,7 @@ describe('fs-broker 48: a read-only root inside a writable root is pinned there'
     refuse.realpath = null;
     refuse.realpathTo = null;
     refuse.stat = null;
+    refuse.code = 'EACCES';
     reached.length = 0;
   });
   after(() => {
@@ -458,6 +459,66 @@ describe('fs-broker 48: a read-only root inside a writable root is pinned there'
         } finally { await t.done(); }
       });
 
+      // (Node's permission model refuses every name outside its grants,
+      // the folders above a declared one included: outside every folder the
+      // module can write, which are all granted)
+      it('an inner root below names the permission model refuses is walked on; one found then in W is refused', async function() {
+        if (WIN) return this.skip(); // (looks refused by a stub: the POSIX walk)
+        const t = await setup(this, mode, [], (W) => { fs.mkdirSync(path.join(W, 'a', 'vendor'), {recursive: true}); });
+        if (t == null) return;
+        const out = path.join(path.dirname(t.W), 'out');
+        const ln = path.join(out, 'ln');
+        try {
+          fs.mkdirSync(path.join(out, 'ro'), {recursive: true});
+          fs.symlinkSync(path.join(t.W, 'a'), ln);
+          refuse.code = 'ERR_ACCESS_DENIED';
+          refuse.lstat = (p) => p === out || p === ln;
+          refuse.realpath = (p) => p === out || p === ln;
+          const ns = createNamespace({moduleRoot: t.dirs.app, dataDir: t.dirs.data, tmpDir: t.dirs.tmp, mode,
+            declared: [{path: t.V, access: 'rw'}, {path: path.join(out, 'ro'), access: 'r'}, {path: path.join(ln, 'vendor'), access: 'r'}], protectedPaths: []});
+          await ns.prepare();
+          refuse.lstat = null;
+          refuse.realpath = null;
+          assert.deepStrictEqual(ns.refusedAtStart, [{path: path.join(ln, 'vendor'),
+            reason: `is inside ${t.V}, which the module can write, and its path can't be checked`}]);
+        } finally { await t.done(); }
+      });
+
+      // (Windows follows 63 links, so past 40 the rest could lead anywhere)
+      it('an inner root through more than 40 links outside every writable root is refused on Windows only', async function() {
+        const t = await setup(this, mode, [], () => {});
+        if (t == null) return;
+        const out = path.join(path.dirname(t.W), 'out');
+        try {
+          fs.mkdirSync(path.join(out, 'x', 'vendor'), {recursive: true});
+          for (let i = 1; i <= 41; i++) {
+            if (!hostLink(this, i === 41 ? 'x' : `l${i + 1}`, path.join(out, `l${i}`))) return;
+          }
+          const ns = createNamespace({moduleRoot: t.dirs.app, dataDir: t.dirs.data, tmpDir: t.dirs.tmp, mode,
+            declared: [{path: t.V, access: 'rw'}, {path: path.join(out, 'l1', 'vendor'), access: 'r'}], protectedPaths: []});
+          await ns.prepare();
+          assert.deepStrictEqual(ns.refusedAtStart, WIN ? [{path: path.join(out, 'l1', 'vendor'),
+            reason: 'can\'t be checked (more than 40 links along the way), and its path may pass through a folder the module can write'}] : []);
+        } finally { await t.done(); }
+      });
+
+      // (with ids, a place by its exact spelling: where the volume tells
+      // cases apart, a folder by another case is another, the module's own)
+      it('with file ids, a folder by another case than a pinned one, another folder, is free', async function() {
+        const t = await setup(this, mode, [['x/vendor', 'r']], (W) => { fs.mkdirSync(path.join(W, 'x', 'vendor'), {recursive: true}); });
+        if (t == null) return;
+        try {
+          try { fs.mkdirSync(path.join(t.W, 'X')); } catch (e) {
+            if (e.code === 'EEXIST') return this.skip(); // (a volume that folds case)
+            throw e;
+          }
+          // (as the darwin and Windows rules fold names)
+          t.broker.homeRules = Object.assign({}, t.broker.homeRules, {key: (q) => q.toUpperCase()});
+          assert.strictEqual(await answer(t.broker.handle('rename', [`${t.V}/X`, `${t.V}/y`])), 'ok');
+          assert.strictEqual(await answer(t.broker.handle('rename', [`${t.V}/x`, `${t.V}/z`])), 'EBUSY');
+        } finally { await t.done(); }
+      });
+
       // (a walk that ends elsewhere than the root's real path, as realpath
       // gave it at start)
       it('an inner root whose walk ends elsewhere than its real path is refused, saying nothing more', async function() {
@@ -623,6 +684,38 @@ describe('fs-broker 48: a read-only root inside a writable root is pinned there'
       });
     });
   }
+
+  // (Node's permission model, as --hardened runs the server: every folder
+  // above a declared one is refused to lstat and realpath alike, by its path
+  // as given; a child granted what --hardened grants, and the folders)
+  it('under Node\'s permission model, a read-only folder below refused names starts; one whose path leads into W is refused', async function() {
+    if (WIN) return this.skip(); // (the POSIX walk, as the stubbed rows)
+    if (!process.allowedNodeEnvironmentFlags.has('--permission')) return this.skip();
+    const {permissionFlags} = require('../../lib/hardened-launch');
+    const {execFileSync} = require('child_process');
+    const base = fs.realpathSync(outTmp.mkdtemp('nested-spawn-'));
+    const w = path.join(base, 'W');
+    const ro = path.join(base, 'out', 'ro');
+    const ln = path.join(base, 'out', 'ln');
+    const through = path.join(ln, 'vendor');
+    const dirs = {moduleRoot: path.join(base, 'app'), dataDir: path.join(base, 'data'), tmpDir: path.join(base, 'tmp')};
+    fs.mkdirSync(path.join(w, 'a', 'vendor'), {recursive: true});
+    fs.mkdirSync(ro, {recursive: true});
+    Object.values(dirs).forEach((d) => fs.mkdirSync(d));
+    // (the operator's link, outside W and not granted, into W)
+    if (!hostLink(this, path.join(w, 'a'), ln)) return;
+    const install = path.resolve(__dirname, '..', '..');
+    const flags = permissionFlags({modulePath: path.join(base, 'modules'), moduleDataPath: path.join(base, 'store')}, install, base)
+      .concat([w, ro, through].concat(Object.values(dirs)).map((p) => `--allow-fs-read=${p}`));
+    const child = 'const [lib, cfg] = process.argv.slice(1); const ns = require(lib).createNamespace(JSON.parse(cfg));' +
+      ' ns.prepare().then(() => process.stdout.write(JSON.stringify(ns.refusedAtStart)));';
+    const refused = (declared) => JSON.parse(execFileSync(process.execPath, flags.concat(['-e', child, path.join(install, 'lib', 'fs-broker', 'namespace.js'),
+      JSON.stringify(Object.assign({mode: 'enforce', declared, protectedPaths: []}, dirs))]), {encoding: 'utf8', timeout: 30000}));
+    // (the folders above it refused to the walk, as written: nothing in W;
+    // then through the operator's link into W)
+    assert.deepStrictEqual([refused([{path: w, access: 'rw'}, {path: ro, access: 'r'}]), refused([{path: w, access: 'rw'}, {path: through, access: 'r'}])],
+      [[], [{path: through, reason: `is inside ${w}, which the module can write, and its path can't be checked`}]]);
+  });
 
   it('off decides nothing: an inner root that isn\'t there is kept, and nothing is pinned', async function() {
     const t = await setup(this, 'off', [['x/vendor', 'r'], ['p/q', 'r']], (W) => { fs.mkdirSync(path.join(W, 'p', 'q'), {recursive: true}); });
