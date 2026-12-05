@@ -488,12 +488,13 @@ describe('fs-broker 48: a read-only root inside a writable root is pinned there'
           refuse.lstat = null;
           refuse.realpath = null;
           // (a folder found in W; one not there, whose place is unknown; a
-          // link, whose own place is unknown, leading into W. Not below a
-          // folder realpath gave, out/ro, nor a link leading outside W)
+          // link, whose own place is unknown, into W or not. Not one not there
+          // below a folder realpath gave, out/ro)
           assert.deepStrictEqual(ns.refusedAtStart, [
             {path: path.join(ln, 'vendor'), reason: `is inside ${t.V}, which the module can write, and its path can't be checked`},
             {path: path.join(ln, 'none'), reason: 'can\'t be checked, and its path may pass through a folder the module can write'},
-            {path: path.join(ln, 'lk'), reason: `is inside ${t.V}, which the module can write, and its path can't be checked`}]);
+            {path: path.join(ln, 'lk'), reason: `is inside ${t.V}, which the module can write, and its path can't be checked`},
+            {path: path.join(out, 'olk'), reason: 'can\'t be checked, and its path may pass through a folder the module can write'}]);
         } finally { await t.done(); }
       });
 
@@ -598,6 +599,8 @@ describe('fs-broker 48: a read-only root inside a writable root is pinned there'
             if (e.code === 'EEXIST') return this.skip(); // (a volume that folds case)
             throw e;
           }
+          // (the ids branch: a volume that gives them)
+          if (!identity.known(await require('../../lib/file-identity').identStat(path.join(t.W, 'ln')))) return this.skip();
           // (as the darwin and Windows rules fold names)
           t.broker.homeRules = Object.assign({}, t.broker.homeRules, {key: (q) => q.toUpperCase()});
           assert.strictEqual(await answer(t.broker.handle('rename', [`${t.V}/LN`, `${t.V}/y`])), 'EBUSY');
@@ -757,13 +760,15 @@ describe('fs-broker 48: a read-only root inside a writable root is pinned there'
       JSON.stringify(Object.assign({mode, declared, protectedPaths: []}, dirs))]), {encoding: 'utf8', timeout: 30000}));
     const inW = `is inside ${w}, which the module can write, and its path can't be checked`;
     // (the folders above it refused to the walk, as written: nothing in W,
-    // nor one not there below it, nor a link leading outside W; then
-    // through the operator's link into W: a folder, one not there, a link
-    // -- in both modes, audit saying what enforce refuses)
+    // nor one not there below a folder realpath gave; then through the
+    // operator's link into W: a folder, one not there, a link; and a link
+    // past refused names, wherever it leads -- in both modes, audit saying
+    // what enforce refuses)
     for (const mode of ['enforce', 'audit']) {
-      assert.deepStrictEqual([refused(mode, [{path: w, access: 'rw'}, {path: ro, access: 'r'}, {path: later, access: 'r'}, {path: olk, access: 'r'}]),
-        refused(mode, [{path: w, access: 'rw'}, {path: through, access: 'r'}, {path: none, access: 'r'}, {path: lk, access: 'r'}])],
-      [[], [{path: through, reason: inW}, {path: none, reason: 'can\'t be checked, and its path may pass through a folder the module can write'}, {path: lk, reason: inW}]], mode);
+      const blind = 'can\'t be checked, and its path may pass through a folder the module can write';
+      assert.deepStrictEqual([refused(mode, [{path: w, access: 'rw'}, {path: ro, access: 'r'}, {path: later, access: 'r'}]),
+        refused(mode, [{path: w, access: 'rw'}, {path: through, access: 'r'}, {path: none, access: 'r'}, {path: lk, access: 'r'}, {path: olk, access: 'r'}])],
+      [[], [{path: through, reason: inW}, {path: none, reason: blind}, {path: lk, reason: inW}, {path: olk, reason: blind}]], mode);
     }
   });
 
