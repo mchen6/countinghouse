@@ -557,6 +557,18 @@ any module code). Stops:
   the kinds whose `open(fd)` is guarded; Node's `listen` takes a TCP handle
   as one and reads another's descriptor): a module has no need to listen
   on one;
+- listening on a path (a Unix socket, an abstract name, a Windows named
+  pipe), whatever the entry point (`net`, `http`, `https`, `http2` and
+  `tls` servers, or a pipe handle a module builds): refused with `EACCES`
+  under `enforce`, whether or not anything is at the path, so a module
+  neither makes a socket nor learns what is there; logged under `audit`,
+  with the name as the bind takes it (a relative one resolved from the
+  process's directory), cut to 200 characters. The bind on the Pipe handle
+  prototype, where every such listen ends, is locked in every mode, so a
+  module can't replace it. If the Node in use has no bind on its Pipe
+  handle, the module does not start under `enforce`. The main thread,
+  where the runtime's own session socket listens, is not affected.
+  Listening on a TCP port is unchanged;
 - the Redis endpoint (R2-1, part 2: `--redisUrl`'s host and port): refused
   with `EACCES` in `audit` and `enforce`, under its configured host in every
   spelling of that address (`10.5` for `10.0.0.5`, and its IPv4-mapped and
