@@ -513,4 +513,26 @@ describe('fs-broker 10: permission grants that share a prefix', function() {
     assert.strictEqual(err && err.code, 'MODULE_SANDBOX_REFUSED', String(err && err.message));
     assert.match(err.message, /cannot resolve the module's data directory/);
   });
+
+  // (audit under --hardened refuses it, as enforce does: never a data
+  // directory left unjudged)
+  it('under audit with --hardened, a data directory that can\'t be resolved refuses the spawn, as under enforce', async function() {
+    if (process.platform === 'win32' || process.getuid() === 0) return this.skip();
+    const {createForWorker} = require('../../lib/fs-broker');
+    base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-fsb10-unres-h-')));
+    const mod = path.join(base, 'mod');
+    const store = path.join(base, 'store');
+    fs.mkdirSync(mod, {recursive: true});
+    fs.mkdirSync(path.join(store, 'm'), {recursive: true});
+    fs.writeFileSync(path.join(mod, 'package.json'), '{"name": "m"}');
+    fs.chmodSync(store, 0o000);
+    let err = null;
+    try {
+      const fsb = await createForWorker({name: 'm', mode: 'audit', modulePath: mod, declared: [],
+        options: {moduleDataPath: store, modulePath: base, hardened: true}, report: () => {}});
+      await fsb.bridge.close();
+    } catch (e) { err = e; } finally { fs.chmodSync(store, 0o700); }
+    assert.strictEqual(err && err.code, 'MODULE_SANDBOX_REFUSED', String(err && err.message));
+    assert.match(err.message, /cannot resolve the module's data directory/);
+  });
 });
