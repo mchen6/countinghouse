@@ -94,8 +94,8 @@ describe('sandbox 09: --hardened', function() {
     it(`a hand-over that is not one (${what}) stops the relaunched server with exit 2`, async () => {
       const {spawn} = require('child_process');
       const r = await new Promise((resolve, reject) => {
-        // (--allow-worker: the relaunch's own, which reads the hand-over through a worker)
-        const child = spawn(process.execPath, ['--permission', `--allow-fs-read=${ROOT}`, '--allow-worker', path.join(ROOT, 'framework.js'), '--stdio=true', '--workerThread', '--moduleSandbox', 'enforce'],
+        // (the relaunch's own grants for reading the hand-over)
+        const child = spawn(process.execPath, ['--permission', `--allow-fs-read=${ROOT}`, ...require('../../lib/hardened-launch').readerFlags(), path.join(ROOT, 'framework.js'), '--stdio=true', '--workerThread', '--moduleSandbox', 'enforce'],
           {cwd: ROOT, env: Object.assign({}, process.env, require('../../lib/hardened-realpaths').childEnv()),
             stdio: sent === null ? ['pipe', 'pipe', 'pipe'] : ['pipe', 'pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32'});
         let stderr = '';

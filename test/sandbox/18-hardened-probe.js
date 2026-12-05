@@ -104,6 +104,8 @@ describe('sandbox 18: --hardened grant probe', function() {
   it('passes --allow-net exactly when this Node has the flag', () => {
     const flags = hardened.permissionFlags({modulePath: '/m', moduleDataPath: '/d', debug: true, localModulePath: '/m/x'}, '/install', '/');
     assert.strictEqual(flags.includes('--allow-net'), process.allowedNodeEnvironmentFlags.has('--allow-net'), flags.join(' '));
+    // (the tests' own receiving children take these: the relaunch gives them all)
+    for (const f of hardened.readerFlags()) assert.ok(flags.includes(f), `${f}: ${flags.join(' ')}`);
   });
 
   it('a probe that cannot run refuses, saying so', () => {

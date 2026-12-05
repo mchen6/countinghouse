@@ -948,7 +948,7 @@ describe('stdio 14: countinghouse_settings', () => {
     // hand-over in a file, 'stdin': none, with a hand-over on stdin) -> what
     // receive did, and when; a child still running at `bound` ms is killed
     // and reported as hung. maxBytes: receive's bound on the size
-    const childTakes = (marker, fd3, {nodeArgs = ['--permission', `--allow-fs-read=${path.dirname(LIB)}`, '--allow-worker'], bound = 10000, maxBytes} = {}) => new Promise((resolve) => {
+    const childTakes = (marker, fd3, {nodeArgs = ['--permission', `--allow-fs-read=${path.dirname(LIB)}`, ...require('../../lib/hardened-launch').readerFlags()], bound = 10000, maxBytes} = {}) => new Promise((resolve) => {
       const dir = tmpDirs.mkdtemp('ch-settings-');
       const junk = path.join(dir, 'junk');
       fs.writeFileSync(junk, fd3 === 'handed-file' ? handedOver : 'not a hand-over');
