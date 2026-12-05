@@ -115,6 +115,27 @@ describe('validation 13: the start line\'s options', () => {
     assert.match(o.redisUrl, /127\.0\.0\.1:9749/);
   });
 
+  // A query may carry a password (node_redis takes ?password=), and a start
+  // that doesn't use the Redis store logs --redisUrl without refusing it: the
+  // query is shown as "?…". A socket path, which --redisUrl takes, is shown
+  // as itself.
+  it('shows no query of either URL, and a --redisUrl socket path as its path', () => {
+    const secret = `pw${'Q'.repeat(8)}`;
+    cli.setOptions({workerThread: false, debug: true, authProvider: 'couchdb', dbUrl: `http://127.0.0.1:5984/?password=${secret}`,
+      redisUrl: `redis://127.0.0.1:9749/?password=${secret}`});
+    let o = cli.getOptionsForLog();
+    assert.ok(!JSON.stringify(o).includes(secret), JSON.stringify({dbUrl: o.dbUrl, redisUrl: o.redisUrl}));
+    assert.strictEqual(o.redisUrl, 'redis://127.0.0.1:9749/?…');
+    assert.strictEqual(o.dbUrl, 'http://127.0.0.1:5984/?…');
+    cli.setOptions({workerThread: false, redisUrl: '/run/my redis/redis.sock'});
+    o = cli.getOptionsForLog();
+    assert.strictEqual(o.redisUrl, '/run/my redis/redis.sock');
+    // (one node_redis reads as a host, with a user and password: never shown)
+    cli.setOptions({workerThread: false, redisUrl: `//u:${secret}@127.0.0.1:9749`});
+    o = cli.getOptionsForLog();
+    assert.strictEqual(o.redisUrl, '(not a URL)');
+  });
+
   // The map is announced on its own lines once it is in effect (framework.js,
   // "remote origin mapped: ... (acceptance only)"); the start line, logged
   // first, does not repeat it.
