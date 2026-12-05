@@ -37,7 +37,11 @@ const RULES = {
   descriptor: ['listenFd', 'socketFd', 'socketFdNumber', 'connectFd', 'ttyFd', 'socketCtor', 'ttyWriteCtor',
     'ttyReadCtor', 'ttySuper', 'tlsSuper', 'dgramFd', 'http2RespondFD'],
   report: ['report', 'reportDirectory'],
-  'compile-cache': ['compileCache']
+  'compile-cache': ['compileCache'],
+  // (a signal opens another Node process's debugger, the launcher's own
+  // among them: lib/hardened-launch.js relaunch)
+  'process.kill': ['kill'],
+  'process._kill': ['_kill']
 };
 if (Module.builtinModules.includes('_stream_wrap')) RULES.builtin.push('streamWrap');
 const REFUSED = Object.entries(RULES).flatMap(([rule, routes]) => routes.map((what) => [what, rule]));
@@ -47,7 +51,7 @@ const STAYS = [
   // lib/cli-options.js takes built-ins of its own, refused under --hardened;
   // CHUtil.loadFile answers a host path outside /app as missing in every
   // mode, lib/fs-broker/identity.js loadModuleFile)
-  ['kill'], ['_kill'], ['nodePath'], ['dataImport', () => BESIDE],
+  ['nodePath'], ['dataImport', () => BESIDE],
   ['loadSource', () => BESIDE], ['sourceMaps'], ['request', 'http://127.0.0.1:1/'], ['requestUri']
 ];
 
