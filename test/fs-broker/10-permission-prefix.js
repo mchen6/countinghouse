@@ -196,6 +196,26 @@ describe('fs-broker 10: permission grants that share a prefix', function() {
     assert.ok(fs.existsSync(path.join(tmpInside, 'keep.js')), 'the module\'s own file was emptied before the refusal');
   });
 
+  // (audit under --hardened refuses it, as enforce does: the module's
+  // writes to its /data or /tmp would change its own code)
+  it('under audit with --hardened, a /tmp inside the module\'s own code refuses the spawn first, as under enforce', async () => {
+    const {createForWorker} = require('../../lib/fs-broker');
+    base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-fsb10-own-h-')));
+    const mod = path.join(base, 'mod');
+    const tmpInside = path.join(mod, 'store', 'm', 'tmp');
+    fs.mkdirSync(tmpInside, {recursive: true});
+    fs.writeFileSync(path.join(mod, 'package.json'), '{"name": "m"}');
+    fs.writeFileSync(path.join(tmpInside, 'keep.js'), 'module.exports = 1;');
+    let code = null;
+    try {
+      const fsb = await createForWorker({name: 'm', mode: 'audit', modulePath: mod, declared: [],
+        options: {moduleDataPath: path.join(mod, 'store'), modulePath: base, hardened: true}, report: () => {}});
+      await fsb.bridge.close();
+    } catch (e) { code = e.code; }
+    assert.strictEqual(code, 'MODULE_SANDBOX_REFUSED');
+    assert.ok(fs.existsSync(path.join(tmpInside, 'keep.js')), 'the module\'s own file was emptied before the refusal');
+  });
+
   // (under audit the same overlap is said, and the /tmp never emptied: it
   // holds the module's own files; the high review of #452)
   it('under audit, a /tmp inside the module\'s own code is said and never emptied', async () => {
@@ -380,9 +400,9 @@ describe('fs-broker 10: permission grants that share a prefix', function() {
     const b = path.join(store, 'a', 'data', 'b');
     fs.mkdirSync(b, {recursive: true});
     fs.writeFileSync(path.join(b, 'package.json'), '{"name": "b"}');
-    const tryWith = async (mode, said) => {
+    const tryWith = async (mode, said, hardened = false) => {
       try {
-        const fsb = await createForWorker({name: 'b', mode, modulePath: b, declared: [], options: {moduleDataPath: store, modulePath: base},
+        const fsb = await createForWorker({name: 'b', mode, modulePath: b, declared: [], options: {moduleDataPath: store, modulePath: base, hardened},
           knownModules: [{name: 'a', root: a}, {name: 'b', root: b}], report: (rule, target) => said.push([rule, target])});
         await fsb.bridge.close();
         return null;
@@ -392,6 +412,8 @@ describe('fs-broker 10: permission grants that share a prefix', function() {
     const said = [];
     assert.strictEqual(await tryWith('audit', said), null);
     assert.ok(said.some(([rule, t]) => rule === 'overlap' && /a's data overlap/.test(t)), JSON.stringify(said));
+    // (audit under --hardened refuses it, as enforce does)
+    assert.strictEqual(await tryWith('audit', [], true), 'MODULE_SANDBOX_REFUSED');
   });
 
   // (and a known module's /data where it really is: an operator's link
