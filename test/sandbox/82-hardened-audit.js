@@ -242,6 +242,49 @@ describe('sandbox 82: an fs key the broker can\'t lock, under audit', function()
       await waitFor(() => server.output.includes(`sandbox-probe ${SAID} -- audit continues`), 20000, 'the report');
     });
   });
+
+  tmp.hooks();
+});
+
+// The --hardened launcher runs without --permission: SIGUSR1 to it would
+// open its debugger, whose code runs with the launcher's rights. It keeps a
+// listener for the signal, which Node then delivers to it in place of
+// opening the debugger, and starts the server with --disable-sigusr1 where
+// Node has the flag (lib/hardened-launch.js relaunch). Windows has no
+// SIGUSR1. (--inspect-port=0: a debugger opened by a regression takes a
+// free port, never a fixed one.)
+describe('sandbox 82: the --hardened launcher and SIGUSR1', function() {
+  this.timeout(120000);
+  let server = null;
+  const port = testPort(9874);
+  before(async () => {
+    const root = moduleRoot();
+    server = await startServer(port, ['--debug', '--debugKey', KEY, '--workerThread', '--hardened', '--authoringTools',
+      '--moduleSandbox', 'audit', '--modulePath', root, '--loadModule', path.join(root, 'sandbox-probe')],
+      {nodeArgs: ['--inspect-port=0']});
+  });
+  after(() => stopServer(server));
+
+  it('opens no debugger in the launcher, and the server keeps serving', async function() {
+    if (process.platform === 'win32') this.skip();
+    process.kill(server.pid, 'SIGUSR1');
+    // (the debugger says so at once when it opens: a bound on that line)
+    const opened = await waitFor(() => server.output.includes('Debugger listening'), 3000, 'a debugger').then(() => true, () => false);
+    assert.strictEqual(opened, false, server.output.split('\n').filter((l) => l.includes('Debugger')).join('\n'));
+    const r = await mcpCall(port, KEY, TOOL, {what: 'nodePath'});
+    assert.strictEqual(r.isError, false, JSON.stringify(r));
+  });
+
+  it('starts the server with --disable-sigusr1 where Node has it', function() {
+    if (process.platform !== 'linux') this.skip();
+    const children = fs.readFileSync(`/proc/${server.pid}/task/${server.pid}/children`, 'utf8').trim().split(/\s+/).filter(Boolean);
+    assert.strictEqual(children.length, 1, `the launcher's children: ${children.join(' ')}`);
+    const argv = fs.readFileSync(`/proc/${children[0]}/cmdline`, 'utf8').split('\0');
+    assert.ok(argv.includes('--permission'), argv.join(' '));
+    assert.strictEqual(argv.includes('--disable-sigusr1'), process.allowedNodeEnvironmentFlags.has('--disable-sigusr1'), argv.join(' '));
+  });
+
+  tmp.hooks();
 });
 
 // The lockdown alone, installed in a worker: the fact is read from the
