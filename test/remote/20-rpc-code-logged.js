@@ -41,38 +41,43 @@ describe('remote 20: a remote\'s JSON-RPC error code is logged only when JSON-RP
   const LOG = require('../../lib/logger');
   const CHUtil = require('../../lib/countinghouse-util');
   let remote = null;
-  let savedCi = null;
-  let savedCredentials = null;
-  let savedOptions = null;
-  let savedI = null;
+  // (each change before() makes, undone in after(), last first)
+  const undo = [];
   const logged = [];
   // (process-wide state set here and put back in after(): options, the
   // credentials allowance, the logger's lines)
   before(async () => {
     require('../../lib/logger').createLogger();
-    savedOptions = require('../helpers/options-scope').snapshot();
-    savedCredentials = credentials.snapshot();
+    const options = require('../helpers/options-scope').snapshot();
+    undo.push(() => require('../helpers/options-scope').restore(options));
+    const allowed = credentials.snapshot();
+    undo.push(() => credentials.restore(allowed));
     cli.setOptions({workerThread: false, debug: true});
     const file = path.join(tmpDirs.mkdtemp('ch-remote-20a-'), 'remote-credentials.json');
     fs.writeFileSync(file, JSON.stringify({[`http://127.0.0.1:${REMOTE}`]: ['CH_TEST_REMOTE_TOKEN']}));
     credentials.configure(file);
+    const token = process.env.CH_TEST_REMOTE_TOKEN;
+    undo.push(() => { if (token === undefined) delete process.env.CH_TEST_REMOTE_TOKEN; else process.env.CH_TEST_REMOTE_TOKEN = token; });
     process.env.CH_TEST_REMOTE_TOKEN = TOKEN;
-    savedI = LOG.I;
+    const I = LOG.I;
+    undo.push(() => { LOG.I = I; });
     LOG.I = (line) => logged.push(String(line));
     // (a store that records every charge at once)
-    savedCi = CHUtil.ci;
+    const ci = CHUtil.ci;
+    undo.push(() => { CHUtil.ci = ci; });
     CHUtil.ci = {recordCall: (key, tool, cost, cb) => cb(null, {})};
     remote = await startRemoteServer(REMOTE);
+    undo.push(() => remote.close());
     registry.register('rpc-probe', probeAt(REMOTE));
+    undo.push(() => registry.unregister('rpc-probe'));
   });
+  // (every change undone, whatever before() reached, and whatever an undo throws)
   after(async () => {
-    LOG.I = savedI;
-    CHUtil.ci = savedCi;
-    await registry.unregister('rpc-probe');
-    if (remote != null) await remote.close();
-    credentials.restore(savedCredentials);
-    require('../helpers/options-scope').restore(savedOptions);
-    delete process.env.CH_TEST_REMOTE_TOKEN;
+    let first = null;
+    while (undo.length > 0) {
+      try { await undo.pop()(); } catch (e) { if (first == null) first = e; }
+    }
+    if (first != null) throw first;
   });
 
   // the call, failed as the remote answers in this mode, and the log line it
@@ -97,7 +102,7 @@ describe('remote 20: a remote\'s JSON-RPC error code is logged only when JSON-RP
       // chance -- the address, the byte count)
       if (Math.abs(code) > 1e6) assert.ok(!line.includes(String(Math.abs(code))), `${code}: ${line}`);
       assert.ok(!/HTTP/.test(line), `${code}: ${line}`);
-      assert.ok(/: REMOTE_PROTOCOL: a JSON-RPC error code the server chose \(not logged\) from /.test(line), `${code}: ${line}`);
+      assert.ok(/: REMOTE_PROTOCOL: a JSON-RPC error code the server chose from /.test(line), `${code}: ${line}`);
     }
   });
 
