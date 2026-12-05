@@ -20,7 +20,7 @@ the auth config.
   - A query (`?…`) set connection options, such as another socket or a password. Give a password before the host (`redis://:<password>@host:6379`).
   - A `--redisUrl` beginning `//` (`//host:6379/5`) was read as a host and database, and a database followed by `..` (`redis://host:6379/5/..`) as that database. Both are refused too.
   - Port 0 (`redis://host:0`) sent the store to port 6379. Give the port the Redis listens on.
-  The meter CLI refuses the same forms. A Redis socket given as its path is now denied to modules too, by the path as given and by the path it resolves to at start. A different path to the same socket still reaches it: a link (one the system already has, such as `/var/run` → `/run`, or one a module makes) or a `/proc/self/root/…` path (see the security model).
+  The meter CLI refuses the same forms. A Redis socket given as its path is now denied to modules too, by the path as given and by the path it resolves to when each module's worker starts. A different path to the same socket still reaches it: a link (one the system already has, such as `/var/run` → `/run`, or one a module makes) or a `/proc/self/root/…` path (see the security model).
 - A Redis password that the Redis rejects is no longer printed. When `--redisUrl` carried a password the Redis refused, at start or on a reconnect, the runtime printed it to stderr as part of a job-queue error. If that output was collected into logs elsewhere, those logs may hold it.
 - A Redis error that repeats the arguments of a command it refuses (a Redis with AUTH renamed, or a proxy) no longer puts `--redisUrl`'s user or password in the log.
 - The start line no longer shows a `--redisUrl` or `--dbUrl` query, which can carry a password; it shows `?…`.

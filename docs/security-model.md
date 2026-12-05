@@ -570,7 +570,7 @@ any module code). Stops:
   `localhost6.localdomain6`, `ip6-localhost`, `ip6-loopback`). A
   Unix-socket Redis, given to `--redisUrl` as the socket's path itself, is
   refused under every spelling of that path (`..`, `//`, relative), and
-  under the path it resolves to when the runtime starts. The
+  under the path it resolves to when each module's worker starts. The
   start refuses a `--redisUrl` that is a `unix:` or `redis+unix:` URL, or
   that carries a database number or a query: the store's client would read
   each as a different Redis from the one denied here. A host given by a
