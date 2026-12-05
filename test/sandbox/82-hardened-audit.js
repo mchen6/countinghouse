@@ -16,7 +16,7 @@ const {ROOT, startServer, stopServer, mcpCall, waitFor} = require('../helpers/sa
 const {testPort} = require('../helpers/test-env');
 const {toolOutput} = require('../helpers/tool-result');
 const testTmp = require('../helpers/test-tmp');
-const {inWorker, install} = require('../helpers/lockdown-worker');
+const {inWorker, install, LOCKDOWN} = require('../helpers/lockdown-worker');
 
 const KEY = 'aabbcc';
 const TOOL = 'sandbox_probe_probeservice_attempt';
@@ -136,6 +136,12 @@ describe('sandbox 82: --hardened refuses under audit what gets past the file bro
       });
     });
 
+    it('says at start what audit refuses under --hardened, in the cleared words', () => {
+      assert.ok(server.output.includes('module sandbox: audit under --hardened refuses what would get past the file broker (built-ins the sandbox leaves out, ' +
+        'such as threads and child processes; native code; process.binding; taking over a descriptor; diagnostic reports; compile caches; ' +
+        'loader hooks). Everything else, apart from the runtime\'s own Redis, is reported and allowed.'), 'the start line');
+    });
+
     it('the main thread says a refusal was blocked, as under enforce', async () => {
       const r = await mcpCall(port, KEY, TOOL, {what: 'worker_threads'});
       assert.strictEqual(toolOutput(r).outcome, 'blocked', JSON.stringify(r));
@@ -242,6 +248,24 @@ describe('sandbox 82: the lockdown under audit, with and without the hardened fa
   it('keeps them as reporting views without it', () => {
     const r = inWorker(moduleClasses({mode: 'audit'}), {nodeArgs: ['--experimental-vm-modules']});
     assert.deepStrictEqual(r, [['SourceTextModule', true, 'function'], ['SyntheticModule', true, 'function'], ['Module', true, 'function']]);
+  });
+
+  // a listed third-party lazy require whose files were not in the cache at
+  // the lockdown: said by its request, under its own rule (main words what a
+  // later load of it meets, in each mode)
+  it('says a lazy require it can\'t take ahead of time by its request, under its own rule', () => {
+    const r = inWorker(`const reports = [];
+      require(${JSON.stringify(LOCKDOWN)}).install({moduleName: 'lockdown-probe', moduleRoot: process.cwd(), mode: 'audit', hardened: true},
+        (rule, target) => reports.push(rule + ' ' + target),
+        {lazyHits: [{parentFile: '/nonexistent-ch-82/a.js', file: '/nonexistent-ch-82/b.js', request: 'some-lazy-lib'}]});
+      return reports.filter((l) => l.includes('some-lazy-lib'));`);
+    assert.deepStrictEqual(r, ['unguarded-late some-lazy-lib']);
+  });
+
+  it('main words that rule\'s line for every mode', () => {
+    const src = fs.readFileSync(path.join(ROOT, 'lib', 'module-manager.js'), 'utf8');
+    assert.ok(src.includes("data.rule === 'unguarded-late'"), 'main handles the rule');
+    assert.ok(src.includes('cannot guard ${data.target} ahead of time -- under enforce, loading it later is refused; under audit it is reported and loaded, though with --hardened the built-ins it asks for are still refused'), 'the cleared words');
   });
 
   it('the main thread\'s list of what is refused is the lockdown\'s', () => {

@@ -350,12 +350,12 @@ traffic only. What `enforce` refuses beyond them, the lockdown reports under `au
 and then allows: `child_process` and the other blocked built-ins,
 `worker_threads`, `process.dlopen` and native addons, and `process.binding`.
 Under `--hardened`, `audit` refuses those too, as `enforce` does, along with
-Node's diagnostic reports, compile caches and loader hooks, since each gets
+Node's diagnostic reports, taking over a descriptor, compile caches and loader hooks, since each gets
 past the file broker. What `audit` still reports and allows either goes
 through the broker or reaches no file: a load from outside the module's
 root, the network and source maps. Under `audit` a module can still send
 signals to any process the system user owns, its own runtime and the
-ch-local daemon included; this is reported, not refused. Without `--hardened`, through them a module can start a process or
+ch-local daemon included; this is reported, not refused. Without `--hardened`, through those built-ins and native code a module can start a process or
 a thread the sandbox does not hold, or run native code, and so read the always-denied files and the
 protected paths, or change anything the OS user can. Only `enforce` confines
 a module, and `enforce` too is a sandbox, not a security boundary: a module
