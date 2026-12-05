@@ -181,6 +181,20 @@ describe('store 12: a --redisUrl is read one way, and what node_redis would send
     assert.strictEqual(redisUrlProblem('unix:///run/it\'s/r.sock'),
       '--redisUrl unix:///run/it\'s/r.sock isn\'t a form the store can use. Give the socket\'s path itself. Earlier ' +
       'versions sent the store\'s data with this form to database 0 of the Redis at 127.0.0.1:6379, if one was there.');
+    // (a path holding a control character, which would reach the terminal raw, is named, never given to paste)
+    for (const url of ['unix:///run/a%0Ab.sock', 'unix:///run/a%1B%5B2Jb.sock']) {
+      assert.strictEqual(redisUrlProblem(url),
+        `--redisUrl ${url} isn't a form the store can use. Give the socket's path itself. Earlier versions sent the ` +
+        'store\'s data with this form to database 0 of the Redis at 127.0.0.1:6379, if one was there.');
+    }
+    // (a path with no leading slash is shown as given, and no relative path is given to paste: the start refuses one)
+    assert.strictEqual(redisUrlProblem('unix:run/r.sock'),
+      '--redisUrl unix:run/r.sock isn\'t a form the store can use. Give the socket\'s path itself. Earlier versions ' +
+      'sent the store\'s data with this form to database 0 of the Redis at 127.0.0.1:6379, if one was there.');
+    // (what isn't a Redis URL at all names nothing the sandbox denies: the start refuses it)
+    for (const no of ['http://127.0.0.1:1', 'redis://127.0.0.1:abc', `redis://${user}:12/${secret}@127.0.0.1:1`]) {
+      assert.strictEqual(require('../../lib/redis-url').deniedTargetOf(no), null, shownOf(no));
+    }
     assert.strictEqual(redisUrlProblem('redis://host:6379/5'),
       '--redisUrl redis://host:6379/5 can\'t choose a database: the store uses its own. Give redis://host:6379.');
     assert.strictEqual(redisUrlProblem(`redis://${user}:${secret}@host:6379/5`),

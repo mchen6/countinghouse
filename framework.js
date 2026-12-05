@@ -469,8 +469,9 @@ if (options.store === 'local' && options.redisUrlExplicit === true) {
 }
 // a --redisUrl the store can't use: refused, with what to give instead, never its user, password or query
 // (lib/redis-url.js)
-if (options.store === 'redis' && require('./lib/redis-url').redisUrlProblem(options.redisUrl) != null) {
-  console.error(require('./lib/redis-url').redisUrlProblem(options.redisUrl));
+var redisUrlProblem = options.store === 'redis' ? require('./lib/redis-url').redisUrlProblem(options.redisUrl) : null;
+if (redisUrlProblem != null) {
+  console.error(redisUrlProblem);
   process.exit(2);
 }
 var bindAddress = require('./lib/bind-address');

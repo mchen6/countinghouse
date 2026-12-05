@@ -76,9 +76,10 @@ describe('store 03: --store, --storePath, --meter (LM1 B2)', function() {
     }
   });
 
-  // (what both parsers -- WHATWG's, and node_redis's url.parse -- read alike, and a socket's path; nothing else. A
-  // unix: form, a database or a query is a Redis URL the store can't use: refused with its own line, store 12)
-  it('a Redis URL is one both parsers read alike, or a socket\'s path', () => {
+  // (a URL the store's clients are given a connection from, which the legacy url.parse would read alike too, and a
+  // socket's path; nothing else. A unix: form, a database or a query is a Redis URL the store can't use: refused
+  // with its own line, store 12)
+  it('a Redis URL is one WHATWG and the legacy url.parse read alike, or a socket\'s path', () => {
     const {redisUrlOf, redisUrlProblem, NOT_A_REDIS_URL} = require('../../lib/redis-url');
     const pw = ['p', 'w'].join('');
     for (const ok of ['redis://127.0.0.1:6379', `rediss://u:${pw}@redis.example.invalid:6380`, 'redis://[::1]:6379', `redis://:${pw}%40x@h`,
