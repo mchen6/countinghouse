@@ -6,6 +6,8 @@
 // outside the allowed list. It is what keeps the worker lean as the code
 // changes: a new entry needs the reviewer's yes.
 const assert = require('assert');
+const {pinRootAuth} = require('../helpers/root-auth');
+const cwdTmp = require('../helpers/test-tmp').forFile(['ch-s43-cwd-']);
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -129,6 +131,11 @@ const LOCAL_STORE = path.join(os.tmpdir(), `ch-s43-store-${process.pid}`);
 [['direct peer channels', []], ['routed', ['--no-directPeerChannels']],
   ['a local store', ['--store', 'local', '--storePath', LOCAL_STORE]]].forEach(([label, flags]) => {
   describe(`sandbox 43: a lean worker loads only what it needs (lean worker step 3), ${label}`, function() {
+    const rootPin = pinRootAuth();
+    // (the server's working directory, a folder of this file's own: it makes
+    // its demo auth.json there, never in the repository root)
+    let serverCwd = null;
+    before(() => { serverCwd = cwdTmp.mkdtemp('ch-s43-cwd-'); });
     this.timeout(120000);
     if (flags.includes(LOCAL_STORE)) after(() => fs.rmSync(LOCAL_STORE, {recursive: true, force: true}));
     let base = null;
@@ -140,7 +147,7 @@ const LOCAL_STORE = path.join(os.tmpdir(), `ch-s43-store-${process.pid}`);
       // showing module files only)
       server = await startServer(PORT, ['--testLateLoads', '--workerThread', '--debug', '--debugKey', 'k', '--moduleSandbox', 'audit'].concat(flags, [
         '--moduleDataPath', path.join(base, 'store'), '--loadModule', path.join(ROOT, 'test', 'fixtures', 'lean-probe'),
-        '--loadModule', path.join(ROOT, 'test', 'fixtures', 'token-callee'), '--loadModule', path.join(ROOT, 'test', 'fixtures', 'lean-probe-caller')]));
+        '--loadModule', path.join(ROOT, 'test', 'fixtures', 'token-callee'), '--loadModule', path.join(ROOT, 'test', 'fixtures', 'lean-probe-caller')]), {cwd: serverCwd});
     });
     after(() => {
       stopServer(server);
@@ -162,5 +169,7 @@ const LOCAL_STORE = path.join(os.tmpdir(), `ch-s43-store-${process.pid}`);
       const extra = runtime.filter((rel) => !allowedAfterCall(rel)).sort();
       assert.deepStrictEqual(extra, [], `required outside the hop's list (${extra.length}):\n  ${extra.join('\n  ')}`);
     });
+    cwdTmp.hooks();
+    rootPin.hooks();
   });
 });
