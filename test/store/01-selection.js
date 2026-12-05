@@ -72,6 +72,8 @@ describe('store 01: one selection point (LM1 B1)', function() {
     const out = inChild(`
       const options = lib('cli-options');
       options.globalRateLimit = 5;
+      // (the main thread's parse always gives one, --redisUrl's or the default; a client is made for none)
+      options.redisUrl = 'redis://127.0.0.1:6379';
       const store = lib('store').getStore();
       const seen = {};
       const before = created.length;
@@ -120,6 +122,8 @@ describe('store 01: one selection point (LM1 B1)', function() {
 
   it('open() makes the device log client at start, as loading its file used to; there is no API log (--apiMonitor is retired)', () => {
     const out = inChild(`
+      // (the main thread's parse always gives one, --redisUrl's or the default; a client is made for none)
+      lib('cli-options').redisUrl = 'redis://127.0.0.1:6379';
       lib('store').getStore().open();
       return {created: created.slice().sort(), apiLog: 'apiLog' in lib('store').getStore()};
     `);
