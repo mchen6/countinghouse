@@ -780,17 +780,38 @@ describe('fs-broker 48: a read-only root inside a writable root is pinned there'
       ' ns.prepare().then(() => process.stdout.write(JSON.stringify(ns.refusedAtStart)));';
     const refused = (mode, declared) => JSON.parse(execFileSync(process.execPath, flags.concat(['-e', child, path.join(install, 'lib', 'fs-broker', 'namespace.js'),
       JSON.stringify(Object.assign({mode, declared, protectedPaths: []}, dirs))]), {encoding: 'utf8', timeout: 30000}));
-    const inW = `is inside ${w}, which the module can write, and its path can't be checked`;
-    // (the folders above it refused to the walk, as written: nothing in W,
-    // nor one not there below a folder realpath gave; then through the
-    // operator's link into W: a folder, one not there, a link; and a link
-    // past refused names, wherever it leads -- in both modes, audit saying
-    // what enforce refuses)
+    // (what this Node's permission model refuses of the operator's link,
+    // not granted: lstat and realpath (the 24 line), or only readlink (22,
+    // whose walk then sees the names above it as they are))
+    const look = 'const fs = require("fs"); const p = process.argv[1]; const code = (f) => { try { f(p); return "seen"; } catch (e) { return e.code; } };' +
+      ' process.stdout.write(JSON.stringify([code(fs.lstatSync), code(fs.readlinkSync)]));';
+    const seen = JSON.parse(execFileSync(process.execPath, flags.concat(['-e', look, ln]), {encoding: 'utf8', timeout: 30000}));
+    const blind = (detail) => `can't be checked${detail ? ` (${detail})` : ''}, and its path may pass through a folder the module can write`;
+    // (the branch is the probe's, not the code's under test: a result that
+    // fits the other branch fails, and the message names the one that ran)
+    let branch;
+    let expected;
+    if (seen[0] === 'ERR_ACCESS_DENIED') {
+      branch = 'lstat and realpath refused';
+      // (the folders above it refused to the walk, as written: nothing in W,
+      // nor one not there below a folder realpath gave; then through the
+      // operator's link into W: a folder, one not there, a link; and a link
+      // past refused names, wherever it leads)
+      const inW = `is inside ${w}, which the module can write, and its path can't be checked`;
+      expected = [{path: through, reason: inW}, {path: none, reason: blind()}, {path: lk, reason: inW}, {path: olk, reason: blind()}];
+    } else if (seen[0] === 'seen' && seen[1] === 'ERR_ACCESS_DENIED') {
+      branch = 'only readlink refused';
+      // (the names above it seen: the operator's link, unread, fails the
+      // walk; the link out/olk, granted, is followed outside W, so starts)
+      const unread = `the link ${ln} can't be read (ERR_ACCESS_DENIED)`;
+      const inW = `is inside ${w}, which the module can write, and its path can't be checked: ${unread}`;
+      expected = [{path: through, reason: inW}, {path: none, reason: blind(unread)}, {path: lk, reason: inW}];
+    } else assert.fail(`the permission model's answers for an operator's link not granted, lstat and readlink: ${seen.join(', ')}`);
+    // (in both modes, audit saying what enforce refuses)
     for (const mode of ['enforce', 'audit']) {
-      const blind = 'can\'t be checked, and its path may pass through a folder the module can write';
       assert.deepStrictEqual([refused(mode, [{path: w, access: 'rw'}, {path: ro, access: 'r'}, {path: later, access: 'r'}]),
         refused(mode, [{path: w, access: 'rw'}, {path: through, access: 'r'}, {path: none, access: 'r'}, {path: lk, access: 'r'}, {path: olk, access: 'r'}])],
-      [[], [{path: through, reason: inW}, {path: none, reason: blind}, {path: lk, reason: inW}, {path: olk, reason: blind}]], mode);
+      [[], expected], `${mode}, ${branch} (Node ${process.versions.node})`);
     }
   });
 
