@@ -179,6 +179,7 @@ one) as well as the ports it binds.
 | `test/remote/10-hardened-install.js` | 9699, 9726 |
 | `test/remote/11-hop-then-remote.js` | 9742–9743 |
 | `test/remote/16-charge-bound.js` | 9828 |
+| `test/remote/20-rpc-code-logged.js` | 9865 |
 | `test/sandbox/01-modes.js` | 9605 |
 | `test/sandbox/02-permissions.js` | 9606, 9850 |
 | `test/sandbox/04-load-time.js` | 9607 |
