@@ -2335,6 +2335,119 @@ describe('module-loading 24: the validator pool', function() {
       }
     });
 
+    // An output check its call's own deadline cuts while it runs (a hop whose callee answered just before its caller's
+    // deadline) is refused for the call, with no strike, but its validator is judged as one with no deadline is: held
+    // until it answers, struck only past a full budget of its own. So the deadline changes when the caller is answered,
+    // never what the module may hold. The check's run is one the test controls: its post to the validator held until
+    // released (holdPostsUntil), so no machine's speed decides which side of the budget it lands on.
+    describe('an output check its call\'s deadline cuts holds its validator as one with no deadline does', () => {
+      // (a budget far above the call's deadline and its margin, so "released under a full budget" never races it)
+      const BUDGET_MS = 2000;
+      const caller = 'module:stall-caller';
+      // a pool whose validators' check posts are all held -> {p, release}
+      const heldPool = async (size) => {
+        const p = newPool({size, timeoutMs: BUDGET_MS});
+        await warmed(p);
+        return p;
+      };
+      const holdChecks = (p) => {
+        const releases = p.slots.map((slot) => holdPostsUntil(slot, 'check'));
+        return () => releases.forEach((r) => r());
+      };
+      const strikesOf = (p, m) => (p.strikes.get(m.name) || []).length;
+      // the validator running m's request, and that request
+      const runningFor = (p, m) => {
+        const slot = p.slots.find((s) => s.current != null && s.current.key === m.key);
+        return slot == null ? null : {slot, req: slot.current};
+      };
+      const freed = async (run) => {
+        for (let w = 0; run.slot.current === run.req && w < 10000; w += 5) await new Promise((r) => setTimeout(r, 5));
+        assert.ok(run.slot.current !== run.req, 'its validator is free again');
+      };
+
+      for (const cut of [true, false]) {
+        const label = cut ? 'cut by its call\'s deadline' : 'with no deadline of its call\'s';
+        it(`${label}, answered under a full budget: its validator held until then, no strike, not replaced`, async () => {
+          const p = await heldPool(2);
+          try {
+            const m = moduleWith(PLAIN, {}, {type: 'object'}, p);
+            assert.strictEqual(await p.warm(m.key), null);
+            await warmed(p);
+            const release = holdChecks(p);
+            const respawns = p.respawns.length;
+            const answer = p.check(m.key, SERVICE, 'a', 'output', {output: {}}, caller, cut ? Date.now() + 30 : null);
+            const run = runningFor(p, m);
+            assert.ok(run != null, 'its check was sent');
+            if (cut) {
+              // (the call answered at its deadline, while its check still runs)
+              assert.strictEqual(codeOf(await answer), 'VALIDATION_TIMEOUT');
+              assert.ok(run.slot.current === run.req, 'its validator still held after the call was answered');
+              assert.strictEqual(p.callerBusy.get(caller), 1, 'its caller still has a validation in flight');
+            } else {
+              assert.strictEqual(run.req.phase, 'run');
+              assert.ok(run.slot.current === run.req, 'its validator held');
+            }
+            release();
+            await freed(run);
+            if (!cut) assert.strictEqual(await answer, null, 'the check answered: valid');
+            assert.strictEqual(strikesOf(p, m), 0, 'no strike');
+            assert.strictEqual(p.respawns.length, respawns, 'its validator not replaced');
+            assert.ok(!p.callerBusy.has(caller), 'its caller free once its validator is');
+          } finally {
+            p.close();
+          }
+        });
+
+        it(`${label}, never answered: one strike once it has run a full budget, and its validator replaced`, async () => {
+          const p = await heldPool(2);
+          try {
+            const m = moduleWith(PLAIN, {}, {type: 'object'}, p);
+            assert.strictEqual(await p.warm(m.key), null);
+            await warmed(p);
+            holdChecks(p);
+            const respawns = p.respawns.length;
+            const answer = p.check(m.key, SERVICE, 'a', 'output', {output: {}}, caller, cut ? Date.now() + 30 : null);
+            const run = runningFor(p, m);
+            assert.ok(run != null, 'its check was sent');
+            assert.strictEqual(codeOf(await answer), 'VALIDATION_TIMEOUT');
+            if (cut) assert.strictEqual(strikesOf(p, m), 0, 'not at the call\'s deadline: judged on a full budget of its own');
+            await counted(() => strikesOf(p, m), 1);
+            await freed(run);
+            assert.ok(p.respawns.length > respawns, 'its validator replaced');
+          } finally {
+            p.close();
+          }
+        });
+      }
+
+      it('its caller is held to one validation in flight until the cut check\'s validator is free: its next call waits, though validators are free', async () => {
+        const p = await heldPool(4);
+        try {
+          const m = moduleWith(PLAIN, {}, {type: 'object'}, p);
+          const other = moduleWith(PLAIN, {}, {type: 'object'}, p);
+          assert.strictEqual(await p.warm(m.key), null);
+          assert.strictEqual(await p.warm(other.key), null);
+          await warmed(p);
+          const release = holdChecks(p);
+          const first = p.check(m.key, SERVICE, 'a', 'output', {output: {}}, caller, Date.now() + 30);
+          const run = runningFor(p, m);
+          assert.ok(run != null, 'its check was sent');
+          assert.strictEqual(codeOf(await first), 'VALIDATION_TIMEOUT');
+          assert.ok(run.slot.current === run.req, 'the cut check still runs');
+          assert.ok(p.slots.filter((s) => p.servable(s)).length >= 2, 'validators are free');
+          // the same caller, to another module: queued, not sent
+          const next = p.check(other.key, SERVICE, 'a', 'output', {output: {}}, caller, Date.now() + 60000);
+          assert.strictEqual(takenAtOnce(p, other.key, caller), -1, 'its next call is not sent while the cut check runs');
+          release();
+          await freed(run);
+          assert.strictEqual(await next, null, 'then sent and answered: valid');
+          assert.strictEqual(strikesOf(p, m), 0);
+        } finally {
+          p.close();
+        }
+      });
+    });
+
     // With a request timeout (its own, or --requestTimeout) shorter than a
     // compile, the call's own timer answers it, in its usual words, and its
     // module is never sent the call: sendCounted hands the pool the call's
