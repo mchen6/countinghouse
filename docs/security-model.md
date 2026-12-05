@@ -960,8 +960,8 @@ environment's and the account's), is or holds countinghouse's installation,
 the module folder or the module data folder, holds the store, is inside
 countinghouse's own code (the folders its package installs) or the code of
 its dependencies, or holds a link anywhere inside it (a symbolic link, a
-junction, or a hard link to a file outside it) or more than 10,000 entries
-to search for one. Each is compared by its real path and by the folder's
+junction, or a hard link to a file outside it), or more than 10,000
+entries, too many to check. Each is compared by its real path and by the folder's
 identity, so one folder reached by two paths, or mounted inside it, is
 still that folder. The server then writes the file through that real path,
 and a file in the store through the store's own `--storePath` spelling.

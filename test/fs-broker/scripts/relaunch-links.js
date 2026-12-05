@@ -11,7 +11,8 @@ const realpaths = require(path.join(LIB, 'hardened-realpaths'));
 Object.assign(require(path.join(LIB, 'cli-options')), JSON.parse(process.argv[2]));
 
 if (process.permission == null) {
-  const flags = ['--permission'].concat(process.argv.slice(5).map((g) => `--allow-fs-read=${g}`));
+  // (--allow-worker: the relaunch's own, which reads the hand-over through a worker)
+  const flags = ['--permission', '--allow-worker'].concat(process.argv.slice(5).map((g) => `--allow-fs-read=${g}`));
   require(path.join(LIB, 'hardened-launch')).relaunch(flags, {});
 } else {
   realpaths.receive();

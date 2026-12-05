@@ -932,6 +932,107 @@ describe('stdio 14: countinghouse_settings', () => {
     });
   });
 
+  // The hand-over's marker (lib/hardened-realpaths.js receive): only the
+  // value 3 is one, only a start under --permission reads it, and a fd 3 that
+  // isn't a hand-over refuses the start -- one not open, junk, or a pipe left
+  // open with nothing written, within the bound (injected here) -- never
+  // holding it. An MCP client's env block can set the variable: what it
+  // can't do is hand a ceiling.
+  describe('the hand-over\'s marker', () => {
+    const {spawn} = require('child_process');
+    const LIB = path.join(__dirname, '..', '..', 'lib', 'hardened-realpaths');
+    const realpaths = require(LIB);
+    const handedOver = JSON.stringify({'\u0000linkPlaces': {}, '\u0000ceiling': {state: 'trusted', file: '/etc/countinghouse/ceiling.json', text: '{"version":1,"requestTimeout":3600000}'}});
+    // a child given `marker` and fd 3 as `fd3` ('none', 'junk', 'silent': a
+    // pipe never written, 'handed': the relaunch's write, 'stdin': none, with
+    // a hand-over on stdin) -> what receive did, and when; a child still
+    // running at `bound` ms is killed and reported as hung
+    const childTakes = (marker, fd3, {nodeArgs = ['--permission', `--allow-fs-read=${path.dirname(LIB)}`, '--allow-worker'], bound = 10000} = {}) => new Promise((resolve) => {
+      const dir = tmpDirs.mkdtemp('ch-settings-');
+      const junk = path.join(dir, 'junk');
+      fs.writeFileSync(junk, 'not a hand-over');
+      const stdio = [fd3 === 'stdin' ? 'pipe' : 'ignore', 'pipe', 'pipe'];
+      if (fd3 === 'junk') stdio.push(fs.openSync(junk, 'r'));
+      else if (fd3 === 'silent' || fd3 === 'handed') stdio.push('pipe');
+      const code = `const r = require(${JSON.stringify(LIB)}); let out; try { r.receive({waitMs: 1000}); out = {took: r.received(), ceiling: r.ceiling() !== undefined}; } catch (e) { out = {threw: String(e && e.message)}; } process.stdout.write(JSON.stringify(out)); process.exit(0);`;
+      const env = Object.assign({}, process.env);
+      delete env[realpaths.ENV];
+      if (marker != null) env[realpaths.ENV] = marker;
+      const child = spawn(process.execPath, nodeArgs.concat(['-e', code]), {env, stdio, detached: process.platform !== 'win32'});
+      if (typeof(stdio[3]) === 'number') fs.closeSync(stdio[3]);
+      if (fd3 === 'handed') child.stdio[3].end(handedOver);
+      if (fd3 === 'stdin') child.stdin.end(handedOver);
+      let out = '';
+      child.stdout.on('data', (c) => { out += c; });
+      const timer = setTimeout(() => {
+        try { if (process.platform === 'win32') child.kill('SIGKILL'); else process.kill(-child.pid, 'SIGKILL'); } catch (e) { /* gone */ }
+        resolve({hung: true});
+      }, bound);
+      child.on('close', () => {
+        clearTimeout(timer);
+        let got;
+        try { got = JSON.parse(out); } catch (e) { got = {printed: out}; }
+        resolve(got);
+      });
+    });
+
+    it('the relaunch\'s own hand-over is taken (the path the others refuse)', async function() {
+      this.timeout(30000);
+      const got = await childTakes('3', 'handed');
+      assert.ok(got.took === true && got.ceiling === true, JSON.stringify(got));
+    });
+
+    it('only the value 3 is a marker: 0 and 2 read nothing, a hand-over on stdin included', async function() {
+      this.timeout(30000);
+      for (const marker of ['0', '2', ' 3']) {
+        const got = await childTakes(marker, 'stdin');
+        assert.ok(got.took === false && got.ceiling === false, `${JSON.stringify(marker)}: ${JSON.stringify(got)}`);
+      }
+    });
+
+    it('a fd 3 not open, or junk, refuses the start', async function() {
+      this.timeout(30000);
+      const none = await childTakes('3', 'none');
+      assert.ok(typeof(none.threw) === 'string' && none.threw.startsWith('--hardened: the hand-over from the relaunching process could not be read ('), JSON.stringify(none));
+      const junk = await childTakes('3', 'junk');
+      assert.ok(junk.threw === '--hardened: the hand-over from the relaunching process is not one; the server does not start', JSON.stringify(junk));
+    });
+
+    it('a pipe on fd 3 that stays open with nothing written refuses the start at the bound, never holds it', async function() {
+      this.timeout(30000);
+      const got = await childTakes('3', 'silent');
+      assert.ok(got.threw === '--hardened: the hand-over from the relaunching process did not come within 1 s; the server does not start', JSON.stringify(got));
+    });
+
+    it('a start not under --permission never reads fd 3, whatever the variable', async function() {
+      // (framework.js reads it only under the permission model: the first
+      // process of a --hardened start, which relaunches with its own pipe)
+      this.timeout(60000);
+      const dir = tmpDirs.mkdtemp('ch-settings-');
+      for (const fd3 of ['junk', 'silent']) {
+        const got = await new Promise((resolve) => {
+          const junk = path.join(dir, 'junk');
+          fs.writeFileSync(junk, 'not a hand-over');
+          const stdio = ['ignore', 'ignore', 'pipe', fd3 === 'junk' ? fs.openSync(junk, 'r') : 'pipe'];
+          const env = Object.assign({}, process.env, {[realpaths.ENV]: '3'});
+          const child = spawn(process.execPath, [path.join(__dirname, '..', '..', 'framework.js'), '--workerThread', '--hardened', '--stdio', '--singleIdentity', '--store', 'local', '--storePath', path.join(dir, `store-${fd3}`)], {env, stdio, detached: process.platform !== 'win32'});
+          if (typeof(stdio[3]) === 'number') fs.closeSync(stdio[3]);
+          let err = '';
+          child.stderr.on('data', (c) => { err += c; });
+          const timer = setTimeout(() => {
+            try { if (process.platform === 'win32') child.kill('SIGKILL'); else process.kill(-child.pid, 'SIGKILL'); } catch (e) { /* gone */ }
+            resolve({hung: true});
+          }, 45000);
+          child.on('close', (code) => { clearTimeout(timer); resolve({code, err}); });
+        });
+        assert.ok(got.hung !== true, `${fd3}: the start hung`);
+        assert.ok(!/hand-over/.test(got.err), `${fd3}: ${got.err.slice(-1500)}`);
+        assert.ok(/running under --permission/.test(got.err), `${fd3}: the relaunched server never ran: ${got.err.slice(-1500)}`);
+        assert.strictEqual(got.code, 0, `${fd3}: ${got.err.slice(-1500)}`);
+      }
+    });
+  });
+
   // Part 3, section 4: the operator's ceiling binds conversation too
   describe('the operator\'s ceiling', () => {
     const withCeiling = (c) => require('../../lib/settings-tool').create({mm: NO_MODULES, file, ceiling: () => c});
