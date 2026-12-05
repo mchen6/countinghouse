@@ -303,9 +303,9 @@ the module's folders, and it looks only there: a file of the module's own
 on the way answers `ENOTDIR`. Anywhere else the path answers as one that
 leads outside: `ENOENT` under `enforce`; under `audit` a read is reported
 and gets the error the system gives that read, looking no further along the
-path than the check did. If that look succeeds, or Node's permission model
-refuses the check, the check's own answer stands. A write is refused
-`EACCES`. So under `enforce`, whatever lies out there (a file, a folder, a
+path than the check did. If that look succeeds, the folder can't be looked
+at, or Node's permission model refuses the check, the check's own answer
+stands. A write is refused `EACCES`. So under `enforce`, whatever lies out there (a file, a folder, a
 loop or nothing), the module gets the same answer. The broker follows links
 on the way as the kernel does (as many as the system allows: 40 on Linux,
 32 on macOS) while they stay in the module's folders. A link whose `..`
