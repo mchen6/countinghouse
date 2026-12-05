@@ -23,8 +23,8 @@ const vjoin = (...parts) => path.posix.join(...parts);
 
 // (a link read or a look refused by the test: the stubs are the file's,
 // installed and restored in its hooks; a test only says which paths they
-// refuse, cleared after it)
-const refuse = {readlink: null, lstat: null};
+// refuse, or that file ids are none, cleared after it)
+const refuse = {readlink: null, lstat: null, ids: false};
 
 const answer = (pr) => pr.then(() => 'ok', (e) => e.code || String(e));
 
@@ -58,7 +58,9 @@ describe('fs-broker 48: a read-only root inside a writable root is pinned there'
 
   let real = null;
   before(() => {
-    real = {readlink: fsp.readlink, lstat: fsp.lstat};
+    real = {readlink: fsp.readlink, lstat: fsp.lstat, known: identity.known};
+    // (refuse.ids: a volume that gives no file ids)
+    identity.known = (st) => !refuse.ids && real.known(st);
     fsp.readlink = async(p, ...rest) => {
       if (refuse.readlink != null && refuse.readlink(String(p))) throw Object.assign(new Error(`refused by the test: ${p}`), {code: 'EIO'});
       return real.readlink.call(fsp, p, ...rest);
@@ -71,10 +73,12 @@ describe('fs-broker 48: a read-only root inside a writable root is pinned there'
   afterEach(() => {
     refuse.readlink = null;
     refuse.lstat = null;
+    refuse.ids = false;
   });
   after(() => {
     fsp.readlink = real.readlink;
     fsp.lstat = real.lstat;
+    identity.known = real.known;
   });
 
   for (const mode of ['enforce', 'audit']) {
@@ -134,21 +138,17 @@ describe('fs-broker 48: a read-only root inside a writable root is pinned there'
       it('on a volume with no file ids, a pinned place is busy whatever is there now', async function() {
         const t = await setup(this, mode, [['ln/vendor', 'r']], (W) => {
           fs.mkdirSync(path.join(W, 'real', 'vendor'), {recursive: true});
-          fs.symlinkSync('real', path.join(W, 'ln'), 'dir');
+          if (!hostLink(this, 'real', path.join(W, 'ln'))) return false;
         });
         if (t == null) return;
-        const saved = identity.known;
         try {
           // (the host puts a folder where the pinned link was)
           fs.unlinkSync(path.join(t.W, 'ln'));
           fs.mkdirSync(path.join(t.W, 'ln'));
-          identity.known = () => false;
+          refuse.ids = true;
           assert.strictEqual(await answer(t.broker.handle('rename', [`${t.V}/ln`, `${t.V}/ln2`])), 'EBUSY');
           assert.strictEqual(await answer(t.broker.handle('rmdir', [`${t.V}/ln`])), 'EBUSY');
-        } finally {
-          identity.known = saved;
-          await t.done();
-        }
+        } finally { await t.done(); }
       });
 
       it('a name that can\'t be looked at, while any name is pinned, is busy', async function() {
@@ -329,22 +329,23 @@ describe('fs-broker 48: a read-only root inside a writable root is pinned there'
         } finally { await t.done(); }
       });
 
-      it('an inner root reached through a name outside W that can\'t be looked at, landing on W itself, is walked on and pinned', async function() {
+      it('an inner root reached through a name outside W that can\'t be looked at, landing on W itself through a link of the module\'s, is refused', async function() {
         if (WIN) return this.skip(); // (a look refused by a stub: the POSIX walk)
         const t = await setup(this, mode, [], (W) => { fs.mkdirSync(path.join(W, 'a', 'vendor'), {recursive: true}); });
         if (t == null) return;
         const out = path.join(path.dirname(t.W), 'out');
         fs.mkdirSync(out);
         const ln = path.join(out, 'ln');
-        fs.symlinkSync(t.W, ln);
         try {
+          await t.broker.handle('symlink', ['.', `${t.V}/l1`]);
+          fs.symlinkSync(path.join(t.W, 'l1'), ln);
           refuse.lstat = (p) => p === ln;
           const ns = createNamespace({moduleRoot: t.dirs.app, dataDir: t.dirs.data, tmpDir: t.dirs.tmp, mode,
             declared: [{path: t.V, access: 'rw'}, {path: path.join(ln, 'a', 'vendor'), access: 'r'}], protectedPaths: []});
           await ns.prepare();
           refuse.lstat = null;
-          assert.deepStrictEqual(ns.refusedAtStart, []);
-          assert.deepStrictEqual(ns.pinned.map((a) => a.place), [path.join(t.W, 'a'), path.join(t.W, 'a', 'vendor')]);
+          assert.deepStrictEqual(ns.refusedAtStart, [{path: path.join(ln, 'a', 'vendor'),
+            reason: `is inside ${t.V}, which the module can write, and its path can't be checked: ${ln} can't be checked (EACCES)`}]);
         } finally { await t.done(); }
       });
 
