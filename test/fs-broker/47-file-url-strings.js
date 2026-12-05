@@ -44,6 +44,8 @@ describe('fs-broker 47: a string that starts with file: is a path, as Node reads
     // (a string: as it is)
     assert.deepStrictEqual(r.relative, {value: 'from the broker', asked: ['readFile file:x-']});
     assert.deepStrictEqual(r.absoluteString, {value: 'from the broker', asked: ['readFile file:///app/x.txt']});
+    // (a replaced global URL changes nothing: the URL's path is what the broker is asked)
+    if (!WIN) assert.deepStrictEqual(r.globCwdUrl.asked.slice(0, 1), ['readdir /app/'], JSON.stringify(r.globCwdUrl));
     // (another scheme: refused as Node refuses it, the broker never asked)
     assert.deepStrictEqual(r.otherScheme, {value: 'throws ERR_INVALID_URL_SCHEME', asked: []});
     // (the grant: its own path is read by the original; a file: string of it is no path the grant holds, so the broker
@@ -79,7 +81,7 @@ describe('fs-broker 47: a string that starts with file: is a path, as Node reads
       let server = null;
       // (a call the server can't answer says what its module lines said)
       const read = (input) => mcpCall(port, ADMIN, tool('read'), input).then(toolOutput, (e) => {
-        const lines = server.output.split('\n').filter((l) => /module|deny-probe/.test(l)).slice(-15);
+        const lines = (server != null && typeof(server.output) === 'string') ? server.output.split('\n').filter((l) => /module|deny-probe/.test(l)).slice(-15) : [];
         throw new Error(`${e.message}\n${lines.join('\n')}`);
       });
 

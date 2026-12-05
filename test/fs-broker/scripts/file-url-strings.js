@@ -30,6 +30,15 @@ module.exports = async () => {
   out.relative = said(() => fs.readFileSync('file:x-', 'utf8'));
   out.absoluteString = said(() => fs.readFileSync('file:///app/x.txt', 'utf8'));
   out.otherScheme = said(() => fs.readFileSync(new URL('https://example.invalid/x'), 'utf8'));
+  // (module code that replaced the global URL: a URL is still known by URL.prototype as captured at load. glob's cwd
+  // reaches p() as given, not through fileArg; what the broker is asked is the point, not glob's answer)
+  const RealURL = URL;
+  globalThis.URL = class {};
+  try {
+    out.globCwdUrl = said(() => fs.globSync('*.js', {cwd: new RealURL('file:///app/')}));
+  } finally {
+    globalThis.URL = RealURL;
+  }
   // (a grant held, as the loader holds one while it reads a file: this script's own)
   const release = handled.grant.reading(__filename);
   try {
