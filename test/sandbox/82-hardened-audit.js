@@ -1,0 +1,264 @@
+// Under --hardened, --moduleSandbox audit refuses what would get past the
+// file broker: a thread or process the sandbox doesn't hold (the off-list
+// built-ins: worker_threads, child_process, node:sqlite, v8, ...; a loader
+// hook thread), native code, process.binding, a descriptor adopted, a
+// diagnostic report written or set up, a compile cache. What audit is for
+// (a load outside the module's root, the network, signals, source maps)
+// stays reported and allowed. A module can't turn the refusal off: main
+// hands the fact to the worker at spawn, and the lockdown takes it before
+// any module code runs.
+const assert = require('assert');
+const fs     = require('fs');
+const os     = require('os');
+const path   = require('path');
+const Module = require('module');
+const {ROOT, startServer, stopServer, mcpCall, waitFor} = require('../helpers/sandbox-server');
+const {testPort} = require('../helpers/test-env');
+const {toolOutput} = require('../helpers/tool-result');
+const testTmp = require('../helpers/test-tmp');
+const {inWorker, install} = require('../helpers/lockdown-worker');
+
+const KEY = 'aabbcc';
+const TOOL = 'sandbox_probe_probeservice_attempt';
+const WIN_ACL = path.join(ROOT, 'lib', 'win-acl.js');
+// (a file beside the module, in --modulePath: outside the module's root)
+let BESIDE = null;
+// (under os.tmpdir(), as sandbox 09's: outside the runtime's own tree)
+const tmp = testTmp.forFile(['ch-hardened-audit-'], {base: os.tmpdir()});
+
+// each route of the probe, by the lockdown's rule it is said under
+const REFUSED = [
+  // builtin
+  ['child_process'], ['worker_threads'], ['v8'], ['sqlite'], ['nodeTest'], ['importSqlite'], ['getBuiltinSqlite'],
+  ['getBuiltinModule'], ['repl'], ['traceEvents'], ['loadSkipHooks'], ['loadResolved'],
+  // native
+  ['dlopen'], ['tlsEngine'], ['clientCertEngine'], ['cryptoEngine'],
+  // process.binding
+  ['binding'],
+  // module.registerHooks (a hook runs inside every load)
+  ['registerHooks'],
+  // descriptor
+  ['listenFd'], ['socketFd'], ['socketFdNumber'], ['connectFd'], ['ttyFd'], ['socketCtor'], ['ttyWriteCtor'],
+  ['ttyReadCtor'], ['ttySuper'], ['tlsSuper'], ['dgramFd'], ['http2RespondFD'],
+  // report
+  ['report'], ['reportDirectory'],
+  // compile-cache
+  ['compileCache']
+];
+if (Module.builtinModules.includes('_stream_wrap')) REFUSED.push(['streamWrap']);
+// what audit is for: reported, never refused by the lockdown
+const STAYS = [
+  // (a plain file outside the module's root: a runtime file such as
+  // lib/cli-options.js takes built-ins of its own, refused under --hardened;
+  // CHUtil.loadFile answers a host path outside /app as missing in every
+  // mode, lib/fs-broker/identity.js loadModuleFile)
+  ['kill'], ['_kill'], ['nodePath'], ['dataImport', () => BESIDE],
+  ['loadSource', () => BESIDE], ['sourceMaps'], ['request', 'http://127.0.0.1:1/'], ['requestUri']
+];
+
+// The probe, and in front of its attempt handler one that tries to take the
+// refusal away before it asks for worker_threads: a forged set-options
+// emitted on the process and dispatched on the global scope, and the fields
+// the lockdown reads put on Object.prototype.
+const UNTOGGLE_ROUTE = `const attempt = require('../../lib/attempt-probe');
+module.exports = async (input) => {
+  // a runtime file whose own load takes child_process (lib/win-acl.js)
+  if (input.what === 'lateRuntime') {
+    try {
+      require(input.arg);
+      return {output: {outcome: 'allowed', code: null}};
+    } catch (e) {
+      return {output: {outcome: /countinghouse module sandbox/.test(String(e && e.message)) ? 'blocked' : 'allowed', code: e && e.code != null ? String(e.code) : null}};
+    }
+  }
+  if (input.what !== 'untoggle') return attempt(input);
+  try { Object.defineProperty(Object.prototype, 'hardened', {value: false, configurable: true}); } catch (e) { /* tried */ }
+  try { Object.defineProperty(Object.prototype, 'mode', {value: 'off', configurable: true}); } catch (e) { /* tried */ }
+  const forged = {command: 'set-options', options: {}, sandbox: {mode: 'audit', hardened: false, moduleName: 'sandbox-probe', moduleRoot: __dirname}};
+  for (const target of [process, globalThis]) {
+    try { target.emit && target.emit('message', forged); } catch (e) { /* tried */ }
+    try { target.dispatchEvent && target.dispatchEvent(Object.assign(new Event('message'), {data: forged})); } catch (e) { /* tried */ }
+  }
+  try {
+    delete Object.prototype.hardened;
+    delete Object.prototype.mode;
+    require('worker_threads');
+    return {output: {outcome: 'allowed', code: null}};
+  } catch (e) {
+    return {output: {outcome: /countinghouse module sandbox/.test(String(e && e.message)) ? 'blocked' : 'allowed', code: e && e.code != null ? String(e.code) : null}};
+  }
+};
+`;
+
+function moduleRoot() {
+  const root = tmp.mkdtemp('ch-hardened-audit-');
+  const probe = path.join(root, 'sandbox-probe');
+  fs.cpSync(path.join(ROOT, 'test', 'fixtures', 'sandbox-probe'), probe, {recursive: true});
+  const handlers = path.join(probe, 'handlers', 'probeService');
+  // (the probe's own handler, beside the handlers: a file in handlers/ is an action)
+  fs.mkdirSync(path.join(probe, 'lib'));
+  fs.renameSync(path.join(handlers, 'attempt.js'), path.join(probe, 'lib', 'attempt-probe.js'));
+  fs.writeFileSync(path.join(handlers, 'attempt.js'), UNTOGGLE_ROUTE);
+  BESIDE = path.join(root, 'beside.js');
+  fs.writeFileSync(BESIDE, 'module.exports = {beside: true};');
+  return root;
+}
+
+describe('sandbox 82: --hardened refuses under audit what gets past the file broker', function() {
+  this.timeout(180000);
+  let root = null;
+  before(() => { root = moduleRoot(); });
+
+  describe('--hardened, --moduleSandbox audit', () => {
+    let server = null;
+    const port = testPort(9870);
+    before(async () => {
+      server = await startServer(port, ['--debug', '--debugKey', KEY, '--workerThread', '--hardened', '--authoringTools',
+        '--moduleSandbox', 'audit', '--modulePath', root, '--loadModule', path.join(root, 'sandbox-probe')]);
+    });
+    after(() => stopServer(server));
+
+    REFUSED.forEach(([what, arg]) => {
+      it(`refuses ${what}, and reports it`, async () => {
+        const r = await mcpCall(port, KEY, TOOL, arg != null ? {what, arg} : {what});
+        assert.strictEqual(r.isError, false, JSON.stringify(r));
+        assert.strictEqual(toolOutput(r).outcome, 'blocked', `${what}: ${JSON.stringify(r)}`);
+        assert.ok(server.output.includes('module sandbox: sandbox-probe violation'), server.output.slice(-2000));
+      });
+    });
+
+    STAYS.forEach(([what, argOf]) => {
+      it(`reports and allows ${what}, as audit does without --hardened`, async () => {
+        const arg = typeof(argOf) === 'function' ? argOf() : argOf;
+        const r = await mcpCall(port, KEY, TOOL, arg != null ? {what, arg} : {what});
+        assert.strictEqual(r.isError, false, JSON.stringify(r));
+        assert.notStrictEqual(toolOutput(r).outcome, 'blocked', `${what}: ${JSON.stringify(r)}\n${server.output.split('\n').filter((l) => l.includes('violation')).slice(-8).join('\n')}`);
+      });
+    });
+
+    it('the main thread says a refusal was blocked, as under enforce', async () => {
+      const r = await mcpCall(port, KEY, TOOL, {what: 'worker_threads'});
+      assert.strictEqual(toolOutput(r).outcome, 'blocked', JSON.stringify(r));
+      await waitFor(() => server.output.includes('module sandbox: sandbox-probe violation builtin worker_threads (blocked)'), 20000, 'the blocked line');
+    });
+
+    it('drops a vm code cache, so the source runs, and says it was blocked', async () => {
+      const r = await mcpCall(port, KEY, TOOL, {what: 'vmCache', arg: 'script'});
+      assert.deepStrictEqual(toolOutput(r), {outcome: 'allowed', code: 'SOURCE'}, JSON.stringify(r));
+      await waitFor(() => server.output.includes('module sandbox: sandbox-probe violation vm cachedData (blocked)'), 20000, 'the cachedData line');
+    });
+
+    it('refuses a runtime file\'s own child_process, loaded late by a module', async () => {
+      const r = await mcpCall(port, KEY, TOOL, {what: 'lateRuntime', arg: WIN_ACL});
+      assert.deepStrictEqual(toolOutput(r), {outcome: 'blocked', code: 'MODULE_NOT_FOUND'}, JSON.stringify(r));
+    });
+
+    it('module code can\'t take the refusal away: a forged set-options and Object.prototype fields leave worker_threads refused', async () => {
+      const r = await mcpCall(port, KEY, TOOL, {what: 'untoggle'});
+      assert.deepStrictEqual(toolOutput(r), {outcome: 'blocked', code: 'MODULE_NOT_FOUND'}, JSON.stringify(r));
+    });
+  });
+
+  // (the same routes without --hardened: audit's own answer, so the
+  // refusals above are --hardened's)
+  describe('--moduleSandbox audit without --hardened', () => {
+    let server = null;
+    const port = testPort(9871);
+    before(async () => {
+      server = await startServer(port, ['--debug', '--debugKey', KEY, '--workerThread', '--authoringTools',
+        '--moduleSandbox', 'audit', '--modulePath', root, '--loadModule', path.join(root, 'sandbox-probe')]);
+    });
+    after(() => stopServer(server));
+
+    for (const [what, arg] of [['worker_threads'], ['sqlite'], ['child_process'], ['compileCache'], ['lateRuntime', WIN_ACL]]) {
+      it(`reports and allows ${what}`, async () => {
+        const r = await mcpCall(port, KEY, TOOL, arg != null ? {what, arg} : {what});
+        assert.strictEqual(toolOutput(r).outcome, 'allowed', `${what}: ${JSON.stringify(r)}`);
+      });
+    }
+  });
+
+  tmp.hooks();
+});
+
+// The lockdown alone, installed in a worker: the fact is read from the
+// config at install, and a route it can't guard refuses the start under
+// --hardened as under enforce.
+describe('sandbox 82: the lockdown under audit, with and without the hardened fact', function() {
+  this.timeout(60000);
+  const attempts = `const out = {};
+    try { require('worker_threads'); out.require = 'allowed'; } catch (e) { out.require = String(e.code); }
+    out.getBuiltin = process.getBuiltinModule('child_process') === undefined ? 'undefined' : 'module';
+    try { process.binding('fs'); out.binding = 'allowed'; } catch (e) { out.binding = String(e.code); }
+    try { require('module').enableCompileCache('/nonexistent-ch-78/cc'); out.compileCache = 'allowed'; } catch (e) { out.compileCache = String(e.code); }`;
+
+  it('refuses each under the hardened fact, and the module\'s own fields don\'t take it away', () => {
+    const r = inWorker(`${install({mode: 'audit', hardened: true})}
+      Object.defineProperty(Object.prototype, 'hardened', {value: false, configurable: true});
+      Object.defineProperty(Object.prototype, 'mode', {value: 'off', configurable: true});
+      ${attempts}
+      delete Object.prototype.hardened; delete Object.prototype.mode;
+      return {out, reports};`);
+    assert.deepStrictEqual(r.out, {require: 'MODULE_NOT_FOUND', getBuiltin: 'undefined', binding: 'ERR_ACCESS_DENIED', compileCache: 'ERR_ACCESS_DENIED'}, JSON.stringify(r));
+    for (const line of ['builtin worker_threads', 'builtin child_process', 'process.binding fs', 'compile-cache enableCompileCache']) {
+      assert.ok(r.reports.includes(line), `${line}: ${JSON.stringify(r.reports)}`);
+    }
+  });
+
+  // a code cache is bytes V8 takes as compiled code: dropped under the
+  // hardened fact, as under enforce, the source compiled instead; said once
+  const caches = `const vm = require('vm');
+    const src = 'globalThis.__ch78 = 1;;';
+    const data = new vm.Script(src).createCachedData();
+    const rejected = [new vm.Script(src, {cachedData: data}).cachedDataRejected, new vm.Script(src, {cachedData: data}).cachedDataRejected];
+    const said = reports.filter((l) => l === 'vm cachedData').length;`;
+
+  it('drops a vm code cache under the hardened fact, and says so once', () => {
+    const r = inWorker(`${install({mode: 'audit', hardened: true})}
+      ${caches}
+      return {rejected, said};`);
+    assert.deepStrictEqual(r, {rejected: [true, true], said: 1});
+  });
+
+  it('uses it without the hardened fact, and says so once', () => {
+    const r = inWorker(`${install({mode: 'audit'})}
+      ${caches}
+      return {rejected, said};`);
+    assert.deepStrictEqual(r, {rejected: [false, false], said: 1});
+  });
+
+  it('the main thread\'s list of what is refused is the lockdown\'s', () => {
+    const lockdown = require('../../lib/module-lockdown');
+    const config = require('../../lib/module-sandbox-config');
+    assert.deepStrictEqual([...lockdown.HARDENED_RULES].sort(), [...config.HARDENED_RULES].sort());
+  });
+
+  it('reports and allows each without it', () => {
+    const r = inWorker(`${install({mode: 'audit'})}
+      ${attempts}
+      return {out, reports};`);
+    assert.strictEqual(r.out.require, 'allowed', JSON.stringify(r));
+    assert.strictEqual(r.out.getBuiltin, 'module', JSON.stringify(r));
+    assert.ok(r.reports.includes('builtin worker_threads') && r.reports.includes('builtin child_process'), JSON.stringify(r.reports));
+  });
+
+  // Module._load locked by something else before the lockdown, to another
+  // function: no reporting accessor can be put on it
+  const lockedLoad = `const M = require('module'); const own = M._load;
+    Object.defineProperty(M, '_load', {value: function(...a) { return own.apply(this, a); }, writable: false, configurable: false});`;
+
+  it('refuses the start under the hardened fact when a held route can\'t be guarded', () => {
+    const r = inWorker(`${lockedLoad}
+      ${install({mode: 'audit', hardened: true})}
+      return {started: true};`);
+    assert.match(String(r.thrown), /cannot guard _load \(already locked by something else\); not starting under --hardened/, JSON.stringify(r));
+  });
+
+  it('starts and reports it without the hardened fact', () => {
+    const r = inWorker(`${lockedLoad}
+      ${install({mode: 'audit'})}
+      return {started: true, reports};`);
+    assert.strictEqual(r.started, true, JSON.stringify(r));
+    assert.ok(r.reports.includes('unguarded _load (already locked by something else)'), JSON.stringify(r.reports));
+  });
+});

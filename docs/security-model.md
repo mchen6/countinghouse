@@ -349,8 +349,14 @@ open and reports it as `link-appeared`.
 traffic only. What `enforce` refuses beyond them, the lockdown reports under `audit`
 and then allows: `child_process` and the other blocked built-ins,
 `worker_threads`, `process.dlopen` and native addons, and `process.binding`.
-Through them a module can start a process or a thread the sandbox does not
-hold, or run native code, and so read the always-denied files and the
+Under `--hardened`, `audit` refuses those too, as `enforce` does, along with
+Node's diagnostic reports, compile caches and loader hooks, since each gets
+past the file broker. What `audit` still reports and allows either goes
+through the broker or reaches no file: a load from outside the module's
+root, the network and source maps. Under `audit` a module can still send
+signals to any process the system user owns, its own runtime and the
+ch-local daemon included; this is reported, not refused. Without `--hardened`, through them a module can start a process or
+a thread the sandbox does not hold, or run native code, and so read the always-denied files and the
 protected paths, or change anything the OS user can. Only `enforce` confines
 a module, and `enforce` too is a sandbox, not a security boundary: a module
 that escapes it runs with the runtime's rights. The runtime's own default is `--moduleSandbox enforce`; `audit` is an
@@ -975,6 +981,22 @@ permission; Node 26 has one, and `--hardened` passes `--allow-net` there
 unrestricted under `--hardened` until the network broker, and outbound
 network is left to the OS. A systemd unit example is in
 [the example below](#hardening-with-systemd).
+
+What `--hardened` doesn't hold: on Node 22.23, 24.14 and later, Node's
+permission model lets the server copy a tree that holds symbolic links
+(`fs.cp`) into a folder it may write, and the copy makes the links anew. On
+every version it lets the server move a link in from another folder it may
+write. A write through such a link reaches whatever it leads to that the
+system user can write, countinghouse's own code included, since Node follows
+a link wherever it leads. `--hardened` doesn't hold against a module under
+`--moduleSandbox off`. Besides the links above, such a module can use
+Node's built-in `node:sqlite`, which Node's permission model doesn't check
+(Node documents this), to create or rewrite a database file wherever the
+system user can write, countinghouse's key database and module registry
+included. It can also load native addons where the relaunch allows them.
+Under `audit` and `enforce`, with `--hardened`, a module can't start a
+thread the sandbox doesn't hold, and its file calls go through the file
+broker, which makes no link that leads outside the module's own folders.
 
 ### The local store (`--store local`)
 
@@ -2312,12 +2334,11 @@ and the short list of what the in-process sandbox cannot give.
   change any module's settings, within what each module declares and never
   past a value the operator's ceiling fixes, turn a module on or off (its
   `enabled.*` row), and rewrite the history the confirm rule reads. Under
-  `enforce` no module can write them. Under `audit` a module can, in two
-  ways. It can start a thread the sandbox doesn't hold (`worker_threads`,
-  which the relaunched server is granted), which writes with the server's
-  rights. And Node's diagnostic report (`process.report.writeReport`)
-  writes a file of Node's own content past the sandbox, which is reported,
-  not stopped.
+  `enforce` no module can write them. Under `audit` no module can either.
+  With `--hardened`, `audit` refuses everything that gets past the file
+  broker, as `enforce` does, including a thread the sandbox doesn't hold
+  (`worker_threads`) and Node's diagnostic report
+  (`process.report.writeReport`).
   Under `--hardened`, a settings file's folder that also holds the
   `--remoteCredentials` file, a module-settings or module-policy file, the
   device config, the held-back list (`--heldBackFile`), or the records of

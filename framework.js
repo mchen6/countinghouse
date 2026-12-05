@@ -626,6 +626,11 @@ if (options.workerThread !== true) {
 }
 if (options.hardened === true) {
   logger.I('module sandbox: hardened -- running under --permission; modules must live under ' + options.modulePath);
+  if (options.moduleSandbox === 'audit') {
+    logger.I('module sandbox: audit under --hardened refuses what would get past the file broker (built-ins the sandbox leaves out, ' +
+      'such as threads and child processes; native code; process.binding; taking over a descriptor; diagnostic reports; compile caches; ' +
+      'loader hooks). Everything else is reported and allowed.');
+  }
 }
 
 if (options.workerThread === true) {
