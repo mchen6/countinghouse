@@ -156,6 +156,11 @@ describe('sandbox 82: --hardened refuses under audit what gets past the file bro
       await waitFor(() => server.output.includes('module sandbox: sandbox-probe violation vm cachedData (blocked)'), 20000, 'the cachedData line');
     });
 
+    it('serves module code the reduced module, as enforce does: none of its statics that read past the file broker', async () => {
+      const r = await mcpCall(port, KEY, TOOL, {what: 'moduleStatics'});
+      assert.deepStrictEqual(toolOutput(r), {outcome: 'allowed', code: '-,-,-|-,-,-'}, JSON.stringify(r));
+    });
+
     it('refuses a runtime file\'s own child_process, loaded late by a module', async () => {
       const r = await mcpCall(port, KEY, TOOL, {what: 'lateRuntime', arg: WIN_ACL});
       assert.deepStrictEqual(toolOutput(r), {outcome: 'blocked', code: 'MODULE_NOT_FOUND'}, JSON.stringify(r));
@@ -184,14 +189,16 @@ describe('sandbox 82: --hardened refuses under audit what gets past the file bro
         assert.strictEqual(toolOutput(r).outcome, 'allowed', `${what}: ${JSON.stringify(r)}`);
       });
     }
+
+    it('serves module code the full module', async () => {
+      const r = await mcpCall(port, KEY, TOOL, {what: 'moduleStatics'});
+      assert.deepStrictEqual(toolOutput(r), {outcome: 'allowed', code: '_stat,_findPath,findPackageJSON|_stat,_findPath,findPackageJSON'}, JSON.stringify(r));
+    });
   });
 
   tmp.hooks();
 });
 
-// The lockdown alone, installed in a worker: the fact is read from the
-// config at install, and a route it can't guard refuses the start under
-// --hardened as under enforce.
 // An fs entry point the file broker's sweep can't lock (a preload makes one,
 // as a later Node's new method could be): a worker refuses to start under
 // enforce, and under audit with --hardened as well, since the key reaches
@@ -233,16 +240,23 @@ describe('sandbox 82: an fs key the broker can\'t lock, under audit', function()
   });
 });
 
+// The lockdown alone, installed in a worker: the fact is read from the
+// config at install, and a route it can't guard refuses the start under
+// --hardened as under enforce.
 describe('sandbox 82: the lockdown under audit, with and without the hardened fact', function() {
   this.timeout(60000);
   const attempts = `const out = {};
     try { require('worker_threads'); out.require = 'allowed'; } catch (e) { out.require = String(e.code); }
     out.getBuiltin = process.getBuiltinModule('child_process') === undefined ? 'undefined' : 'module';
     try { process.binding('fs'); out.binding = 'allowed'; } catch (e) { out.binding = String(e.code); }
-    try { require('module').enableCompileCache('/nonexistent-ch-82/cc'); out.compileCache = 'allowed'; } catch (e) { out.compileCache = String(e.code); }`;
+    try { RealModule.enableCompileCache('/nonexistent-ch-82/cc'); out.compileCache = 'allowed'; } catch (e) { out.compileCache = String(e.code); }`;
+  // (Node's Module itself, taken before the install, as module.constructor
+  // gives it: require('module') is the reduced one once the hardened fact
+  // is installed, and has no enableCompileCache)
+  const real = 'const RealModule = require(\'module\');';
 
   it('refuses each under the hardened fact, and the module\'s own fields don\'t take it away', () => {
-    const r = inWorker(`${install({mode: 'audit', hardened: true})}
+    const r = inWorker(`${real} ${install({mode: 'audit', hardened: true})}
       Object.defineProperty(Object.prototype, 'hardened', {value: false, configurable: true});
       Object.defineProperty(Object.prototype, 'mode', {value: 'off', configurable: true});
       ${attempts}
@@ -318,7 +332,7 @@ describe('sandbox 82: the lockdown under audit, with and without the hardened fa
   });
 
   it('reports and allows each without it', () => {
-    const r = inWorker(`${install({mode: 'audit'})}
+    const r = inWorker(`${real} ${install({mode: 'audit'})}
       ${attempts}
       return {out, reports};`);
     assert.strictEqual(r.out.require, 'allowed', JSON.stringify(r));
