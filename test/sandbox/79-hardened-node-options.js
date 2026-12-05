@@ -115,7 +115,28 @@ describe('sandbox 79: --hardened refuses a NODE_OPTIONS that holds a permission 
     }
   });
 
-  it('end to end: the start exits 2 before it makes or starts anything', function() {
+  // A start, spawned detached in its own process group and killed whole on
+  // every path (a start past the check would relaunch the server as a
+  // grandchild); it names its sandbox mode, though the refusal comes before
+  // any module. {status, stdout, stderr}; status a string past 20 s.
+  const groups = [];
+  afterEach(() => {
+    while (groups.length > 0) { try { process.kill(-groups.pop(), 'SIGKILL'); } catch (e) { /* gone */ } }
+  });
+  const start = (nodeFlags, top, env) => new Promise((resolve) => {
+    const child = require('child_process').spawn(process.execPath, nodeFlags.concat([path.join(__dirname, '..', '..', 'framework.js'),
+      '--workerThread', '--moduleSandbox', 'enforce', '--hardened', '--debug', '--debugKey', 'k', '--port', String(testPort(9864)),
+      '--modulePath', path.join(top, 'file', 'modules'), '--moduleDataPath', path.join(top, 'data')]),
+    {cwd: top, detached: true, stdio: ['ignore', 'pipe', 'pipe'], env: Object.assign({}, process.env, env)});
+    groups.push(child.pid);
+    const r = {stdout: '', stderr: ''};
+    child.stdout.on('data', (d) => { r.stdout += d; });
+    child.stderr.on('data', (d) => { r.stderr += d; });
+    const t = setTimeout(() => { r.status = 'no exit within 20 s'; resolve(r); }, 20000);
+    child.on('close', (code) => { clearTimeout(t); r.status = code; resolve(r); });
+  });
+
+  it('end to end: the start exits 2 before it makes or starts anything', async function() {
     // (three starts, each bounded at 20 s)
     this.timeout(75000);
     const top = tmp.mkdtemp('ch-nopt79-');
@@ -123,19 +144,13 @@ describe('sandbox 79: --hardened refuses a NODE_OPTIONS that holds a permission 
     // it, never a server)
     fs.writeFileSync(path.join(top, 'file'), '');
     for (const [text, flag] of [['--allow-child-process', '--allow-child-process'], ['--allow"-worker"', '--allow-worker']]) {
-      const r = require('child_process').spawnSync(process.execPath, [path.join(__dirname, '..', '..', 'framework.js'),
-        '--workerThread', '--hardened', '--debug', '--debugKey', 'k', '--port', String(testPort(9864)),
-        '--modulePath', path.join(top, 'file', 'modules'), '--moduleDataPath', path.join(top, 'data')],
-      {encoding: 'utf8', timeout: 20000, cwd: top, env: Object.assign({}, process.env, {NODE_OPTIONS: text})});
+      const r = await start([], top, {NODE_OPTIONS: text});
       assert.strictEqual(r.status, 2, `${r.stdout}\n${r.stderr}`);
       assert.ok(r.stderr.includes(`--hardened: NODE_OPTIONS holds ${flag}, `), r.stderr);
       assert.deepStrictEqual(fs.readdirSync(top), ['file'], 'nothing made');
     }
     // (the node command line)
-    const r = require('child_process').spawnSync(process.execPath, ['--allow-child-process', path.join(__dirname, '..', '..', 'framework.js'),
-      '--workerThread', '--hardened', '--debug', '--debugKey', 'k', '--port', String(testPort(9864)),
-      '--modulePath', path.join(top, 'file', 'modules'), '--moduleDataPath', path.join(top, 'data')],
-    {encoding: 'utf8', timeout: 20000, cwd: top, env: Object.assign({}, process.env, {NODE_OPTIONS: ''})});
+    const r = await start(['--allow-child-process'], top, {NODE_OPTIONS: ''});
     assert.strictEqual(r.status, 2, `${r.stdout}\n${r.stderr}`);
     assert.ok(r.stderr.includes('--hardened: the node command line holds --allow-child-process, '), r.stderr);
     assert.deepStrictEqual(fs.readdirSync(top), ['file'], 'nothing made');

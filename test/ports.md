@@ -30,7 +30,7 @@ new port adds its row here in the same PR, so the next allocation is a diff.
 | 9840–9849 | B (2026-11-27): questions 09; metering 07 (9843, 9844); usage 30 (9845, 9846); usage 31 (9847, 9848, 9849) |
 | 9853–9859 | B (2026-12-05): store 12 (9853, 9854), store 13 (9855, 9856) |
 | 9840–9849 | B (2026-11-27): questions 09; metering 07 (9843, 9844); usage 30 (9845, 9846) |
-| 9860–9869 | B (2026-12-04): fs-broker 46 (9860), fs-broker 47 (9861–9862) |
+| 9860–9869 | B (2026-12-04): fs-broker 46 (9860), fs-broker 47 (9861–9862), sandbox 79 (9864) |
 | 10840–10849 | C: run-local with CH_TEST_PORT_BASE=10840, its servers and its private Redis (10849) (2026-11-16) |
 
 ## By file
