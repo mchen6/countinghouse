@@ -8,7 +8,8 @@
 // where the operator put it); it never looks at any other path whose
 // parent is in no root. Any other failure answers as a path leading outside does
 // (place's escape: ENOENT under enforce; under audit a read gets the
-// check's answer and is reported escape, a write is EACCES, denied).
+// errno its own look at the name gives -- a stat, an lstat for one that acts
+// on a link -- and is reported escape, a write is EACCES, denied).
 // - Through a link out: to a file, a folder it can't search, a loop, or
 //   nothing: one answer under enforce, alike in shape.
 // - Inside: an own file on the way, an own folder it can't search, a loop
@@ -558,7 +559,7 @@ describe('fs-broker 39: a failed resolution tells nothing of what is outside', f
           const got = await alike(leaves, (leaf) => broker.handle('stat', [leaf]));
           assert.strictEqual(got[0], 'ENOENT');
         } else {
-          // (under audit a read gets the check's own answer, reported)
+          // (under audit a read gets the errno its own look gives, reported)
           for (const leaf of leaves) await answer(broker.handle('stat', [leaf]));
         }
         for (const leaf of leaves) assert.ok(reports.includes(`escape ${leaf}`), `${leaf}: ${reports.join(', ')}`);
@@ -724,11 +725,16 @@ describe('fs-broker 39: a failed resolution tells nothing of what is outside', f
   // succeeds now (a race) keeps the check's ELOOP; enforce's one answer
   // stands. (fsp.realpath replaced in before(), put back in after())
   describe('an audit read that fails to resolve answers its own look\'s errno', () => {
-    const realpath = fsp.realpath;
+    let realpath = null;
     let looped = new Set();
+    let broken = new Set();
+    let hits = 0;
     before(() => {
+      realpath = fsp.realpath;
       fsp.realpath = function(p) {
+        if (looped.has(String(p))) hits++;
         if (looped.has(String(p))) return Promise.reject(Object.assign(new Error(`ELOOP: too many symbolic links encountered, realpath '${p}'`), {code: 'ELOOP', syscall: 'realpath', path: String(p)}));
+        if (broken.has(String(p))) return Promise.reject(Object.assign(new Error(`EIO: i/o error, realpath '${p}'`), {code: 'EIO', syscall: 'realpath', path: String(p)}));
         return realpath.apply(this, arguments);
       };
     });
@@ -744,6 +750,7 @@ describe('fs-broker 39: a failed resolution tells nothing of what is outside', f
           const missing = path.join(t.dirs.data, 'via-nothing', 'x');
           const there = path.join(t.dirs.data, 'via-dir', 'x');
           looped = new Set([missing, path.dirname(missing), there, path.dirname(there)]);
+          hits = 0;
           // (the check sees ELOOP; the system answers ENOENT, and the
           // file through via-dir is there)
           assert.strictEqual(await answer(fsp.realpath(missing)), 'ELOOP');
@@ -757,12 +764,37 @@ describe('fs-broker 39: a failed resolution tells nothing of what is outside', f
             assert.strictEqual(await answer(t.broker.handle(...args('/data/via-dir/x'))), mode === 'audit' ? 'ELOOP' : 'ENOENT', `${op} /data/via-dir/x`);
           }
           for (const leaf of ['/data/via-nothing/x', '/data/via-dir/x']) assert.ok(t.reports.includes(`escape ${leaf}`), `escape ${leaf}: ${t.reports.join(', ')}`);
+          // (the check's realpath was the stub's, under enforce too: past the
+          // one look the test took itself)
+          assert.ok(hits > 1, `the check's realpath answered ELOOP (${hits})`);
         } finally {
           looped = new Set();
           await t.done();
         }
       });
     }
+    // (a read that acts on a link itself: the check took its folder's real
+    // path, and the look is of that folder, never the name under it -- so
+    // a folder whose realpath failed though it opens answers one errno for
+    // a name there and a name not there)
+    it('audit: a read on a link itself looks at the folder the check took, never past it', async function() {
+      const t = await setup('audit');
+      try {
+        fs.mkdirSync(path.join(t.dirs.out, 'dir'));
+        fs.writeFileSync(path.join(t.dirs.out, 'dir', 'x'), 'outside the roots');
+        if (!linkOrSkip(this, path.join(t.dirs.out, 'dir'), path.join(t.dirs.data, 'via-held'), WIN ? 'dir' : undefined)) return;
+        broken = new Set([path.join(t.dirs.data, 'via-held')]);
+        assert.strictEqual(await native(path.join(t.dirs.data, 'via-held', 'x')), 'ok');
+        for (const op of ['lstat', 'readlink']) {
+          for (const leaf of ['/data/via-held/x', '/data/via-held/nope']) {
+            assert.strictEqual(await answer(t.broker.handle(...READS[op](leaf))), 'EIO', `${op} ${leaf}`);
+          }
+        }
+      } finally {
+        broken = new Set();
+        await t.done();
+      }
+    });
   });
 
   // (the walk's own lstats: checkHost's look at a leaf under a parent it
