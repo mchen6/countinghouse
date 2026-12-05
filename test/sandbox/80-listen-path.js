@@ -82,6 +82,13 @@ describe('sandbox 80: a module cannot listen on a path or a pipe', function() {
         const h = new pipe.constructor(1);
         out.handleBind = h.bind(P.handle);
         h.close();
+        // a name far longer than any bind takes: reported cut, as a
+        // require's name is (an abstract one, so no file is ever made)
+        if (P.abstract != null) {
+          const long = new pipe.constructor(1);
+          long.bind(P.abstract + 'L'.repeat(5000));
+          long.close();
+        }
         out.tcp = await outcome(net.createServer(), [0, '127.0.0.1']);
         out.reports = reports.filter((l) => l.startsWith('listen-path '));
         return out;`, {permission});
@@ -117,7 +124,12 @@ describe('sandbox 80: a module cannot listen on a path or a pipe', function() {
       // reported in both modes, each path once, as given (an abstract name
       // with @ for its leading NUL)
       for (const k of served.concat(['handle'])) {
-        assert.ok(r.reports.includes(`listen-path ${shown(places[k])}`), `${k} not reported: ${all}`);
+        const n = r.reports.filter((l) => l === `listen-path ${shown(places[k])}`).length;
+        assert.ok(n === 1, `${k} reported ${n} times: ${all}`);
+      }
+      if (LINUX) {
+        const long = r.reports.filter((l) => l.startsWith(`listen-path ${shown(places.abstract)}L`));
+        assert.ok(long.length === 1 && long[0].length === 'listen-path '.length + 200, `the long name's report: ${long.map((l) => l.length)}`);
       }
     });
   });
