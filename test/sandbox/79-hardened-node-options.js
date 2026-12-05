@@ -41,7 +41,9 @@ describe('sandbox 79: --hardened refuses a NODE_OPTIONS that holds a permission 
       ['--env-file=/e', '--env-file'],
       ['--env-file-if-exists=/e', '--env-file-if-exists'],
       ['--experimental-config-file=/c.json', '--experimental-config-file'],
-      ['--experimental-default-config-file', '--experimental-default-config-file']
+      ['--experimental-default-config-file', '--experimental-default-config-file'],
+      // (Node 26's name for a config file of flags)
+      ['--config-file=/c.json', '--config-file']
     ];
     for (const [text, flag] of rows) {
       const said = refusal(text);
@@ -61,7 +63,9 @@ describe('sandbox 79: --hardened refuses a NODE_OPTIONS that holds a permission 
   });
 
   it('a NODE_OPTIONS with no permission flag, or none at all, starts', () => {
-    for (const text of [undefined, '', '--max-old-space-size=512', '--enable-source-maps --title=ch', '-r ./x.js', '--preserve-symlinks']) {
+    // (the words a flag is named by, only as a flag: a path or a value that holds them starts)
+    for (const text of [undefined, '', '--max-old-space-size=512', '--enable-source-maps --title=ch', '-r ./x.js', '--preserve-symlinks',
+      '--require /srv/permission-hooks/trace.js', '--title=config-file-reader', '-r "/srv/a b/env-file-loader.js"', '--require /srv/allow-list/x.js']) {
       assert.strictEqual(hardened.nodeOptionsRefusal(text === undefined ? {} : {NODE_OPTIONS: text}), null, String(text));
     }
   });
@@ -71,12 +75,14 @@ describe('sandbox 79: --hardened refuses a NODE_OPTIONS that holds a permission 
     before(() => { workerEntry.nodeOptionWords = () => ['--max-old-space-size=512']; });
     after(() => { workerEntry.nodeOptionWords = split; });
     it('refused, naming NODE_OPTIONS and no word of it', () => {
-      for (const text of ['--allow"-worker"', '--allow_worker', '--per\\mission', '--experimental-config-file=/c.json']) {
+      for (const text of ['--allow"-worker"', '--allow_worker', '--per\\mission', '--experimental-config-file=/c.json', '--config_file=/c.json', '--no-allow-worker', '"--env-file"=/e']) {
         const said = refusal(text);
         assert.strictEqual(said, '--hardened: NODE_OPTIONS holds something Node may read as a permission flag (--allow-*, --permission) or as a file of flags. Remove it from NODE_OPTIONS, or run without --hardened.', text);
         assert.ok(!said.includes('worker') && !said.includes('/c.json'), said);
       }
       assert.strictEqual(refusal('--max-old-space-size=512'), null);
+      // (a path or a value that holds a flag's words, not as a flag, starts here too)
+      for (const text of ['--require /srv/permission-hooks/trace.js', '--title=config-file-reader', '--require /srv/allow-list/x.js']) assert.strictEqual(refusal(text), null, text);
     });
   });
 
@@ -91,18 +97,21 @@ describe('sandbox 79: --hardened refuses a NODE_OPTIONS that holds a permission 
       [['--permission'], '--permission'],
       [['--max-old-space-size=512', '--experimental-config-file=/c.json'], '--experimental-config-file'],
       [['--experimental-default-config-file'], '--experimental-default-config-file'],
+      [['--config-file=/c.json'], '--config-file'],
       [['--env-file=/e', '--allow_worker'], '--allow-worker']
     ];
     for (const [argv, flag] of rows) {
       const said = hardened.commandLineRefusal(argv);
       assert.strictEqual(said, `--hardened: the node command line holds ${flag}, which would loosen Node's permission model for the server. Start node without it, or run without --hardened.`, argv.join(' '));
     }
-    for (const argv of [[], ['--max-old-space-size=512'], ['--env-file=/e'], ['--env-file-if-exists=/e'], ['--enable-source-maps']]) {
+    for (const argv of [[], ['--max-old-space-size=512'], ['--env-file=/e'], ['--env-file-if-exists=/e'], ['--enable-source-maps'], ['--require', '/srv/permission-hooks/trace.js']]) {
       assert.strictEqual(hardened.commandLineRefusal(argv), null, argv.join(' '));
     }
   });
 
-  it('end to end: the start exits 2 before it makes or starts anything', () => {
+  it('end to end: the start exits 2 before it makes or starts anything', function() {
+    // (three starts, each bounded at 20 s)
+    this.timeout(75000);
     const top = tmp.mkdtemp('ch-nopt79-');
     // (a module folder that can't be made: a start past the check stops at
     // it, never a server)
