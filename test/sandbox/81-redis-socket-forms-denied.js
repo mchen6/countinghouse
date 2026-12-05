@@ -88,13 +88,14 @@ describe('sandbox 81: the Redis socket a --redisUrl names is denied, in every fo
       const linked = `${real}-link`;
       fs.symlinkSync(real, linked);
       const realSock = path.join(fs.realpathSync.native(real), 'r.sock');
+      // (built before the socket exists: a Redis that makes its socket after the runtime starts)
+      const denied = config.deniedEndpoints(path.join(linked, 'r.sock'), null);
       const hits = {sock: 0};
       const server = await new Promise((resolve) => {
         const srv = net.createServer((c) => { hits.sock++; c.destroy(); });
         srv.listen(realSock, () => resolve(srv));
       });
       try {
-        const denied = config.deniedEndpoints(path.join(linked, 'r.sock'), null);
         assert.ok(denied.socketPaths.includes(path.join(linked, 'r.sock')), `as given: ${JSON.stringify(denied)}`);
         assert.ok(denied.socketPaths.includes(realSock), `by its real path: ${JSON.stringify(denied)}`);
         const r = inWorker(`
