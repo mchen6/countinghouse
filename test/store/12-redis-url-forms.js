@@ -77,7 +77,11 @@ describe('store 12: a --redisUrl is read one way, and what node_redis would send
     // (url.parse sent a user alone as the password; given as the user, node_redis would send no AUTH and ioredis an
     // empty password)
     'a user with no password': `redis://${user}@127.0.0.1:1`,
-    'a user and an empty password': `redis://${user}:@127.0.0.1:1`
+    'a user and an empty password': `redis://${user}:@127.0.0.1:1`,
+    // (an unencoded '/' in the userinfo ends WHATWG's authority there: the rest, the password with it, is the path)
+    'a password holding an unencoded /': `redis://${user}:12/${secret}@127.0.0.1:1`,
+    'a user holding an unencoded /': `redis://us/${user}:${secret}@127.0.0.1:1`,
+    'unix, a password holding an unencoded /': `unix://${user}:12/${secret}@/run/redis/redis.sock`
   });
 
   // (two clients each, of two databases, as the store's parts ask: where each
@@ -194,8 +198,8 @@ describe('store 12: a --redisUrl is read one way, and what node_redis would send
       '--redisUrl redis://host:6379/5/.. can\'t choose a database: the store uses its own. Give redis://host:6379.');
     // (a path node_redis reads as a host, or where the two parsers part)
     for (const no of ['//host:6380/5', '/\\host:6380/5', '///run/redis.sock', 'redis://host:6379#x', 'redis://host:6379\\5',
-      'redis://host:6379/\t5']) {
-      assert.strictEqual(redisUrlProblem(no), require('../../lib/redis-url').NOT_A_REDIS_URL, JSON.stringify(no));
+      'redis://host:6379/\t5', `redis://${user}:12/${secret}@host:6379`, `redis+unix://${user}:12/${secret}@/run/r.sock`]) {
+      assert.strictEqual(redisUrlProblem(no), require('../../lib/redis-url').NOT_A_REDIS_URL, shownOf(JSON.stringify(no)));
     }
   });
 
