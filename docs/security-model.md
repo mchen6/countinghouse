@@ -569,8 +569,9 @@ any module code). Stops:
   on its Pipe handle, the module does not start under `enforce`. The main
   thread, where the runtime's own session socket listens, is not affected.
   Listening on a TCP port is unchanged;
-- the Redis endpoint (R2-1, part 2: `--redisUrl`'s host and port): refused
-  with `EACCES` in `audit` and `enforce`, under its configured host in every
+- the Redis endpoint (R2-1, part 2: `--redisUrl`'s host and port, or its
+  socket): refused with `EACCES` in `audit` and `enforce`, under its
+  configured host in every
   spelling of that address (`10.5` for `10.0.0.5`, and its IPv4-mapped and
   IPv4-compatible forms), an empty host (Node's `localhost`), any 127/8,
   `0.0.0.0`, `::1` or `::` literal in every form the resolver accepts
@@ -579,8 +580,13 @@ any module code). Stops:
   (`localhost`, any name under `.localhost`, `localhost.localdomain`,
   `localhost4`, `localhost6`, `localhost4.localdomain4`,
   `localhost6.localdomain6`, `ip6-localhost`, `ip6-loopback`). A
-  Unix-socket Redis is refused under every spelling of its path (`..`,
-  `//`, relative). A host given by a name is refused by that name, and by
+  Unix-socket Redis, given to `--redisUrl` as the socket's path itself, is
+  refused under every spelling of that path (`..`, `//`, relative), and
+  under the path it resolves to when each module's worker starts. The
+  start refuses a `--redisUrl` that is a `unix:` or `redis+unix:` URL, or
+  that carries a database number or a query: the store's client would read
+  each as a different Redis from the one denied here. A host given by a
+  name is refused by that name, and by
   every address the main thread resolves it to (the system resolver and DNS
   together, before the first module loads and every 5 minutes; an address
   once denied stays denied, and a running worker is told each new one), at
@@ -596,8 +602,10 @@ any module code). Stops:
   machine (a LAN IP), an address of the Redis host name that no resolution
   has returned yet (a round-robin name with more addresses than an answer
   lists, a name that moved, or one that did not resolve at start until the
-  next refresh reaches the worker), and a symlink or hard link to the
-  socket are not denied until the network broker (parts 3 and 4);
+  next refresh reaches the worker), and a different path to the socket: a
+  symlink or hard link (one the system already has, or one the module
+  makes), or a `/proc/self/root/…` spelling of it, are not denied until the
+  network broker (parts 3 and 4);
 - `CHUtil.loadFile` outside the module's own directory.
 
 Each override is non-writable and non-configurable. `net`, `http` and the
