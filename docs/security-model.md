@@ -557,8 +557,9 @@ any module code). Stops:
   the kinds whose `open(fd)` is guarded; Node's `listen` takes a TCP handle
   as one and reads another's descriptor): a module has no need to listen
   on one;
-- the Redis endpoint (R2-1, part 2: `--redisUrl`'s host and port): refused
-  with `EACCES` in `audit` and `enforce`, under its configured host in every
+- the Redis endpoint (R2-1, part 2: `--redisUrl`'s host and port, or its
+  socket): refused with `EACCES` in `audit` and `enforce`, under its
+  configured host in every
   spelling of that address (`10.5` for `10.0.0.5`, and its IPv4-mapped and
   IPv4-compatible forms), an empty host (Node's `localhost`), any 127/8,
   `0.0.0.0`, `::1` or `::` literal in every form the resolver accepts
@@ -567,8 +568,12 @@ any module code). Stops:
   (`localhost`, any name under `.localhost`, `localhost.localdomain`,
   `localhost4`, `localhost6`, `localhost4.localdomain4`,
   `localhost6.localdomain6`, `ip6-localhost`, `ip6-loopback`). A
-  Unix-socket Redis is refused under every spelling of its path (`..`,
-  `//`, relative). A host given by a name is refused by that name, and by
+  Unix-socket Redis, given to `--redisUrl` as the socket's path itself, is
+  refused under every spelling of that path (`..`, `//`, relative). The
+  start refuses a `--redisUrl` that is a `unix:` or `redis+unix:` URL, or
+  that carries a database number or a query: the store's client would read
+  each as a different Redis from the one denied here. A host given by a
+  name is refused by that name, and by
   every address the main thread resolves it to (the system resolver and DNS
   together, before the first module loads and every 5 minutes; an address
   once denied stays denied, and a running worker is told each new one), at
