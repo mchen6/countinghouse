@@ -227,6 +227,23 @@ describe('sandbox 82: the lockdown under audit, with and without the hardened fa
     assert.deepStrictEqual(r, {rejected: [false, false], said: 1});
   });
 
+  // vm's module classes (with --experimental-vm-modules) take a cache by
+  // more routes than a view can close: gone under the hardened fact, as
+  // under enforce; a reporting view without it
+  const moduleClasses = (cfg) => `${install(cfg)}
+    const vm = require('vm');
+    return ['SourceTextModule', 'SyntheticModule', 'Module'].map((k) => [k, k in vm, typeof(vm[k])]);`;
+
+  it('removes vm\'s module classes under the hardened fact, as under enforce', () => {
+    const r = inWorker(moduleClasses({mode: 'audit', hardened: true}), {nodeArgs: ['--experimental-vm-modules']});
+    assert.deepStrictEqual(r, [['SourceTextModule', false, 'undefined'], ['SyntheticModule', false, 'undefined'], ['Module', false, 'undefined']]);
+  });
+
+  it('keeps them as reporting views without it', () => {
+    const r = inWorker(moduleClasses({mode: 'audit'}), {nodeArgs: ['--experimental-vm-modules']});
+    assert.deepStrictEqual(r, [['SourceTextModule', true, 'function'], ['SyntheticModule', true, 'function'], ['Module', true, 'function']]);
+  });
+
   it('the main thread\'s list of what is refused is the lockdown\'s', () => {
     const lockdown = require('../../lib/module-lockdown');
     const config = require('../../lib/module-sandbox-config');
