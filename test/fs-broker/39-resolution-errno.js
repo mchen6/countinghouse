@@ -739,7 +739,7 @@ describe('fs-broker 39: a failed resolution tells nothing of what is outside', f
     // (Node's permission model refusing the check's realpath; a folder whose
     // stat fails with no errno of the path)
     let refused = new Set();
-    let statFails = new Set();
+    let statFails = new Map();
     let hits = 0;
     // (the looks the broker takes, at the names a case watches)
     let looks = null;
@@ -752,7 +752,7 @@ describe('fs-broker 39: a failed resolution tells nothing of what is outside', f
       lstat = fsp.lstat;
       fsp.stat = function(p) {
         if (watched.has(String(p))) looks.push(`stat ${p}`);
-        if (statFails.has(String(p))) return Promise.reject(Object.assign(new Error(`EBUSY: resource busy or locked, stat '${p}'`), {code: 'EBUSY', syscall: 'stat', path: String(p)}));
+        if (statFails.has(String(p))) return Promise.reject(Object.assign(new Error(`${statFails.get(String(p))}: stat '${p}'`), {code: statFails.get(String(p)), syscall: 'stat', path: String(p)}));
         return stat.apply(this, arguments);
       };
       fsp.lstat = function(p) {
@@ -852,7 +852,8 @@ describe('fs-broker 39: a failed resolution tells nothing of what is outside', f
       }
     });
     // (a folder whose stat fails with no errno of the path -- busy, an I/O
-    // error -- keeps the check's code: the name under it is never looked at)
+    // error -- keeps the check's code: the name under it is never looked
+    // at; one that fails with EPERM, Windows' access denied, is the path's)
     it('audit: a read on a link itself whose folder fails with no errno of the path keeps the check\'s code', async function() {
       const t = await setup('audit');
       try {
@@ -862,17 +863,24 @@ describe('fs-broker 39: a failed resolution tells nothing of what is outside', f
         const name = path.join(folder, 'nope');
         assert.strictEqual(await fsp.lstat(name).then(() => 'ok', (e) => e.code), 'ENOENT');
         broken = new Set([folder]);
-        statFails = new Set([folder]);
+        statFails = new Map([[folder, 'EBUSY']]);
         looks = [];
         watched = new Set([folder, name]);
         for (const op of ['lstat', 'readlink']) {
           assert.strictEqual(await answer(t.broker.handle(...READS[op]('/data/via-busy/nope'))), 'EIO', `${op} /data/via-busy/nope`);
         }
+        assert.ok(t.reports.includes('escape /data/via-busy/nope'), t.reports.join(', '));
         assert.ok(looks.includes(`stat ${folder}`), looks.join(', '));
         assert.ok(!looks.includes(`lstat ${name}`), looks.join(', '));
+        // (EPERM, Windows' access denied: an errno of the path, so the
+        // read's own lstat is taken, and answers)
+        statFails = new Map([[folder, 'EPERM']]);
+        looks = [];
+        assert.strictEqual(await answer(t.broker.handle('lstat', ['/data/via-busy/nope'])), 'ENOENT', 'lstat /data/via-busy/nope, the folder EPERM');
+        assert.ok(looks.includes(`lstat ${name}`), looks.join(', '));
       } finally {
         broken = new Set();
-        statFails = new Set();
+        statFails = new Map();
         watched = new Set();
         await t.done();
       }
