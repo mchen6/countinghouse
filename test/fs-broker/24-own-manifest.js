@@ -153,3 +153,38 @@ const eacces = (e) => e.code === 'EACCES';
     });
   });
 });
+
+// (mkdtemp's write guards are judged on the entry it makes, as mkdir judges
+// its new name: a folder above the pin records takes a new folder, made
+// beside them; the records' own directory takes none, by a prefix inside it
+// or by one naming it)
+['audit', 'enforce'].forEach((mode) => {
+  describe(`fs-broker 24: mkdtemp beside and inside the pin records (${mode})`, function() {
+    this.timeout(10000);
+    it('made in a folder above the records; refused in the records\' own directory, the prefix named, nothing made', async () => {
+      const base = mkdtemp('broker-manifest-');
+      const dirs = {app: path.join(base, 'app'), data: path.join(base, 'data'), tmp: path.join(base, 'tmp')};
+      Object.values(dirs).forEach((d) => fs.mkdirSync(d));
+      const pins = path.join(dirs.data, 'store', '.pins');
+      fs.mkdirSync(pins, {recursive: true});
+      const namespace = createNamespace({moduleRoot: dirs.app, dataDir: dirs.data, tmpDir: dirs.tmp, declared: [], protectedPaths: []});
+      await namespace.prepare();
+      const reports = [];
+      const broker = new FsBroker({name: 'm', mode, namespace, cwd: '/', report: (rule, target) => reports.push(`${rule} ${target}`), pinsDir: pins});
+      try {
+        for (const [prefix, at] of [['/data/job-', dirs.data], ['/data/', dirs.data], ['/data/store/', path.join(dirs.data, 'store')], ['/data/store/.pins', path.join(dirs.data, 'store')]]) {
+          const made = await broker.handle('mkdtemp', [prefix]);
+          assert.ok(fs.statSync(path.join(at, path.posix.basename(made))).isDirectory(), `${prefix}: ${made}`);
+        }
+        for (const prefix of ['/data/store/.pins/x', '/data/store/.pins/']) {
+          const e = await broker.handle('mkdtemp', [prefix]).then(() => null, (err) => err);
+          // (named as the module gave it; one with a trailing separator by
+          // the folder it names, as its other answers are)
+          assert.deepStrictEqual(e && [e.code, e.path], ['EACCES', prefix.replace(/\/$/, '')], prefix);
+        }
+        assert.deepStrictEqual(fs.readdirSync(pins), [], 'nothing made among the records');
+        assert.ok(reports.includes('denied /data/store/.pins'), reports.join(', '));
+      } finally { await broker.closeAll(); fs.rmSync(base, {recursive: true, force: true}); }
+    });
+  });
+});
