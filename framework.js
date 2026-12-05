@@ -508,6 +508,12 @@ if (options.hardened === true && process.permission == null) {
     process.exit(2);
   }
   var hardenedLaunch = require('./lib/hardened-launch');
+  // node's own flags, passed on to the server after its grants
+  var commandLineRefusal = hardenedLaunch.commandLineRefusal(process.execArgv);
+  if (commandLineRefusal != null) {
+    console.error(commandLineRefusal);
+    process.exit(2);
+  }
   try {
     hardenedLaunch.prepareGrants(options, process.cwd());
   } catch (e) {

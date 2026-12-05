@@ -80,6 +80,28 @@ describe('sandbox 79: --hardened refuses a NODE_OPTIONS that holds a permission 
     });
   });
 
+  // The node command line (execArgv) is passed on to the server after its
+  // grants: a permission flag or a config file of flags there stops the
+  // start too, naming the flag; an env file is NODE_OPTIONS' to judge.
+  it('the node command line: a permission flag or a config file of flags is refused, naming the flag', () => {
+    const rows = [
+      [['--allow-child-process'], '--allow-child-process'],
+      [['--allow-fs-write=/w'], '--allow-fs-write'],
+      [['--allow-fs-write', '/w'], '--allow-fs-write'],
+      [['--permission'], '--permission'],
+      [['--max-old-space-size=512', '--experimental-config-file=/c.json'], '--experimental-config-file'],
+      [['--experimental-default-config-file'], '--experimental-default-config-file'],
+      [['--env-file=/e', '--allow_worker'], '--allow-worker']
+    ];
+    for (const [argv, flag] of rows) {
+      const said = hardened.commandLineRefusal(argv);
+      assert.strictEqual(said, `--hardened: the node command line holds ${flag}, which would loosen Node's permission model for the server. Start node without it, or run without --hardened.`, argv.join(' '));
+    }
+    for (const argv of [[], ['--max-old-space-size=512'], ['--env-file=/e'], ['--env-file-if-exists=/e'], ['--enable-source-maps']]) {
+      assert.strictEqual(hardened.commandLineRefusal(argv), null, argv.join(' '));
+    }
+  });
+
   it('end to end: the start exits 2 before it makes or starts anything', () => {
     const top = tmp.mkdtemp('ch-nopt79-');
     // (a module folder that can't be made: a start past the check stops at
@@ -94,6 +116,14 @@ describe('sandbox 79: --hardened refuses a NODE_OPTIONS that holds a permission 
       assert.ok(r.stderr.includes(`--hardened: NODE_OPTIONS holds ${flag}, `), r.stderr);
       assert.deepStrictEqual(fs.readdirSync(top), ['file'], 'nothing made');
     }
+    // (the node command line)
+    const r = require('child_process').spawnSync(process.execPath, ['--allow-child-process', path.join(__dirname, '..', '..', 'framework.js'),
+      '--workerThread', '--hardened', '--debug', '--debugKey', 'k', '--port', String(testPort(9864)),
+      '--modulePath', path.join(top, 'file', 'modules'), '--moduleDataPath', path.join(top, 'data')],
+    {encoding: 'utf8', timeout: 20000, cwd: top, env: Object.assign({}, process.env, {NODE_OPTIONS: ''})});
+    assert.strictEqual(r.status, 2, `${r.stdout}\n${r.stderr}`);
+    assert.ok(r.stderr.includes('--hardened: the node command line holds --allow-child-process, '), r.stderr);
+    assert.deepStrictEqual(fs.readdirSync(top), ['file'], 'nothing made');
   });
   tmp.hooks();
 });
