@@ -23,7 +23,7 @@ const ROOT = path.join(__dirname, '..', '..');
 // stop alone would let a leaked server hold its port while later files run).
 // An entry leaves only when its process has exited, so a start right after
 // a stop waits for the port too. Not covered: servers spawned other than
-// through startServer; a start still waiting for its port when a file's
+// through startServer or recorded by track(); a start still waiting for its port when a file's
 // stopOn() for that port runs, or one begun after the root afterAll (neither
 // bumps the generation stopAll does); and a mocha ended by a signal (timeout's
 // SIGTERM: no 'exit' event, so its servers outlive it, as before).
@@ -35,11 +35,35 @@ function stopEntry(pid, e) {
   e.stopping = true;
   killTree(pid);
 }
+// -> a promise of every stopped server's exit, at most 5 s each (the root afterAll waits on it, so the run's private
+// home is removed only once nothing writes into it; the exit-time call can't wait, and doesn't)
 function stopAll() {
   generation++;
-  for (const [pid, e] of live) stopEntry(pid, e);
+  const exits = [];
+  for (const [pid, e] of live) {
+    if (e.server.exitCode == null && e.server.signalCode == null) {
+      exits.push(new Promise((resolve) => {
+        const t = setTimeout(resolve, 5000);
+        t.unref();
+        e.server.once('exit', () => { clearTimeout(t); resolve(); });
+      }));
+    }
+    stopEntry(pid, e);
+  }
+  return Promise.all(exits);
 }
 process.on('exit', stopAll);
+
+// A server a test file spawned itself (test3.js to test7.js fork theirs), recorded as startServer records its own, so
+// stopAll, the exit-time stop and stopOn(port) cover it. It must be spawned detached: its own process group, which
+// is what a stop kills. -> the server.
+function track(server, port) {
+  if (server == null || server.pid == null) return server;
+  live.set(server.pid, {port, server, stopping: false});
+  server.once('exit', () => live.delete(server.pid));
+  server.once('error', () => live.delete(server.pid));
+  return server;
+}
 // (each recorded server on `port` stopped, and waited for: at most 5 s each)
 function stopOn(port, {say = false} = {}) {
   const on = [...live.entries()].filter(([, e]) => e.port === port);
@@ -199,4 +223,4 @@ function waitFor(predicate, timeoutMs, label, describe) {
   });
 }
 
-module.exports = {ROOT, startServer, stopServer, stopOn, stopAll, shutdownThenStop, mcpCall, post, waitFor, redisArgsFor};
+module.exports = {ROOT, startServer, stopServer, stopOn, stopAll, track, shutdownThenStop, mcpCall, post, waitFor, redisArgsFor};

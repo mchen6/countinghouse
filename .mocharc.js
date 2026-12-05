@@ -4,12 +4,16 @@
 // had nothing slow in them (stdio 43's reload, local-kv 01's semantics):
 // there the default is 10 s, for every run (CI's stdio and local-store jobs,
 // npm test), never a bump test by test nor a workflow change. A test's own
-// this.timeout() still wins. Pinned by test/validation/08-test-folders.js.
+// this.timeout() still wins. Every run also has a home of its own
+// (private-home.js), last: root afterAll hooks run in the order they are
+// registered, so its home is removed after stop-servers.js has stopped what
+// a file leaked. Pinned by test/validation/08-test-folders.js.
 module.exports = {
   require: [
     'test/helpers/require-thread-flag.js',
     'test/helpers/port-guard.js',
-    'test/helpers/stop-servers.js'
+    'test/helpers/stop-servers.js',
+    'test/helpers/private-home.js'
   ],
   ...(process.platform === 'win32' ? {timeout: 10000} : {})
 };

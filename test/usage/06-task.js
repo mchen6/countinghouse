@@ -97,8 +97,7 @@ describe('task-augmented tools/call: counting and the receipt', () => {
     assert.deepStrictEqual([out.call, out.outcome, out.bytesOut], [extra.usageCall, 'error', Buffer.byteLength('it timed out')]);
   });
 
-  // (a direct tools/call's failure that read gets its receipt; a task's has
-  // nowhere to keep one: job-control keeps nothing a failed run's hook returns)
+  // (a receipt only on a success: a failed run that read keeps its Out record and no receipt)
   it('a failed run that read from a server keeps no receipt either', () => {
     const extra = hooks.start(job(SCENARIO));
     u.recordIn(extra.usageCall, {server: 'github', tool: 'actions_list', bytes: 100, ms: 1, outcome: 'ok', credential: 'GITHUB_TOKEN'});
