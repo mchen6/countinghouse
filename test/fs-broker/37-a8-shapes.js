@@ -79,9 +79,10 @@ describe('fs-broker 37: A8\'s rest (the final pass, functional)', function() {
             await assert.rejects(t.broker.handle('lstat', [p, {}]), (e) => e.code === code && e.syscall === 'lstat', p);
           }
           // (the separator as the path's own, after a file URL is a path: a
-          // fragment is not part of it, a query is not either)
-          assert.strictEqual(await brokerSays(t, 'lstat', 'file:///data/link#/'), 'link', 'a fragment: the link');
-          assert.strictEqual(await brokerSays(t, 'lstat', 'file:///data/link/?x'), 'dir', 'a query after the separator: the directory');
+          // fragment is not part of it, a query is not either. A URL object:
+          // a string is a path, as Node reads one)
+          assert.strictEqual(await brokerSays(t, 'lstat', new URL('file:///data/link#/')), 'link', 'a fragment: the link');
+          assert.strictEqual(await brokerSays(t, 'lstat', new URL('file:///data/link/?x')), 'dir', 'a query after the separator: the directory');
         }
       } finally { await t.done(); }
     });

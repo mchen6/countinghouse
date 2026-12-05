@@ -84,6 +84,14 @@ describe('fs-broker 02: namespace', () => {
     if (!WIN) assert.strictEqual(n.resolve(new URL('file:///tmp/y'), '/').host, '/srv/data/weather/tmp/y');
   });
 
+  it('a string that starts with file: is a path, as Node reads one: never decoded as a URL', async () => {
+    const n = await prepared(CFG);
+    // (Node's fs decodes a URL object only; 'file:x-' is the file of that name in the cwd, and
+    // 'file:///data/x' a relative path too: the worker's patch hands the broker a URL's path, never its href)
+    assert.strictEqual(n.resolve('file:x-', '/app').virtual, '/app/file:x-');
+    assert.strictEqual(n.resolve('file:///data/x', '/app').virtual, '/app/file:/data/x');
+  });
+
   it('maps host paths back to virtual ones', async () => {
     const n = await prepared(CFG);
     assert.strictEqual(n.toVirtual('/srv/data/weather/tmp/q'), '/tmp/q');
