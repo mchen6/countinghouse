@@ -110,6 +110,43 @@ describe('store 12: a --redisUrl is read one way, and what node_redis would send
     }
   });
 
+  // node_redis is handed options built from this one parse, never the URL
+  // string, so its own url.parse never reads it: url.parse decodes the user
+  // and password before it splits them at the first ':' (a user holding an
+  // encoded ':' lent part of itself to the password), and takes a user
+  // alone as the password.
+  it('node_redis is given options from this parse, never the URL: the endpoint, user and password are this parse\'s', () => {
+    const redisLib = require('redis');
+    const real = redisLib.createClient;
+    const given = [];
+    redisLib.createClient = function(...args) { given.push(typeof(args[0])); return real.apply(this, args); };
+    const wrong = [];
+    try {
+      const cases = [
+        ['a user holding an encoded colon', `redis://a%3Ab:${secret}@127.0.0.1:1`, {user: 'a:b', password: secret, tls: false}],
+        ['a user alone', `redis://${user}@127.0.0.1:1`, {user, password: undefined, tls: false}],
+        // (every part of a userinfo built at run time: no literal a scanner reads as a password)
+        ['a password holding an encoded @', `redis://:${user}%40${secret}@127.0.0.1:1`, {user: undefined, password: `${user}@${secret}`, tls: false}],
+        ['rediss:, TLS', `rediss://:${secret}@127.0.0.1:1`, {user: undefined, password: secret, tls: true}]
+      ];
+      for (const [label, url, want] of cases) {
+        const r = dials(() => createClient(url, {db: 14}, 50));
+        ended(r.value);
+        if (r.thrown != null) { wrong.push(`${label}: threw ${shownOf(r.thrown.message)}`); continue; }
+        const got = {user: r.value.auth_user == null ? undefined : r.value.auth_user, password: r.value.auth_pass,
+          tls: r.value.options.tls != null};
+        const at = r.dialed.map((o) => `${o.host}:${o.port}`);
+        if (JSON.stringify(got) !== JSON.stringify(want) || at.join() !== '127.0.0.1:1' || r.value.selected_db !== 14) {
+          wrong.push(`${label}: ${shownOf(JSON.stringify({got, at, db: r.value.selected_db}))}, not ${shownOf(JSON.stringify(want))}`);
+        }
+      }
+    } finally {
+      redisLib.createClient = real;
+    }
+    if (given.some((t) => t !== 'object')) wrong.push(`node_redis was given ${given.join(', ')}`);
+    assert.deepStrictEqual(wrong, []);
+  });
+
   // (the operator's own values where they are safe to show: never the
   // user, the password or the query)
   it('each refusal says what to give instead, and shows no user, password or query', () => {
