@@ -11,6 +11,7 @@ const path = require('path');
 const hardened = require('../../lib/hardened-launch');
 const {mkdtemp} = require('../helpers/test-tmp');
 const {testPort} = require('../helpers/test-env');
+const NO_HOME = '--hardened: no home folder could be found (the account names none, and the environment names none that is there), so the settings file\'s folder can\'t be checked before it is granted write: the start is refused';
 
 describe('sandbox 18: --hardened grant probe', function() {
   this.timeout(30000);
@@ -279,10 +280,8 @@ describe('sandbox 18: --hardened grant probe', function() {
       assert.deepStrictEqual(folder(options, install, path.join(install, 'notes', 's.json')), granted(real(path.join(install, 'notes'))));
     });
 
-    it('the home folder is the account\'s as well as the environment\'s: an environment variable only adds a home; none found refuses', () => {
+    it('the environment\'s home folder refuses by default; none found refuses', () => {
       const {options, install} = layout();
-      let account;
-      try { account = os.userInfo().homedir; } catch (e) { account = null; }
       const saved = {HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE};
       const at = (v) => { for (const k of ['HOME', 'USERPROFILE']) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } };
       const restore = () => { for (const k of ['HOME', 'USERPROFILE']) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; } };
@@ -291,13 +290,43 @@ describe('sandbox 18: --hardened grant probe', function() {
         // the environment's home (os.homedir), by default
         at(path.join(base, 'conf'));
         refusedAs(byDefault(path.join(base, 'conf', 's.json')), 'is your home folder');
-        // the account's, with the environment naming another, one not there
-        at(path.join(base, 'no-home'));
-        if (account != null && fs.existsSync(account)) refusedAs(byDefault(path.join(account, 's.json')), 'is your home folder');
       } finally { restore(); }
       // neither found: refused, with why
       const r = hardened.settingsFolder(Object.assign({}, options, {settingsFile: path.join(base, 'conf', 's.json')}), install, base, fs.realpathSync.native, {homedirs: () => []});
-      assert.ok(r.dir === null && r.refusal === '--hardened: no home folder could be found (neither the environment nor the account names one), so the settings file\'s folder can\'t be checked before it is granted write: the start is refused', JSON.stringify(r));
+      assert.ok(r.dir === null && r.refusal === NO_HOME, JSON.stringify(r));
+    });
+
+    it('the account\'s home folder refuses by default, with the environment naming another, one not there', function() {
+      let account;
+      try { account = os.userInfo().homedir; } catch (e) { account = null; }
+      if (account == null || !fs.existsSync(account)) {
+        this.test.title += ` (skipped: ${account == null ? 'os.userInfo() names no home folder here' : 'the account\'s home folder is not there'})`;
+        this.skip();
+      }
+      const {options, install} = layout();
+      const saved = {HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE};
+      try {
+        for (const k of ['HOME', 'USERPROFILE']) process.env[k] = path.join(base, 'no-home');
+        refusedAs(hardened.settingsFolder(Object.assign({}, options, {settingsFile: path.join(account, 's.json')}), install, base), 'is your home folder');
+      } finally {
+        for (const k of ['HOME', 'USERPROFILE']) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; }
+      }
+    });
+
+    it('with no account entry, an environment home that isn\'t there is no home: the start is refused, never left without the home refusal', () => {
+      const {options, install} = layout();
+      const noAccount = () => { throw Object.assign(new Error('no entry for the user'), {code: 'ENOENT'}); };
+      const gone = path.join(base, 'no-home');
+      assert.deepStrictEqual(hardened.homeFolders({homedir: () => gone, userInfo: noAccount}), []);
+      const r = hardened.settingsFolder(Object.assign({}, options, {settingsFile: path.join(base, 'conf', 's.json')}), install, base, fs.realpathSync.native,
+        {homedirs: () => hardened.homeFolders({homedir: () => gone, userInfo: noAccount})});
+      assert.ok(r.dir === null && r.refusal === NO_HOME, JSON.stringify(r));
+      // (one that is there still counts; the account's counts whether or not
+      // it is there, beside the environment's)
+      const conf = path.join(base, 'conf');
+      assert.deepStrictEqual(hardened.homeFolders({homedir: () => conf, userInfo: noAccount}), [conf]);
+      assert.deepStrictEqual(hardened.homeFolders({homedir: () => gone, userInfo: () => ({homedir: conf})}), [gone, conf]);
+      assert.deepStrictEqual(hardened.homeFolders({homedir: () => conf, userInfo: () => ({homedir: conf})}), [conf]);
     });
 
     it('compares folders by identity too: one folder under two paths the real paths don\'t join (a bind mount) is still that folder', () => {
@@ -376,6 +405,48 @@ describe('sandbox 18: --hardened grant probe', function() {
       const r = hardened.settingsFolder(Object.assign({}, options, {settingsFile: path.join(conf, 's.json')}), install, base, fs.realpathSync.native,
         {homedirs: () => [path.join(base, 'no-home')], maxEntries: 3});
       refusedAs(r, 'holds more than 3 entries, too many to search for links');
+    });
+
+    it('a file with more than one name, on a file system that gives no inode, refuses: where its other names are can\'t be told', () => {
+      const {options, install} = layout();
+      const conf = fs.realpathSync.native(path.join(base, 'conf'));
+      fs.writeFileSync(path.join(conf, 'tmp-lock'), '');
+      fs.linkSync(path.join(conf, 'tmp-lock'), path.join(conf, 'settings.lock'));
+      const noInode = Object.assign({}, fs, {
+        statSync: (p, o) => Object.assign(Object.create(fs.Stats.prototype), fs.statSync(p, o), {dev: 0n, ino: 0n}),
+        lstatSync: (p, o) => { const st = fs.lstatSync(p, o); return Object.assign(Object.create(Object.getPrototypeOf(st)), st, {dev: 0n, ino: 0n}); }
+      });
+      const r = hardened.settingsFolder(Object.assign({}, options, {settingsFile: path.join(conf, 's.json')}), install, base, fs.realpathSync.native,
+        {homedirs: () => [path.join(base, 'no-home')], fsOps: noInode});
+      assert.strictEqual(r.dir, null, JSON.stringify(r));
+      assert.ok(String(r.refusal).startsWith(`--hardened: the settings file's folder, ${conf}, holds a file with more than one name whose identity can't be read, ${conf}${path.sep}`), r.refusal);
+    });
+
+    // (what the start's walk for links leans on afterwards: Node's permission
+    // model, under the relaunch's flags, refuses the server a symbolic link
+    // to a target outside its grant and a hard link to a file it may only
+    // read. What it lets through is in lib/hardened-launch.js's comment)
+    it('under the relaunch\'s flags, Node refuses a symbolic link out of the grant, by any spelling, and a hard link to a read-only file', function() {
+      this.timeout(60000);
+      const {install} = layout();
+      const conf = fs.realpathSync.native(path.join(base, 'conf'));
+      const ro = path.join(base, 'ro');
+      fs.mkdirSync(ro);
+      fs.writeFileSync(path.join(ro, 'f'), 'ro');
+      fs.mkdirSync(path.join(install, 'lib'), {recursive: true});
+      fs.writeFileSync(path.join(install, 'lib', 'x.js'), 'x');
+      const flags = ['--permission', `--allow-fs-read=${install}`, `--allow-fs-read=${ro}`, `--allow-fs-read=${conf}`, `--allow-fs-write=${conf}`, '--allow-worker'];
+      const tries = {
+        'a symbolic link, absolute, to the installation': `fs.symlinkSync(${JSON.stringify(path.join(install, 'lib', 'x.js'))}, ${JSON.stringify(path.join(conf, 's1'))})`,
+        'a symbolic link, relative': `fs.symlinkSync('t', ${JSON.stringify(path.join(conf, 's2'))})`,
+        'a hard link to a file read-only to it': `fs.linkSync(${JSON.stringify(path.join(ro, 'f'))}, ${JSON.stringify(path.join(conf, 'h'))})`
+      };
+      for (const [what, op] of Object.entries(tries)) {
+        const code = `const fs = require('fs'); try { ${op}; process.stdout.write('made'); } catch (e) { process.stdout.write(String(e.code)); }`;
+        const r = require('child_process').spawnSync(process.execPath, flags.concat(['-e', code]), {encoding: 'utf8', timeout: 20000});
+        assert.strictEqual(r.stdout, 'ERR_ACCESS_DENIED', `${what}: ${r.stdout} ${String(r.stderr).slice(0, 500)}`);
+      }
+      assert.deepStrictEqual(fs.readdirSync(conf).filter((n) => ['s1', 's2', 'h'].includes(n)), []);
     });
 
     it('a file system that gives no inode compares by name alone: a folder outside the store is not taken for it', () => {

@@ -962,8 +962,9 @@ countinghouse's own code (the folders its package installs) or the code of
 its dependencies, or holds a link anywhere inside it (a symbolic link, a
 junction, or a hard link to a file outside it), or more than 10,000
 entries, too many to check. Each is compared by its real path and by the folder's
-identity, so one folder reached by two paths, or mounted inside it, is
-still that folder. The server then writes the file through that real path,
+identity, so one folder reached by two paths is still that folder, and a
+protected folder, or a folder above one, mounted anywhere inside the
+settings file's folder refuses the start as well. The server then writes the file through that real path,
 and a file in the store through the store's own `--storePath` spelling.
 This applies to the whole process, **main thread included**, so it limits what
 any module can reach on the host even under `audit`, but cannot separate a
@@ -2306,13 +2307,20 @@ and the short list of what the in-process sandbox cannot give.
   change any module's settings, within what each module declares and never
   past a value the operator's ceiling fixes, turn a module on or off (its
   `enabled.*` row), and rewrite the history the confirm rule reads. Under
-  `audit` and `enforce` no module can write them.
+  `enforce` no module can write them. Under `audit` a module can, in two
+  ways. It can start a thread the sandbox doesn't hold (`worker_threads`,
+  which the relaunched server is granted), which writes with the server's
+  rights. And Node's diagnostic report (`process.report.writeReport`)
+  writes a file of Node's own content past the sandbox, which is reported,
+  not stopped.
   Under `--hardened`, a settings file's folder that also holds the
   `--remoteCredentials` file, a module-settings or module-policy file, the
-  device config, the held-back list (`--heldBackFile`), module code
-  (`--modulesRoot`) or the session directory (`--sessionDir`) is granted
-  write too, so the server could rewrite what it holds. Keep the settings
-  file in a folder apart from them.
+  device config, the held-back list (`--heldBackFile`), or the records of
+  ch-local's that the settings tool reads beside the settings file
+  (`modules.json`, `own.json`, `upgrade-available.json`) is granted write
+  too, so the server could rewrite what it holds (module code given with
+  `--modulesRoot`, and the session directory, can't be used with
+  `--hardened`). Keep the settings file in a folder apart from them.
 - **Resource limits can misfire.** When the main thread's own check runs
   late (a long synchronous task, or a paused VM), it restarts the clock
   instead of blaming the worker. A main thread that is busy without
