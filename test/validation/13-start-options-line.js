@@ -118,6 +118,13 @@ describe('validation 13: the start line\'s options', () => {
     cli.setOptions({workerThread: false, redisUrl: `redis://${name}@127.0.0.1:9749`});
     o = cli.getOptionsForLog();
     assert.ok(!JSON.stringify(o).includes(name), o.redisUrl);
+    // (an unencoded '/' in the userinfo ends WHATWG's authority there: the password with it is read as the path)
+    cli.setOptions({workerThread: false, debug: true, authProvider: 'couchdb', dbUrl: `http://admin:12/${secret}@127.0.0.1:5984`,
+      redisUrl: `redis://${name}:12/${secret}@127.0.0.1:9749`});
+    o = cli.getOptionsForLog();
+    assert.ok(![secret, name].some((s) => JSON.stringify(o).includes(s)), JSON.stringify({dbUrl: o.dbUrl, redisUrl: o.redisUrl}));
+    assert.strictEqual(o.dbUrl, '(not a URL)');
+    assert.strictEqual(o.redisUrl, '(not a URL)');
   });
 
   // A query may carry a password (node_redis takes ?password=), and a start
