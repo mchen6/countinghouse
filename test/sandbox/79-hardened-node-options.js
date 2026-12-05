@@ -104,7 +104,16 @@ describe('sandbox 79: --hardened refuses a NODE_OPTIONS that holds a permission 
       [['--max-old-space-size=512', '--experimental-config-file=/c.json'], '--experimental-config-file'],
       [['--experimental-default-config-file'], '--experimental-default-config-file'],
       [['--config-file=/c.json'], '--config-file'],
-      [['--env-file=/e', '--allow_worker'], '--allow-worker']
+      [['--env-file=/e', '--allow_worker'], '--allow-worker'],
+      // (a config file's name by the start of the word: Node 22 and 24.15
+      // read --experimental-default-config-file so, a word V8 takes as an
+      // option's value included; the other names are refused the same way
+      // by choice, as after the script, failing closed, though no Node is
+      // known to read them by prefix)
+      [['--experimental-default-config-fileX'], '--experimental-default-config-file'],
+      [['--logfile', '--experimental-default-config-file-x'], '--experimental-default-config-file'],
+      [['--experimental-config-fileX=/c.json'], '--experimental-config-file'],
+      [['-config-file1=/c.json'], '--config-file']
     ];
     for (const [argv, flag] of rows) {
       const said = hardened.commandLineRefusal(argv);
@@ -173,6 +182,8 @@ describe('sandbox 79: --hardened refuses a NODE_OPTIONS that holds a permission 
     assert.strictEqual(hardened.byHandRefusal(['-permission-audit'], []), AUDIT);
     assert.strictEqual(hardened.byHandRefusal(['--experimental-config-file=/c.json'], []), config('--experimental-config-file'));
     assert.strictEqual(hardened.byHandRefusal(['--experimental-default-config-file'], []), config('--experimental-default-config-file'));
+    assert.strictEqual(hardened.byHandRefusal(['--logfile', '--experimental-default-config-fileX'], []), config('--experimental-default-config-file'));
+    assert.strictEqual(hardened.byHandRefusal(['-experimental-config-file1=/c.json'], []), config('--experimental-config-file'));
     assert.strictEqual(hardened.byHandRefusal([], ['--hardened', '--config-file=/c.json']), config('--config-file'));
     // (an env file after the script, read by every Node, whose NODE_OPTIONS
     // shows nowhere; a config file's name by its start)
