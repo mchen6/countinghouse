@@ -10,7 +10,7 @@ the auth config.
 
 ## Unreleased
 
-- A `--redisUrl` the store can't use is now refused at start (exit 2). The refusal says what to give instead and never shows the URL's user, password or query. Three forms were read as somewhere other than they name:
+- A `--redisUrl` the store can't use is now refused at start (exit 2). The refusal says what to give instead and never shows the URL's user, password or query. These forms were read as somewhere other than they name:
   - A `unix:` or `redis+unix:` URL sent the store's data to database 0 of the Redis at 127.0.0.1:6379, if one was there. Give the socket's path itself (`--redisUrl /run/redis/redis.sock`).
   - A database number in the path (`redis://host:6379/5`) put every part of the store in that one database. Leave it out: the store uses its own.
   - A query (`?…`) set connection options, such as another socket or a password. Give a password before the host (`redis://:<password>@host:6379`).
@@ -18,6 +18,7 @@ the auth config.
   The meter CLI refuses the same forms. A Redis socket given as its path is now denied to modules too, as a host and port already were.
 - A Redis password that the Redis rejects is no longer printed. When `--redisUrl` carried a password the Redis refused, at start or on a reconnect, the runtime printed it to stderr as part of a job-queue error. If that output was collected into logs elsewhere, those logs may hold it.
 - The start line no longer shows a `--redisUrl` or `--dbUrl` query, which can carry a password; it shows `?…`.
+- A `--dbUrl` or `--redisUrl` whose password holds an unencoded `/`, `?` or `#` is no longer shown on the start line: each ended the URL's host, so the password was read as its path, query or fragment, and a user before it as the host. The line now shows `(not a URL)`, and such a `--redisUrl` is refused at start. Encode them in a password as `%2F`, `%3F` and `%23`.
 - A `--redisUrl` with a user and no password (`redis://name@host`) is now refused at start; before, the name was sent as the password. Give a password alone as `redis://:<password>@host`, or both as `redis://<user>:<password>@host`. A user holding an encoded `:` (`a%3Ab`) is now read as written. For a Redis user that needs no password, give any password (`redis://name:x@host`).
 - A read-only folder that a module declares inside a folder it may write, with folders in between, is now held. Before, the module could rewrite it, under both `enforce` and `audit`, with nothing reported: by moving one of the folders in between away and back, or, for a read-only folder that didn't exist yet at start, by making its folders through a link of its own. Now:
   - Under `enforce`, the module's start is refused, and the refusal says why, while such a folder doesn't exist or its path can't be checked. So is a read-only folder anywhere whose path can't be checked.

@@ -127,6 +127,30 @@ describe('validation 13: the start line\'s options', () => {
     assert.strictEqual(o.redisUrl, '(not a URL)');
   });
 
+  // Each character that ends a URL's host or path early, in a password: the rest is read as a path, a query or a
+  // fragment, and the user as the host when the password begins with digits (a port). Such a URL is shown as
+  // "(not a URL)". A second '@' is the password's own (the last '@' ends the userinfo): shown as the host alone.
+  it('a password holding an unencoded /, ?, # or @ shows no part of the user or password', () => {
+    const pw = require('crypto').randomBytes(12).toString('hex');
+    const name = `u${require('crypto').randomBytes(12).toString('hex')}`;
+    const pieces = [];
+    for (const v of [pw, name]) for (let i = 0; i + 12 <= v.length; i++) pieces.push(v.slice(i, i + 12));
+    const wrong = [];
+    for (const c of ['/', '?', '#', '@']) {
+      for (const lead of ['12', 'ab']) {
+        cli.setOptions({workerThread: false, debug: true, authProvider: 'couchdb', dbUrl: `http://${name}:${lead}${c}${pw}@127.0.0.1:5984`,
+          redisUrl: `redis://${name}:${lead}${c}${pw}@127.0.0.1:9749`});
+        const o = cli.getOptionsForLog();
+        const want = c === '@' ? ['http://127.0.0.1:5984/', 'redis://127.0.0.1:9749'] : ['(not a URL)', '(not a URL)'];
+        const shown = pieces.filter((p) => JSON.stringify(o).toLowerCase().includes(p.toLowerCase()));
+        if (shown.length > 0 || o.dbUrl !== want[0] || o.redisUrl !== want[1]) {
+          wrong.push(`${c} after ${lead}: ${shown.length} pieces shown; ${shown.length > 0 ? 'masked' : `${o.dbUrl} ${o.redisUrl}`}`);
+        }
+      }
+    }
+    assert.deepStrictEqual(wrong, []);
+  });
+
   // A query may carry a password (node_redis takes ?password=), and a start
   // that doesn't use the Redis store logs --redisUrl without refusing it: the
   // query is shown as "?…". A socket path, which --redisUrl takes, is shown

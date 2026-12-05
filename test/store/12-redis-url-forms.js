@@ -82,7 +82,10 @@ describe('store 12: a --redisUrl is read one way, and what node_redis would send
     // (an unencoded '/' in the userinfo ends WHATWG's authority there: the rest, the password with it, is the path)
     'a password holding an unencoded /': `redis://${user}:12/${secret}@127.0.0.1:1`,
     'a user holding an unencoded /': `redis://us/${user}:${secret}@127.0.0.1:1`,
-    'unix, a password holding an unencoded /': `unix://${user}:12/${secret}@/run/redis/redis.sock`
+    'unix, a password holding an unencoded /': `unix://${user}:12/${secret}@/run/redis/redis.sock`,
+    // (and a '?' or '#': the rest is read as a query or a fragment, the user as the host)
+    'a password holding an unencoded ?': `redis://${user}:12?${secret}@127.0.0.1:1`,
+    'a password holding an unencoded #': `redis://${user}:12#${secret}@127.0.0.1:1`
   });
 
   // (two clients each, of two databases, as the store's parts ask: where each
@@ -134,6 +137,8 @@ describe('store 12: a --redisUrl is read one way, and what node_redis would send
       const cases = [
         ['a user holding an encoded colon', `redis://a%3Ab:${secret}@127.0.0.1:1`, {user: 'a:b', password: secret, tls: false}],
         ['a password holding an encoded @', `redis://:p%40${secret}@127.0.0.1:1`, {user: undefined, password: `p@${secret}`, tls: false}],
+        ['a password holding an unencoded @ (the last @ ends the userinfo)', `redis://${user}:p@${secret}@127.0.0.1:1`,
+          {user, password: `p@${secret}`, tls: false}],
         ['rediss:, TLS', `rediss://:${secret}@127.0.0.1:1`, {user: undefined, password: secret, tls: true}]
       ];
       for (const [label, url, want] of cases) {
@@ -198,7 +203,8 @@ describe('store 12: a --redisUrl is read one way, and what node_redis would send
       '--redisUrl redis://host:6379/5/.. can\'t choose a database: the store uses its own. Give redis://host:6379.');
     // (a path node_redis reads as a host, or where the two parsers part)
     for (const no of ['//host:6380/5', '/\\host:6380/5', '///run/redis.sock', 'redis://host:6379#x', 'redis://host:6379\\5',
-      'redis://host:6379/\t5', `redis://${user}:12/${secret}@host:6379`, `redis+unix://${user}:12/${secret}@/run/r.sock`]) {
+      'redis://host:6379/\t5', `redis://${user}:12/${secret}@host:6379`, `redis+unix://${user}:12/${secret}@/run/r.sock`,
+      `redis://${user}:12?${secret}@host:6379`, `redis://${user}:12#${secret}@host:6379`]) {
       assert.strictEqual(redisUrlProblem(no), require('../../lib/redis-url').NOT_A_REDIS_URL, shownOf(JSON.stringify(no)));
     }
   });
@@ -233,7 +239,10 @@ describe('store 12: a --redisUrl is read one way, and what node_redis would send
       'a host given as a path, //': `//${at}/5`,
       'a host given as a path, /\\': `/\\${at}/5`,
       'a database behind a dot segment': `redis://${at}/5/..`,
-      'a user with no password': `redis://${user}@${at}`
+      'a user with no password': `redis://${user}@${at}`,
+      'a password holding an unencoded /': `redis://${user}:12/${secret}@${at}`,
+      'a password holding an unencoded ?': `redis://${user}:12?${secret}@${at}`,
+      'a password holding an unencoded #': `redis://${user}:12#${secret}@${at}`
     };
     const wrong = [];
     // (each start is its own process group, recorded with the helper's servers: its group is killed at the bound,
