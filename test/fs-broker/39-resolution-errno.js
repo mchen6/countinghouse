@@ -117,8 +117,15 @@ describe('fs-broker 39: a failed resolution tells nothing of what is outside', f
         for (const [name, target] of rows) fs.symlinkSync(target, path.join(t.dirs.data, name), WIN ? 'dir' : undefined);
         const leaves = rows.map(([name]) => `/data/${name}/x`);
         const hosts = rows.map(([name]) => path.join(t.dirs.data, name, 'x'));
+        // (the kernel's answer to a read: a stat's. An audit read that fails
+        // to resolve answers the check's own errno, the call never run; on
+        // Windows the check's native realpath answers the link to itself
+        // ELOOP, where a stat answers ENOENT: that row is held to the
+        // check's answer there, every other to the stat's)
         const kernel = [];
-        for (const h of hosts) kernel.push(await native(h));
+        for (const [i, h] of hosts.entries()) {
+          kernel.push(WIN && rows[i][0] === 'via-loop' ? await fsp.realpath(h).then(() => 'ok', (e) => e.code) : await native(h));
+        }
         for (const [op, args] of Object.entries(READS)) {
           if (mode === 'enforce') {
             const got = await alike(leaves, (leaf) => t.broker.handle(...args(leaf)));
