@@ -562,8 +562,9 @@ any module code). Stops:
   `tls` servers, or a pipe handle a module builds): refused with `EACCES`
   under `enforce`, whether or not anything is at the path, so a module
   neither makes a socket nor learns what is there; logged under `audit`,
-  with the name as the bind takes it (a relative one resolved from the
-  process's directory), cut to 200 characters. The bind on the Pipe handle
+  with the name as the bind takes it (on Linux and macOS a relative one
+  resolved from the process's directory; on Windows a name that isn't a
+  pipe path, as given), cut to 200 characters. The bind on the Pipe handle
   prototype, where every such listen ends, is locked under `audit` and
   `enforce`, so a module can't replace it. If the Node in use has no bind
   on its Pipe handle, the module does not start under `enforce`. The main
