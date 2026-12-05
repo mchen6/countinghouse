@@ -174,7 +174,8 @@ describe('store 07: the used nonces of a requestState (MCP completeness M12)', f
         const redis = require(${JSON.stringify(path.join(ROOT, 'node_modules', 'redis'))});
         const created = [];
         const real = redis.createClient;
-        redis.createClient = (url, opts, ...rest) => { created.push(opts != null && opts.db != null ? opts.db : 0); return real(url, opts, ...rest); };
+        // (the store's clients give node_redis one options object: lib/redis-resilient.js)
+        redis.createClient = (...a) => { const o = a.find((x) => x != null && typeof(x) === 'object') || {}; created.push(o.db != null ? o.db : 0); return real(...a); };
         lib('request-state');
         const store = lib('store').createStore({store: 'redis', redisUrl: process.env.TEST_REDIS});
         const before = created.slice();
