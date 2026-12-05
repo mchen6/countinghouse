@@ -20,7 +20,7 @@
 //     deviceID, parent?, ttlMs?}) -> token; resolve(token, {workerId}) ->
 //     entry | null; dropFor(workerId); drop(token).
 const assert  = require('assert');
-const {pinRootAuth} = require('../helpers/root-auth');
+const {pinRootAuth, ownAuthConfigPath} = require('../helpers/root-auth');
 const crypto  = require('crypto');
 const fs      = require('fs');
 const os      = require('os');
@@ -421,6 +421,15 @@ describe('composition 18: the token store and the peer path\'s checks (unit)', f
   // (the describe's own temp trees, removed even on failure: test-tmp forFile, its hooks the describe's last line)
   const trees = require('../helpers/test-tmp').forFile(['ch-c18-rebind-']);
   const cli = require('../../lib/cli-options');
+  // (the process's one auth provider, if this file builds it, makes its demo auth.json in the run's own file (root-auth), never the repository root. Built here, before the tests' setOptions, which put
+  // authConfigPath back to none; the options put back after)
+  let keptOptions = null;
+  before(() => {
+    keptOptions = require('../helpers/options-scope').snapshot();
+    cli.authConfigPath = ownAuthConfigPath();
+    require('../../lib/auth').getAuthProvider();
+  });
+  after(() => require('../helpers/options-scope').restore(keptOptions));
   const CHUtil = require('../../lib/countinghouse-util');
   const LOG = require('../../lib/logger');
   require('../../lib/logger').createLogger();

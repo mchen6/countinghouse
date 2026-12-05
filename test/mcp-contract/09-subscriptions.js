@@ -10,7 +10,7 @@
 // on each; closing the stream cancels; a graceful end is a result with
 // resultType "complete".
 const assert = require('assert');
-const {pinRootAuth} = require('../helpers/root-auth');
+const {pinRootAuth, ownAuthConfigPath} = require('../helpers/root-auth');
 const http = require('http');
 const path = require('path');
 const express = require('express');
@@ -325,9 +325,13 @@ describe('subscriptions/listen (#231)', () => {
       let real;
       let delayMs = 0;
       let cfgDir;
+      let keptOptions = null;
       before(() => {
+        keptOptions = require('../helpers/options-scope').snapshot();
         options.debug = false;
         cfgDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-listen-auth-'));
+        // (the process's one auth provider, if this file builds it, makes its demo auth.json in the run's own file (root-auth), never the repository root)
+        options.authConfigPath = ownAuthConfigPath();
         const cfg = path.join(cfgDir, 'auth.json');
         fs.writeFileSync(cfg, JSON.stringify({[REAL]: {userName: 'listener', devices: ['*']}}), {mode: 0o600});
         const file = new FileAuthProvider({configPath: cfg});
@@ -344,6 +348,7 @@ describe('subscriptions/listen (#231)', () => {
         options.debug = true;
         delayMs = 0;
         fs.rmSync(cfgDir, {recursive: true, force: true});
+        require('../helpers/options-scope').restore(keptOptions);
       });
       const H = (key) => ({'MCP-Protocol-Version': V, 'Mcp-Method': 'subscriptions/listen', 'X-CH-Key': key});
 

@@ -5,6 +5,9 @@
 // and would stay. pinRootAuth() holds a test file to that: the root's
 // auth.json is as it was before the file ran -- still absent, or the same
 // file, not rewritten -- judged whether or not a checkout already has one.
+// Neither the file provider nor --hardened rewrites an auth.json that is
+// there, so it bites where there is none at the start, as on CI's clean
+// checkout: in a checkout with one, a server back at the root goes unseen.
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
@@ -45,10 +48,34 @@ function pinRootAuth() {
     hooks() {
       global.after(() => {
         const now = rootAuth();
-        if (JSON.stringify(now) !== JSON.stringify(was)) assert.fail(`${ROOT_AUTH} ${change(was, now)} while this test file ran`);
+        if (JSON.stringify(now) !== JSON.stringify(was)) {
+          assert.fail(`${ROOT_AUTH} ${change(was, now)} while this test file ran (by a server it started, a server an earlier file left running, or another run using this checkout)`);
+        }
       });
     }
   };
 }
 
-module.exports = {ROOT_AUTH, rootAuth, pinRootAuth};
+// The file for the auth provider a test builds in its own process: a test
+// sets options.authConfigPath to it, in a before() hook, before the provider
+// is first built. lib/auth builds that provider once per process, with no
+// reset, so whichever file builds it first decides its file for every later
+// one: this is one per process, in a folder of the run's own under
+// test/.tmp (test-tmp), kept while the process runs (a later file's reload
+// still finds it) and removed when it exits. A run killed by a signal never
+// gets there: its folder stays under test/.tmp, git-ignored, as a killed
+// run's other trees do.
+let ownAuth = null;
+function ownAuthConfigPath() {
+  if (ownAuth == null) {
+    const tmp = require('./test-tmp');
+    const dir = tmp.mkdtemp('ch-own-auth-');
+    process.once('exit', () => {
+      try { tmp.remove(dir); } catch (e) { process.stderr.write(`root-auth: ${dir} not removed (${e.code || e.message})\n`); }
+    });
+    ownAuth = path.join(dir, 'auth.json');
+  }
+  return ownAuth;
+}
+
+module.exports = {ROOT_AUTH, rootAuth, pinRootAuth, ownAuthConfigPath};

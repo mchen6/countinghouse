@@ -4,7 +4,7 @@
 // and the answer names what is wrong by entry position, never by key. The
 // answer is counts only: {ok, entries, changed}.
 const assert  = require('assert');
-const {pinRootAuth} = require('../helpers/root-auth');
+const {pinRootAuth, ownAuthConfigPath} = require('../helpers/root-auth');
 const {deviceIDForName} = require('../../lib/call-address');
 const fs      = require('fs');
 const os      = require('os');
@@ -251,6 +251,8 @@ describe('auth 32: a reload whose identity rebuild fails still tells the listens
   let keptReload;
   before(() => {
     kept = require('../helpers/options-scope').snapshot();
+    // (the process's one auth provider, if this file builds it, makes its demo auth.json in the run's own file (root-auth), never the repository root)
+    require('../../lib/cli-options').authConfigPath = ownAuthConfigPath();
     keptRebuild = identity.rebuildBounded;
     provider = auth.getAuthProvider();
     keptReload = provider.reload;
@@ -307,6 +309,8 @@ describe('auth 32: a reload whose provider never lists its entries is refused at
   // is left as it was found)
   before(() => {
     kept = require('../helpers/options-scope').snapshot();
+    // (the process's one auth provider, if this file builds it, makes its demo auth.json in the run's own file (root-auth), never the repository root)
+    require('../../lib/cli-options').authConfigPath = ownAuthConfigPath();
     keptIdentity = identity.stateForTests();
     provider = auth.getAuthProvider();
     keptReload = provider.reload;
