@@ -10,6 +10,14 @@ the auth config.
 
 ## Unreleased
 
+- `--moduleSandbox audit` under `--hardened` now closes the routes around the file broker, as `enforce` does: the built-ins the sandbox leaves out (such as threads and child processes), native code, `process.binding`, taking over a descriptor, sending signals, Node's diagnostic reports, compile caches, loader hooks, and the `module` built-in's own file lookups (module code gets the reduced `module` that `enforce` gives it). The broker already refused a write to a file outside a module's own folders under `audit`; before, a module could get around it by any of these routes, `--hardened` or not. Everything else is still reported and allowed under `audit`: reads outside a module's folders, and the network, a connection to a local socket included (the runtime's own Redis stays refused).
+- Under `audit` with `--hardened`, a module now doesn't start where `enforce` refuses it:
+  - its `/data` or `/tmp` overlaps module code (its own or another module's) or lies inside a `--modulePath` folder;
+  - its own code is inside, or holds, another module's data;
+  - its `/data` or `/tmp` is, or is under, one of the dot folders of countinghouse's installation, or is the installation's `auth.json`;
+  - its `/data` or `/tmp` holds a symlink with an absolute target, or a hard link to a file that also has a name outside them.
+  Nor does a module worker start on a Node whose `fs` has an entry point the file broker can't lock.
+- Under `--hardened`, SIGUSR1 sent to countinghouse's launcher, or to the server it starts, no longer opens Node's debugger: the launcher ignores it, and the server starts with Node's `--disable-sigusr1`.
 - A read-only folder that a module declares inside a folder it may write, with folders in between, is now held. Before, the module could rewrite it, under both `enforce` and `audit`, with nothing reported: by moving one of the folders in between away and back, or, for a read-only folder that didn't exist yet at start, by making its folders through a link of its own. Now:
   - Under `enforce`, the module's start is refused, and the refusal says why, while such a folder doesn't exist or its path can't be checked. So is a read-only folder anywhere whose path can't be checked.
   - Under `audit` the module starts and the folder is reported. It stays read-only by its declared name, though the module can still reach it through a link of its own.
