@@ -37,6 +37,12 @@ const ZWNJ = '\u200c';
 // Scotland's flag: a black flag, tag letters, a cancel tag
 const SCOTLAND = `\u{1f3f4}${['g', 'b', 's', 'c', 't'].map((c) => String.fromCodePoint(0xe0000 + c.charCodeAt(0))).join('')}\u{e007f}`;
 const hidden = new RegExp(`[${require('../../lib/conditions-why.json').hiddenClass}]`, 'u');
+// one member of each default-ignorable range the shared class lacks (a
+// Khmer inherent vowel, a Mongolian variation selector and FVS4, a
+// deprecated format control, a reserved BMP code point, a shorthand format
+// control, a tag past the tag letters, a code point past the variation
+// selectors): drawn as nothing, so hidden too
+const IGNORABLE_ONLY = ['\u17b4', '\u180b', '\u180f', '\u206a', '\ufff0', '\u{1bca0}', '\u{e0080}', '\u{e01f0}'];
 
 describe('mcp-contract 34: declared text reaches the client cleaned (M18)', function() {
   this.timeout(120000);
@@ -52,6 +58,69 @@ describe('mcp-contract 34: declared text reaches the client cleaned (M18)', func
         assert.strictEqual(clientText.line(`a${c}b`), 'a b', c.codePointAt(0).toString(16));
       }
       assert.strictEqual(clientText.line('plain text, untouched: é ü \u65e5\u672c \u{1f600}'), 'plain text, untouched: é ü \u65e5\u672c \u{1f600}');
+    });
+
+    it('every default-ignorable code point is a space too, one for one: each range the shared class lacks', () => {
+      for (const c of IGNORABLE_ONLY) {
+        assert.ok(!hidden.test(c), `${c.codePointAt(0).toString(16)} is outside the shared class`);
+        assert.strictEqual(clientText.line(`a${c}b`), 'a b', c.codePointAt(0).toString(16));
+        assert.strictEqual(clientText.message(`a${c}\nb`), 'a \nb', c.codePointAt(0).toString(16));
+        assert.strictEqual(clientText.hasHidden(`a${c}b`), true, c.codePointAt(0).toString(16));
+      }
+    });
+
+    // a Mongolian free variation selector picks the form of the letter
+    // before it, so one right after a Mongolian letter is the word's own
+    // spelling and is kept (as a joiner between two letters is); a second
+    // in a row, or one after anything else, is a space
+    it('one Mongolian variation selector right after a Mongolian letter is kept; doubled or anywhere else, a space', () => {
+      const MA = '\u182e'; const O = '\u1823'; const NGA = '\u1829'; const GA = '\u182d'; const LA = '\u182f';
+      for (const fvs of ['\u180b', '\u180c', '\u180d', '\u180f']) {
+        const word = `${MA}${O}${NGA}${fvs}${GA}${O}${LA}`;
+        const at = fvs.codePointAt(0).toString(16);
+        assert.strictEqual(clientText.line(word), word, at);
+        assert.strictEqual(clientText.hasHidden(word), false, at);
+        assert.strictEqual(clientText.line(`a${fvs}b`), 'a b', `${at} after a Latin letter`);
+        assert.strictEqual(clientText.line(`${MA} ${fvs}${GA}`), `${MA}  ${GA}`, `${at} after a space`);
+        assert.strictEqual(clientText.line(`${fvs}${MA}`), ` ${MA}`, `${at} at the start`);
+        assert.strictEqual(clientText.line(`\u1810${fvs}`), '\u1810 ', `${at} after a Mongolian digit`);
+        assert.strictEqual(clientText.line(`${NGA}${fvs}${fvs}${GA}`), `${NGA}${fvs} ${GA}`, `${at} doubled`);
+        assert.strictEqual(clientText.line(`${NGA}\u180b${fvs}${GA}`), `${NGA}\u180b ${GA}`, `${at} after another selector`);
+        // a joiner after a letter's kept selector is between two letters, as after a visible mark; after a
+        // selector made a space it is no part of the word
+        assert.strictEqual(clientText.line(`${NGA}${fvs}${ZWJ}${GA}`), `${NGA}${fvs}${ZWJ}${GA}`, `${at} then a joiner`);
+        assert.strictEqual(clientText.line(`${NGA}${fvs}${ZWNJ}${GA}`), `${NGA}${fvs}${ZWNJ}${GA}`, `${at} then a non-joiner`);
+        assert.strictEqual(clientText.line(`${NGA}${fvs}${fvs}${ZWJ}${GA}`), `${NGA}${fvs}  ${GA}`, `${at} doubled, then a joiner`);
+        assert.strictEqual(clientText.line(`${NGA}${fvs}${ZWJ}`), `${NGA}${fvs} `, `${at} then a joiner at the end`);
+      }
+      // so a declared enum of Mongolian words is usable, and sent as declared;
+      // one whose selector follows no Mongolian letter is not
+      const word = `${MA}${O}${NGA}\u180b${GA}${O}${LA}`;
+      const kept = clientText.schema({type: 'string', enum: ['a', word]});
+      assert.strictEqual(kept.unusable, false);
+      assert.ok(kept.schema.enum[1] === word, 'the word is sent as declared');
+      assert.strictEqual(clientText.schema({type: 'string', enum: ['a', `${MA} \u180b${GA}`]}).unusable, true, 'a selector after a space');
+      assert.strictEqual(clientText.schema({type: 'string', enum: ['a', `${NGA}\u180b\u180b${GA}`]}).unusable, true, 'a doubled selector');
+    });
+
+    // the cleaner takes the property from Node's Unicode data: whatever
+    // version Node carries, it holds each range the shared class lacks, and
+    // every code point of the list lib/module-tree-check.js spelled out before
+    // it took the property (so neither a file name's compare nor the cleaner
+    // loses one on any Node the runtime supports)
+    it('Node\'s Default_Ignorable_Code_Point holds the eight ranges and the old spelled-out list', () => {
+      const DI = /^\p{Default_Ignorable_Code_Point}$/u;
+      const ranges = [[0x17b4, 0x17b5], [0x180b, 0x180d], [0x180f, 0x180f], [0x206a, 0x206f], [0xfff0, 0xfff8], [0x1bca0, 0x1bca3],
+        [0xe0080, 0xe00ff], [0xe01f0, 0xe0fff]];
+      const old = [[0xad, 0xad], [0x34f, 0x34f], [0x61c, 0x61c], [0x115f, 0x1160], [0x17b4, 0x17b5], [0x180b, 0x180f], [0x200b, 0x200f], [0x202a, 0x202e],
+        [0x2060, 0x206f], [0x3164, 0x3164], [0xfe00, 0xfe0f], [0xfeff, 0xfeff], [0xffa0, 0xffa0], [0xfff0, 0xfff8], [0x1bca0, 0x1bca3], [0x1d173, 0x1d17a],
+        [0xe0000, 0xe0fff]];
+      let missing = 0;
+      for (const [lo, hi] of ranges.concat(old)) {
+        for (let c = lo; c <= hi; c++) if (!DI.test(String.fromCodePoint(c))) missing++;
+      }
+      assert.ok(missing === 0, `${missing} code points missing from the property on Node ${process.version}`);
+      assert.ok(require('../../lib/module-tree-check').IGNORABLE.source.includes('Default_Ignorable_Code_Point'), 'the tree check takes the property');
     });
 
     it('a message keeps its \\n and \\t; a line makes them spaces too', () => {
@@ -587,7 +656,7 @@ describe('mcp-contract 34: declared text reaches the client cleaned (M18)', func
       fs.writeFileSync(path.join(mod, 'package.json'), JSON.stringify({name: 'hidden-text', version: '1.0.0', license: 'Apache-2.0'}));
       fs.writeFileSync(path.join(mod, 'api.json'), JSON.stringify({device: {friendlyName: 'hidden-text', manufacturer: 'countinghouse-test', modelDescription: 'declared text with hidden characters',
         serviceList: {[`urn:countinghouse-test:serviceID:${svc}`]: {actionList: [
-          {name: 'show', title: `Show${ZWSP} it`, description: `Shows${LRI} a thing${TAG_A}, ${FAMILY}.\nArgs:\twhat`,
+          {name: 'show', title: `Show${ZWSP} it`, description: `Shows${LRI} a thing${TAG_A}, ${FAMILY}.\nArgs:\twhat${IGNORABLE_ONLY.join('')}`,
             input: {schema: `/${svc}/show/input`}, output: {schema: `/${svc}/show/output`},
             questions: {confirm: {message: `Go${ZWSP} on with {what}?`, schema: `/${svc}/show/questions/confirm`}}},
           {name: 'stuck', description: 'A tool whose required choice has only hidden members.', input: {schema: `/${svc}/stuck/input`}, output: {schema: `/${svc}/stuck/output`}},
@@ -680,7 +749,7 @@ describe('mcp-contract 34: declared text reaches the client cleaned (M18)', func
     it('tools/list: a tool\'s title and description', async () => {
       const tool = (await modern('tools/list')).result.tools.find((t) => /textservice_show$/.test(t.name));
       // a description keeps its \n and \t (the ruling's (2)); a title is one line
-      assert.deepStrictEqual([tool.title, tool.description], ['Show  it', `Shows  a thing , ${FAMILY}.\nArgs:\twhat`]);
+      assert.deepStrictEqual([tool.title, tool.description], ['Show  it', `Shows  a thing , ${FAMILY}.\nArgs:\twhat${' '.repeat(IGNORABLE_ONLY.length)}`]);
       // a description of hidden characters alone is none: the tool is not listed (#378's review (8))
       assert.ok(!(await modern('tools/list')).result.tools.some((t) => /textservice_blank$/.test(t.name)), 'a blank description was listed');
       // inside its schemas (F3-1, the reviewer's rule): text cleaned; an
