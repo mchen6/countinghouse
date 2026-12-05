@@ -143,6 +143,64 @@ describe('fs-broker 36: Node\'s own answers, through the broker (the final pass,
     });
   }
 
+  // (a plain prefix's folder is made in the one holding it: what that
+  // folder answers -- missing, a file, the quota full -- names the module's
+  // prefix, as Node's mkdtemp does)
+  for (const mode of ['enforce', 'audit']) {
+    it(`${mode}: mkdtemp's answers name the prefix, not the folder holding it`, async () => {
+      const t = await setup(mode, {quota: {maxBytes: 1e6, maxEntries: 100, entries: 3}});
+      try {
+        fs.writeFileSync(path.join(t.dirs.data, 'f'), 'x');
+        const got = async(prefix) => t.broker.handle('mkdtemp', [prefix]).then((r) => ({code: 'ok', r}), (e) => e);
+        let e = await got('/data/missing/x');
+        assert.deepStrictEqual([e.code, e.path, e.syscall], ['ENOENT', '/data/missing/x', 'mkdtemp']);
+        e = await got('/data/f/x');
+        // (Windows answers a path through a file as missing)
+        assert.deepStrictEqual([e.code, e.path], [WIN ? 'ENOENT' : 'ENOTDIR', '/data/f/x']);
+        // (a file URL's last name decoded, as Node's mkdtemp takes it; on
+        // Windows a file URL without a drive names no path)
+        if (!WIN) for (const [href, name] of [['file:///data/a%20b-', 'a b-'], ['file:///data/caf%C3%A9-', 'caf\u00e9-']]) {
+          const made = await got(href);
+          assert.strictEqual(made.code, 'ok', href);
+          assert.ok(made.r.startsWith(`/data/${name}`) && made.r.length === `/data/${name}`.length + 6, made.r);
+          assert.ok(fs.statSync(path.join(t.dirs.data, path.posix.basename(made.r))).isDirectory(), made.r);
+        }
+        // (a file URL whose path ends in a separator once read -- a query
+        // dropped, a "." segment -- names the folder to make it in)
+        if (!WIN) {
+          fs.mkdirSync(path.join(t.dirs.data, 'sub'));
+          for (const href of ['file:///data/sub/?q', 'file:///data/sub/%2e']) {
+            const made = await got(href);
+            assert.strictEqual(made.code, 'ok', href);
+            assert.ok(made.r.startsWith('/data/sub/') && made.r.length === '/data/sub/'.length + 6, `${href}: ${made.r}`);
+            assert.ok(fs.statSync(path.join(t.dirs.data, 'sub', path.posix.basename(made.r))).isDirectory(), made.r);
+          }
+          assert.deepStrictEqual(fs.readdirSync(t.dirs.data).filter((n) => n.startsWith('sub')), ['sub'], 'nothing made beside it');
+        }
+        // (the quota full: judged after the folder is placed, before
+        // anything is made)
+        t.quota.entries = t.quota.maxEntries;
+        e = await got('/data/job');
+        if (mode === 'enforce') assert.deepStrictEqual([e.code, e.path], ['ENOSPC', '/data/job']);
+        else assert.strictEqual(e.code, 'ok', 'audit reports the quota and makes it');
+      } finally { await t.done(); }
+    });
+  }
+
+  // (off decides nothing about files, but a root's own name is never a
+  // prefix there either, spelled with a last name of "." too)
+  it('off: mkdtemp of a root\'s own name with a last name of "." is refused, nothing made beside the root', async () => {
+    const t = await setup('off');
+    try {
+      const before = fs.readdirSync(path.dirname(t.dirs.data)).sort();
+      for (const prefix of ['/data/.', '/data']) {
+        const e = await t.broker.handle('mkdtemp', [prefix]).then(() => null, (err) => err);
+        assert.ok(e != null, `${prefix}: refused`);
+      }
+      assert.deepStrictEqual(fs.readdirSync(path.dirname(t.dirs.data)).sort(), before, 'nothing made beside /data');
+    } finally { await t.done(); }
+  });
+
   it('a root whose host path is not its real path: mkdtemp makes a plain prefix; off refuses a root\'s own name too (round 2)', async function() {
     const base = tmp.mkdtemp('broker-shapes-');
     const realTmp = path.join(base, 'real-tmp');
