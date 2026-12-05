@@ -569,7 +569,8 @@ any module code). Stops:
   `localhost4`, `localhost6`, `localhost4.localdomain4`,
   `localhost6.localdomain6`, `ip6-localhost`, `ip6-loopback`). A
   Unix-socket Redis, given to `--redisUrl` as the socket's path itself, is
-  refused under every spelling of that path (`..`, `//`, relative). The
+  refused under every spelling of that path (`..`, `//`, relative), and
+  under the path it resolves to when the runtime starts. The
   start refuses a `--redisUrl` that is a `unix:` or `redis+unix:` URL, or
   that carries a database number or a query: the store's client would read
   each as a different Redis from the one denied here. A host given by a
@@ -589,8 +590,10 @@ any module code). Stops:
   machine (a LAN IP), an address of the Redis host name that no resolution
   has returned yet (a round-robin name with more addresses than an answer
   lists, a name that moved, or one that did not resolve at start until the
-  next refresh reaches the worker), and a symlink or hard link to the
-  socket are not denied until the network broker (parts 3 and 4);
+  next refresh reaches the worker), and a different path to the socket: a
+  symlink or hard link (one the system already has, or one the module
+  makes), or a `/proc/self/root/…` spelling of it, are not denied until the
+  network broker (parts 3 and 4);
 - `CHUtil.loadFile` outside the module's own directory.
 
 Each override is non-writable and non-configurable. `net`, `http` and the
