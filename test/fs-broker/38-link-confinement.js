@@ -389,8 +389,9 @@ describe('fs-broker 38: links never take a module past its roots', function() {
         assert.ok(t.reports.includes(mode === 'enforce' ? 'escape /data/out-link' : 'denied /data/out-link'), t.reports.join(', '));
         assert.strictEqual(fs.readFileSync(path.join(t.dirs.out, 'there'), 'utf8'), 'outside the roots');
         // (a hook between the check and the cut swaps the name for a link out:
-        // under enforce the open passes O_NOFOLLOW and refuses it, as any
-        // open; audit's open is not watched for a host process's swap)
+        // under enforce the open refuses it -- with O_NOFOLLOW where the
+        // system has one, by the checks after the open on Windows; audit's
+        // open is not watched for a host process's swap)
         if (mode !== 'enforce') return;
         let swapped = false;
         t.broker.hooks.afterCheck = async (syscall, host) => {
