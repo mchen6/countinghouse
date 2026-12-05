@@ -192,6 +192,47 @@ describe('sandbox 82: --hardened refuses under audit what gets past the file bro
 // The lockdown alone, installed in a worker: the fact is read from the
 // config at install, and a route it can't guard refuses the start under
 // --hardened as under enforce.
+// An fs entry point the file broker's sweep can't lock (a preload makes one,
+// as a later Node's new method could be): a worker refuses to start under
+// enforce, and under audit with --hardened as well, since the key reaches
+// native fs past the broker; without --hardened, audit says it and starts.
+describe('sandbox 82: an fs key the broker can\'t lock, under audit', function() {
+  this.timeout(120000);
+  const UNLOCKABLE = path.join(ROOT, 'test', 'fixtures', 'unlockable-fs-key.js');
+  const SAID = 'cannot guard this Node\'s fs.fakeFixedSync (unchangeable, so not locked)';
+  let root = null;
+  before(() => { root = moduleRoot(); });
+  const start = (port, more) => startServer(port, ['--debug', '--debugKey', KEY, '--workerThread', ...more, '--authoringTools',
+    '--moduleSandbox', 'audit', '--modulePath', root, '--loadModule', path.join(root, 'sandbox-probe')], {nodeArgs: ['-r', UNLOCKABLE]});
+
+  describe('with --hardened', () => {
+    let server = null;
+    const port = testPort(9872);
+    before(async () => { server = await start(port, ['--hardened']); });
+    after(() => stopServer(server));
+
+    it('refuses to start the module\'s worker, and says why: its tools are not served', async () => {
+      await waitFor(() => server.output.includes(`${SAID}; not starting under --hardened`), 20000, 'the refusal');
+      const r = await mcpCall(port, KEY, TOOL, {what: 'kill'}, {allowUnknownTool: true});
+      assert.ok(r.code === -32602 && /^unknown tool: sandbox_probe_probeservice_attempt;/.test(r.message), JSON.stringify(r));
+    });
+  });
+
+  describe('without --hardened', () => {
+    let server = null;
+    const port = testPort(9873);
+    before(async () => { server = await start(port, []); });
+    after(() => stopServer(server));
+
+    it('says it, and starts the module\'s worker', async () => {
+      const r = await mcpCall(port, KEY, TOOL, {what: 'kill'});
+      assert.strictEqual(r.isError, false, JSON.stringify(r));
+      assert.ok(toolOutput(r) != null && typeof(toolOutput(r).outcome) === 'string', JSON.stringify(r));
+      await waitFor(() => server.output.includes(`sandbox-probe ${SAID} -- audit continues`), 20000, 'the report');
+    });
+  });
+});
+
 describe('sandbox 82: the lockdown under audit, with and without the hardened fact', function() {
   this.timeout(60000);
   const attempts = `const out = {};
