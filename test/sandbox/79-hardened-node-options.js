@@ -144,7 +144,7 @@ describe('sandbox 79: --hardened refuses a NODE_OPTIONS that holds a permission 
       [['--workerThread', '--config-file=/c.json'], '--config-file']
     ];
     for (const [args, flag] of rows) {
-      assert.strictEqual(hardened.commandLineRefusal([], args), `--hardened: the command line after framework.js holds ${flag}, which some Node versions read there too, as a file of flags that could loosen Node's permission model for the server. Remove it, or run without --hardened.`, args.join(' '));
+      assert.strictEqual(hardened.commandLineRefusal([], args), `--hardened: the command line after the script holds ${flag}, which some Node versions read there too, as a file of flags that could loosen Node's permission model for the server. Remove it, or run without --hardened.`, args.join(' '));
     }
     // (the runtime's own options, and a path or value that holds the words)
     for (const args of [['--hardened', '--workerThread'], ['--allow-child-process'], ['--modulePath', '/srv/config-file/m'], ['--debugKey=--config-file'], ['-experimental-config-file']]) {
@@ -229,7 +229,7 @@ describe('sandbox 79: --hardened refuses a NODE_OPTIONS that holds a permission 
     if (!takesConfigAfter(conf)) return this.skip();
     const r = await start([], top, {NODE_OPTIONS: ''}, [`--experimental-config-file=${conf}`]);
     assert.strictEqual(r.status, 2, `${r.stdout}\n${r.stderr}`);
-    assert.ok(r.stderr.includes('--hardened: the command line after framework.js holds --experimental-config-file, '), r.stderr);
+    assert.ok(r.stderr.includes('--hardened: the command line after the script holds --experimental-config-file, '), r.stderr);
     assert.deepStrictEqual(fs.readdirSync(top), ['file'], 'nothing made');
   });
 
