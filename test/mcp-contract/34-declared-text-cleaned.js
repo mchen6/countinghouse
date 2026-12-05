@@ -69,6 +69,34 @@ describe('mcp-contract 34: declared text reaches the client cleaned (M18)', func
       }
     });
 
+    // a Mongolian free variation selector picks the form of the letter
+    // before it, so one right after a Mongolian letter is the word's own
+    // spelling and is kept (as a joiner between two letters is); a second
+    // in a row, or one after anything else, is a space
+    it('one Mongolian variation selector right after a Mongolian letter is kept; doubled or anywhere else, a space', () => {
+      const MA = '\u182e'; const O = '\u1823'; const NGA = '\u1829'; const GA = '\u182d'; const LA = '\u182f';
+      for (const fvs of ['\u180b', '\u180c', '\u180d', '\u180f']) {
+        const word = `${MA}${O}${NGA}${fvs}${GA}${O}${LA}`;
+        const at = fvs.codePointAt(0).toString(16);
+        assert.strictEqual(clientText.line(word), word, at);
+        assert.strictEqual(clientText.hasHidden(word), false, at);
+        assert.strictEqual(clientText.line(`a${fvs}b`), 'a b', `${at} after a Latin letter`);
+        assert.strictEqual(clientText.line(`${MA} ${fvs}${GA}`), `${MA}  ${GA}`, `${at} after a space`);
+        assert.strictEqual(clientText.line(`${fvs}${MA}`), ` ${MA}`, `${at} at the start`);
+        assert.strictEqual(clientText.line(`\u1810${fvs}`), '\u1810 ', `${at} after a Mongolian digit`);
+        assert.strictEqual(clientText.line(`${NGA}${fvs}${fvs}${GA}`), `${NGA}${fvs} ${GA}`, `${at} doubled`);
+        assert.strictEqual(clientText.line(`${NGA}\u180b${fvs}${GA}`), `${NGA}\u180b ${GA}`, `${at} after another selector`);
+      }
+      // so a declared enum of Mongolian words is usable, and sent as declared;
+      // one whose selector follows no Mongolian letter is not
+      const word = `${MA}${O}${NGA}\u180b${GA}${O}${LA}`;
+      const kept = clientText.schema({type: 'string', enum: ['a', word]});
+      assert.strictEqual(kept.unusable, false);
+      assert.ok(kept.schema.enum[1] === word, 'the word is sent as declared');
+      assert.strictEqual(clientText.schema({type: 'string', enum: ['a', `${MA} \u180b${GA}`]}).unusable, true, 'a selector after a space');
+      assert.strictEqual(clientText.schema({type: 'string', enum: ['a', `${NGA}\u180b\u180b${GA}`]}).unusable, true, 'a doubled selector');
+    });
+
     // the cleaner takes the property from Node's Unicode data: whatever
     // version Node carries, it holds each range the shared class lacks, and
     // every code point of the list lib/module-tree-check.js spelled out before

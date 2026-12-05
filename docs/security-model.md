@@ -1507,6 +1507,8 @@ every other default-ignorable code point (Unicode's
 - A prompt's message keeps its `\n` and `\t`.
 - An emoji keeps its joiner (U+200D between two pictographic characters)
   and its VS-16 (right after one).
+- A Mongolian variation selector right after a Mongolian letter is part
+  of the word's spelling, and is kept (one: a second in a row is a space).
 - A resource's name is an identifier, by the meta-schema.
 - A completion candidate is a value the client sends back, so one with a
   hidden character is left out rather than changed.
