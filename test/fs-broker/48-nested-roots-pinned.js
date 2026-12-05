@@ -1,0 +1,910 @@
+// A read-only root inside a root the module can write: the folders and links
+// on the way between them, and the inner root itself, are busy to a rename,
+// a removal or a replacement, by any spelling, so the inner root's name
+// always leads to the folder declared; and an inner root that isn't there at
+// start, or whose path can't be checked, is refused, since the module could
+// make its folders through a link of its own.
+const assert = require('assert');
+const fs = require('fs');
+const fsp = require('fs/promises');
+const path = require('path');
+const util = require('util');
+const {createNamespace} = require('../../lib/fs-broker/namespace');
+const {FsBroker, identity} = require('../../lib/fs-broker/broker');
+const tmp = require('../helpers/test-tmp').forFile(['nested-pinned-']);
+// (a spawn's folders outside the install, which no module may declare)
+const outTmp = require('../helpers/test-tmp').forFile(['nested-spawn-'], {base: require('os').tmpdir()});
+
+const WIN = process.platform === 'win32';
+// (a declared folder as a module declares it: on Windows without its drive
+// letter, so a namespace path; the folders on the cwd's drive)
+const declaredAs = (p) => (WIN ? p.slice(2).split(path.sep).join('/') : p);
+const sameDrive = (p) => !WIN || p.slice(0, 2).toUpperCase() === process.cwd().slice(0, 2).toUpperCase();
+const vjoin = (...parts) => path.posix.join(...parts);
+
+// (a link read or a look refused by the test: the stubs are the file's,
+// installed and restored in its hooks; a test only says which paths they
+// refuse, or that file ids are none, cleared after it)
+const refuse = {readlink: null, readlinkTo: null, lstat: null, ids: false, realpath: null, realpathTo: null, stat: null, code: 'EACCES'};
+// (the host paths symlink and link were asked of the system at, this test)
+const reached = [];
+
+const answer = (pr) => pr.then(() => 'ok', (e) => e.code || String(e));
+
+// W, declared writable; the folders `inner` declares, each by a path
+// relative to W and its access; `before` makes the host's files in W.
+async function setup(ctx, mode, inner, before) {
+  const base = fs.realpathSync(tmp.mkdtemp('nested-pinned-'));
+  if (!sameDrive(base)) { ctx.skip(); return null; }
+  const dirs = {app: path.join(base, 'app'), data: path.join(base, 'data'), tmp: path.join(base, 'tmp'), w: path.join(base, 'W')};
+  Object.values(dirs).forEach((d) => fs.mkdirSync(d));
+  if (before != null && before(dirs.w) === false) return null;
+  const V = declaredAs(dirs.w);
+  const declared = [{path: V, access: 'rw'}].concat(inner.map(([at, access]) => ({path: vjoin(V, at), access})));
+  const namespace = createNamespace({moduleRoot: dirs.app, dataDir: dirs.data, tmpDir: dirs.tmp, declared, protectedPaths: [], mode});
+  await namespace.prepare();
+  const reports = [];
+  const broker = new FsBroker({name: 'm', mode, namespace, cwd: '/', report: (rule, target) => reports.push(`${rule} ${target}`)});
+  return {W: dirs.w, V, dirs, namespace, broker, reports, done: () => broker.closeAll()};
+}
+
+// (an operator's link, made on the host)
+const hostLink = (ctx, target, at) => {
+  try { fs.symlinkSync(target, at, 'dir'); return true; } catch (e) {
+    if (WIN && (e.code === 'EPERM' || e.code === 'EACCES')) { ctx.skip(); return false; }
+    throw e;
+  }
+};
+
+describe('fs-broker 48: a read-only root inside a writable root is pinned there', function() {
+  this.timeout(20000);
+
+  let real = null;
+  before(() => {
+    real = {readlink: fsp.readlink, lstat: fsp.lstat, known: identity.known, symlink: fsp.symlink, link: fsp.link, realpath: fsp.realpath, stat: fsp.stat};
+    // (refuse.realpath: refused; refuse.realpathTo: another answer, or null)
+    fsp.realpath = async(p, ...rest) => {
+      const at = String(p);
+      if (refuse.realpath != null && refuse.realpath(at)) throw Object.assign(new Error(`refused by the test: ${at}`), {code: refuse.code});
+      const to = refuse.realpathTo != null ? refuse.realpathTo(at) : null;
+      return to != null ? to : real.realpath.call(fsp, p, ...rest);
+    };
+    fsp.stat = async(p, ...rest) => {
+      if (refuse.stat != null && refuse.stat(String(p))) throw Object.assign(new Error(`refused by the test: ${p}`), {code: 'EACCES'});
+      return real.stat.call(fsp, p, ...rest);
+    };
+    fsp.symlink = (target, p, ...rest) => { reached.push(String(p)); return real.symlink.call(fsp, target, p, ...rest); };
+    fsp.link = (from, p, ...rest) => { reached.push(String(p)); return real.link.call(fsp, from, p, ...rest); };
+    // (refuse.ids: a volume that gives no file ids)
+    identity.known = (st) => !refuse.ids && real.known(st);
+    fsp.readlink = async(p, ...rest) => {
+      if (refuse.readlink != null && refuse.readlink(String(p))) throw Object.assign(new Error(`refused by the test: ${p}`), {code: 'EIO'});
+      // (refuse.readlinkTo: another answer, or null)
+      const to = refuse.readlinkTo != null ? refuse.readlinkTo(String(p)) : null;
+      return to != null ? to : real.readlink.call(fsp, p, ...rest);
+    };
+    fsp.lstat = async(p, ...rest) => {
+      if (refuse.lstat != null && refuse.lstat(String(p))) throw Object.assign(new Error(`refused by the test: ${p}`), {code: refuse.code});
+      return real.lstat.call(fsp, p, ...rest);
+    };
+  });
+  afterEach(() => {
+    refuse.readlink = null;
+    refuse.readlinkTo = null;
+    refuse.lstat = null;
+    refuse.ids = false;
+    refuse.realpath = null;
+    refuse.realpathTo = null;
+    refuse.stat = null;
+    refuse.code = 'EACCES';
+    reached.length = 0;
+  });
+  after(() => {
+    fsp.readlink = real.readlink;
+    fsp.lstat = real.lstat;
+    identity.known = real.known;
+    fsp.symlink = real.symlink;
+    fsp.link = real.link;
+    fsp.realpath = real.realpath;
+    fsp.stat = real.stat;
+  });
+
+  for (const mode of ['enforce', 'audit']) {
+    describe(mode, () => {
+      // (the probe's first route)
+      it('a folder between them can\'t be renamed away and back, so the inner root\'s files stay the host\'s', async function() {
+        const t = await setup(this, mode, [['x/vendor', 'r']], (W) => {
+          fs.mkdirSync(path.join(W, 'x', 'vendor'), {recursive: true});
+          fs.writeFileSync(path.join(W, 'x', 'vendor', 'file'), 'host');
+        });
+        if (t == null) return;
+        try {
+          assert.deepStrictEqual(t.namespace.refused, []);
+          assert.strictEqual(await answer(t.broker.handle('rename', [`${t.V}/x`, `${t.V}/x2`])), 'EBUSY');
+          assert.strictEqual(await answer(t.broker.handle('writeFile', [`${t.V}/x2/vendor/file`, 'module', 'w', 0o666])), 'ENOENT');
+          assert.strictEqual(fs.readFileSync(path.join(t.W, 'x', 'vendor', 'file'), 'utf8'), 'host');
+          assert.ok(!fs.existsSync(path.join(t.W, 'x2')));
+        } finally { await t.done(); }
+      });
+
+      it('a folder between them can\'t be removed or replaced: rmdir, rm, and a rename onto it', async function() {
+        const t = await setup(this, mode, [['x/y/vendor', 'r']], (W) => {
+          fs.mkdirSync(path.join(W, 'x', 'y', 'vendor'), {recursive: true});
+          fs.writeFileSync(path.join(W, 'x', 'y', 'vendor', 'file'), 'host');
+          fs.mkdirSync(path.join(W, 'empty'));
+        });
+        if (t == null) return;
+        try {
+          assert.strictEqual(await answer(t.broker.handle('rmdir', [`${t.V}/x/y`])), 'EBUSY', 'rmdir');
+          assert.strictEqual(await answer(t.broker.handle('rmdir', [`${t.V}/x`, {recursive: true}])), 'EBUSY', 'rmdir recursive');
+          assert.strictEqual(await answer(t.broker.handle('rm', [`${t.V}/x/y`, {recursive: true, force: true}])), 'EBUSY', 'rm');
+          assert.strictEqual(await answer(t.broker.handle('rename', [`${t.V}/empty`, `${t.V}/x/y`])), 'EBUSY', 'rename onto');
+          assert.strictEqual(await answer(t.broker.handle('rename', [`${t.V}/x/y`, `${t.V}/empty`])), 'EBUSY', 'rename away');
+          assert.strictEqual(fs.readFileSync(path.join(t.W, 'x', 'y', 'vendor', 'file'), 'utf8'), 'host');
+        } finally { await t.done(); }
+      });
+
+      // (the broker's answer, the name being there, in both modes and on
+      // every platform: never asked of the system, which on Windows answers
+      // EPERM for a link made at a folder)
+      it('a link or a hard link made at a pinned name answers EEXIST, never asked of the system', async function() {
+        const t = await setup(this, mode, [['x/vendor', 'r']], (W) => {
+          fs.mkdirSync(path.join(W, 'x', 'vendor'), {recursive: true});
+          fs.writeFileSync(path.join(W, 'f'), 'module');
+        });
+        if (t == null) return;
+        try {
+          // (the inner root itself is read-only, as before: refused first)
+          const ro = mode === 'enforce' ? 'EROFS' : 'EACCES';
+          for (const [at, want] of [['x', 'EEXIST'], ['x/vendor', ro]]) {
+            assert.strictEqual(await answer(t.broker.handle('symlink', ['f', `${t.V}/${at}`])), want, `symlink at ${at}`);
+            assert.strictEqual(await answer(t.broker.handle('link', [`${t.V}/f`, `${t.V}/${at}`])), want, `link at ${at}`);
+          }
+          assert.deepStrictEqual(reached, [], 'no link asked of the system at a pinned name');
+          assert.ok(fs.statSync(path.join(t.W, 'x', 'vendor')).isDirectory());
+        } finally { await t.done(); }
+      });
+
+      it('on a volume with no file ids, a pinned place is busy whatever is there now', async function() {
+        const t = await setup(this, mode, [['ln/vendor', 'r']], (W) => {
+          fs.mkdirSync(path.join(W, 'real', 'vendor'), {recursive: true});
+          if (!hostLink(this, 'real', path.join(W, 'ln'))) return false;
+        });
+        if (t == null) return;
+        try {
+          // (the host puts a folder where the pinned link was)
+          fs.unlinkSync(path.join(t.W, 'ln'));
+          fs.mkdirSync(path.join(t.W, 'ln'));
+          refuse.ids = true;
+          assert.strictEqual(await answer(t.broker.handle('rename', [`${t.V}/ln`, `${t.V}/ln2`])), 'EBUSY');
+          assert.strictEqual(await answer(t.broker.handle('rmdir', [`${t.V}/ln`])), 'EBUSY');
+        } finally { await t.done(); }
+      });
+
+      it('a name that can\'t be looked at, while any name is pinned, is busy', async function() {
+        if (WIN) return this.skip(); // (a look refused by a stub: the POSIX walk)
+        const t = await setup(this, mode, [['x/vendor', 'r']], (W) => {
+          fs.mkdirSync(path.join(W, 'x', 'vendor'), {recursive: true});
+          fs.mkdirSync(path.join(W, 'a', 'other'), {recursive: true});
+        });
+        if (t == null) return;
+        try {
+          // (in a folder that holds no pinned name)
+          const other = path.join(t.W, 'a', 'other');
+          refuse.lstat = (p) => p === other;
+          assert.strictEqual(await answer(t.broker.handle('rename', [`${t.V}/a/other`, `${t.V}/a/other2`])), 'EBUSY');
+          refuse.lstat = null;
+          assert.ok(fs.statSync(other).isDirectory());
+        } finally { await t.done(); }
+      });
+
+      it('what isn\'t on the way stays the module\'s: a sibling, a file beside, a folder below W', async function() {
+        const t = await setup(this, mode, [['x/vendor', 'r']], (W) => {
+          fs.mkdirSync(path.join(W, 'x', 'vendor'), {recursive: true});
+          fs.mkdirSync(path.join(W, 'x', 'other'));
+          fs.mkdirSync(path.join(W, 'a'));
+        });
+        if (t == null) return;
+        try {
+          assert.strictEqual(await answer(t.broker.handle('rename', [`${t.V}/x/other`, `${t.V}/x/other2`])), 'ok');
+          assert.strictEqual(await answer(t.broker.handle('writeFile', [`${t.V}/x/f`, 'module', 'w', 0o666])), 'ok');
+          assert.strictEqual(await answer(t.broker.handle('rename', [`${t.V}/x/f`, `${t.V}/x/g`])), 'ok');
+          assert.strictEqual(await answer(t.broker.handle('unlink', [`${t.V}/x/g`])), 'ok');
+          assert.strictEqual(await answer(t.broker.handle('rename', [`${t.V}/a`, `${t.V}/b`])), 'ok');
+          assert.strictEqual(await answer(t.broker.handle('rmdir', [`${t.V}/b`])), 'ok');
+        } finally { await t.done(); }
+      });
+
+      it('a link on the way, as the inner root was declared, can\'t be removed, moved or replaced; nor can any link it goes through', async function() {
+        const t = await setup(this, mode, [['ln/vendor', 'r']], (W) => {
+          fs.mkdirSync(path.join(W, 'real', 'vendor'), {recursive: true});
+          fs.writeFileSync(path.join(W, 'real', 'vendor', 'file'), 'host');
+          if (!hostLink(this, 'ln2', path.join(W, 'ln')) || !hostLink(this, 'real', path.join(W, 'ln2'))) return false;
+          fs.writeFileSync(path.join(W, 'f'), 'module');
+        });
+        if (t == null) return;
+        try {
+          assert.deepStrictEqual(t.namespace.refused, []);
+          for (const name of ['ln', 'ln2']) {
+            assert.strictEqual(await answer(t.broker.handle('unlink', [`${t.V}/${name}`])), 'EBUSY', `unlink ${name}`);
+            assert.strictEqual(await answer(t.broker.handle('rm', [`${t.V}/${name}`])), 'EBUSY', `rm ${name}`);
+            assert.strictEqual(await answer(t.broker.handle('rename', [`${t.V}/${name}`, `${t.V}/moved`])), 'EBUSY', `rename ${name}`);
+            assert.strictEqual(await answer(t.broker.handle('rename', [`${t.V}/f`, `${t.V}/${name}`])), 'EBUSY', `rename onto ${name}`);
+          }
+          assert.strictEqual(await answer(t.broker.handle('rename', [`${t.V}/real`, `${t.V}/moved`])), 'EBUSY', 'rename real');
+          assert.strictEqual(fs.readlinkSync(path.join(t.W, 'ln')), 'ln2');
+          assert.strictEqual(fs.readFileSync(path.join(t.W, 'real', 'vendor', 'file'), 'utf8'), 'host');
+        } finally { await t.done(); }
+      });
+
+      it('a folder between them is busy by another case of its name, where the volume folds names', async function() {
+        const t = await setup(this, mode, [['x/vendor', 'r']], (W) => { fs.mkdirSync(path.join(W, 'x', 'vendor'), {recursive: true}); });
+        if (t == null) return;
+        try {
+          if (!fs.existsSync(path.join(t.W, 'X'))) return this.skip(); // (a volume that tells cases apart)
+          assert.strictEqual(await answer(t.broker.handle('rename', [`${t.V}/X`, `${t.V}/x2`])), 'EBUSY');
+          assert.ok(fs.existsSync(path.join(t.W, 'x', 'vendor')));
+        } finally { await t.done(); }
+      });
+
+      // (the probe's second route: with the root missing, a link of the
+      // module's at W/x and the folders made where it leads make the
+      // declared name lead where the module wrote)
+      it('an inner root that isn\'t there at start refuses the start, says why, and stays read-only', async function() {
+        const t = await setup(this, mode, [['x/y/vendor', 'r']]);
+        if (t == null) return;
+        try {
+          const vendor = vjoin(t.V, 'x/y/vendor');
+          assert.deepStrictEqual(t.namespace.refusedAtStart, [{path: vendor, reason: `is inside ${t.V}, which the module can write, and isn't there yet: create it before starting`}]);
+          assert.deepStrictEqual(t.namespace.refused, []);
+          assert.ok(t.namespace.roots.some((r) => r.host === vendor && !r.writable), 'kept, read-only');
+          // (its folders not there either: outside, as on master)
+          assert.strictEqual(await answer(t.broker.handle('mkdir', [`${vendor}/a`, {recursive: true}])), mode === 'enforce' ? 'ENOENT' : 'EACCES');
+          assert.ok(!fs.existsSync(path.join(t.W, 'x', 'y', 'vendor')), 'nothing made');
+        } finally { await t.done(); }
+      });
+
+      it('an inner root declared through a link to nothing yet is refused where the link stands and where it leads', async function() {
+        const outside = fs.realpathSync(tmp.mkdtemp('nested-pinned-'));
+        const t = await setup(this, mode, [], (W) => {
+          if (!hostLink(this, path.join(W, 'later'), path.join(outside, 'into-w'))) return false;
+          if (!hostLink(this, 'later', path.join(W, 'ln'))) return false;
+        });
+        if (t == null) return;
+        try {
+          const viaOutside = vjoin(declaredAs(outside), 'into-w/vendor');
+          const viaW = vjoin(t.V, 'ln/vendor');
+          const ns = createNamespace({moduleRoot: t.dirs.app, dataDir: t.dirs.data, tmpDir: t.dirs.tmp, mode,
+            declared: [{path: t.V, access: 'rw'}, {path: viaOutside, access: 'r'}, {path: viaW, access: 'r'}], protectedPaths: []});
+          await ns.prepare();
+          assert.deepStrictEqual(ns.refusedAtStart.map((r) => r.path), [viaOutside, viaW]);
+        } finally { await t.done(); }
+      });
+
+      it('an inner root inside a writable root that isn\'t there yet either is refused', async function() {
+        const base = fs.realpathSync(tmp.mkdtemp('nested-pinned-'));
+        if (!sameDrive(base)) return this.skip();
+        const dirs = {app: path.join(base, 'app'), data: path.join(base, 'data'), tmp: path.join(base, 'tmp')};
+        Object.values(dirs).forEach((d) => fs.mkdirSync(d));
+        const V = declaredAs(path.join(base, 'W'));
+        const ns = createNamespace({moduleRoot: dirs.app, dataDir: dirs.data, tmpDir: dirs.tmp, mode,
+          declared: [{path: V, access: 'rw'}, {path: vjoin(V, 'vendor'), access: 'r'}], protectedPaths: []});
+        await ns.prepare();
+        assert.deepStrictEqual(ns.refusedAtStart.map((r) => r.path), [vjoin(V, 'vendor')]);
+      });
+
+      it('an inner root with a file on its way is refused as one that can\'t be checked, not one to create', async function() {
+        const t = await setup(this, mode, [['x/vendor', 'r']], (W) => { fs.writeFileSync(path.join(W, 'x'), 'a file'); });
+        if (t == null) return;
+        try {
+          const vendor = vjoin(t.V, 'x/vendor');
+          assert.deepStrictEqual(t.namespace.refusedAtStart, [{path: vendor,
+            reason: `is inside ${t.V}, which the module can write, and its path can't be checked: ${path.join(t.W, 'x', 'vendor')} can't be checked (ENOTDIR)`}]);
+        } finally { await t.done(); }
+      });
+
+      it('an inner root whose path can\'t be checked is refused, and says what failed', async function() {
+        if (WIN) return this.skip(); // (a link read refused by a stub: the POSIX walk)
+        const t0 = await setup(this, mode, [], (W) => {
+          fs.mkdirSync(path.join(W, 'real', 'vendor'), {recursive: true});
+          fs.symlinkSync('real', path.join(W, 'ln'));
+        });
+        const ln = path.join(t0.W, 'ln');
+        refuse.readlink = (p) => p === ln;
+        try {
+          const ns = createNamespace({moduleRoot: t0.dirs.app, dataDir: t0.dirs.data, tmpDir: t0.dirs.tmp, mode,
+            declared: [{path: t0.W, access: 'rw'}, {path: path.join(ln, 'vendor'), access: 'r'}], protectedPaths: []});
+          await ns.prepare();
+          assert.deepStrictEqual(ns.refusedAtStart, [{path: path.join(ln, 'vendor'),
+            reason: `is inside ${t0.W}, which the module can write, and its path can't be checked: the link ${ln} can't be read (EIO)`}]);
+        } finally { await t0.done(); }
+      });
+
+      // (on a restart the links in W can be the module's own: past one, the
+      // refusal names no path, nor any link's target)
+      it('a refusal past a link of the module\'s own says nothing it chose', async function() {
+        if (WIN) return this.skip(); // (a look refused by a stub: the POSIX walk)
+        const t = await setup(this, mode, [], (W) => { fs.mkdirSync(path.join(W, 'odd-TEXT-dir', 'vendor'), {recursive: true}); });
+        if (t == null) return;
+        try {
+          await t.broker.handle('symlink', ['odd-TEXT-dir', `${t.V}/ln`]);
+          refuse.lstat = (p) => p.includes('odd-TEXT');
+          const ns = createNamespace({moduleRoot: t.dirs.app, dataDir: t.dirs.data, tmpDir: t.dirs.tmp, mode,
+            declared: [{path: t.V, access: 'rw'}, {path: vjoin(t.V, 'ln/vendor'), access: 'r'}], protectedPaths: []});
+          await ns.prepare();
+          assert.deepStrictEqual(ns.refusedAtStart, [{path: vjoin(t.V, 'ln/vendor'),
+            reason: `is inside ${t.V}, which the module can write, and its path can't be checked`}]);
+        } finally { await t.done(); }
+      });
+
+      // (a name outside every writable root that can't be looked at is
+      // taken where realpath puts it; landing in W, that would skip the
+      // folders on the way there, left unpinned)
+      it('an inner root reached through a name outside W that can\'t be looked at, landing in W, is refused', async function() {
+        if (WIN) return this.skip(); // (a look refused by a stub: the POSIX walk)
+        const t = await setup(this, mode, [], (W) => { fs.mkdirSync(path.join(W, 'a', 'b', 'vendor'), {recursive: true}); });
+        if (t == null) return;
+        const out = path.join(path.dirname(t.W), 'out');
+        const ln = path.join(out, 'ln');
+        try {
+          fs.mkdirSync(out);
+          fs.symlinkSync(path.join(t.W, 'a', 'b'), ln);
+          refuse.lstat = (p) => p === ln;
+          const ns = createNamespace({moduleRoot: t.dirs.app, dataDir: t.dirs.data, tmpDir: t.dirs.tmp, mode,
+            declared: [{path: t.V, access: 'rw'}, {path: path.join(ln, 'vendor'), access: 'r'}], protectedPaths: []});
+          await ns.prepare();
+          refuse.lstat = null;
+          assert.deepStrictEqual(ns.refusedAtStart, [{path: path.join(ln, 'vendor'),
+            reason: `is inside ${t.V}, which the module can write, and its path can't be checked: ${ln} can't be checked (EACCES)`}]);
+        } finally { await t.done(); }
+      });
+
+      // (the operator's link to W itself, or to a link of the module's own
+      // to '.': realpath can't tell them apart)
+      for (const via of ['by the operator\'s link', 'through a link of the module\'s']) {
+        it(`an inner root reached through a name outside W that can't be looked at, landing on W itself ${via}, is refused`, async function() {
+          if (WIN) return this.skip(); // (a look refused by a stub: the POSIX walk)
+          const t = await setup(this, mode, [], (W) => { fs.mkdirSync(path.join(W, 'a', 'vendor'), {recursive: true}); });
+          if (t == null) return;
+          const out = path.join(path.dirname(t.W), 'out');
+          const ln = path.join(out, 'ln');
+          try {
+            fs.mkdirSync(out);
+            if (via === 'by the operator\'s link') fs.symlinkSync(t.W, ln);
+            else {
+              assert.strictEqual(await answer(t.broker.handle('symlink', ['.', `${t.V}/l1`])), 'ok', 'the module\'s link');
+              assert.strictEqual(fs.readlinkSync(path.join(t.W, 'l1')), '.', 'a link to W itself');
+              fs.symlinkSync(path.join(t.W, 'l1'), ln);
+            }
+            refuse.lstat = (p) => p === ln;
+            const ns = createNamespace({moduleRoot: t.dirs.app, dataDir: t.dirs.data, tmpDir: t.dirs.tmp, mode,
+              declared: [{path: t.V, access: 'rw'}, {path: path.join(ln, 'a', 'vendor'), access: 'r'}], protectedPaths: []});
+            await ns.prepare();
+            refuse.lstat = null;
+            assert.deepStrictEqual(ns.refusedAtStart, [{path: path.join(ln, 'a', 'vendor'),
+              reason: `is inside ${t.V}, which the module can write, and its path can't be checked: ${ln} can't be checked (EACCES)`}]);
+          } finally { await t.done(); }
+        });
+      }
+
+      // (the writable root not there yet either, reached through an
+      // operator's link: the walk ends at it)
+      it('an inner root reached through a link to a writable root not there yet is refused', async function() {
+        const t = await setup(this, mode, [], () => {});
+        if (t == null) return;
+        const base = path.dirname(t.W);
+        const ow = path.join(base, 'ow');
+        const ol = path.join(base, 'ol');
+        try {
+          if (!hostLink(this, ow, ol)) return;
+          const ns = createNamespace({moduleRoot: t.dirs.app, dataDir: t.dirs.data, tmpDir: t.dirs.tmp, mode,
+            declared: [{path: declaredAs(ow), access: 'rw'}, {path: vjoin(declaredAs(ol), 'x/vendor'), access: 'r'}], protectedPaths: []});
+          await ns.prepare();
+          assert.deepStrictEqual(ns.refusedAtStart, [{path: vjoin(declaredAs(ol), 'x/vendor'),
+            reason: `is inside ${declaredAs(ow)}, which the module can write, and isn't there yet: create it before starting`}]);
+        } finally { await t.done(); }
+      });
+
+      // (the writable root not there declared by a spelling the walk doesn't
+      // use: its real path is then that spelling, as on Windows one without
+      // a drive is, while the walk's places are resolved)
+      it('an inner root reached through a link to a writable root not there yet, declared by another spelling, is refused', async function() {
+        const t = await setup(this, mode, [], () => {});
+        if (t == null) return;
+        const base = path.dirname(t.W);
+        const ow = path.join(base, 'ow');
+        const ol = path.join(base, 'ol');
+        const owSpelled = `${declaredAs(base)}/./ow`;
+        try {
+          if (!hostLink(this, ow, ol)) return;
+          const ns = createNamespace({moduleRoot: t.dirs.app, dataDir: t.dirs.data, tmpDir: t.dirs.tmp, mode,
+            declared: [{path: owSpelled, access: 'rw'}, {path: vjoin(declaredAs(ol), 'x/vendor'), access: 'r'}], protectedPaths: []});
+          await ns.prepare();
+          assert.deepStrictEqual(ns.refusedAtStart, [{path: vjoin(declaredAs(ol), 'x/vendor'),
+            reason: `is inside ${owSpelled}, which the module can write, and isn't there yet: create it before starting`}]);
+        } finally { await t.done(); }
+      });
+
+      // (outside every writable root, a walk that couldn't be finished may
+      // lead into one; past a file, it can't)
+      it('an inner root whose path can\'t be checked, inside no writable root, is refused; one past a file is not', async function() {
+        if (WIN) return this.skip(); // (a link read refused by a stub: the POSIX walk)
+        const t = await setup(this, mode, [], () => {});
+        if (t == null) return;
+        const out = path.join(path.dirname(t.W), 'out');
+        const ln = path.join(out, 'ln');
+        try {
+          fs.mkdirSync(path.join(out, 'real', 'vendor'), {recursive: true});
+          fs.writeFileSync(path.join(out, 'file'), 'a file');
+          fs.symlinkSync('real', ln);
+          refuse.readlink = (p) => p === ln;
+          const ns = createNamespace({moduleRoot: t.dirs.app, dataDir: t.dirs.data, tmpDir: t.dirs.tmp, mode,
+            declared: [{path: t.V, access: 'rw'}, {path: path.join(ln, 'vendor'), access: 'r'}, {path: path.join(out, 'file', 'vendor'), access: 'r'}], protectedPaths: []});
+          await ns.prepare();
+          refuse.readlink = null;
+          assert.deepStrictEqual(ns.refusedAtStart, [{path: path.join(ln, 'vendor'),
+            reason: `can't be checked (the link ${ln} can't be read (EIO)), and its path may pass through a folder the module can write`}]);
+        } finally { await t.done(); }
+      });
+
+      it('an inner root reached through a name outside W that neither lstat nor realpath can look at is refused', async function() {
+        if (WIN) return this.skip(); // (a look refused by a stub: the POSIX walk)
+        const t = await setup(this, mode, [], (W) => { fs.mkdirSync(path.join(W, 'a', 'vendor'), {recursive: true}); });
+        if (t == null) return;
+        const out = path.join(path.dirname(t.W), 'out');
+        const ln = path.join(out, 'ln');
+        try {
+          fs.mkdirSync(out);
+          fs.symlinkSync(path.join(t.W, 'a'), ln);
+          refuse.lstat = (p) => p === ln;
+          refuse.realpath = (p) => p === ln;
+          const ns = createNamespace({moduleRoot: t.dirs.app, dataDir: t.dirs.data, tmpDir: t.dirs.tmp, mode,
+            declared: [{path: t.V, access: 'rw'}, {path: path.join(ln, 'vendor'), access: 'r'}], protectedPaths: []});
+          await ns.prepare();
+          refuse.lstat = null;
+          refuse.realpath = null;
+          assert.deepStrictEqual(ns.refusedAtStart, [{path: path.join(ln, 'vendor'),
+            reason: `is inside ${t.V}, which the module can write, and its path can't be checked: ${ln} can't be checked (EACCES)`}]);
+        } finally { await t.done(); }
+      });
+
+      it('an inner root inside a writable root that can\'t be looked at, other than not there, is refused', async function() {
+        if (WIN) return this.skip(); // (a look refused by a stub)
+        const t = await setup(this, mode, [], (W) => { fs.mkdirSync(path.join(W, 'x', 'vendor'), {recursive: true}); });
+        if (t == null) return;
+        try {
+          refuse.stat = (p) => p === t.W;
+          const ns = createNamespace({moduleRoot: t.dirs.app, dataDir: t.dirs.data, tmpDir: t.dirs.tmp, mode,
+            declared: [{path: t.V, access: 'rw'}, {path: vjoin(t.V, 'x/vendor'), access: 'r'}], protectedPaths: []});
+          await ns.prepare();
+          refuse.stat = null;
+          assert.deepStrictEqual(ns.refusedAtStart, [{path: vjoin(t.V, 'x/vendor'),
+            reason: `is inside ${t.V}, which the module can write, and its path can't be checked: ${t.V} can't be checked (EACCES)`}]);
+        } finally { await t.done(); }
+      });
+
+      // (Node's permission model refuses every name outside its grants,
+      // the folders above a declared one included: outside every folder the
+      // module can write, which are all granted)
+      it('an inner root below names the permission model refuses is walked on; one found then in W, one not there and a link are refused', async function() {
+        if (WIN) return this.skip(); // (looks refused by a stub: the POSIX walk)
+        const t = await setup(this, mode, [], (W) => {
+          fs.mkdirSync(path.join(W, 'a', 'vendor'), {recursive: true});
+          fs.mkdirSync(path.join(W, 'b'));
+          fs.symlinkSync('../b', path.join(W, 'a', 'lk'));
+        });
+        if (t == null) return;
+        const out = path.join(path.dirname(t.W), 'out');
+        const ln = path.join(out, 'ln');
+        try {
+          fs.mkdirSync(path.join(out, 'ro'), {recursive: true});
+          fs.mkdirSync(path.join(out, 'else'));
+          fs.symlinkSync(path.join(t.W, 'a'), ln);
+          fs.symlinkSync('else', path.join(out, 'olk'));
+          refuse.code = 'ERR_ACCESS_DENIED';
+          refuse.lstat = (p) => p === out || p === ln;
+          refuse.realpath = (p) => p === out || p === ln;
+          const ns = createNamespace({moduleRoot: t.dirs.app, dataDir: t.dirs.data, tmpDir: t.dirs.tmp, mode,
+            declared: [{path: t.V, access: 'rw'}, {path: path.join(out, 'ro'), access: 'r'}, {path: path.join(ln, 'vendor'), access: 'r'},
+              {path: path.join(ln, 'none'), access: 'r'}, {path: path.join(ln, 'lk'), access: 'r'},
+              {path: path.join(out, 'ro', 'later'), access: 'r'}, {path: path.join(out, 'olk'), access: 'r'}], protectedPaths: []});
+          await ns.prepare();
+          refuse.lstat = null;
+          refuse.realpath = null;
+          // (a folder found in W; one not there, whose place is unknown; a
+          // link, whose own place is unknown, into W or not. Not one not there
+          // below a folder realpath gave, out/ro)
+          assert.deepStrictEqual(ns.refusedAtStart, [
+            {path: path.join(ln, 'vendor'), reason: `is inside ${t.V}, which the module can write, and its path can't be checked`},
+            {path: path.join(ln, 'none'), reason: 'can\'t be checked, and its path may pass through a folder the module can write'},
+            {path: path.join(ln, 'lk'), reason: `is inside ${t.V}, which the module can write, and its path can't be checked`},
+            {path: path.join(out, 'olk'), reason: 'can\'t be checked, and its path may pass through a folder the module can write'}]);
+        } finally { await t.done(); }
+      });
+
+      // (Windows follows 63 links, so past 40 the rest could lead anywhere)
+      it('an inner root through more than 40 links outside every writable root is refused on Windows only', async function() {
+        const t = await setup(this, mode, [], () => {});
+        if (t == null) return;
+        const out = path.join(path.dirname(t.W), 'out');
+        try {
+          fs.mkdirSync(path.join(out, 'x', 'vendor'), {recursive: true});
+          for (let i = 1; i <= 41; i++) {
+            if (!hostLink(this, i === 41 ? 'x' : `l${i + 1}`, path.join(out, `l${i}`))) return;
+          }
+          const ns = createNamespace({moduleRoot: t.dirs.app, dataDir: t.dirs.data, tmpDir: t.dirs.tmp, mode,
+            declared: [{path: t.V, access: 'rw'}, {path: path.join(out, 'l1', 'vendor'), access: 'r'}], protectedPaths: []});
+          await ns.prepare();
+          assert.deepStrictEqual(ns.refusedAtStart, WIN ? [{path: path.join(out, 'l1', 'vendor'),
+            reason: 'can\'t be checked (more than 40 links along the way), and its path may pass through a folder the module can write'}] : []);
+        } finally { await t.done(); }
+      });
+
+      // (with ids, a place by its exact spelling: where the volume tells
+      // cases apart, a folder by another case is another, the module's own)
+      it('with file ids, a folder by another case than a pinned one, another folder, is free', async function() {
+        const t = await setup(this, mode, [['x/vendor', 'r']], (W) => { fs.mkdirSync(path.join(W, 'x', 'vendor'), {recursive: true}); });
+        if (t == null) return;
+        try {
+          try { fs.mkdirSync(path.join(t.W, 'X')); } catch (e) {
+            if (e.code === 'EEXIST') return this.skip(); // (a volume that folds case)
+            throw e;
+          }
+          // (as the darwin and Windows rules fold names)
+          t.broker.homeRules = Object.assign({}, t.broker.homeRules, {key: (q) => q.toUpperCase()});
+          assert.strictEqual(await answer(t.broker.handle('rename', [`${t.V}/X`, `${t.V}/y`])), 'ok');
+          assert.strictEqual(await answer(t.broker.handle('rename', [`${t.V}/x`, `${t.V}/z`])), 'EBUSY');
+        } finally { await t.done(); }
+      });
+
+      // (a walk that ends elsewhere than the root's real path, as realpath
+      // gave it at start)
+      it('an inner root whose walk ends elsewhere than its real path is refused, saying nothing more', async function() {
+        if (WIN) return this.skip(); // (a realpath answered by a stub)
+        const t = await setup(this, mode, [], (W) => {
+          fs.mkdirSync(path.join(W, 'x', 'vendor'), {recursive: true});
+          fs.mkdirSync(path.join(W, 'other'));
+          fs.symlinkSync('x', path.join(W, 'ln'));
+        });
+        if (t == null) return;
+        try {
+          const declared = path.join(t.W, 'ln', 'vendor');
+          refuse.realpathTo = (p) => (p === declared ? path.join(t.W, 'other') : null);
+          const ns = createNamespace({moduleRoot: t.dirs.app, dataDir: t.dirs.data, tmpDir: t.dirs.tmp, mode,
+            declared: [{path: t.V, access: 'rw'}, {path: declared, access: 'r'}], protectedPaths: []});
+          await ns.prepare();
+          refuse.realpathTo = null;
+          assert.deepStrictEqual(ns.refusedAtStart, [{path: declared,
+            reason: `is inside ${t.V}, which the module can write, and its path can't be checked`}]);
+        } finally { await t.done(); }
+      });
+
+      it('an inner root through more than 40 links is refused', async function() {
+        const t = await setup(this, mode, [['l1/vendor', 'r']], (W) => {
+          fs.mkdirSync(path.join(W, 'x', 'vendor'), {recursive: true});
+          for (let i = 1; i <= 41; i++) {
+            if (!hostLink(this, i === 41 ? 'x' : `l${i + 1}`, path.join(W, `l${i}`))) return false;
+          }
+        });
+        if (t == null) return;
+        try {
+          assert.deepStrictEqual(t.namespace.refusedAtStart, [{path: vjoin(t.V, 'l1/vendor'),
+            reason: `is inside ${t.V}, which the module can write, and its path can't be checked: more than 40 links along the way`}]);
+        } finally { await t.done(); }
+      });
+
+      // (ids can change -- a remount, FUSE, vfat -- so the place decides too)
+      it('with file ids, a pinned place is busy whatever is there now', async function() {
+        const t = await setup(this, mode, [['x/vendor', 'r']], (W) => { fs.mkdirSync(path.join(W, 'x', 'vendor'), {recursive: true}); });
+        if (t == null) return;
+        try {
+          // (the host puts another folder where the pinned one was)
+          fs.renameSync(path.join(t.W, 'x'), path.join(t.W, 'x-old'));
+          fs.mkdirSync(path.join(t.W, 'x'));
+          assert.strictEqual(await answer(t.broker.handle('rename', [`${t.V}/x`, `${t.V}/y`])), 'EBUSY');
+          assert.strictEqual(await answer(t.broker.handle('rmdir', [`${t.V}/x`])), 'EBUSY');
+          assert.ok(fs.statSync(path.join(t.W, 'x')).isDirectory());
+        } finally { await t.done(); }
+      });
+
+      // (a pinned link's place is a spelling of its name: compared folded,
+      // with ids too, whatever is there by another case now)
+      it('with file ids, a name by another case than a pinned link is busy, a link or a folder', async function() {
+        const t = await setup(this, mode, [['ln/vendor', 'r']], (W) => {
+          fs.mkdirSync(path.join(W, 'real', 'vendor'), {recursive: true});
+          if (!hostLink(this, 'real', path.join(W, 'ln'))) return false;
+        });
+        if (t == null) return;
+        try {
+          try {
+            fs.symlinkSync('real', path.join(t.W, 'LN'));
+            fs.mkdirSync(path.join(t.W, 'Ln'));
+          } catch (e) {
+            if (e.code === 'EEXIST') return this.skip(); // (a volume that folds case)
+            throw e;
+          }
+          // (the ids branch: a volume that gives them)
+          if (!identity.known(await require('../../lib/file-identity').identStat(path.join(t.W, 'ln')))) return this.skip();
+          // (as the darwin and Windows rules fold names)
+          t.broker.homeRules = Object.assign({}, t.broker.homeRules, {key: (q) => q.toUpperCase()});
+          assert.strictEqual(await answer(t.broker.handle('rename', [`${t.V}/LN`, `${t.V}/y`])), 'EBUSY');
+          assert.strictEqual(await answer(t.broker.handle('rename', [`${t.V}/Ln`, `${t.V}/z`])), 'EBUSY');
+        } finally { await t.done(); }
+      });
+
+      // (Windows: an NTFS stream name of a pinned folder is the folder)
+      it('a pinned folder named by its directory stream is busy (Windows)', async function() {
+        if (!WIN) return this.skip();
+        const t = await setup(this, mode, [['x/vendor', 'r']], (W) => { fs.mkdirSync(path.join(W, 'x', 'vendor'), {recursive: true}); });
+        if (t == null) return;
+        try {
+          assert.strictEqual(await answer(t.broker.handle('rename', [`${t.V}/x::$INDEX_ALLOCATION`, `${t.V}/y`])), 'EBUSY');
+          assert.ok(fs.statSync(path.join(t.W, 'x', 'vendor')).isDirectory());
+        } finally { await t.done(); }
+      });
+
+      // (Windows: the link target forms the walk follows, and those it
+      // refuses, as readlink gives them. Node (toNamespacedPath) gives
+      // CreateSymbolicLinkW a drive-qualified or root-relative target as
+      // \\?\C:\ ("\x" resolved on the working drive), a UNC one as
+      // \\?\UNC\, a \\?\ or \\.\ one as given, a relative or drive-relative
+      // one as it is; Windows stores an absolute one as \??\, resolving a
+      // drive-relative "C:x" from the drive's working directory; readlink
+      // (libuv) takes \??\ off before a drive, and gives \??\UNC\ as \\.
+      // Every form is checked, and every mismatch said at once)
+      it('a link on the way in a form the walk doesn\'t follow is refused; the forms it follows are pinned (Windows)', async function() {
+        if (!WIN) return this.skip();
+        const t = await setup(this, mode, [], (W) => {
+          fs.mkdirSync(path.join(W, 'real', 'vendor'), {recursive: true});
+          fs.mkdirSync(path.join(W, 'via'));
+        });
+        if (t == null) return;
+        const drive = t.W.slice(0, 2);
+        const real = path.join(t.W, 'real');
+        const share = '\\\\127.0.0.1\\no-such-share\\x';
+        // [target asked for, what readlink gives back, followed]
+        const forms = {
+          relative: ['real', 'real', true],
+          'from a drive': [real, real, true],
+          // (resolved on the working drive, W's: never stored from the root)
+          'from the root': [real.slice(2), real, true],
+          long: [`\\\\?\\${real}`, real, true],
+          device: [`\\\\.\\${real}`, real, true],
+          // (made in W/via while the drive's working directory is W: read
+          // back as W\real, from the working directory, not the link's folder)
+          'drive-relative': [`${drive}real`, real, true],
+          UNC: [share, share, false],
+          'long UNC': ['\\\\?\\UNC\\127.0.0.1\\no-such-share\\x', share, false],
+          // (Node resolves it from the drive's root: C:\??\C:\x, refused by its "?")
+          'NT namespace': [`\\??\\${real}`, `${drive}\\??\\${real}`, false],
+        };
+        const wrong = [];
+        try {
+          for (const [form, [target, back, follows]] of Object.entries(forms)) {
+            const name = `ln-${form.replace(/ /g, '-')}`;
+            const under = form === 'drive-relative' ? 'via/' : '';
+            const ln = path.join(t.W, under, name);
+            const inner = vjoin(t.V, `${under}${name}/vendor`);
+            try {
+              const cwd = process.cwd();
+              if (form === 'drive-relative') process.chdir(t.W);
+              // (hostLink skips the test where links can't be made)
+              try { hostLink(this, target, ln); } finally { process.chdir(cwd); }
+              const ns = createNamespace({moduleRoot: t.dirs.app, dataDir: t.dirs.data, tmpDir: t.dirs.tmp, mode,
+                declared: [{path: t.V, access: 'rw'}, {path: inner, access: 'r'}], protectedPaths: []});
+              await ns.prepare();
+              const read = fs.readlinkSync(ln);
+              const said = `${form} (${target}, read back as ${read})`;
+              if (read.toLowerCase() !== back.toLowerCase()) wrong.push(`${said}: read back expected as ${back}`);
+              const refusal = follows ? [] : [{path: inner,
+                reason: `is inside ${t.V}, which the module can write, and its path can't be checked: the link ${ln} leads somewhere in a form that isn't followed`}];
+              if (!util.isDeepStrictEqual(ns.refusedAtStart, refusal)) wrong.push(`${said}: refused ${JSON.stringify(ns.refusedAtStart)}, expected ${JSON.stringify(refusal)}`);
+              if (follows && !ns.pinned.some((a) => a.link && a.place.toLowerCase() === ln.toLowerCase())) wrong.push(`${said}: the link not pinned`);
+            } catch (e) {
+              // (a skip before any mismatch is the test's skip; else every
+              // form is still said)
+              if (e != null && e.constructor != null && e.constructor.name === 'Pending' && wrong.length === 0) throw e;
+              wrong.push(`${form} (${target}): ${e != null && e.code != null ? e.code : String(e)}`);
+            }
+          }
+          assert.deepStrictEqual(wrong, []);
+        } finally { await t.done(); }
+      });
+
+      // (Windows' rules on any host, for targets read back that the forms
+      // row can't make there: Node makes a link asked to lead to \??\C:\x
+      // one to C:\??\C:\x, read back so, and a "?" no name holds, so the
+      // target is a form that isn't followed wherever the "?" is -- never
+      // followed to a place not there, which an operator could only be told
+      // to create. A drive-relative "C:x" and an NT-namespace target not
+      // before a drive or UNC are read back as stored, so a link made by
+      // other means than CreateSymbolicLinkW can have them. Every "\??\"
+      // target holds a "?", so the "?" check refuses that one too)
+      it('a link read back with a "?" in its target, drive-relative, or NT-namespace is a form that isn\'t followed (Windows\' rules)', async function() {
+        const t = await setup(this, mode, [], (W) => {
+          fs.mkdirSync(path.join(W, 'real', 'vendor'), {recursive: true});
+          if (!hostLink(this, 'real', path.join(W, 'ln'))) return false;
+        });
+        if (t == null) return;
+        const ln = path.join(t.W, 'ln');
+        const refusal = [{path: vjoin(t.V, 'ln/vendor'),
+          reason: `is inside ${t.V}, which the module can write, and its path can't be checked: the link ${ln} leads somewhere in a form that isn't followed`}];
+        // (the "??" partway, from W's parent: one from the root, "/??/...",
+        // is refused by the NT-namespace form already, never reaching the
+        // "?" check)
+        const targets = {'"?" partway': path.join(path.dirname(t.W), '??', t.W, 'real'), 'drive-relative': 'C:real',
+          'NT namespace, a volume': '\\??\\Volume{00000000-0000-0000-0000-000000000000}\\real'};
+        const got = {};
+        try {
+          for (const [form, target] of Object.entries(targets)) {
+            refuse.readlinkTo = (p) => (p === ln ? target : null);
+            const ns = createNamespace({moduleRoot: t.dirs.app, dataDir: t.dirs.data, tmpDir: t.dirs.tmp, mode, platform: 'win32',
+              declared: [{path: t.V, access: 'rw'}, {path: vjoin(t.V, 'ln/vendor'), access: 'r'}], protectedPaths: []});
+            ns.hostPath = path;
+            await ns.prepare();
+            got[form] = ns.refusedAtStart;
+          }
+          assert.deepStrictEqual(got, Object.fromEntries(Object.keys(targets).map((f) => [f, refusal])));
+        } finally { await t.done(); }
+      });
+
+      it('a writable root inside a writable one is neither refused nor pinned', async function() {
+        const t = await setup(this, mode, [['x/own', 'rw'], ['later', 'rw']], (W) => { fs.mkdirSync(path.join(W, 'x', 'own'), {recursive: true}); });
+        if (t == null) return;
+        try {
+          assert.deepStrictEqual(t.namespace.refused, []);
+          assert.deepStrictEqual(t.namespace.pinned, []);
+          assert.strictEqual(await answer(t.broker.handle('rename', [`${t.V}/x`, `${t.V}/x2`])), 'ok');
+        } finally { await t.done(); }
+      });
+
+      it('a module with no root inside a writable one pins nothing', async function() {
+        const t = await setup(this, mode, []);
+        if (t == null) return;
+        try {
+          assert.deepStrictEqual(t.namespace.pinned, []);
+          assert.deepStrictEqual(t.namespace.refused, []);
+        } finally { await t.done(); }
+      });
+    });
+  }
+
+  // (the spawn: lib/fs-broker/index.js createForWorker)
+  const spawn = async(ctx, mode, before) => {
+    const {createForWorker} = require('../../lib/fs-broker');
+    const base = fs.realpathSync(outTmp.mkdtemp('nested-spawn-'));
+    if (!sameDrive(base)) { ctx.skip(); return null; }
+    // (the modules' folder and the store are countinghouse's: W beside them)
+    const mod = path.join(base, 'modules', 'mod');
+    const w = path.join(base, 'W');
+    fs.mkdirSync(mod, {recursive: true});
+    fs.mkdirSync(w);
+    fs.writeFileSync(path.join(mod, 'package.json'), '{"name": "m"}');
+    const inner = before(w);
+    const said = [];
+    const run = createForWorker({name: 'm', mode, modulePath: mod, declared: [{path: declaredAs(w), access: 'rw'}, {path: declaredAs(inner), access: 'r'}],
+      options: {moduleDataPath: path.join(base, 'store'), modulePath: path.join(base, 'modules')}, report: (rule, text) => said.push([rule, text])});
+    return {run, said, W: declaredAs(w), inner: declaredAs(inner)};
+  };
+  const kinds = {
+    'isn\'t there yet': (w) => path.join(w, 'x', 'vendor'),
+    'can\'t be checked': (w) => {
+      fs.mkdirSync(path.join(w, 'real', 'vendor'), {recursive: true});
+      fs.symlinkSync('real', path.join(w, 'ln'));
+      return path.join(w, 'ln', 'vendor');
+    }
+  };
+  for (const [kind, before] of Object.entries(kinds)) {
+    const reason = (t) => (kind === 'isn\'t there yet' ? `is inside ${t.W}, which the module can write, and isn't there yet: create it before starting`
+      : `is inside ${t.W}, which the module can write, and its path can't be checked: the link ${path.join(t.W, 'ln')} can't be read (EIO)`);
+    // (a link read refused by a stub, for the second)
+    const stubbed = async(ctx, mode, fn) => {
+      if (kind !== 'isn\'t there yet' && WIN) return ctx.skip(); // (the POSIX walk)
+      refuse.readlink = (p) => p.endsWith(`${path.sep}ln`);
+      return fn();
+    };
+    it(`enforce: a read-only folder inside a writable one that ${kind} refuses the spawn, saying why`, async function() {
+      await stubbed(this, 'enforce', async() => {
+        const t = await spawn(this, 'enforce', before);
+        if (t == null) return;
+        await assert.rejects(t.run, (e) => e.code === 'MODULE_SANDBOX_REFUSED' && e.message === `the declared folder ${t.inner} ${reason(t)}`);
+      });
+    });
+    it(`audit: a read-only folder inside a writable one that ${kind} loads, said, and stays read-only`, async function() {
+      await stubbed(this, 'audit', async() => {
+        const t = await spawn(this, 'audit', before);
+        if (t == null) return;
+        const fsb = await t.run;
+        try {
+          assert.deepStrictEqual(t.said.filter(([rule]) => rule === 'declared'), [['declared', `${t.inner} (${reason(t)}; refused under enforce)`]]);
+          assert.ok(fsb.namespace.roots.some((r) => r.host === t.inner && !r.writable), 'kept, read-only');
+        } finally { await fsb.bridge.close(); }
+      });
+    });
+  }
+
+  // (Node's permission model, as --hardened runs the server: a folder above
+  // a declared one, not granted, is refused to lstat and realpath alike
+  // under 24, and to readlink only under 22's promise calls; a child granted
+  // what --hardened grants, and the folders)
+  it('under Node\'s permission model, a read-only folder below refused names starts; one whose path leads into W, one not there, and a link are refused', async function() {
+    if (WIN) return this.skip(); // (the POSIX walk, as the stubbed rows)
+    if (!process.allowedNodeEnvironmentFlags.has('--permission')) return this.skip();
+    const {permissionFlags} = require('../../lib/hardened-launch');
+    const {execFileSync} = require('child_process');
+    const base = fs.realpathSync(outTmp.mkdtemp('nested-spawn-'));
+    const w = path.join(base, 'W');
+    const ro = path.join(base, 'out', 'ro');
+    const ln = path.join(base, 'out', 'ln');
+    const through = path.join(ln, 'vendor');
+    const none = path.join(ln, 'none');
+    const lk = path.join(ln, 'lk');
+    const dirs = {moduleRoot: path.join(base, 'app'), dataDir: path.join(base, 'data'), tmpDir: path.join(base, 'tmp')};
+    fs.mkdirSync(path.join(w, 'a', 'vendor'), {recursive: true});
+    fs.mkdirSync(path.join(w, 'b'));
+    fs.symlinkSync('../b', path.join(w, 'a', 'lk'));
+    fs.mkdirSync(ro, {recursive: true});
+    fs.mkdirSync(path.join(base, 'out', 'else'));
+    const later = path.join(ro, 'later');
+    const olk = path.join(base, 'out', 'olk');
+    fs.symlinkSync('else', olk);
+    Object.values(dirs).forEach((d) => fs.mkdirSync(d));
+    // (the operator's link, outside W and not granted, into W)
+    if (!hostLink(this, path.join(w, 'a'), ln)) return;
+    const install = path.resolve(__dirname, '..', '..');
+    const flags = permissionFlags({modulePath: path.join(base, 'modules'), moduleDataPath: path.join(base, 'store')}, install, base)
+      .concat([w, ro, olk, through, none, lk].concat(Object.values(dirs)).map((p) => `--allow-fs-read=${p}`));
+    const child = 'const [lib, cfg] = process.argv.slice(1); const ns = require(lib).createNamespace(JSON.parse(cfg));' +
+      ' ns.prepare().then(() => process.stdout.write(JSON.stringify(ns.refusedAtStart)));';
+    const refused = (mode, declared) => JSON.parse(execFileSync(process.execPath, flags.concat(['-e', child, path.join(install, 'lib', 'fs-broker', 'namespace.js'),
+      JSON.stringify(Object.assign({mode, declared, protectedPaths: []}, dirs))]), {encoding: 'utf8', timeout: 30000}));
+    // (what this Node's permission model refuses of the operator's link,
+    // not granted, asked as the walk asks, by the promise calls (under 22
+    // the sync lstat is refused where the promise one is not): lstat and
+    // realpath refused (the 24 line), or lstat seen and readlink refused
+    // (22, whose walk then sees the names above it as they are))
+    const look = 'const fsp = require("fs").promises; const p = process.argv[1];' +
+      ' const code = (f) => f(p).then(() => "seen", (e) => e.code);' +
+      ' Promise.all([code(fsp.lstat), code(fsp.realpath), code(fsp.readlink)]).then((r) => process.stdout.write(JSON.stringify(r)));';
+    const seen = JSON.parse(execFileSync(process.execPath, flags.concat(['-e', look, ln]), {encoding: 'utf8', timeout: 30000}));
+    const blind = (detail) => `can't be checked${detail ? ` (${detail})` : ''}, and its path may pass through a folder the module can write`;
+    // (the branch is the probe's, not the code's under test: a result that
+    // fits the other branch fails, and the message names the one that ran)
+    let branch;
+    let expected;
+    if (seen[0] === 'ERR_ACCESS_DENIED' && seen[1] === 'ERR_ACCESS_DENIED') {
+      branch = 'lstat and realpath refused';
+      // (the folders above it refused to the walk, as written: nothing in W,
+      // nor one not there below a folder realpath gave; then through the
+      // operator's link into W: a folder, one not there, a link; and a link
+      // past refused names, wherever it leads)
+      const inW = `is inside ${w}, which the module can write, and its path can't be checked`;
+      expected = [{path: through, reason: inW}, {path: none, reason: blind()}, {path: lk, reason: inW}, {path: olk, reason: blind()}];
+    } else if (seen[0] === 'seen' && seen[2] === 'ERR_ACCESS_DENIED') {
+      branch = 'lstat seen, readlink refused';
+      // (the names above it seen: the operator's link, unread, fails the
+      // walk; the link out/olk, granted, is followed outside W, so starts)
+      const unread = `the link ${ln} can't be read (ERR_ACCESS_DENIED)`;
+      const inW = `is inside ${w}, which the module can write, and its path can't be checked: ${unread}`;
+      expected = [{path: through, reason: inW}, {path: none, reason: blind(unread)}, {path: lk, reason: inW}];
+    } else assert.fail(`the permission model's answers for an operator's link not granted, lstat, realpath and readlink: ${JSON.stringify(seen)}`);
+    // (in both modes, audit saying what enforce refuses)
+    for (const mode of ['enforce', 'audit']) {
+      assert.deepStrictEqual([refused(mode, [{path: w, access: 'rw'}, {path: ro, access: 'r'}, {path: later, access: 'r'}]),
+        refused(mode, [{path: w, access: 'rw'}, {path: through, access: 'r'}, {path: none, access: 'r'}, {path: lk, access: 'r'}, {path: olk, access: 'r'}])],
+      [[], expected], `${mode}, ${branch} (Node ${process.versions.node})`);
+    }
+  });
+
+  it('off decides nothing: an inner root that isn\'t there is kept, and nothing is pinned', async function() {
+    const t = await setup(this, 'off', [['x/vendor', 'r'], ['p/q', 'r']], (W) => { fs.mkdirSync(path.join(W, 'p', 'q'), {recursive: true}); });
+    if (t == null) return;
+    try {
+      assert.deepStrictEqual(t.namespace.refused, []);
+      assert.deepStrictEqual(t.namespace.pinned, []);
+    } finally { await t.done(); }
+  });
+
+  tmp.hooks();
+  outTmp.hooks();
+});

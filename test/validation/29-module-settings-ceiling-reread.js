@@ -154,7 +154,7 @@ describe('validation 29: the ceiling\'s moduleSettings and reread', () => {
       assert.strictEqual(restart.refused, null);
       // (under --hardened: the same, said as --hardened's, not the file's)
       const hard = ms.stateFor('w', pkg, {operator: true, ceiling: {state: 'untrusted', file: '/etc/countinghouse/ceiling.json', problem: 'it cannot be examined under --hardened (ERR_ACCESS_DENIED)', hardened: true}});
-      assert.match(hard.refused.message, /the server wasn't handed the operator's ceiling when it started/);
+      assert.match(hard.refused.message, /the server doesn't have the operator's ceiling \(it runs under Node's permission model and wasn't handed the ceiling when it started\)/);
       assert.ok(!/cannot be trusted/.test(hard.refused.message), hard.refused.message);
       assert.deepStrictEqual(hard.refusedBy, {code: 'SETTING_CEILING_HARDENED', setting: null});
       assert.deepStrictEqual(Object.assign({}, restart.values), {units: 'metric', n: 3});
@@ -387,7 +387,7 @@ describe('validation 29: the ceiling\'s moduleSettings and reread', () => {
       reply = await reread.reread(mm, {type: 'reread', what: 'module-settings'},
         {ceiling: () => ({state: 'untrusted', file: '/x', problem: 'it cannot be examined under --hardened (ERR_ACCESS_DENIED)', hardened: true})});
       assert.deepStrictEqual(reply, {applied: 0, refused: [{name: 'module.w', code: 'SETTING_CEILING_HARDENED'}, {name: 'module.r', code: 'SETTING_CEILING_HARDENED'}]});
-      assert.match(notices.take('w').map((n) => (typeof(n) === 'string' ? n : n.text)).join('\n'), /w's settings were not changed: the server wasn't handed the operator's ceiling when it started;/);
+      assert.match(notices.take('w').map((n) => (typeof(n) === 'string' ? n : n.text)).join('\n'), /w's settings were not changed: the server doesn't have the operator's ceiling \(it runs under Node's permission model and wasn't handed the ceiling when it started\);/);
     });
 
     it('a value already not applied in the running state, the same value, holds nothing back; a new bad one does', async () => {
