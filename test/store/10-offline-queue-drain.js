@@ -45,7 +45,7 @@ const server = net.createServer((sock) => {
 });
 server.listen(0, '127.0.0.1', () => {
   const deadline = Number(process.argv[1]);
-  client = resilient.createClient(server.address().port, {host: '127.0.0.1'}, mode === 'throw' ? 1000 : 60000, {commandDeadlineMs: deadline});   // run-local: not the shared Redis
+  client = resilient.createClient('redis://127.0.0.1:' + server.address().port, {}, mode === 'throw' ? 1000 : 60000, {commandDeadlineMs: deadline});   // run-local: not the shared Redis
   client.on('error', () => {});
   const codes = [];
   const answered = (e) => {
