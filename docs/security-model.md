@@ -2199,8 +2199,10 @@ and the short list of what the in-process sandbox cannot give.
   Windows named pipe the system user can reach (`net.connect(path)`,
   `http.request({socketPath})`), which the file namespace does not cover.
   Under `audit` and `enforce`, the runtime's own Redis socket is the
-  exception: a connection to it by its path is refused and reported (see the
-  Redis endpoint). Examples: the Docker daemon's socket, which it can
+  exception: a connection to it by the path `--redisUrl` gives, or by the
+  path that one resolves to when each module's worker starts, is refused
+  and reported; a different path to the same socket still reaches it (see
+  the Redis endpoint). Examples: the Docker daemon's socket, which it can
   connect to if the system user can
   ([Docker documents](https://docs.docker.com/engine/install/linux-postinstall/)
   that its `docker` group, which gives a user access to that socket, grants
