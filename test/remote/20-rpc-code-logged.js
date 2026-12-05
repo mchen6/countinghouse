@@ -89,7 +89,7 @@ describe('remote 20: a remote\'s JSON-RPC error code is logged only when JSON-RP
     return {err, line: lines[0]};
   };
 
-  it('a code of the server\'s own, outside JSON-RPC\'s reserved range, is never logged; the line says it was its own', async () => {
+  it('a code the server chose, outside JSON-RPC\'s reserved range, is never logged; the line says the server chose it', async () => {
     for (const code of [OWN_CODE, -OWN_CODE, 401, 0, -31999, -32769]) {
       const {err, line} = await failedCall(`forgedcode:${code}`);
       assert.strictEqual(err.code, 'REMOTE_PROTOCOL', `${code}: ${err.code}`);
@@ -97,7 +97,7 @@ describe('remote 20: a remote\'s JSON-RPC error code is logged only when JSON-RP
       // chance -- the address, the byte count)
       if (Math.abs(code) > 1e6) assert.ok(!line.includes(String(Math.abs(code))), `${code}: ${line}`);
       assert.ok(!/HTTP/.test(line), `${code}: ${line}`);
-      assert.ok(/: REMOTE_PROTOCOL: a JSON-RPC error code of the server's own, not logged, from /.test(line), `${code}: ${line}`);
+      assert.ok(/: REMOTE_PROTOCOL: a JSON-RPC error code the server chose \(not logged\) from /.test(line), `${code}: ${line}`);
     }
   });
 
