@@ -776,6 +776,9 @@ describe('fs-broker 48: a read-only root inside a writable root is pinned there'
           if (!hostLink(this, t.W, path.join(t.dirs.data, 'lp'))) return;
           await busy(t, `${t.V}/own`, 'by the name it was declared by');
           await busy(t, '/data/lp/own', 'through the operator\'s link');
+          // (and through a link of the module's own)
+          assert.strictEqual(await answer(t.broker.handle('symlink', ['.', `${t.V}/l`])), 'ok');
+          await busy(t, `${t.V}/l/own`, 'through the module\'s own link');
           assert.ok(fs.statSync(path.join(t.W, 'own')).isDirectory(), 'the root stays where it was declared');
           assert.ok(fs.existsSync(path.join(t.dirs.data, 'e')), 'the folder a rename would have put there stays');
           assert.deepStrictEqual(t.reports, []);
@@ -802,6 +805,9 @@ describe('fs-broker 48: a read-only root inside a writable root is pinned there'
           await busy({broker, dirs: t.dirs}, viaLink, 'by the name it was declared by');
           await busy({broker, dirs: t.dirs}, `${t.V}/own`, 'by its real path, through W');
           assert.ok(fs.statSync(path.join(t.W, 'own')).isDirectory(), 'the root stays');
+          // (the folder a rename onto it would have taken stays, writable)
+          assert.strictEqual(await answer(broker.handle('writeFile', ['/data/e/f', 'x', 'w', 0o666])), 'ok');
+          assert.deepStrictEqual(fs.readdirSync(path.join(t.dirs.data, 'e')), ['f']);
           assert.deepStrictEqual(reports, []);
         } finally {
           if (broker != null) await broker.closeAll();
