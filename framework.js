@@ -530,6 +530,11 @@ if (options.hardened === true && process.permission == null) {
   try {
     hardenedLaunch.prepareGrants(options, process.cwd());
   } catch (e) {
+    // (a path it may not grant: said as it is)
+    if (e != null && typeof(e.refusal) === 'string') {
+      console.error(e.refusal);
+      process.exit(2);
+    }
     console.error('--hardened: cannot create the module folder ' + options.modulePath + ' or the module data directory ' +
       options.moduleDataPath + ': ' + e.message + ' -- set --modulePath and --moduleDataPath to writable directories');
     process.exit(2);
@@ -544,7 +549,8 @@ if (options.hardened === true && process.permission == null) {
   try {
     hardenedFlags = hardenedLaunch.permissionFlags(options, __dirname, process.cwd(), realpathRecorder.realpath, hardenedGranted);
   } catch (e) {
-    // the settings file's folder, which may not be granted write
+    // a path it may not grant (the settings file's folder; a * in any
+    // granted path): said as it is
     if (e == null || typeof(e.refusal) !== 'string') throw e;
     console.error(e.refusal);
     process.exit(2);

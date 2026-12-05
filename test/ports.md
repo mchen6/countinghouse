@@ -31,6 +31,7 @@ new port adds its row here in the same PR, so the next allocation is a diff.
 | 9853–9859 | B (2026-12-05): store 12 (9853, 9854), store 13 (9855, 9856) |
 | 9840–9849 | B (2026-11-27): questions 09; metering 07 (9843, 9844); usage 30 (9845, 9846) |
 | 9860–9869 | B (2026-12-04): fs-broker 46 (9860), fs-broker 47 (9861–9862), sandbox 79 (9864) |
+| 9860–9869 | B (2026-12-04): fs-broker 46 (9860), fs-broker 47 (9861–9862), sandbox 78 (9863) |
 | 10840–10849 | C: run-local with CH_TEST_PORT_BASE=10840, its servers and its private Redis (10849) (2026-11-16) |
 
 ## By file
@@ -228,6 +229,7 @@ one) as well as the ports it binds.
 | `test/sandbox/69-compatibility-table.js` | 9777 |
 | `test/sandbox/73-uninstall-store-down.js` | 9834, 9835 (its Redis proxy) |
 | `test/sandbox/79-hardened-node-options.js` | 9864 |
+| `test/sandbox/78-hardened-star-grants.js` | 9863 |
 | `test/single-thread/01-facade.js` | 9636 |
 | `test/single-thread/02-identity.js` | 9636 |
 | `test/single-thread/03-resolve.js` | 9727 |
