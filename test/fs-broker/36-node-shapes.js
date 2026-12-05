@@ -160,14 +160,31 @@ describe('fs-broker 36: Node\'s own answers, through the broker (the final pass,
         // (a string that starts with file: is a path, as Node's mkdtemp reads
         // one -- a relative one, here from the cwd /, so a folder outside
         // every root: Node's ENOENT under enforce, audit's EACCES for a write
-        // outside the module's area -- never a URL decoded. A URL object is
-        // its path in the worker, before the broker: fs-broker 47)
-        const before = fs.readdirSync(t.dirs.data).sort();
-        for (const href of ['file:///data/a%20b-', 'file:///data/caf%C3%A9-', 'file:///data/sub/?q', 'file:///data/sub/%2e']) {
-          e = await got(href);
-          assert.strictEqual(e.code, mode === 'enforce' ? 'ENOENT' : 'EACCES', `${href}: ${e.code}`);
+        // outside the module's area -- never a URL decoded: /data/sub is
+        // there, so a decoded prefix would be made. A URL object is its path
+        // in the worker, before the broker: fs-broker 47. POSIX: on Windows
+        // a ":" or "?" in a name is the namespace's own refusal)
+        if (!WIN) {
+          fs.mkdirSync(path.join(t.dirs.data, 'sub'));
+          const before = fs.readdirSync(t.dirs.data).sort();
+          for (const href of ['file:///data/a%20b-', 'file:///data/caf%C3%A9-', 'file:///data/sub/?q', 'file:///data/sub/%2e']) {
+            e = await got(href);
+            assert.deepStrictEqual([e.code, e.path], [mode === 'enforce' ? 'ENOENT' : 'EACCES', path.posix.resolve('/', href)], href);
+          }
+          assert.deepStrictEqual(fs.readdirSync(t.dirs.data).sort(), before, 'nothing made');
+          assert.deepStrictEqual(fs.readdirSync(path.join(t.dirs.data, 'sub')), [], 'nothing made in sub');
+          // (the paths a URL object of them names, as the worker hands them
+          // over: made where they name, nothing beside)
+          for (const [prefix, folder, last] of [['/data/a b-', '', 'a b-'], ['/data/caf\u00e9-', '', 'caf\u00e9-'], ['/data/sub/', 'sub', '']]) {
+            const made = await got(prefix);
+            assert.strictEqual(made.code, 'ok', prefix);
+            const name = path.posix.basename(made.r);
+            assert.ok(made.r === `/data/${folder ? `${folder}/` : ''}${name}` && name.startsWith(last) && name.length === last.length + 6, `${prefix}: ${made.r}`);
+            assert.ok(fs.statSync(path.join(t.dirs.data, folder, name)).isDirectory(), made.r);
+          }
+          assert.strictEqual(fs.readdirSync(t.dirs.data).length, before.length + 2, 'two made in data, nothing beside');
+          assert.strictEqual(fs.readdirSync(path.join(t.dirs.data, 'sub')).length, 1, 'one made in sub');
         }
-        assert.deepStrictEqual(fs.readdirSync(t.dirs.data).sort(), before, 'nothing made');
         // (the quota full: judged after the folder is placed, before
         // anything is made)
         t.quota.entries = t.quota.maxEntries;
@@ -188,13 +205,13 @@ describe('fs-broker 36: Node\'s own answers, through the broker (the final pass,
       try {
         const spelled = path.join(t.dirs.data, 'file:', 'data', 'sub');
         fs.mkdirSync(spelled, {recursive: true});
-        for (const [prefix, folder, last] of [['file:///data/a%20b-', 'data', 'a%20b-'], ['file:///data/sub/?q', 'data/sub', '?q'], ['file:///data/sub/%2e', 'data/sub', '%2e']]) {
+        for (const [prefix, folder, last] of [['file:///data/a%20b-', 'data', 'a%20b-'], ['file:///data/caf%C3%A9-', 'data', 'caf%C3%A9-'], ['file:///data/sub/?q', 'data/sub', '?q'], ['file:///data/sub/%2e', 'data/sub', '%2e']]) {
           const made = await t.broker.handle('mkdtemp', [prefix]);
           const name = path.posix.basename(made);
           assert.ok(made === `/data/file:/${folder}/${name}` && name.startsWith(last) && name.length === last.length + 6, `${prefix}: ${made}`);
           assert.ok(fs.statSync(path.join(t.dirs.data, 'file:', ...folder.split('/'), name)).isDirectory(), made);
         }
-        assert.deepStrictEqual(fs.readdirSync(t.dirs.data).filter((n) => /^(a|sub)/.test(n)), [], 'nothing made at the path a URL would name');
+        assert.deepStrictEqual(fs.readdirSync(t.dirs.data).sort(), ['f', 'file:'], 'nothing made at the path a URL would name');
       } finally { await t.done(); }
     });
   }
