@@ -2276,7 +2276,12 @@ and the short list of what the in-process sandbox cannot give.
   its own `/data` and `/tmp` wait too. Workers that only read the shared
   folder never wait for each other. This holds within one countinghouse
   process. Two processes over the same folder (two runtimes on one host, say)
-  race each other as host processes do (above).
+  race each other as host processes do (above). A file call stuck in the host
+  (a hung network mount, say) keeps its hold on the folders it shares with
+  other workers. While a stuck change holds them, the other workers' calls
+  wait, even those in their own `/data` and `/tmp`; while a stuck read holds
+  them, only their changes wait. The hold ends when the call returns or
+  countinghouse restarts; restarting only the stuck worker doesn't end it.
 - **Host paths leak in one place.** For a CommonJS file imported directly by
   an ES module, Node 24 gives `__filename` and stack frames the host path.
 - **Descriptor and handle adoption is refused only under `enforce`.**
