@@ -329,6 +329,16 @@ if (process.permission != null) {
     console.error(e.message);
     process.exit(2);
   }
+  // --hardened under the model with no hand-over (by hand): the operator's
+  // own grants, unless the model is audit-only (lib/hardened-launch.js
+  // byHandRefusal)
+  if (options.hardened === true && !require('./lib/hardened-realpaths').received()) {
+    var byHandRefusal = require('./lib/hardened-launch').byHandRefusal(process.execArgv, process.env, process.argv.slice(2));
+    if (byHandRefusal != null) {
+      console.error(byHandRefusal);
+      process.exit(2);
+    }
+  }
   // The settings file through the folder its parent granted, by its real
   // path (Node's permission model checks a path as it is spelled, and the
   // parent walked the folder's links by this spelling): before anything
@@ -510,8 +520,9 @@ if (options.hardened === true && process.permission == null) {
     process.exit(2);
   }
   var hardenedLaunch = require('./lib/hardened-launch');
-  // node's own flags, passed on to the server after its grants
-  var commandLineRefusal = hardenedLaunch.commandLineRefusal(process.execArgv);
+  // node's own flags, and the words after the script, passed on to the
+  // server after its grants
+  var commandLineRefusal = hardenedLaunch.commandLineRefusal(process.execArgv, process.argv.slice(2));
   if (commandLineRefusal != null) {
     console.error(commandLineRefusal);
     process.exit(2);

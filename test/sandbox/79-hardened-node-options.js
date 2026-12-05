@@ -17,6 +17,10 @@ const workerEntry = require('../../lib/fs-broker/worker-entry');
 const {testPort} = require('../helpers/test-env');
 const tmp = require('../helpers/test-tmp').forFile(['ch-nopt79-']);
 
+// Whether this Node runs a script with a config file of flags after it (Node
+// 22.16 can't read its path; no runtime is started here)
+const takesConfigAfter = (conf) => require('child_process').spawnSync(process.execPath, ['-e', '0', `--experimental-config-file=${conf}`], {encoding: 'utf8', timeout: 20000}).status === 0;
+
 describe('sandbox 79: --hardened refuses a NODE_OPTIONS that holds a permission flag', function() {
   this.timeout(30000);
   const refusal = (text) => hardened.nodeOptionsRefusal({NODE_OPTIONS: text});
@@ -115,6 +119,53 @@ describe('sandbox 79: --hardened refuses a NODE_OPTIONS that holds a permission 
     }
   });
 
+  // (V8 takes a flag with one leading dash: on node's command line it is
+  // read as with two)
+  it('the node command line: a flag with one leading dash is read as with two', () => {
+    assert.strictEqual(hardened.commandLineRefusal(['-allow-natives-syntax']), '--hardened: the node command line holds --allow-natives-syntax, which lets code call V8\'s internals outside Node\'s permission model. Start node without it, or run without --hardened.');
+    assert.ok(String(hardened.commandLineRefusal(['-allow_child_process'])).startsWith('--hardened: the node command line holds --allow-child-process, '));
+    for (const argv of [['-r', './x.js'], ['-e', 'x'], ['-']]) assert.strictEqual(hardened.commandLineRefusal(argv), null, argv.join(' '));
+  });
+
+  // Node 22 and 24 read a config file of flags from anywhere on the command
+  // line, after the script too; the words after it are passed on as well
+  it('after framework.js: a config file of flags is refused, naming the flag; anything else is not looked at', () => {
+    const rows = [
+      [['--hardened', '--experimental-config-file=/c.json'], '--experimental-config-file'],
+      [['--experimental-config-file', '/c.json'], '--experimental-config-file'],
+      [['--experimental_config_file=/c.json'], '--experimental-config-file'],
+      [['--experimental-default-config-file'], '--experimental-default-config-file'],
+      [['--workerThread', '--config-file=/c.json'], '--config-file']
+    ];
+    for (const [args, flag] of rows) {
+      assert.strictEqual(hardened.commandLineRefusal([], args), `--hardened: the command line after framework.js holds ${flag}, which some Node versions read there too, as a file of flags that could loosen Node's permission model for the server. Remove it, or run without --hardened.`, args.join(' '));
+    }
+    // (the runtime's own options, and a path or value that holds the words)
+    for (const args of [['--hardened', '--workerThread'], ['--allow-child-process'], ['--modulePath', '/srv/config-file/m'], ['--debugKey=--config-file'], ['-experimental-config-file']]) {
+      assert.strictEqual(hardened.commandLineRefusal([], args), null, args.join(' '));
+    }
+  });
+
+  // A start under Node's permission model that no relaunch handed over to
+  // (node --permission by hand) keeps the operator's own grants, by design;
+  // but under --permission-audit nothing is refused, so --hardened stops it,
+  // and a config file of flags, which may set that unseen, stops it too
+  it('by hand under the permission model: --permission-audit, or a config file of flags, is refused; the operator\'s own grants are not', () => {
+    const AUDIT = '--hardened: this process runs under --permission-audit, which reports what Node\'s permission model would refuse and refuses nothing. Start node without it, or run without --hardened.';
+    const config = (flag) => `--hardened: this process runs under Node's permission model with ${flag} on its command line, a file of flags that could switch on --permission-audit, which refuses nothing. Start node without it, or run without --hardened.`;
+    assert.strictEqual(hardened.byHandRefusal(['--permission-audit'], {}, []), AUDIT);
+    assert.strictEqual(hardened.byHandRefusal(['--permission_audit'], {}, []), AUDIT);
+    assert.strictEqual(hardened.byHandRefusal([], {NODE_OPTIONS: '--max-old-space-size=512 "--permission-audit"'}, []), AUDIT);
+    assert.strictEqual(hardened.byHandRefusal([], {NODE_OPTIONS: '--permission_audit'}, []), AUDIT);
+    assert.strictEqual(hardened.byHandRefusal(['--experimental-config-file=/c.json'], {}, []), config('--experimental-config-file'));
+    assert.strictEqual(hardened.byHandRefusal(['--experimental-default-config-file'], {}, []), config('--experimental-default-config-file'));
+    assert.strictEqual(hardened.byHandRefusal([], {}, ['--hardened', '--config-file=/c.json']), config('--config-file'));
+    for (const [execArgv, env] of [[['--permission', '--allow-fs-read=*', '--allow-worker', '--allow-child-process'], {}], [[], {NODE_OPTIONS: '--permission --allow-fs-read=*'}],
+      [['--permission'], {NODE_OPTIONS: '--require /srv/permission-audit/x.js'}], [[], {}]]) {
+      assert.strictEqual(hardened.byHandRefusal(execArgv, env, ['--hardened', '--workerThread']), null, `${execArgv.join(' ')} ${JSON.stringify(env)}`);
+    }
+  });
+
   // A start, spawned detached in its own process group and killed whole on
   // every path (a start past the check would relaunch the server as a
   // grandchild); it names its sandbox mode, though the refusal comes before
@@ -123,10 +174,10 @@ describe('sandbox 79: --hardened refuses a NODE_OPTIONS that holds a permission 
   afterEach(() => {
     while (groups.length > 0) { try { process.kill(-groups.pop(), 'SIGKILL'); } catch (e) { /* gone */ } }
   });
-  const start = (nodeFlags, top, env) => new Promise((resolve) => {
+  const start = (nodeFlags, top, env, after = []) => new Promise((resolve) => {
     const child = require('child_process').spawn(process.execPath, nodeFlags.concat([path.join(__dirname, '..', '..', 'framework.js'),
       '--workerThread', '--moduleSandbox', 'enforce', '--hardened', '--debug', '--debugKey', 'k', '--port', String(testPort(9864)),
-      '--modulePath', path.join(top, 'file', 'modules'), '--moduleDataPath', path.join(top, 'data')]),
+      '--modulePath', path.join(top, 'file', 'modules'), '--moduleDataPath', path.join(top, 'data')], after),
     {cwd: top, detached: true, stdio: ['ignore', 'pipe', 'pipe'], env: Object.assign({}, process.env, env)});
     groups.push(child.pid);
     const r = {stdout: '', stderr: ''};
@@ -143,16 +194,46 @@ describe('sandbox 79: --hardened refuses a NODE_OPTIONS that holds a permission 
     // (a module folder that can't be made: a start past the check stops at
     // it, never a server)
     fs.writeFileSync(path.join(top, 'file'), '');
-    for (const [text, flag] of [['--allow-child-process', '--allow-child-process'], ['--allow"-worker"', '--allow-worker']]) {
+    // (the --no- forms, which every Node takes alone: Node 26 refuses an
+    // --allow-* without --permission before framework.js runs)
+    for (const [text, flag] of [['--no-allow-child-process', '--no-allow-child-process'], ['--no-allow"-worker"', '--no-allow-worker']]) {
       const r = await start([], top, {NODE_OPTIONS: text});
       assert.strictEqual(r.status, 2, `${r.stdout}\n${r.stderr}`);
       assert.ok(r.stderr.includes(`--hardened: NODE_OPTIONS holds ${flag}, `), r.stderr);
       assert.deepStrictEqual(fs.readdirSync(top), ['file'], 'nothing made');
     }
     // (the node command line)
-    const r = await start(['--allow-child-process'], top, {NODE_OPTIONS: ''});
+    const r = await start(['--no-allow-child-process'], top, {NODE_OPTIONS: ''});
     assert.strictEqual(r.status, 2, `${r.stdout}\n${r.stderr}`);
-    assert.ok(r.stderr.includes('--hardened: the node command line holds --allow-child-process, '), r.stderr);
+    assert.ok(r.stderr.includes('--hardened: the node command line holds --no-allow-child-process, '), r.stderr);
+    assert.deepStrictEqual(fs.readdirSync(top), ['file'], 'nothing made');
+  });
+
+  // (a config file of flags after framework.js: where this Node reads one
+  // there and runs the script -- Node 22.16 can't read its path -- the start
+  // exits 2 at the check; the file is empty, so it sets nothing)
+  it('end to end: a config file of flags after framework.js stops the start', async function() {
+    this.timeout(45000);
+    const top = tmp.mkdtemp('ch-nopt79-');
+    fs.writeFileSync(path.join(top, 'file'), '');
+    const conf = path.join(tmp.mkdtemp('ch-nopt79-conf-'), 'empty.json');
+    fs.writeFileSync(conf, '{}');
+    if (!takesConfigAfter(conf)) return this.skip();
+    const r = await start([], top, {NODE_OPTIONS: ''}, [`--experimental-config-file=${conf}`]);
+    assert.strictEqual(r.status, 2, `${r.stdout}\n${r.stderr}`);
+    assert.ok(r.stderr.includes('--hardened: the command line after framework.js holds --experimental-config-file, '), r.stderr);
+    assert.deepStrictEqual(fs.readdirSync(top), ['file'], 'nothing made');
+  });
+
+  // (--permission-audit by hand, on a Node that has it, 24.21 and later)
+  it('end to end: a start by hand under --permission-audit stops', async function() {
+    if (!process.allowedNodeEnvironmentFlags.has('--permission-audit')) return this.skip();
+    this.timeout(45000);
+    const top = tmp.mkdtemp('ch-nopt79-');
+    fs.writeFileSync(path.join(top, 'file'), '');
+    const r = await start(['--permission-audit'], top, {NODE_OPTIONS: ''});
+    assert.strictEqual(r.status, 2, `${r.stdout}\n${r.stderr}`);
+    assert.ok(r.stderr.includes('--hardened: this process runs under --permission-audit, '), r.stderr);
     assert.deepStrictEqual(fs.readdirSync(top), ['file'], 'nothing made');
   });
   tmp.hooks();
