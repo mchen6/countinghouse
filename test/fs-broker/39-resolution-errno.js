@@ -8,8 +8,9 @@
 // where the operator put it); it never looks at any other path whose
 // parent is in no root. Any other failure answers as a path leading outside does
 // (place's escape: ENOENT under enforce; under audit a read gets the
-// errno its own look at the name gives -- a stat, an lstat for one that acts
-// on a link -- and is reported escape, a write is EACCES, denied).
+// errno the system gives it, never looked for past the name the check took
+// -- lib/fs-broker/broker.js lookErrno -- and is reported escape, a write is
+// EACCES, denied).
 // - Through a link out: to a file, a folder it can't search, a loop, or
 //   nothing: one answer under enforce, alike in shape.
 // - Inside: an own file on the way, an own folder it can't search, a loop
@@ -121,7 +122,8 @@ describe('fs-broker 39: a failed resolution tells nothing of what is outside', f
         // (the kernel's answer to a read: its own kind of look at the name,
         // a stat for the reads that follow it, an lstat for those that act
         // on a link itself. An audit read that fails to resolve, the call
-        // never run, answers that look's errno: the place's own case below)
+        // never run, answers that errno: lookErrno, and the place's own
+        // case below)
         const kernelFor = async(op) => {
           const look = (op === 'lstat' || op === 'readlink') ? fsp.lstat : fsp.stat;
           const kernel = [];
@@ -729,8 +731,23 @@ describe('fs-broker 39: a failed resolution tells nothing of what is outside', f
     let looped = new Set();
     let broken = new Set();
     let hits = 0;
+    // (the looks the broker takes, at the names a case watches)
+    let looks = null;
+    let watched = new Set();
+    let stat = null;
+    let lstat = null;
     before(() => {
       realpath = fsp.realpath;
+      stat = fsp.stat;
+      lstat = fsp.lstat;
+      fsp.stat = function(p) {
+        if (watched.has(String(p))) looks.push(`stat ${p}`);
+        return stat.apply(this, arguments);
+      };
+      fsp.lstat = function(p) {
+        if (watched.has(String(p))) looks.push(`lstat ${p}`);
+        return lstat.apply(this, arguments);
+      };
       fsp.realpath = function(p) {
         if (looped.has(String(p))) hits++;
         if (looped.has(String(p))) return Promise.reject(Object.assign(new Error(`ELOOP: too many symbolic links encountered, realpath '${p}'`), {code: 'ELOOP', syscall: 'realpath', path: String(p)}));
@@ -738,7 +755,11 @@ describe('fs-broker 39: a failed resolution tells nothing of what is outside', f
         return realpath.apply(this, arguments);
       };
     });
-    after(() => { fsp.realpath = realpath; });
+    after(() => {
+      fsp.realpath = realpath;
+      fsp.stat = stat;
+      fsp.lstat = lstat;
+    });
     for (const mode of ['audit', 'enforce']) {
       it(`${mode}: the check's realpath says ELOOP, a stat ENOENT`, async function() {
         const t = await setup(mode);
@@ -757,6 +778,8 @@ describe('fs-broker 39: a failed resolution tells nothing of what is outside', f
           assert.strictEqual(await native(missing), 'ENOENT');
           assert.strictEqual(await fsp.lstat(missing).then(() => 'ok', (e) => e.code), 'ENOENT');
           assert.strictEqual(await native(there), 'ok');
+          looks = [];
+          watched = new Set([there]);
           for (const [op, args] of Object.entries(READS)) {
             assert.strictEqual(await answer(t.broker.handle(...args('/data/via-nothing/x'))), 'ENOENT', `${op} /data/via-nothing/x`);
             // (audit: the look found the file, a race -- the check's code;
@@ -767,8 +790,13 @@ describe('fs-broker 39: a failed resolution tells nothing of what is outside', f
           // (the check's realpath was the stub's, under enforce too: past the
           // one look the test took itself)
           assert.ok(hits > 1, `the check's realpath answered ELOOP (${hits})`);
+          // (audit: the look at via-dir's file ran and found it -- so the
+          // check's ELOOP stood; enforce: no look)
+          if (mode === 'audit') assert.ok(looks.includes(`stat ${there}`), looks.join(', '));
+          else assert.deepStrictEqual(looks, []);
         } finally {
           looped = new Set();
+          watched = new Set();
           await t.done();
         }
       });
@@ -783,15 +811,24 @@ describe('fs-broker 39: a failed resolution tells nothing of what is outside', f
         fs.mkdirSync(path.join(t.dirs.out, 'dir'));
         fs.writeFileSync(path.join(t.dirs.out, 'dir', 'x'), 'outside the roots');
         if (!linkOrSkip(this, path.join(t.dirs.out, 'dir'), path.join(t.dirs.data, 'via-held'), WIN ? 'dir' : undefined)) return;
-        broken = new Set([path.join(t.dirs.data, 'via-held')]);
-        assert.strictEqual(await native(path.join(t.dirs.data, 'via-held', 'x')), 'ok');
+        const folder = path.join(t.dirs.data, 'via-held');
+        const names = [path.join(folder, 'x'), path.join(folder, 'nope')];
+        broken = new Set([folder]);
+        assert.strictEqual(await native(names[0]), 'ok');
+        looks = [];
+        watched = new Set([folder, ...names]);
         for (const op of ['lstat', 'readlink']) {
           for (const leaf of ['/data/via-held/x', '/data/via-held/nope']) {
             assert.strictEqual(await answer(t.broker.handle(...READS[op](leaf))), 'EIO', `${op} ${leaf}`);
+            assert.ok(t.reports.includes(`escape ${leaf}`), `escape ${leaf}: ${t.reports.join(', ')}`);
           }
         }
+        // (the folder looked at, and it opened; neither name under it)
+        assert.ok(looks.includes(`stat ${folder}`), looks.join(', '));
+        assert.ok(!looks.some((l) => names.some((n) => l.endsWith(` ${n}`))), looks.join(', '));
       } finally {
         broken = new Set();
+        watched = new Set();
         await t.done();
       }
     });
