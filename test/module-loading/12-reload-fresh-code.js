@@ -11,6 +11,8 @@
 // Each server gets a fresh copy of test/fixtures/reload-fresh-code in a temp
 // directory, so the edits below never touch the repository.
 const assert  = require('assert');
+const {pinRootAuth} = require('../helpers/root-auth');
+const cwdTmp = require('../helpers/test-tmp').forFile(['ch-ml12-cwd-']);
 const fs      = require('fs');
 const os      = require('os');
 const path    = require('path');
@@ -40,11 +42,11 @@ function setGreeting(dir, word) {
 
 // extraArgs decides the mode; stdout is collected so tests can look for the
 // fixture's console marker.
-function startServer(port, extraArgs, done) {
+function startServer(port, extraArgs, cwd, done) {
   const server = spawn(process.execPath,
     // every caller's extraArgs carries --workerThread or --no-workerThread
     [path.join(ROOT, 'framework.js'), '--bindAddr', '127.0.0.1', '--port', String(port)].concat(extraArgs, redisArgs()),
-    {cwd: ROOT, env: Object.assign({}, process.env, {NODE_PATH: path.join(ROOT, 'lib')}),
+    {cwd, env: Object.assign({}, process.env, {NODE_PATH: path.join(ROOT, 'lib')}),
      stdio: ['ignore', 'pipe', 'ignore'], detached: true});
   server.output = '';
   server.stdout.on('data', (chunk) => { server.output += chunk.toString(); });
@@ -108,6 +110,11 @@ function expectGreeting(port, expected, done) {
 }
 
 describe('module reload runs the current code', function() {
+  const rootPin = pinRootAuth();
+  // (the server's working directory, a folder of this file's own: it makes
+  // its demo auth.json there, never in the repository root)
+  let serverCwd = null;
+  before(() => { serverCwd = cwdTmp.mkdtemp('ch-ml12-cwd-'); });
   this.timeout(60000);
 
   describe('under --workerThread', () => {
@@ -119,7 +126,7 @@ describe('module reload runs the current code', function() {
       dir = copyFixture();
       // (audit: the fixture's helper asks worker_threads which thread runs it,
       // which the enforce default refuses)
-      startServer(PORT, ['--debug', '--debugKey', KEY, '--authoringTools', '--workerThread', '--moduleSandbox', 'audit'], (err, s) => {
+      startServer(PORT, ['--debug', '--debugKey', KEY, '--authoringTools', '--workerThread', '--moduleSandbox', 'audit'], serverCwd, (err, s) => {
         server = s;
         done(err);
       });
@@ -173,7 +180,7 @@ describe('module reload runs the current code', function() {
 
     before((done) => {
       dir = copyFixture();
-      startServer(PORT, ['--no-workerThread', '--debug', '--debugKey', KEY, '--authoringTools'], (err, s) => {
+      startServer(PORT, ['--no-workerThread', '--debug', '--debugKey', KEY, '--authoringTools'], serverCwd, (err, s) => {
         server = s;
         done(err);
       });
@@ -204,7 +211,7 @@ describe('module reload runs the current code', function() {
 
     before((done) => {
       dir = copyFixture();
-      startServer(PORT, ['--workerThread', '--moduleSandbox', 'audit', '--loadModule', dir], (err, s) => {
+      startServer(PORT, ['--workerThread', '--moduleSandbox', 'audit', '--loadModule', dir], serverCwd, (err, s) => {
         server = s;
         done(err);
       });
@@ -219,4 +226,6 @@ describe('module reload runs the current code', function() {
         `a dependency's console.log reached stdout in release mode:\n${server.output.slice(-1000)}`);
     });
   });
+  cwdTmp.hooks();
+  rootPin.hooks();
 });
