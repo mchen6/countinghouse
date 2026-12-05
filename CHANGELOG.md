@@ -10,6 +10,7 @@ the auth config.
 
 ## Unreleased
 
+- Under `enforce`, a module can no longer listen on a Unix socket path, an abstract socket name or a Windows named pipe, whether through a `net`, `http`, `https`, `http2` or `tls` server or a pipe handle of its own. The listen fails with `EACCES` whether or not anything is at the path, so nothing is made and the module learns nothing about what is there. Under `audit` it runs as before and is logged. Before, a module could make a socket anywhere the system user can write, learn whether a file outside its folders exists, or take the runtime's own session socket path first, so the runtime could fail to start, at every start while that module was installed. Listening on a TCP port is unchanged.
 - A read-only folder that a module declares inside a folder it may write, with folders in between, is now held. Before, the module could rewrite it, under both `enforce` and `audit`, with nothing reported: by moving one of the folders in between away and back, or, for a read-only folder that didn't exist yet at start, by making its folders through a link of its own. Now:
   - Under `enforce`, the module's start is refused, and the refusal says why, while such a folder doesn't exist or its path can't be checked. So is a read-only folder anywhere whose path can't be checked.
   - Under `audit` the module starts and the folder is reported. It stays read-only by its declared name, though the module can still reach it through a link of its own.
