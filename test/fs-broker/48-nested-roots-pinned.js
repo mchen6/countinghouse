@@ -462,9 +462,13 @@ describe('fs-broker 48: a read-only root inside a writable root is pinned there'
       // (Node's permission model refuses every name outside its grants,
       // the folders above a declared one included: outside every folder the
       // module can write, which are all granted)
-      it('an inner root below names the permission model refuses is walked on; one found then in W is refused', async function() {
+      it('an inner root below names the permission model refuses is walked on; one found then in W, one not there and a link are refused', async function() {
         if (WIN) return this.skip(); // (looks refused by a stub: the POSIX walk)
-        const t = await setup(this, mode, [], (W) => { fs.mkdirSync(path.join(W, 'a', 'vendor'), {recursive: true}); });
+        const t = await setup(this, mode, [], (W) => {
+          fs.mkdirSync(path.join(W, 'a', 'vendor'), {recursive: true});
+          fs.mkdirSync(path.join(W, 'b'));
+          fs.symlinkSync('../b', path.join(W, 'a', 'lk'));
+        });
         if (t == null) return;
         const out = path.join(path.dirname(t.W), 'out');
         const ln = path.join(out, 'ln');
@@ -475,12 +479,17 @@ describe('fs-broker 48: a read-only root inside a writable root is pinned there'
           refuse.lstat = (p) => p === out || p === ln;
           refuse.realpath = (p) => p === out || p === ln;
           const ns = createNamespace({moduleRoot: t.dirs.app, dataDir: t.dirs.data, tmpDir: t.dirs.tmp, mode,
-            declared: [{path: t.V, access: 'rw'}, {path: path.join(out, 'ro'), access: 'r'}, {path: path.join(ln, 'vendor'), access: 'r'}], protectedPaths: []});
+            declared: [{path: t.V, access: 'rw'}, {path: path.join(out, 'ro'), access: 'r'}, {path: path.join(ln, 'vendor'), access: 'r'},
+              {path: path.join(ln, 'none'), access: 'r'}, {path: path.join(ln, 'lk'), access: 'r'}], protectedPaths: []});
           await ns.prepare();
           refuse.lstat = null;
           refuse.realpath = null;
-          assert.deepStrictEqual(ns.refusedAtStart, [{path: path.join(ln, 'vendor'),
-            reason: `is inside ${t.V}, which the module can write, and its path can't be checked`}]);
+          // (a folder found in W; one not there, whose place is unknown; a
+          // link, whose own place is unknown, leading into W)
+          assert.deepStrictEqual(ns.refusedAtStart, [
+            {path: path.join(ln, 'vendor'), reason: `is inside ${t.V}, which the module can write, and its path can't be checked`},
+            {path: path.join(ln, 'none'), reason: 'can\'t be checked, and its path may pass through a folder the module can write'},
+            {path: path.join(ln, 'lk'), reason: `is inside ${t.V}, which the module can write, and its path can't be checked`}]);
         } finally { await t.done(); }
       });
 
@@ -688,7 +697,7 @@ describe('fs-broker 48: a read-only root inside a writable root is pinned there'
   // (Node's permission model, as --hardened runs the server: every folder
   // above a declared one is refused to lstat and realpath alike, by its path
   // as given; a child granted what --hardened grants, and the folders)
-  it('under Node\'s permission model, a read-only folder below refused names starts; one whose path leads into W is refused', async function() {
+  it('under Node\'s permission model, a read-only folder below refused names starts; one whose path leads into W, one not there, and a link are refused', async function() {
     if (WIN) return this.skip(); // (the POSIX walk, as the stubbed rows)
     if (!process.allowedNodeEnvironmentFlags.has('--permission')) return this.skip();
     const {permissionFlags} = require('../../lib/hardened-launch');
@@ -698,23 +707,32 @@ describe('fs-broker 48: a read-only root inside a writable root is pinned there'
     const ro = path.join(base, 'out', 'ro');
     const ln = path.join(base, 'out', 'ln');
     const through = path.join(ln, 'vendor');
+    const none = path.join(ln, 'none');
+    const lk = path.join(ln, 'lk');
     const dirs = {moduleRoot: path.join(base, 'app'), dataDir: path.join(base, 'data'), tmpDir: path.join(base, 'tmp')};
     fs.mkdirSync(path.join(w, 'a', 'vendor'), {recursive: true});
+    fs.mkdirSync(path.join(w, 'b'));
+    fs.symlinkSync('../b', path.join(w, 'a', 'lk'));
     fs.mkdirSync(ro, {recursive: true});
     Object.values(dirs).forEach((d) => fs.mkdirSync(d));
     // (the operator's link, outside W and not granted, into W)
     if (!hostLink(this, path.join(w, 'a'), ln)) return;
     const install = path.resolve(__dirname, '..', '..');
     const flags = permissionFlags({modulePath: path.join(base, 'modules'), moduleDataPath: path.join(base, 'store')}, install, base)
-      .concat([w, ro, through].concat(Object.values(dirs)).map((p) => `--allow-fs-read=${p}`));
+      .concat([w, ro, through, none, lk].concat(Object.values(dirs)).map((p) => `--allow-fs-read=${p}`));
     const child = 'const [lib, cfg] = process.argv.slice(1); const ns = require(lib).createNamespace(JSON.parse(cfg));' +
       ' ns.prepare().then(() => process.stdout.write(JSON.stringify(ns.refusedAtStart)));';
-    const refused = (declared) => JSON.parse(execFileSync(process.execPath, flags.concat(['-e', child, path.join(install, 'lib', 'fs-broker', 'namespace.js'),
-      JSON.stringify(Object.assign({mode: 'enforce', declared, protectedPaths: []}, dirs))]), {encoding: 'utf8', timeout: 30000}));
+    const refused = (mode, declared) => JSON.parse(execFileSync(process.execPath, flags.concat(['-e', child, path.join(install, 'lib', 'fs-broker', 'namespace.js'),
+      JSON.stringify(Object.assign({mode, declared, protectedPaths: []}, dirs))]), {encoding: 'utf8', timeout: 30000}));
+    const inW = `is inside ${w}, which the module can write, and its path can't be checked`;
     // (the folders above it refused to the walk, as written: nothing in W;
-    // then through the operator's link into W)
-    assert.deepStrictEqual([refused([{path: w, access: 'rw'}, {path: ro, access: 'r'}]), refused([{path: w, access: 'rw'}, {path: through, access: 'r'}])],
-      [[], [{path: through, reason: `is inside ${w}, which the module can write, and its path can't be checked`}]]);
+    // then through the operator's link into W: a folder, one not there, a
+    // link -- in both modes, audit saying what enforce refuses)
+    for (const mode of ['enforce', 'audit']) {
+      assert.deepStrictEqual([refused(mode, [{path: w, access: 'rw'}, {path: ro, access: 'r'}]),
+        refused(mode, [{path: w, access: 'rw'}, {path: through, access: 'r'}, {path: none, access: 'r'}, {path: lk, access: 'r'}])],
+      [[], [{path: through, reason: inW}, {path: none, reason: 'can\'t be checked, and its path may pass through a folder the module can write'}, {path: lk, reason: inW}]], mode);
+    }
   });
 
   it('off decides nothing: an inner root that isn\'t there is kept, and nothing is pinned', async function() {
