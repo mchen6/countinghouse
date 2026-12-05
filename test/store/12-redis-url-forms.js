@@ -1,0 +1,241 @@
+'use strict';
+// A --redisUrl is read one way by every reader (lib/redis-url.js): the
+// start's check, the store's clients (lib/redis-resilient.js), the job
+// queue and the meter CLI. node_redis read three forms the start took as
+// naming somewhere other than where it then connected:
+// - unix: and redis+unix: URLs: their path became a database name, and the
+//   client connected to 127.0.0.1:6379, database 0 (its SELECT refused);
+// - a database in the path (redis://host:6379/5): it replaced each client's
+//   own database, so every part of the store shared one;
+// - a query: each key became a client option (?path= a socket elsewhere,
+//   ?password=, ?db=).
+// Each is now refused at start with a line that says what to give instead,
+// never showing a user, a password or a query (#669). The store's client
+// refuses them too, so nothing reaches node_redis unchecked. Nothing here
+// connects anywhere: node_redis's dial is captured (dials()), and the
+// starts refused exit before any client is made.
+const assert = require('assert');
+const net = require('net');
+const tls = require('tls');
+const path = require('path');
+const {spawn, spawnSync} = require('child_process');
+const {testPort} = require('../helpers/test-env');
+
+const ROOT = path.resolve(__dirname, '../..');
+
+// fn() with node_redis's dial captured: -> {dialed: [connection options], value | thrown}
+function dials(fn) {
+  const dialed = [];
+  const saved = {net: net.createConnection, tls: tls.connect};
+  const capture = (o) => { dialed.push(Object.assign({}, o)); return new net.Socket(); };
+  net.createConnection = capture;
+  tls.connect = capture;
+  try {
+    return {dialed, value: fn()};
+  } catch (e) {
+    return {dialed, thrown: e};
+  } finally {
+    net.createConnection = saved.net;
+    tls.connect = saved.tls;
+  }
+}
+const ended = (client) => { if (client != null && typeof(client.end) === 'function') client.end(false); };
+
+describe('store 12: a --redisUrl is read one way, and what node_redis would send elsewhere is refused', function() {
+  this.timeout(60000);
+  const {createClient} = require('../../lib/redis-resilient');
+  const trees = require('../helpers/test-tmp').forFile(['ch-store-12-']);
+  const secret = ['pw', 's12', String(process.pid)].join('');
+  const user = ['us', 'r12'].join('');
+  // (a failure's text, its password and user hidden)
+  const shownOf = (text) => String(text).split(secret).join('<secret>').split(user).join('<user>');
+  // (whether text holds the refusal line for url: false when there is none to hold)
+  const saysLine = (text, url) => {
+    const {redisUrlProblem} = require('../../lib/redis-url');
+    return typeof(redisUrlProblem) === 'function' && redisUrlProblem(url) != null && String(text).includes(redisUrlProblem(url));
+  };
+
+  // what the store's clients may not be given, and where node_redis sent each
+  const refused = () => ({
+    unix: 'unix:///run/redis/redis.sock',
+    'redis+unix': 'redis+unix:///run/redis/redis.sock',
+    'unix, percent-encoded': 'unix:///run/my%20redis/redis.sock',
+    'a database in the path': 'redis://127.0.0.1:1/5',
+    'a database, with a user and password': `redis://${user}:${secret}@127.0.0.1:1/5`,
+    'a query naming a socket': 'redis://127.0.0.1:1/?path=/run/elsewhere.sock',
+    'a query with a password': `redis://127.0.0.1:1?password=${secret}`,
+    // (not a URL at all: WHATWG takes no user before an empty host; refused as
+    // not a Redis URL, its user and password never shown)
+    'unix, with a user and password': `unix://${user}:${secret}@/run/redis/redis.sock`
+  });
+
+  // (two clients each, of two databases, as the store's parts ask: where each
+  // would have gone is the failure's message)
+  it('the store\'s client refuses each, with the start\'s own line, and dials nothing', () => {
+    const {redisUrlProblem} = require('../../lib/redis-url');
+    const wrong = [];
+    for (const [form, url] of Object.entries(refused())) {
+      for (const db of [14, 9]) {
+        const r = dials(() => createClient(url, {db}, 50));
+        ended(r.value);
+        const went = `dialed ${shownOf(JSON.stringify(r.dialed))}${r.value != null ? `, database ${JSON.stringify(r.value.options.db)} for ${db}` : ''}`;
+        if (r.thrown == null) wrong.push(`${form}: not refused, ${went}`);
+        else if (r.thrown.message !== redisUrlProblem(url) || r.dialed.length > 0) wrong.push(`${form}: ${shownOf(r.thrown.message)}, ${went}`);
+        else if (r.thrown.message.includes(secret) || r.thrown.message.includes(user)) wrong.push(`${form}: a user or password shown`);
+      }
+    }
+    assert.deepStrictEqual(wrong, []);
+  });
+
+  it('what it takes dials what was checked: a bare path its socket; a host its host and port, each client its own database, its password from the URL', () => {
+    const sock = '/run/my redis/redis.sock';
+    const bare = dials(() => createClient(sock, {db: 14}, 50));
+    ended(bare.value);
+    assert.strictEqual(bare.thrown, undefined, String(bare.thrown));
+    assert.deepStrictEqual(bare.dialed.map((o) => o.path), [sock]);
+    for (const db of [14, 9]) {
+      const host = dials(() => createClient(`redis://:${secret}@127.0.0.1:1`, {db}, 50));   // run-local: not the shared Redis (dials() captures the dial: nothing connects)
+      ended(host.value);
+      assert.strictEqual(host.thrown, undefined, String(host.thrown));
+      assert.deepStrictEqual(host.dialed.map((o) => [o.host, Number(o.port), o.path]), [['127.0.0.1', 1, undefined]]);
+      assert.strictEqual(host.value.options.db, db);
+      assert.ok(host.value.options.password === secret, 'the password from the URL');
+    }
+  });
+
+  // (the operator's own values where they are safe to show: never the
+  // user, the password or the query)
+  it('each refusal says what to give instead, and shows no user, password or query', () => {
+    const {redisUrlProblem} = require('../../lib/redis-url');
+    assert.strictEqual(redisUrlProblem('unix:///run/redis/redis.sock'),
+      '--redisUrl unix:///run/redis/redis.sock isn\'t a form the store can use. Give the socket\'s path itself ' +
+      '(--redisUrl /run/redis/redis.sock). Earlier versions sent the store\'s data with this form to database 0 of the ' +
+      'Redis at 127.0.0.1:6379, if one was there.');
+    assert.strictEqual(redisUrlProblem(`redis+unix:///run/my%20redis/r.sock?password=${secret}`),
+      '--redisUrl redis+unix:///run/my%20redis/r.sock?… isn\'t a form the store can use. Give the socket\'s path itself ' +
+      '(--redisUrl /run/my redis/r.sock). Earlier versions sent the store\'s data with this form to database 0 of the ' +
+      'Redis at 127.0.0.1:6379, if one was there.');
+    assert.strictEqual(redisUrlProblem('redis://host:6379/5'),
+      '--redisUrl redis://host:6379/5 can\'t choose a database: the store uses its own. Give redis://host:6379.');
+    assert.strictEqual(redisUrlProblem(`redis://${user}:${secret}@host:6379/5`),
+      '--redisUrl redis://…@host:6379/5 can\'t choose a database: the store uses its own. Give redis://…@host:6379.');
+    assert.strictEqual(redisUrlProblem(`redis://host:6379/?path=/run/elsewhere.sock&password=${secret}`),
+      '--redisUrl redis://host:6379/?… can\'t carry options: the store sets its own. Give redis://host:6379, with a ' +
+      'password, if one is needed, before the host (redis://:<password>@host:6379).');
+    assert.strictEqual(redisUrlProblem(`rediss://:${secret}@host:6380?db=2`),
+      '--redisUrl rediss://…@host:6380?… can\'t carry options: the store sets its own. Give rediss://…@host:6380, with a ' +
+      'password, if one is needed, before the host (rediss://:<password>@host:6380).');
+    // what it takes, and what isn't a Redis URL at all
+    for (const ok of ['redis://host:6379', 'redis://host:6379/', `redis://:${secret}@host:6379`, '/run/redis.sock']) {
+      assert.strictEqual(redisUrlProblem(ok), null, ok);
+    }
+    assert.strictEqual(redisUrlProblem('unix://'), require('../../lib/redis-url').NOT_A_REDIS_URL);
+  });
+
+  // Each form names a listener of this test's, a Redis stand-in on a port
+  // and one on a socket, which count what connects: nothing may, the job
+  // queue's BullMQ and the server-id claim included, and nothing may listen.
+  // The refusal is the start's first act on --redisUrl, before the store,
+  // the queue, the claim or the port. (SIGKILL at the bound: a runtime that
+  // doesn't refuse runs on.)
+  it('the start refuses each with that line, exit 2, before anything connects or listens, showing no user, password or query', async function() {
+    this.timeout(180000);
+    const dir = path.join(trees.mkdtemp('ch-store-12-'), 'my redis');
+    require('fs').mkdirSync(dir);
+    const sock = path.join(dir, 'r.sock');
+    const encoded = sock.split('/').map(encodeURIComponent).join('/');
+    const connected = {port: 0, sock: 0};
+    const listen = (at, key) => new Promise((resolve) => {
+      const s = net.createServer((c) => { connected[key]++; c.destroy(); });
+      s.listen(...at, () => resolve(s));
+    });
+    const standIns = [await listen([testPort(9854), '127.0.0.1'], 'port'), await listen([sock], 'sock')];
+    const at = `127.0.0.1:${testPort(9854)}`;
+    const forms = {
+      unix: `unix://${encoded}`,
+      'redis+unix': `redis+unix://${encoded}`,
+      'a database in the path': `redis://${at}/5`,
+      'a database, with a user and password': `redis://${user}:${secret}@${at}/5`,
+      'a query naming a socket': `redis://${at}/?path=${encodeURIComponent(sock)}`,
+      'a query with a password': `redis://${at}?password=${secret}`,
+      'unix, with a user and password': `unix://${user}:${secret}@${encoded}`
+    };
+    const wrong = [];
+    try {
+      for (const [form, url] of Object.entries(forms)) {
+        const run = await new Promise((resolve) => {
+          const child = spawn(process.execPath, [path.join(ROOT, 'framework.js'), '--workerThread', '--moduleSandbox', 'enforce',
+            '--bindAddr', '127.0.0.1', '--port', String(testPort(9853)), '--store', 'redis', '--redisUrl', url],
+          {cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe']});
+          let stdout = '';
+          let stderr = '';
+          child.stdout.on('data', (c) => { stdout += c; });
+          child.stderr.on('data', (c) => { stderr += c; });
+          const bound = setTimeout(() => child.kill('SIGKILL'), 15000);
+          child.on('close', (status, signal) => { clearTimeout(bound); resolve({status, signal, stdout, stderr}); });
+        });
+        // (what reached a stand-in has been counted once the loop has run)
+        await new Promise((r) => setImmediate(r));
+        const said = `${run.status} ${run.signal}: ${shownOf(run.stderr).slice(0, 300)}`;
+        if (run.status !== 2 || !/^--redisUrl /m.test(run.stderr) || !saysLine(run.stderr, url)) wrong.push(`${form}: ${said}`);
+        if ([secret, user].some((v) => run.stderr.includes(v) || run.stdout.includes(v))) wrong.push(`${form}: a user or password shown`);
+        if (/countinghouse listen on|countinghouse ready/.test(run.stdout + run.stderr)) wrong.push(`${form}: it listened`);
+        if (connected.port + connected.sock > 0) wrong.push(`${form}: connected ${JSON.stringify(connected)}`);
+        connected.port = 0;
+        connected.sock = 0;
+      }
+    } finally {
+      for (const s of standIns) s.close();
+    }
+    assert.deepStrictEqual(wrong, []);
+  });
+
+  it('the meter CLI refuses each with that line, before it connects', function() {
+    this.timeout(180000);
+    const env = Object.assign({}, process.env, {COUNTINGHOUSE_SEED_KEY: ['seed', 'key', 's12', String(process.pid)].join('-')});
+    const wrong = [];
+    for (const [form, url] of Object.entries(refused())) {
+      const run = spawnSync(process.execPath, [path.join(ROOT, 'bin', 'countinghouse-meter.js'), 'set', '--redisUrl', url, '--balance', '1'],
+        {encoding: 'utf8', timeout: 15000, killSignal: 'SIGKILL', env});
+      const said = `${run.status} ${run.signal}: ${shownOf(run.stderr).slice(0, 300)}`;
+      if (run.status !== 2 || !/^countinghouse-meter: --redisUrl /m.test(run.stderr) || !saysLine(run.stderr, url)) wrong.push(`${form}: ${said}`);
+      if ([secret, user].some((v) => run.stderr.includes(v) || run.stdout.includes(v))) wrong.push(`${form}: a user or password shown`);
+    }
+    assert.deepStrictEqual(wrong, []);
+  });
+
+  describe('the job queue', () => {
+    const options = require('../../lib/cli-options');
+    const LOG = require('../../lib/logger');
+    let redisUrl;
+    let logE;
+    let logged;
+    before(() => {
+      redisUrl = options.redisUrl;
+      logE = LOG.E;
+      LOG.E = (e) => { logged.push(e); return e; };
+    });
+    after(() => {
+      options.redisUrl = redisUrl;
+      LOG.E = logE;
+    });
+
+    it('refuses each with that line, logged and returned; no queue is built', () => {
+      const jobControl = require('../../lib/job-control');
+      const {redisUrlProblem} = require('../../lib/redis-url');
+      const wrong = [];
+      for (const [form, url] of Object.entries(refused())) {
+        options.redisUrl = url;
+        logged = [];
+        let out;
+        try { out = jobControl.initJobProcess({}); } catch (e) { out = e; }
+        if (jobControl.jobQueue != null) wrong.push(`${form}: a queue was built`);
+        else if (logged.length !== 1 || logged[0].message !== redisUrlProblem(url) || out !== logged[0]) {
+          wrong.push(`${form}: ${shownOf(out instanceof Error ? `threw or returned ${out.message}` : JSON.stringify(out))}`);
+        }
+      }
+      assert.deepStrictEqual(wrong, []);
+    });
+  });
+  trees.hooks();
+});

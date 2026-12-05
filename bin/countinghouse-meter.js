@@ -85,12 +85,12 @@ function storeChoice() {
 }
 
 // A provider on the ledger the options name, for journal settle
-// The Redis the CLI connects to: --redisUrl, else the default; one that isn't a Redis URL refused before anything
-// connects, named, never shown (lib/redis-url.js)
+// The Redis the CLI connects to: --redisUrl, else the default; one the store can't use refused before anything
+// connects, with the runtime's own line, never its user, password or query (lib/redis-url.js)
 function redisUrlForCli() {
   const url = argv.redisUrl != null ? argv.redisUrl : DEFAULT_REDIS_URL;
-  const {redisUrlOf, NOT_A_REDIS_URL} = require('../lib/redis-url');
-  if (redisUrlOf(url) == null) fail(NOT_A_REDIS_URL);
+  const problem = require('../lib/redis-url').redisUrlProblem(url);
+  if (problem != null) fail(problem);
   return url;
 }
 
