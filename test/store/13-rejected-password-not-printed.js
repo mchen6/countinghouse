@@ -12,7 +12,10 @@
 // the runtime runs: every client's reconnect is refused) is checked too.
 // So is an ACL user given with the password (AUTH's first argument then):
 // an old redis://<password>@host is read as a user, so the user is never
-// shown either.
+// shown either. And a Redis with AUTH renamed away, which refuses it as an
+// unknown command and repeats its arguments, the user and password, in
+// that refusal: every client that says what its Redis said (the metering
+// ledger's too) cuts them.
 // The Redis is this test's own stand-in on a testPort, which answers AUTH
 // with WRONGPASS and anything else with NOAUTH (or, while it accepts, AUTH
 // and the handshake's commands as a Redis would, anything else an error); it counts the connections
@@ -27,12 +30,14 @@ const {testPort} = require('../helpers/test-env');
 const {startServer, stopServer} = require('../helpers/sandbox-server');
 
 // A Redis stand-in: while counts.accepting, AUTH and the handshake answered
-// as a Redis would (anything else an error); otherwise -WRONGPASS to AUTH,
-// -NOAUTH to anything else. dropAll() closes every connection, as a
+// as a Redis would (anything else an error); otherwise -WRONGPASS to AUTH
+// (or, while counts.echo, the unknown-command error a Redis with AUTH
+// renamed gives, its arguments repeated as Redis repeats them), -NOAUTH to
+// anything else. dropAll() closes every connection, as a
 // restarted Redis does. -> {server, counts, dropAll}
 const INFO = '# Server\r\nredis_version:7.2.0\r\nloading:0\r\n';
 function rejectingRedis(port) {
-  const counts = {auths: 0, connections: 0, accepting: false, taken: 0};
+  const counts = {auths: 0, connections: 0, accepting: false, taken: 0, echo: false};
   const socks = new Set();
   const server = net.createServer((sock) => {
     counts.connections++;
@@ -55,7 +60,8 @@ function rejectingRedis(port) {
           else sock.write('-ERR not served by this stand-in\r\n');
         } else if (name === 'auth') {
           counts.auths++;
-          sock.write('-WRONGPASS invalid username-password pair or user is disabled.\r\n');
+          if (counts.echo) sock.write(`-ERR unknown command '${command.name}', with args beginning with: ${command.args.map((a) => `'${a}' `).join('')}\r\n`);
+          else sock.write('-WRONGPASS invalid username-password pair or user is disabled.\r\n');
         } else {
           sock.write('-NOAUTH Authentication required.\r\n');
         }
@@ -66,24 +72,26 @@ function rejectingRedis(port) {
   return new Promise((resolve) => server.listen(port, '127.0.0.1', () => resolve({server, counts, dropAll})));
 }
 // One RESP command (an array of bulk strings) at the head of buf: {name,
-// length} or null while it isn't all there
+// args, length} or null while it isn't all there
 function readCommand(buf) {
   const text = buf.toString('latin1');
-  if (!text.startsWith('*')) return text.indexOf('\r\n') >= 0 ? {name: text.slice(0, text.indexOf(' ')), length: text.indexOf('\r\n') + 2} : null;
+  if (!text.startsWith('*')) return text.indexOf('\r\n') >= 0 ? {name: text.slice(0, text.indexOf(' ')), args: [], length: text.indexOf('\r\n') + 2} : null;
   let at = text.indexOf('\r\n');
   if (at < 0) return null;
   const n = Number(text.slice(1, at));
   at += 2;
   let name = null;
+  const args = [];
   for (let i = 0; i < n; i++) {
     const end = text.indexOf('\r\n', at);
     if (end < 0 || text[at] !== '$') return null;
     const len = Number(text.slice(at + 1, end));
     if (text.length < end + 2 + len + 2) return null;
     if (i === 0) name = text.slice(end + 2, end + 2 + len);
+    else args.push(text.slice(end + 2, end + 2 + len));
     at = end + 2 + len + 2;
   }
-  return {name, length: at};
+  return {name, args, length: at};
 }
 const waitFor = async(check, ms) => {
   for (const until = Date.now() + ms; Date.now() < until; await new Promise((r) => setTimeout(r, 100))) if (check()) return true;
@@ -100,9 +108,10 @@ describe('store 13: a Redis password the Redis rejects is never printed', functi
   // redis://<password>@host now names: neither is shown either)
   const real = crypto.randomBytes(12).toString('hex');
   const name = `u${crypto.randomBytes(12).toString('hex')}`;
-  const cases = [['the password given', '', real, false], ['a user, and a near miss of the password', name, `${real.slice(0, -1)}x`, false],
-    ['a user and password the Redis took, then refuses on every reconnect', name, real, true]];
-  for (const [label, userName, password, takenFirst] of cases) {
+  const cases = [['the password given', '', real, false, false], ['a user, and a near miss of the password', name, `${real.slice(0, -1)}x`, false, false],
+    ['a user and password the Redis took, then refuses on every reconnect', name, real, true, false],
+    ['a user and password a Redis with AUTH renamed repeats in its refusal', name, real, false, true]];
+  for (const [label, userName, password, takenFirst, echo] of cases) {
     it(`${label}: the Redis's refusal is said, and no part of the user or password shows in stdout, stderr or the log`, async() => {
       // (long enough that a 12-character run of each is a real check)
       assert.ok(password.length >= 24, `the password is ${password.length} characters`);
@@ -111,6 +120,9 @@ describe('store 13: a Redis password the Redis rejects is never printed', functi
       redis.counts.connections = 0;
       redis.counts.taken = 0;
       redis.counts.accepting = takenFirst;
+      redis.counts.echo = echo;
+      // (the command as the client sent it: node_redis's is lower case)
+      const refused = echo ? /unknown command 'auth'/i : /WRONGPASS/;
       const url = `redis://${userName}:${password}@127.0.0.1:${testPort(9855)}`;
       let server = null;
       try {
@@ -126,9 +138,9 @@ describe('store 13: a Redis password the Redis rejects is never printed', functi
           redis.dropAll();
         }
         // every client refused, and retrying
-        await waitFor(() => redis.counts.connections >= 36 && /WRONGPASS/.test(server.output), 30000);
+        await waitFor(() => redis.counts.connections >= 36 && refused.test(server.output), 30000);
         const output = server.output;
-        assert.ok(redis.counts.connections >= 24 && /WRONGPASS/.test(output),
+        assert.ok(redis.counts.connections >= 24 && refused.test(output),
           `the stand-in refused ${redis.counts.auths} AUTH on ${redis.counts.connections} connections`);
         // (a piece of the user or password: any 12 characters of either in a row)
         const pieces = [];
