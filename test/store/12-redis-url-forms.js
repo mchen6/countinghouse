@@ -20,6 +20,7 @@ const tls = require('tls');
 const path = require('path');
 const {spawn, spawnSync} = require('child_process');
 const {testPort} = require('../helpers/test-env');
+const {track} = require('../helpers/sandbox-server');
 
 const ROOT = path.resolve(__dirname, '../..');
 
@@ -236,19 +237,26 @@ describe('store 12: a --redisUrl is read one way, and what node_redis would send
       'a user with no password': `redis://${user}@${at}`
     };
     const wrong = [];
+    // (each start is its own process group, recorded with the helper's servers: its group is killed at the bound,
+    // after it ends, in the finally, and by the helper's own stop when this process exits)
+    let child = null;
+    const killGroup = () => { if (child != null && child.pid != null) { try { process.kill(-child.pid, 'SIGKILL'); } catch (e) { /* gone */ } } };
     try {
       for (const [form, url] of Object.entries(forms)) {
         const run = await new Promise((resolve) => {
-          const child = spawn(process.execPath, [path.join(ROOT, 'framework.js'), '--workerThread', '--moduleSandbox', 'enforce',
+          child = track(spawn(process.execPath, [path.join(ROOT, 'framework.js'), '--workerThread', '--moduleSandbox', 'enforce',
             '--bindAddr', '127.0.0.1', '--port', String(testPort(9853)), '--store', 'redis', '--redisUrl', url],
-          {cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe']});
+          {cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'], detached: true}), testPort(9853));
           let stdout = '';
           let stderr = '';
           child.stdout.on('data', (c) => { stdout += c; });
           child.stderr.on('data', (c) => { stderr += c; });
-          const bound = setTimeout(() => child.kill('SIGKILL'), 15000);
+          const bound = setTimeout(killGroup, 15000);
+          child.on('error', (e) => { clearTimeout(bound); resolve({status: null, signal: null, stdout, stderr: `${stderr}spawn: ${e.message}`}); });
           child.on('close', (status, signal) => { clearTimeout(bound); resolve({status, signal, stdout, stderr}); });
         });
+        killGroup();
+        child = null;
         // (what reached a stand-in has been counted once the loop has run)
         await new Promise((r) => setImmediate(r));
         const said = `${run.status} ${run.signal}: ${shownOf(run.stderr).slice(0, 300)}`;
@@ -260,6 +268,7 @@ describe('store 12: a --redisUrl is read one way, and what node_redis would send
         connected.sock = 0;
       }
     } finally {
+      killGroup();
       for (const s of standIns) s.close();
     }
     assert.deepStrictEqual(wrong, []);
