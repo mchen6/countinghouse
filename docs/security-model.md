@@ -2193,10 +2193,27 @@ and the short list of what the in-process sandbox cannot give.
   remains: Node decodes a posted message on receipt, so a worker that did
   hold a port could have every message it queued decoded, even after it is
   ended; under `off` the bound is cooperative only.
-- **No network permission is enforced yet.** A module can open outbound
-  connections with `net`/`http`/`https`/`fetch` until parts 3 and 4,
-  including to Unix-socket paths (`net.connect(path)`,
+- **No network permission is enforced yet.** Until the network broker (parts
+  3 and 4), a module can open outbound connections with
+  `net`/`http`/`https`/`fetch`/`WebSocket`, including to any Unix socket or
+  Windows named pipe the system user can reach (`net.connect(path)`,
   `http.request({socketPath})`), which the file namespace does not cover.
+  Under `audit` and `enforce`, the runtime's own Redis socket is the
+  exception: a connection to it by the path `--redisUrl` gives, or by the
+  path that one resolves to when each module's worker starts, is refused
+  and reported; a different path to the same socket still reaches it (see
+  the Redis endpoint). Examples: the Docker daemon's socket, which it can
+  connect to if the system user can
+  ([Docker documents](https://docs.docker.com/engine/install/linux-postinstall/)
+  that its `docker` group, which gives a user access to that socket, grants
+  root-level privileges); ssh-agent's, through which it can sign with the
+  user's SSH keys; the desktop session's D-Bus; any countinghouse runtime's
+  session socket or pipe, this one's included, guarded only by its
+  handshake. By connecting to a path it can also learn whether any file or
+  folder exists there, under `enforce` too. Apart from that exception, a
+  connection made with `fetch` or `WebSocket` isn't reported at all; the
+  others show at most the "uses" notice for the network module it loads
+  (`net`, `http`, …). `--hardened` doesn't change this.
 - **The `CHUtil.request` host check is not the network boundary.** The check
   on `CHUtil.request` governs only that
   convenience route. Code running in the module's worker can also interfere
@@ -2208,7 +2225,9 @@ and the short list of what the in-process sandbox cannot give.
 - **Under `audit` and `off`, nothing outside the namespace is hidden.** A
   module may read outside paths (under `audit` it may not write them), the
   loader's lookups answer truthfully, and a module may learn whether a host
-  path exists, and its type. Under `enforce` those lookups answer missing.
+  path exists, and its type. Under `enforce` those lookups answer missing,
+  except that connecting to a path still shows whether something exists
+  there (see "No network permission is enforced yet").
 - **Host processes can race the checks.** A process outside countinghouse
   writing inside a module's data directory or a declared path at the same
   moment can swap a path between the broker's check and the operation. Under
