@@ -10,6 +10,7 @@ the auth config.
 
 ## Unreleased
 
+- A writable folder a module declares inside another folder it may write now answers `EBUSY` to a rename, removal or replacement through a link or by its real path, as it already did by the name it was declared by, under `enforce` and `audit`. Before, the module could remove it that way.
 - A read-only folder that a module declares inside a folder it may write, with folders in between, is now held. Before, the module could rewrite it, under both `enforce` and `audit`, with nothing reported: by moving one of the folders in between away and back, or, for a read-only folder that didn't exist yet at start, by making its folders through a link of its own. Now:
   - Under `enforce`, the module's start is refused, and the refusal says why, while such a folder doesn't exist or its path can't be checked. So is a read-only folder anywhere whose path can't be checked.
   - Under `audit` the module starts and the folder is reported. It stays read-only by its declared name, though the module can still reach it through a link of its own.
