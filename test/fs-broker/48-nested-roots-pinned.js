@@ -24,7 +24,7 @@ const vjoin = (...parts) => path.posix.join(...parts);
 // (a link read or a look refused by the test: the stubs are the file's,
 // installed and restored in its hooks; a test only says which paths they
 // refuse, or that file ids are none, cleared after it)
-const refuse = {readlink: null, lstat: null, ids: false, realpath: null, realpathTo: null, stat: null, code: 'EACCES'};
+const refuse = {readlink: null, readlinkTo: null, lstat: null, ids: false, realpath: null, realpathTo: null, stat: null, code: 'EACCES'};
 // (the host paths symlink and link were asked of the system at, this test)
 const reached = [];
 
@@ -78,7 +78,9 @@ describe('fs-broker 48: a read-only root inside a writable root is pinned there'
     identity.known = (st) => !refuse.ids && real.known(st);
     fsp.readlink = async(p, ...rest) => {
       if (refuse.readlink != null && refuse.readlink(String(p))) throw Object.assign(new Error(`refused by the test: ${p}`), {code: 'EIO'});
-      return real.readlink.call(fsp, p, ...rest);
+      // (refuse.readlinkTo: another answer, or null)
+      const to = refuse.readlinkTo != null ? refuse.readlinkTo(String(p)) : null;
+      return to != null ? to : real.readlink.call(fsp, p, ...rest);
     };
     fsp.lstat = async(p, ...rest) => {
       if (refuse.lstat != null && refuse.lstat(String(p))) throw Object.assign(new Error(`refused by the test: ${p}`), {code: refuse.code});
@@ -87,6 +89,7 @@ describe('fs-broker 48: a read-only root inside a writable root is pinned there'
   });
   afterEach(() => {
     refuse.readlink = null;
+    refuse.readlinkTo = null;
     refuse.lstat = null;
     refuse.ids = false;
     refuse.realpath = null;
@@ -651,6 +654,7 @@ describe('fs-broker 48: a read-only root inside a writable root is pinned there'
         // which readlink gives as C:\x: followed)
         const followed = {relative: 'real', 'from a drive': real, 'from the root': real.slice(2), long: `\\\\?\\${real}`, device: `\\\\.\\${real}`};
         const refused = {UNC: '\\\\127.0.0.1\\no-such-share\\x', 'long UNC': '\\\\?\\UNC\\127.0.0.1\\no-such-share\\x',
+          // (asked for \??\C:\x, Node makes the link to C:\??\C:\x: refused by its "?")
           'NT namespace': `\\??\\${real}`, 'drive-relative': `${drive}real`};
         try {
           for (const [form, target] of Object.entries(Object.assign({}, followed, refused))) {
@@ -668,6 +672,32 @@ describe('fs-broker 48: a read-only root inside a writable root is pinned there'
                 reason: `is inside ${t.V}, which the module can write, and its path can't be checked: the link ${ln} leads somewhere in a form that isn't followed`}], said);
             }
           }
+        } finally { await t.done(); }
+      });
+
+      // (Windows' rules on any host: Node makes a link asked to lead to
+      // \??\C:\x one to C:\??\C:\x, read back so; a "?" no name holds, so
+      // the target is a form that isn't followed, wherever the "?" is --
+      // never followed to a place not there, which an operator could only
+      // be told to create)
+      it('a link whose target has a "?" in it is a form that isn\'t followed (Windows\' rules)', async function() {
+        const t = await setup(this, mode, [], (W) => {
+          fs.mkdirSync(path.join(W, 'real', 'vendor'), {recursive: true});
+          if (!hostLink(this, 'real', path.join(W, 'ln'))) return false;
+        });
+        if (t == null) return;
+        const ln = path.join(t.W, 'ln');
+        try {
+          // (as Windows read it back: an absolute target with the "??" partway,
+          // from W's parent -- one from the root, "/??/...", is refused by the
+          // NT-namespace form already, never reaching the "?" check)
+          refuse.readlinkTo = (p) => (p === ln ? path.join(path.dirname(t.W), '??', t.W, 'real') : null);
+          const ns = createNamespace({moduleRoot: t.dirs.app, dataDir: t.dirs.data, tmpDir: t.dirs.tmp, mode, platform: 'win32',
+            declared: [{path: t.V, access: 'rw'}, {path: vjoin(t.V, 'ln/vendor'), access: 'r'}], protectedPaths: []});
+          ns.hostPath = path;
+          await ns.prepare();
+          assert.deepStrictEqual(ns.refusedAtStart, [{path: vjoin(t.V, 'ln/vendor'),
+            reason: `is inside ${t.V}, which the module can write, and its path can't be checked: the link ${ln} leads somewhere in a form that isn't followed`}]);
         } finally { await t.done(); }
       });
 
