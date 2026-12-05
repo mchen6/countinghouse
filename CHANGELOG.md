@@ -15,6 +15,7 @@ the auth config.
   - Under `enforce`, the module's start is refused, and the refusal says why, while such a folder doesn't exist or its path can't be checked. So is a read-only folder anywhere whose path can't be checked.
   - Under `audit` the module starts and the folder is reported. It stays read-only by its declared name, though the module can still reach it through a link of its own.
   - From the next start after the folder exists, the module can't rename, remove or replace it, or the folders and links between it and the writable folder (`EBUSY`). They're matched by the names the volume gives them, or by real path on a volume without file ids.
+- A writable folder declared through a link and not there at start can now be made by the module, or by the operator while it runs, and the module can use it from its next call after that, under `enforce` and `audit`. Before, until the next start, every call to it was refused under `enforce`, and every write to it under `audit`.
 - A `--redisUrl` the store can't use is now refused at start (exit 2). The refusal says what to give instead and never shows the URL's user, password or query. These forms were read as somewhere other than they name:
   - A `unix:` or `redis+unix:` URL sent the store's data to database 0 of the Redis at 127.0.0.1:6379, if one was there. Give the socket's path itself (`--redisUrl /run/redis/redis.sock`).
   - A database number in the path (`redis://host:6379/5`) put every part of the store in that one database. Leave it out: the store uses its own.
