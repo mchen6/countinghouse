@@ -52,6 +52,12 @@ describe('sandbox 79: --hardened refuses a NODE_OPTIONS that holds a permission 
     }
   });
 
+  // (a V8 flag that shares the prefix: refused, saying what it does)
+  it('--allow-natives-syntax is refused, saying it reaches V8\'s internals', () => {
+    assert.strictEqual(refusal('--allow-natives-syntax'), '--hardened: NODE_OPTIONS holds --allow-natives-syntax, which lets code call V8\'s internals outside Node\'s permission model. Remove it from NODE_OPTIONS, or run without --hardened.');
+    assert.strictEqual(hardened.commandLineRefusal(['--allow-natives-syntax']), '--hardened: the node command line holds --allow-natives-syntax, which lets code call V8\'s internals outside Node\'s permission model. Start node without it, or run without --hardened.');
+  });
+
   it('names the flag alone, never a value or another word', () => {
     const said = refusal('--title=private-title --permission --allow-fs-read=/very/private/path');
     assert.ok(said.startsWith('--hardened: NODE_OPTIONS holds --permission, '), said);
