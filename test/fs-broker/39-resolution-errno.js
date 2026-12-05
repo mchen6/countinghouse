@@ -118,14 +118,23 @@ describe('fs-broker 39: a failed resolution tells nothing of what is outside', f
         const leaves = rows.map(([name]) => `/data/${name}/x`);
         const hosts = rows.map(([name]) => path.join(t.dirs.data, name, 'x'));
         // (the kernel's answer to a read: a stat's. An audit read that fails
-        // to resolve answers the check's own errno, the call never run; on
-        // Windows the check's native realpath answers the link to itself
-        // ELOOP, where a stat answers ENOENT: that row is held to the
-        // check's answer there, every other to the stat's)
-        const kernel = [];
-        for (const [i, h] of hosts.entries()) {
-          kernel.push(WIN && rows[i][0] === 'via-loop' ? await fsp.realpath(h).then(() => 'ok', (e) => e.code) : await native(h));
-        }
+        // to resolve answers the check's own errno, the call never run. On
+        // Windows the check's native realpath of a path through the link to
+        // itself answers ELOOP, where a stat answers ENOENT, and of the link
+        // alone ENOENT: that row is held there to the realpath the check
+        // takes -- of the name for the reads that follow it (stat,
+        // readFile, open, readdir), of its folder for those that act on a
+        // link itself (lstat, readlink: checkHost's viaParent) -- every
+        // other row to the stat's)
+        const kernelFor = async(op) => {
+          const kernel = [];
+          for (const [i, h] of hosts.entries()) {
+            kernel.push(WIN && rows[i][0] === 'via-loop'
+              ? await fsp.realpath(op === 'lstat' || op === 'readlink' ? path.dirname(h) : h).then(() => 'ok', (e) => e.code)
+              : await native(h));
+          }
+          return kernel;
+        };
         for (const [op, args] of Object.entries(READS)) {
           if (mode === 'enforce') {
             const got = await alike(leaves, (leaf) => t.broker.handle(...args(leaf)));
@@ -134,7 +143,7 @@ describe('fs-broker 39: a failed resolution tells nothing of what is outside', f
             // (audit reads outside: the kernel's own answer, reported)
             const got = [];
             for (const leaf of leaves) got.push(await answer(t.broker.handle(...args(leaf))));
-            assert.deepStrictEqual(got, kernel, op);
+            assert.deepStrictEqual(got, await kernelFor(op), op);
           }
         }
         for (const [op, args] of Object.entries(WRITES)) {
