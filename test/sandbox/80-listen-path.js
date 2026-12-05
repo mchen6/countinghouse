@@ -14,6 +14,7 @@
 // it is reported ('listen-path') and runs as written. TCP is untouched.
 const assert = require('assert');
 const fs = require('fs');
+const net = require('net');
 const path = require('path');
 const {inWorker, install, CAPTURE_SOURCE} = require('../helpers/lockdown-worker');
 
@@ -24,20 +25,31 @@ describe('sandbox 80: a module cannot listen on a path or a pipe', function() {
   this.timeout(60000);
   const trees = require('../helpers/test-tmp').forFile(['ch-sandbox-80-']);
 
-  ['audit', 'enforce'].forEach((mode) => {
-    it(`${mode}: every listen on a path or pipe ${mode === 'enforce' ? 'is refused EACCES, makes nothing and says nothing of what is there' : 'is reported and runs as written'}; TCP listens`, () => {
+  // (also under the permission model, as --hardened relaunches: the Pipe
+  // prototype is then taken from a socket, not the binding)
+  const ways = [];
+  for (const mode of ['audit', 'enforce']) for (const permission of [false, true]) ways.push([mode, permission]);
+  // a named pipe that isn't there: ENOENT (Windows: what nothing made)
+  const absent = (name) => new Promise((resolve) => {
+    const s = net.connect(name);
+    s.on('connect', () => { s.destroy(); resolve('connected'); });
+    s.on('error', (e) => resolve(e.code));
+  });
+  ways.forEach(([mode, permission]) => {
+    it(`${mode}${permission ? ', under the permission model' : ''}: every listen on a path or pipe ${mode === 'enforce' ? 'is refused EACCES, makes nothing and says nothing of what is there' : 'is reported and runs as written'}; TCP listens`, async() => {
       const dir = trees.mkdtemp('ch-sandbox-80-');
       // something already there, and a folder that isn't
       fs.writeFileSync(path.join(dir, 'exists'), 'a file of the host\'s\n');
-      const at = (name) => (WIN ? `\\\\.\\pipe\\ch-80-${mode}-${name}-${process.pid}` : path.join(dir, `${name}.sock`));
+      const tag = `${mode}${permission ? 'p' : ''}`;
+      const at = (name) => (WIN ? `\\\\.\\pipe\\ch-80-${tag}-${name}-${process.pid}` : path.join(dir, `${name}.sock`));
       const places = {
         plain: at('plain'),
         options: at('options'),
         http: at('http'),
         handle: at('handle'),
         // (Windows' other spelling of a pipe)
-        verbatim: WIN ? `\\\\?\\pipe\\ch-80-${mode}-verbatim-${process.pid}` : null,
-        abstract: LINUX ? `\0ch-80-${mode}-${process.pid}` : null,
+        verbatim: WIN ? `\\\\?\\pipe\\ch-80-${tag}-verbatim-${process.pid}` : null,
+        abstract: LINUX ? `\0ch-80-${tag}-${process.pid}` : null,
         exists: WIN ? null : path.join(dir, 'exists'),
         missing: WIN ? null : path.join(dir, 'none', 'x.sock')
       };
@@ -72,13 +84,14 @@ describe('sandbox 80: a module cannot listen on a path or a pipe', function() {
         h.close();
         out.tcp = await outcome(net.createServer(), [0, '127.0.0.1']);
         out.reports = reports.filter((l) => l.startsWith('listen-path '));
-        return out;`);
+        return out;`, {permission});
       const all = JSON.stringify(r);
       assert.strictEqual(r.thrown, undefined, all);
       assert.strictEqual(r.bindLocked, true, all);
       assert.strictEqual(r.tcp, 'listening', all);
       const made = (p) => !WIN && fs.existsSync(p);
-      const shown = (p) => (p.startsWith('\0') ? `@${p.slice(1)}` : p);
+      // (as the bind reaches it: resolved, an abstract name's NUL as @)
+      const shown = (p) => (p.startsWith('\0') ? `@${p.slice(1)}` : path.resolve(p));
       const served = ['plain', 'options', 'http'].concat(WIN ? ['verbatim'] : [], LINUX ? ['abstract'] : []);
       if (mode === 'enforce') {
         for (const k of served) assert.strictEqual(r[k], 'error EACCES', `${k}: ${all}`);
@@ -87,6 +100,8 @@ describe('sandbox 80: a module cannot listen on a path or a pipe', function() {
           assert.strictEqual(r.exists, 'error EACCES', all);
           assert.strictEqual(r.missing, 'error EACCES', all);
           for (const k of ['plain', 'options', 'http', 'handle']) assert.strictEqual(made(places[k]), false, `${k} made: ${all}`);
+        } else {
+          for (const k of ['plain', 'options', 'http', 'handle', 'verbatim']) assert.strictEqual(await absent(places[k]), 'ENOENT', `${k} made: ${all}`);
         }
         assert.ok(r.handleBind < 0, `the handle's own bind went through: ${all}`);
       } else {
