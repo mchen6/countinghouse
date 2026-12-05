@@ -315,10 +315,10 @@ describe('fs-broker 48: a read-only root inside a writable root is pinned there'
         const t = await setup(this, mode, [], (W) => { fs.mkdirSync(path.join(W, 'a', 'b', 'vendor'), {recursive: true}); });
         if (t == null) return;
         const out = path.join(path.dirname(t.W), 'out');
-        fs.mkdirSync(out);
         const ln = path.join(out, 'ln');
-        fs.symlinkSync(path.join(t.W, 'a', 'b'), ln);
         try {
+          fs.mkdirSync(out);
+          fs.symlinkSync(path.join(t.W, 'a', 'b'), ln);
           refuse.lstat = (p) => p === ln;
           const ns = createNamespace({moduleRoot: t.dirs.app, dataDir: t.dirs.data, tmpDir: t.dirs.tmp, mode,
             declared: [{path: t.V, access: 'rw'}, {path: path.join(ln, 'vendor'), access: 'r'}], protectedPaths: []});
@@ -329,25 +329,33 @@ describe('fs-broker 48: a read-only root inside a writable root is pinned there'
         } finally { await t.done(); }
       });
 
-      it('an inner root reached through a name outside W that can\'t be looked at, landing on W itself through a link of the module\'s, is refused', async function() {
-        if (WIN) return this.skip(); // (a look refused by a stub: the POSIX walk)
-        const t = await setup(this, mode, [], (W) => { fs.mkdirSync(path.join(W, 'a', 'vendor'), {recursive: true}); });
-        if (t == null) return;
-        const out = path.join(path.dirname(t.W), 'out');
-        fs.mkdirSync(out);
-        const ln = path.join(out, 'ln');
-        try {
-          await t.broker.handle('symlink', ['.', `${t.V}/l1`]);
-          fs.symlinkSync(path.join(t.W, 'l1'), ln);
-          refuse.lstat = (p) => p === ln;
-          const ns = createNamespace({moduleRoot: t.dirs.app, dataDir: t.dirs.data, tmpDir: t.dirs.tmp, mode,
-            declared: [{path: t.V, access: 'rw'}, {path: path.join(ln, 'a', 'vendor'), access: 'r'}], protectedPaths: []});
-          await ns.prepare();
-          refuse.lstat = null;
-          assert.deepStrictEqual(ns.refusedAtStart, [{path: path.join(ln, 'a', 'vendor'),
-            reason: `is inside ${t.V}, which the module can write, and its path can't be checked: ${ln} can't be checked (EACCES)`}]);
-        } finally { await t.done(); }
-      });
+      // (the operator's link to W itself, or to a link of the module's own
+      // to '.': realpath can't tell them apart)
+      for (const via of ['by the operator\'s link', 'through a link of the module\'s']) {
+        it(`an inner root reached through a name outside W that can't be looked at, landing on W itself ${via}, is refused`, async function() {
+          if (WIN) return this.skip(); // (a look refused by a stub: the POSIX walk)
+          const t = await setup(this, mode, [], (W) => { fs.mkdirSync(path.join(W, 'a', 'vendor'), {recursive: true}); });
+          if (t == null) return;
+          const out = path.join(path.dirname(t.W), 'out');
+          const ln = path.join(out, 'ln');
+          try {
+            fs.mkdirSync(out);
+            if (via === 'by the operator\'s link') fs.symlinkSync(t.W, ln);
+            else {
+              assert.strictEqual(await answer(t.broker.handle('symlink', ['.', `${t.V}/l1`])), 'ok', 'the module\'s link');
+              assert.strictEqual(fs.readlinkSync(path.join(t.W, 'l1')), '.', 'a link to W itself');
+              fs.symlinkSync(path.join(t.W, 'l1'), ln);
+            }
+            refuse.lstat = (p) => p === ln;
+            const ns = createNamespace({moduleRoot: t.dirs.app, dataDir: t.dirs.data, tmpDir: t.dirs.tmp, mode,
+              declared: [{path: t.V, access: 'rw'}, {path: path.join(ln, 'a', 'vendor'), access: 'r'}], protectedPaths: []});
+            await ns.prepare();
+            refuse.lstat = null;
+            assert.deepStrictEqual(ns.refusedAtStart, [{path: path.join(ln, 'a', 'vendor'),
+              reason: `is inside ${t.V}, which the module can write, and its path can't be checked: ${ln} can't be checked (EACCES)`}]);
+          } finally { await t.done(); }
+        });
+      }
 
       it('a writable root inside a writable one is neither refused nor pinned', async function() {
         const t = await setup(this, mode, [['x/own', 'rw'], ['later', 'rw']], (W) => { fs.mkdirSync(path.join(W, 'x', 'own'), {recursive: true}); });
