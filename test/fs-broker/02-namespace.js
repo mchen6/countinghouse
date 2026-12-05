@@ -76,12 +76,12 @@ describe('fs-broker 02: namespace', () => {
     assert.strictEqual(n.resolve('x', '/home/u').kind, 'outside');
   });
 
-  it('accepts Buffers and file: URLs', async () => {
+  it('accepts a string or a Buffer, never a URL', async () => {
     const n = await prepared(CFG);
     assert.strictEqual(slash(n.resolve(Buffer.from('/data/x'), '/').host), '/srv/data/weather/data/x');
-    // (on Windows the worker's patch reads a file URL as its path before the
-    // broker sees it, and file:///tmp/y names no path: lib/fs-broker/patch.js)
-    if (!WIN) assert.strictEqual(n.resolve(new URL('file:///tmp/y'), '/').host, '/srv/data/weather/tmp/y');
+    // (the worker's patch reads a URL object as its path before the broker is
+    // asked: lib/fs-broker/patch.js p(), fs-broker 47)
+    assert.throws(() => n.resolve(new URL('file:///tmp/y'), '/'), (e) => e instanceof TypeError && /a string or Buffer/.test(e.message));
   });
 
   it('a string that starts with file: is a path, as Node reads one: never decoded as a URL', async () => {

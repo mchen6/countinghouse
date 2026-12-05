@@ -10,9 +10,11 @@ const path = require('path');
 module.exports = async () => {
   const patch = require(path.join(__dirname, '..', '..', '..', 'lib', 'fs-broker', 'patch.js'));
   const asked = [];
+  // (made once: a case below replaces Buffer.from)
+  const FROM_THE_BROKER = Buffer.from('from the broker');
   const answer = (op, args) => {
     asked.push(`${op} ${typeof(args[0]) === 'string' ? args[0] : typeof(args[0])}`);
-    if (op === 'readFile') return new Uint8Array(Buffer.from('from the broker'));
+    if (op === 'readFile') return new Uint8Array(FROM_THE_BROKER);
     throw Object.assign(new Error(`file-url-strings client: no ${op}`), {code: 'ENOSYS'});
   };
   const client = {sync: (op, args) => answer(op, args), async: async(op, args) => answer(op, args)};
@@ -30,6 +32,21 @@ module.exports = async () => {
   out.relative = said(() => fs.readFileSync('file:x-', 'utf8'));
   out.absoluteString = said(() => fs.readFileSync('file:///app/x.txt', 'utf8'));
   out.otherScheme = said(() => fs.readFileSync(new URL('https://example.invalid/x'), 'utf8'));
+  out.tmpUrl = said(() => fs.readFileSync(new URL('file:///tmp/y'), 'utf8'));
+  // (the separator as the path's own, once a URL is its path: a fragment is not part of it, so the link itself; a
+  // query is not either, so the separator before it stays, and asks for where the link leads)
+  out.lstatFragment = said(() => fs.lstatSync(new URL('file:///data/link#/')));
+  out.lstatQuery = said(() => fs.lstatSync(new URL('file:///data/link/?x')));
+  // (bytes are known and decoded by what the patch took at load: a module's Buffer.from never consulted)
+  const BufferFrom = Buffer.from;
+  Buffer.from = () => {
+    throw Object.assign(new Error('a module\'s Buffer.from'), {code: 'MODULE_BUFFER_FROM'});
+  };
+  try {
+    out.bytes = said(() => fs.lstatSync(new Uint8Array([0x2f, 0x64, 0x61, 0x74, 0x61, 0x2f, 0x62])));
+  } finally {
+    Buffer.from = BufferFrom;
+  }
   // (module code that replaced the global URL: a URL is still known by URL.prototype as captured at load. glob's cwd
   // reaches p() as given, not through fileArg; what the broker is asked is the point, not glob's answer)
   const RealURL = URL;
