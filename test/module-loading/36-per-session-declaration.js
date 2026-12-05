@@ -170,11 +170,13 @@ describe('module-loading 36: a module\'s state declaration (R1)', function() {
     const {startStdio, waitForTool, INITIALIZE} = require('../helpers/stdio-client');
     const PORT = testPort(9729);
     let home = null;
-    beforeEach(() => { home = fs.mkdtempSync(path.join(os.tmpdir(), 'ml-36s-')); });
+    // (the server's working directory too, where it makes its demo auth.json: test-tmp's, removed even on failure)
+    const homes = require('../helpers/test-tmp').forFile(['ml-36s-']);
+    beforeEach(() => { home = homes.mkdtemp('ml-36s-'); });
     afterEach(() => fs.rmSync(home, {recursive: true, force: true}));
 
     it('the HTTP profile: a per-session module named at start is not loaded, and the log says MODULE_NEEDS_SESSIONS', async () => {
-      const server = await startServer(PORT, ['--workerThread', '--moduleDataPath', path.join(home, 'module_data'), '--loadModule', FIXTURE]);
+      const server = await startServer(PORT, ['--workerThread', '--moduleDataPath', path.join(home, 'module_data'), '--loadModule', FIXTURE], {cwd: home});
       try {
         for (let w = 0; !/MODULE_NEEDS_SESSIONS|keeps state per session/.test(server.output) && w < 20000; w += 100) await new Promise((r) => setTimeout(r, 100));
         assert.match(server.output, /per-session-module keeps state per session, which needs the shared runtime's sessions/, server.output.slice(-2000));
@@ -202,6 +204,7 @@ describe('module-loading 36: a module\'s state declaration (R1)', function() {
         await io.stop();
       }
     });
+    homes.hooks();
   });
   rootPin.hooks();
 });

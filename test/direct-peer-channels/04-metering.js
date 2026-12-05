@@ -1,7 +1,11 @@
 const fs = require('fs');
 const {pinRootAuth} = require('../helpers/root-auth');
+const cwdTmp = require('../helpers/test-tmp').forFile(['ch-dpc04-cwd-']);
 const {deviceIDForName} = require('../../lib/call-address');
-const {startServer, shutdownThenStop} = require('../helpers/sandbox-server');
+const path = require('path');
+const {ROOT, startServer, shutdownThenStop} = require('../helpers/sandbox-server');
+// (a module named from the root, which is no longer the server's working directory)
+const fromRoot = (a) => (a.startsWith('./') ? path.join(ROOT, a) : a);
 const request = require('supertest');
 const {testPort} = require('../helpers/test-env');
 
@@ -34,6 +38,10 @@ const url = `http://127.0.0.1:${testPort(9527)}`;
 // metering charge should fire for exactly one hop.
 describe('direct-peer-channels 04: automatic metering on the direct path (D5)', function() {
   const rootPin = pinRootAuth();
+  // (the server's working directory, a folder of this file's own: it makes
+  // its demo auth.json there, never in the repository root)
+  let serverCwd = null;
+  before(() => { serverCwd = cwdTmp.mkdtemp('ch-dpc04-cwd-'); });
   this.timeout(0);
 
   // started on the run's own port (testPort), stopped in after() whatever
@@ -43,7 +51,7 @@ describe('direct-peer-channels 04: automatic metering on the direct path (D5)', 
   before(async function() {
     this.timeout(0);
     console.log('starting countinghouse with --mcpToolCallCost 1 to make recordCall\'s effect assertable...');
-    server = await startServer(testPort(9527), '--workerThread --debug --debugKey aabbcc --mcpToolCallCost 1 --directPeerChannels --loadModule ./pre-installed-packages/echo-device-module --loadModule ./pre-installed-packages/echo-device-client-module'.split(/\s+/).filter(Boolean), {nodeArgs: ['--expose-gc']});
+    server = await startServer(testPort(9527), '--workerThread --debug --debugKey aabbcc --mcpToolCallCost 1 --directPeerChannels --loadModule ./pre-installed-packages/echo-device-module --loadModule ./pre-installed-packages/echo-device-client-module'.split(/\s+/).filter(Boolean).map(fromRoot), {cwd: serverCwd, nodeArgs: ['--expose-gc']});
   });
 
   after(() => {
@@ -192,5 +200,6 @@ describe('direct-peer-channels 04: automatic metering on the direct path (D5)', 
       });
     });
   });
+  cwdTmp.hooks();
   rootPin.hooks();
 });

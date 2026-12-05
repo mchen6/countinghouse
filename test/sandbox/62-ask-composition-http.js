@@ -7,6 +7,7 @@
 // unlisted: the dialog carries the scenario's name, never the part's.
 const assert = require('assert');
 const {pinRootAuth} = require('../helpers/root-auth');
+const cwdTmp = require('../helpers/test-tmp').forFile(['ch-s62-cwd-']);
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -25,6 +26,10 @@ const NO_FORMS = Object.assign({}, FORMS, {'io.modelcontextprotocol/clientCapabi
 
 describe('sandbox 62: a part\'s question reaches the outer call\'s user, over HTTP (MCP completeness M14)', function() {
   const rootPin = pinRootAuth();
+  // (the server's working directory, a folder of this file's own: it makes
+  // its demo auth.json there, never in the repository root)
+  let serverCwd = null;
+  before(() => { serverCwd = cwdTmp.mkdtemp('ch-s62-cwd-'); });
   this.timeout(180000);
   let base = null;
   let server = null;
@@ -35,7 +40,7 @@ describe('sandbox 62: a part\'s question reaches the outer call\'s user, over HT
     const installed = path.join(base, 'packs', 'node_modules');
     for (const name of ['asks-through-part', 'asks-part']) fs.cpSync(path.join(FIXTURES, name), path.join(installed, name), {recursive: true});
     server = await startServer(PORT, ['--workerThread', '--debug', '--debugKey', KEY, '--store', 'local', '--storePath', path.join(base, 'store'),
-      '--moduleDataPath', path.join(base, 'module_data'), '--usageDir', path.join(base, 'usage'), '--loadModule', path.join(installed, 'asks-through-part'), ...extra]);
+      '--moduleDataPath', path.join(base, 'module_data'), '--usageDir', path.join(base, 'usage'), '--loadModule', path.join(installed, 'asks-through-part'), ...extra], {cwd: serverCwd});
     tool = null;
     let list = null;
     for (let i = 0; i < 120 && tool == null; i++) {
@@ -137,5 +142,6 @@ describe('sandbox 62: a part\'s question reaches the outer call\'s user, over HT
     assert.strictEqual(got.status, 200, JSON.stringify(got.body).slice(0, 400));
     assert.deepStrictEqual(got.body.output, {part: {asked: false, code: 'ASK_UNAVAILABLE'}}, JSON.stringify(got.body).slice(0, 400));
   });
+  cwdTmp.hooks();
   rootPin.hooks();
 });

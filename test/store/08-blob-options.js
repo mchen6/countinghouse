@@ -6,6 +6,7 @@
 // --maxOutputBytes. Anything else exits 2 at start, naming the option.
 const assert = require('assert');
 const {pinRootAuth} = require('../helpers/root-auth');
+const cwdTmp = require('../helpers/test-tmp').forFile(['ch-store08-cwd-']);
 const path = require('path');
 const {spawnSync} = require('child_process');
 const {testPort} = require('../helpers/test-env');
@@ -24,13 +25,18 @@ function limitsFor(argv) {
   return JSON.parse(run.stdout);
 }
 
-function start(args) {
+// (cwd: the server's working directory, a folder of the test's own)
+function start(args, cwd) {
   return spawnSync(process.execPath, [path.join(ROOT, 'framework.js'), '--workerThread', '--bindAddr', '127.0.0.1', '--port', String(testPort(9579))].concat(args),
-    {cwd: ROOT, encoding: 'utf8', timeout: 20000});
+    {cwd, encoding: 'utf8', timeout: 20000});
 }
 
 describe('store 08: the result store\'s options (M5)', function() {
   const rootPin = pinRootAuth();
+  // (the server's working directory, a folder of this file's own: it makes
+  // its demo auth.json there, never in the repository root)
+  let serverCwd = null;
+  before(() => { serverCwd = cwdTmp.mkdtemp('ch-store08-cwd-'); });
   this.timeout(60000);
 
   it('the defaults follow the store', () => {
@@ -76,7 +82,7 @@ describe('store 08: the result store\'s options (M5)', function() {
     const fs = require('fs');
     const storePath = fs.mkdtempSync(path.join(require('os').tmpdir(), 'ch-store-08-'));
     const child = spawn(process.execPath, [path.join(ROOT, 'framework.js'), '--workerThread', '--bindAddr', '127.0.0.1', '--port', String(testPort(9579)),
-      '--store', 'local', '--storePath', storePath, '--inlineContentBytes', '2048'], {cwd: ROOT});
+      '--store', 'local', '--storePath', storePath, '--inlineContentBytes', '2048'], {cwd: serverCwd});
     let out = '';
     child.stdout.on('data', (d) => { out += d; });
     child.stderr.on('data', (d) => { out += d; });
@@ -94,7 +100,7 @@ describe('store 08: the result store\'s options (M5)', function() {
   });
 
   it('--store local with --storePath under --moduleDataPath exits 2 at start, naming --storePath', () => {
-    const r = start(['--store', 'local', '--moduleDataPath', '/tmp/ch-store-08/module_data', '--storePath', '/tmp/ch-store-08/module_data/store']);
+    const r = start(['--store', 'local', '--moduleDataPath', '/tmp/ch-store-08/module_data', '--storePath', '/tmp/ch-store-08/module_data/store'], serverCwd);
     assert.strictEqual(r.status, 2, r.stderr);
     assert.match(r.stderr, /--storePath must be outside --moduleDataPath/);
   });
@@ -115,10 +121,11 @@ describe('store 08: the result store\'s options (M5)', function() {
     [['--resourceReadCost', 'free'], 'resourceReadCost']
   ]) {
     it(`${args.join(' ')} exits 2, naming --${name}`, () => {
-      const r = start(args);
+      const r = start(args, serverCwd);
       assert.strictEqual(r.status, 2, r.stderr);
       assert.match(r.stderr, new RegExp(`--${name} must be`));
     });
   }
+  cwdTmp.hooks();
   rootPin.hooks();
 });
