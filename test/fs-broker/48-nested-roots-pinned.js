@@ -25,6 +25,8 @@ const vjoin = (...parts) => path.posix.join(...parts);
 // installed and restored in its hooks; a test only says which paths they
 // refuse, or that file ids are none, cleared after it)
 const refuse = {readlink: null, lstat: null, ids: false};
+// (the host paths symlink and link were asked of the system at, this test)
+const reached = [];
 
 const answer = (pr) => pr.then(() => 'ok', (e) => e.code || String(e));
 
@@ -58,7 +60,9 @@ describe('fs-broker 48: a read-only root inside a writable root is pinned there'
 
   let real = null;
   before(() => {
-    real = {readlink: fsp.readlink, lstat: fsp.lstat, known: identity.known};
+    real = {readlink: fsp.readlink, lstat: fsp.lstat, known: identity.known, symlink: fsp.symlink, link: fsp.link};
+    fsp.symlink = (target, p, ...rest) => { reached.push(String(p)); return real.symlink.call(fsp, target, p, ...rest); };
+    fsp.link = (from, p, ...rest) => { reached.push(String(p)); return real.link.call(fsp, from, p, ...rest); };
     // (refuse.ids: a volume that gives no file ids)
     identity.known = (st) => !refuse.ids && real.known(st);
     fsp.readlink = async(p, ...rest) => {
@@ -74,11 +78,14 @@ describe('fs-broker 48: a read-only root inside a writable root is pinned there'
     refuse.readlink = null;
     refuse.lstat = null;
     refuse.ids = false;
+    reached.length = 0;
   });
   after(() => {
     fsp.readlink = real.readlink;
     fsp.lstat = real.lstat;
     identity.known = real.known;
+    fsp.symlink = real.symlink;
+    fsp.link = real.link;
   });
 
   for (const mode of ['enforce', 'audit']) {
@@ -116,9 +123,10 @@ describe('fs-broker 48: a read-only root inside a writable root is pinned there'
         } finally { await t.done(); }
       });
 
-      // (not the broker's: the kernel's answer at a name that is there, the
-      // same in both modes)
-      it('a link or a hard link made at a pinned name answers EEXIST', async function() {
+      // (the broker's answer, the name being there, in both modes and on
+      // every platform: never asked of the system, which on Windows answers
+      // EPERM for a link made at a folder)
+      it('a link or a hard link made at a pinned name answers EEXIST, never asked of the system', async function() {
         const t = await setup(this, mode, [['x/vendor', 'r']], (W) => {
           fs.mkdirSync(path.join(W, 'x', 'vendor'), {recursive: true});
           fs.writeFileSync(path.join(W, 'f'), 'module');
@@ -131,6 +139,7 @@ describe('fs-broker 48: a read-only root inside a writable root is pinned there'
             assert.strictEqual(await answer(t.broker.handle('symlink', ['f', `${t.V}/${at}`])), want, `symlink at ${at}`);
             assert.strictEqual(await answer(t.broker.handle('link', [`${t.V}/f`, `${t.V}/${at}`])), want, `link at ${at}`);
           }
+          assert.deepStrictEqual(reached, [], 'no link asked of the system at a pinned name');
           assert.ok(fs.statSync(path.join(t.W, 'x', 'vendor')).isDirectory());
         } finally { await t.done(); }
       });
