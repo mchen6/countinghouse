@@ -122,5 +122,35 @@ describe('sandbox 81: the Redis socket a --redisUrl names is denied, in every fo
       assert.strictEqual(hits.sock, 0, 'nothing reached the socket');
     });
   }
+  // Before the socket exists, more of its path may be missing than its name -- a Redis's own folder, made when it
+  // starts (systemd's RuntimeDirectory) -- or the path itself may be a link to a socket not made yet: the link is
+  // followed, a bounded number of times, and the real path of the deepest folder that exists taken with the rest.
+  // The path as given is always denied too. (What the worker does with each denied path is asserted above.)
+  it('before the socket exists: a missing folder under a link, and a link to a socket not made yet, are denied by where they lead', function() {
+    if (process.platform === 'win32') return this.skip();
+    const top = trees.mkdtemp('ch-sandbox-81-');
+    const real = path.join(top, 'real');
+    fs.mkdirSync(real);
+    const realReal = fs.realpathSync.native(real);
+    fs.symlinkSync(real, path.join(top, 'run-link'));
+    const deep = path.join(top, 'run-link', 'redis', 'r.sock');
+    const byDeep = config.deniedEndpoints(deep, null).socketPaths;
+    assert.ok(byDeep.includes(deep), `as given: ${JSON.stringify(byDeep)}`);
+    assert.ok(byDeep.includes(path.join(realReal, 'redis', 'r.sock')), `a missing folder under a link: ${JSON.stringify(byDeep)}`);
+    // (a link, absolute or relative, to a socket not made yet; and one through a link to a link)
+    fs.symlinkSync(path.join(real, 'target.sock'), path.join(top, 'dangling.sock'));
+    fs.symlinkSync(path.join('real', 'other.sock'), path.join(top, 'relative.sock'));
+    fs.symlinkSync(path.join(top, 'relative.sock'), path.join(top, 'twice.sock'));
+    for (const [given, leads] of [['dangling.sock', 'target.sock'], ['relative.sock', 'other.sock'], ['twice.sock', 'other.sock']]) {
+      const denied = config.deniedEndpoints(path.join(top, given), null).socketPaths;
+      assert.ok(denied.includes(path.join(top, given)), `${given} as given: ${JSON.stringify(denied)}`);
+      assert.ok(denied.includes(path.join(realReal, leads)), `${given} by where it leads: ${JSON.stringify(denied)}`);
+    }
+    // (a loop of links leads nowhere: the path as given, and the start goes on)
+    fs.symlinkSync(path.join(top, 'loop-b'), path.join(top, 'loop-a'));
+    fs.symlinkSync(path.join(top, 'loop-a'), path.join(top, 'loop-b'));
+    const loop = config.deniedEndpoints(path.join(top, 'loop-a'), null).socketPaths;
+    assert.ok(loop.includes(path.join(top, 'loop-a')), JSON.stringify(loop));
+  });
   trees.hooks();
 });
