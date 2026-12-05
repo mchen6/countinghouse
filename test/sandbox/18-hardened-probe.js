@@ -336,6 +336,77 @@ describe('sandbox 18: --hardened grant probe', function() {
       assert.ok(!flags.some((f) => f.startsWith('--allow-fs-write=') && f.includes('inner')), flags.join(' '));
     });
 
+    it('a folder inside it that is a protected folder under another path (a bind mount) refuses, as one that holds it', () => {
+      const {options, install} = layout();
+      const conf = fs.realpathSync.native(path.join(base, 'conf'));
+      fs.mkdirSync(path.join(conf, 'rt'));
+      // (conf/rt seen as the installation itself, as a bind mount of it there is:
+      // the same folder, by identity, not by any name)
+      const asInstall = Object.assign({}, fs, {
+        statSync: (p, o) => fs.statSync(path.resolve(p) === path.join(conf, 'rt') ? install : p, o),
+        lstatSync: (p, o) => fs.lstatSync(path.resolve(p) === path.join(conf, 'rt') ? install : p, o)
+      });
+      const r = hardened.settingsFolder(Object.assign({}, options, {settingsFile: path.join(conf, 's.json')}), install, base, fs.realpathSync.native,
+        {homedirs: () => [path.join(base, 'no-home')], fsOps: asInstall});
+      refusedAs(r, `holds the countinghouse installation, ${fs.realpathSync.native(install)}`);
+    });
+
+    it('refuses a hard link to a file outside it; links whose names are all inside it are its own', () => {
+      const {options, install} = layout();
+      const conf = fs.realpathSync.native(path.join(base, 'conf'));
+      fs.mkdirSync(path.join(install, 'lib'));
+      fs.writeFileSync(path.join(install, 'lib', 'x.js'), '');
+      fs.linkSync(path.join(install, 'lib', 'x.js'), path.join(conf, 'x.js'));
+      refusedAs(folder(options, install, path.join(conf, 's.json')), `holds a hard link to a file outside it, ${path.join(conf, 'x.js')}`);
+      fs.unlinkSync(path.join(conf, 'x.js'));
+      // (the settings tool's lock: a temporary file linked to settings.lock, both inside)
+      fs.writeFileSync(path.join(conf, 'tmp-lock'), '');
+      fs.linkSync(path.join(conf, 'tmp-lock'), path.join(conf, 'settings.lock'));
+      assert.deepStrictEqual(folder(options, install, path.join(conf, 's.json')), granted(conf));
+    });
+
+    it('a files entry that names a folder without a slash protects it; a walk past its cap refuses', () => {
+      const {options, install} = layout();
+      fs.writeFileSync(path.join(install, 'package.json'), JSON.stringify({name: 'countinghouse', files: ['framework.js', 'lib', 'bin/']}));
+      fs.mkdirSync(path.join(install, 'lib', 'conf'), {recursive: true});
+      refusedAs(folder(options, install, path.join(install, 'lib', 'conf', 's.json')),
+        `is inside the countinghouse installation's code, ${fs.realpathSync.native(path.join(install, 'lib'))}`);
+      const conf = fs.realpathSync.native(path.join(base, 'conf'));
+      for (const f of ['a', 'b', 'c', 'd']) fs.writeFileSync(path.join(conf, f), '');
+      const r = hardened.settingsFolder(Object.assign({}, options, {settingsFile: path.join(conf, 's.json')}), install, base, fs.realpathSync.native,
+        {homedirs: () => [path.join(base, 'no-home')], maxEntries: 3});
+      refusedAs(r, 'holds more than 3 entries, too many to search for links');
+    });
+
+    it('a file system that gives no inode compares by name alone: a folder outside the store is not taken for it', () => {
+      const {options, install} = layout();
+      const conf = fs.realpathSync.native(path.join(base, 'conf'));
+      const store = path.join(base, 'store');
+      fs.mkdirSync(store, {recursive: true});
+      const noInode = Object.assign({}, fs, {
+        statSync: (p, o) => Object.assign(Object.create(fs.Stats.prototype), fs.statSync(p, o), {dev: 0n, ino: 0n}),
+        lstatSync: (p, o) => { const st = fs.lstatSync(p, o); return Object.assign(Object.create(Object.getPrototypeOf(st)), st, {dev: 0n, ino: 0n}); }
+      });
+      const r = hardened.settingsFolder(Object.assign({}, options, {store: 'local', storePath: store, settingsFile: path.join(conf, 's.json')}), install, base, fs.realpathSync.native,
+        {homedirs: () => [path.join(base, 'no-home')], fsOps: noInode});
+      assert.deepStrictEqual(r, granted(conf));
+    });
+
+    it('a folder above it that can\'t be examined refuses the start, naming that folder', () => {
+      const {options, install} = layout();
+      const conf = fs.realpathSync.native(path.join(base, 'conf'));
+      const denied = Object.assign({}, fs, {
+        statSync: (p, o) => {
+          if (path.resolve(p) === conf) throw Object.assign(new Error('denied'), {code: 'EACCES'});
+          return fs.statSync(p, o);
+        }
+      });
+      const r = hardened.settingsFolder(Object.assign({}, options, {settingsFile: path.join(conf, 's.json')}), install, base, fs.realpathSync.native,
+        {homedirs: () => [path.join(base, 'no-home')], fsOps: denied});
+      assert.strictEqual(r.dir, null);
+      assert.ok(String(r.refusal).startsWith(`--hardened: ${conf} cannot be examined (EACCES)`), r.refusal);
+    });
+
     it('a real path that can\'t be read refuses the start, naming which', () => {
       const {options, install} = layout();
       const unreadable = (r, which, code) => {

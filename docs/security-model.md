@@ -959,11 +959,13 @@ system root, has a `*` in its path, is or holds your home folder (the
 environment's and the account's), is or holds countinghouse's installation,
 the module folder or the module data folder, holds the store, is inside
 countinghouse's own code (the folders its package installs) or the code of
-its dependencies, or holds a link anywhere inside it. Each is compared by
-its real path and by the folder's identity, so one folder reached by two
-paths is still that folder. The server then writes the file through that
-real path. This
-applies to the whole process, **main thread included**, so it limits what
+its dependencies, or holds a link anywhere inside it (a symbolic link, a
+junction, or a hard link to a file outside it) or more than 10,000 entries
+to search for one. Each is compared by its real path and by the folder's
+identity, so one folder reached by two paths, or mounted inside it, is
+still that folder. The server then writes the file through that real path,
+and a file in the store through the store's own `--storePath` spelling.
+This applies to the whole process, **main thread included**, so it limits what
 any module can reach on the host even under `audit`, but cannot separate a
 module from countinghouse's own data in the directories the process may
 read. Every module must live under `--modulePath`. Node 24 has no network
