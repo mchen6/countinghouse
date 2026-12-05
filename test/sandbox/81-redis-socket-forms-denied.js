@@ -74,5 +74,52 @@ describe('sandbox 81: the Redis socket a --redisUrl names is denied, in every fo
       }
     });
   }
+
+  // A socket configured by a path through a link (a /var/run/... that is /run/...) is denied by its real path too,
+  // resolved on the main thread when the denied set is built: the denial compares paths as written, so a module
+  // connecting by the real path got past it. (A link the module makes itself, or /proc/self/root/..., is the residual
+  // the security model names.)
+  for (const mode of ['audit', 'enforce']) {
+    it(`${mode}: a socket configured through a link is refused by its real path too`, async function() {
+      if (process.platform === 'win32') return this.skip();
+      const net = require('net');
+      const real = path.join(trees.mkdtemp('ch-sandbox-81-'), 'real');
+      fs.mkdirSync(real);
+      const linked = `${real}-link`;
+      fs.symlinkSync(real, linked);
+      const realSock = path.join(fs.realpathSync.native(real), 'r.sock');
+      const hits = {sock: 0};
+      const server = await new Promise((resolve) => {
+        const srv = net.createServer((c) => { hits.sock++; c.destroy(); });
+        srv.listen(realSock, () => resolve(srv));
+      });
+      try {
+        const denied = config.deniedEndpoints(path.join(linked, 'r.sock'), null);
+        assert.ok(denied.socketPaths.includes(path.join(linked, 'r.sock')), `as given: ${JSON.stringify(denied)}`);
+        assert.ok(denied.socketPaths.includes(realSock), `by its real path: ${JSON.stringify(denied)}`);
+        const r = inWorker(`
+          const net = require('net');
+          const reports = [];
+          require(${JSON.stringify(LOCKDOWN)}).install({moduleName: 'lockdown-probe', moduleRoot: process.cwd(), mode: ${JSON.stringify(mode)},
+            denied: ${JSON.stringify(denied)}}, (rule, target) => reports.push(rule + ' ' + target));
+          const out = {};
+          out.connect = await new Promise((resolve) => {
+            let s;
+            try { s = net.connect(${JSON.stringify(realSock)}); } catch (e) { return resolve('refused ' + e.code); }
+            s.on('error', (e) => resolve('refused ' + e.code));
+            s.on('connect', () => { s.destroy(); resolve('connected'); });
+          });
+          out.reports = reports.filter((l) => l.startsWith('redis '));
+          return out;`);
+        const all = JSON.stringify(r);
+        assert.strictEqual(r.thrown, undefined, all);
+        assert.strictEqual(r.connect, 'refused EACCES', all);
+        assert.ok(r.reports.includes(`redis ${realSock}`), all);
+      } finally {
+        await new Promise((res) => server.close(res));
+      }
+      assert.strictEqual(hits.sock, 0, 'nothing reached the socket');
+    });
+  }
   trees.hooks();
 });
