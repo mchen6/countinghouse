@@ -473,16 +473,19 @@ describe('fs-broker 41: a root declared inside a writable one, where cases are t
   // The same for the inner root's name by another case or with a trailing
   // dot: on a volume that finds it by that name, the root itself, and
   // never made as a new folder in the read-only root holding it; on one
-  // that doesn't, a new name in that read-only root)
+  // that doesn't, a new name in that read-only root. Declared as a module
+  // declares them: on Windows without the drive letter, so the module's
+  // drive-less names reach them)
   for (const mode of ['enforce', 'audit']) {
-    it(`mkdtemp back to a root's own name past a folder the namespace refuses (${mode}, a win32 namespace on every OS)`, async() => {
+    it(`mkdtemp back to a root's own name past a folder the namespace refuses (${mode}, a win32 namespace on every OS)`, async function() {
       const base = tmp.mkdtemp('caseless-');
+      if (!sameDrive(base)) return this.skip();
       const dirs = {app: path.join(base, 'app'), data: path.join(base, 'data'), tmp: path.join(base, 'tmp'), srv: path.join(base, 'srv')};
       Object.values(dirs).forEach((d) => fs.mkdirSync(d));
       dirs.proj = path.join(dirs.srv, 'proj');
       fs.mkdirSync(dirs.proj);
       const namespace = createNamespace({moduleRoot: dirs.app, dataDir: dirs.data, tmpDir: dirs.tmp,
-        declared: [{path: dirs.srv, access: 'r'}, {path: dirs.proj, access: 'rw'}], protectedPaths: [], platform: 'win32', mode});
+        declared: [{path: declaredAs(dirs.srv), access: 'r'}, {path: declaredAs(dirs.proj), access: 'rw'}], protectedPaths: [], platform: 'win32', mode});
       await namespace.prepare();
       namespace.hostPath = path;
       assert.deepStrictEqual(namespace.refused || [], [], 'every root kept');
@@ -492,17 +495,14 @@ describe('fs-broker 41: a root declared inside a writable one, where cases are t
       const made = [];
       fsp.mkdtemp = function(p) { made.push(p); return mkdtemp.apply(this, arguments); };
       try {
-        const proj = dirs.proj.split(path.sep).join('/');
-        // (the read-only root as the module names it: on Windows, without
-        // its drive letter)
-        const srv = (WIN ? dirs.srv.slice(2) : dirs.srv).split(path.sep).join('/');
-        // (on a Windows host the "\\" in the second is a separator to the
-        // host too: that prefix is outside every root there, refused as
-        // outside -- ENOENT, or under audit EACCES)
-        for (const [prefix, outside] of [['\\x/../../data/y\\z/..', false], [`${proj}/y\\z/..`, WIN],
-          [`\\\\x/../..${srv}/PROJ/y\\z/..`, false], [`\\\\x/../..${srv}/proj./y\\z/..`, false]]) {
+        const proj = declaredAs(dirs.proj);
+        const srv = declaredAs(dirs.srv);
+        // (the last two as a module can give them: the worker keeps a path
+        // that starts "\\" as given, and the namespace resolves it by
+        // its text)
+        for (const prefix of ['\\x/../../data/y\\z/..', `${proj}/y\\z/..`, `\\\\x/../..${srv}/PROJ/y\\z/..`, `\\\\x/../..${srv}/proj./y\\z/..`]) {
           const got = await broker.handle('mkdtemp', [prefix]).then((r) => `made ${r}`, (e) => e.code);
-          assert.strictEqual(got, mode === 'enforce' ? (outside ? 'ENOENT' : 'EROFS') : 'EACCES', prefix);
+          assert.strictEqual(got, mode === 'enforce' ? 'EROFS' : 'EACCES', prefix);
         }
         assert.deepStrictEqual(made, [], 'nothing made on the host');
         assert.deepStrictEqual(fs.readdirSync(base).sort(), ['app', 'data', 'srv', 'tmp']);
