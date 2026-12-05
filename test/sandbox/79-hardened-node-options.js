@@ -1,0 +1,99 @@
+'use strict';
+// --hardened relaunches the server under Node's permission model with the
+// grants it chose, in this process's environment: a NODE_OPTIONS holding a
+// permission flag (--allow-child-process, --allow-worker, --permission with
+// grants of its own, ...) would reach the server and change what it is
+// allowed. So under --hardened such a NODE_OPTIONS stops the start, naming
+// NODE_OPTIONS and the flag, never the rest of its content. Its words are
+// split as Node splits them (lib/fs-broker/worker-entry.js nodeOptionWords:
+// a " anywhere toggles quoting, "_" in a flag's name is "-"); and should a
+// Node split them otherwise, any word that reads as a permission flag once
+// quotes, backslashes and "_" are set aside refuses too (the backstop).
+const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
+const hardened = require('../../lib/hardened-launch');
+const workerEntry = require('../../lib/fs-broker/worker-entry');
+const {testPort} = require('../helpers/test-env');
+const tmp = require('../helpers/test-tmp').forFile(['ch-nopt79-']);
+
+describe('sandbox 79: --hardened refuses a NODE_OPTIONS that holds a permission flag', function() {
+  this.timeout(30000);
+  const refusal = (text) => hardened.nodeOptionsRefusal({NODE_OPTIONS: text});
+
+  it('each spelling Node reads as a permission flag is refused, naming the flag', () => {
+    const rows = [
+      ['--allow-child-process', '--allow-child-process'],
+      ['--allow-worker', '--allow-worker'],
+      ['--allow-addons', '--allow-addons'],
+      ['--allow-wasi', '--allow-wasi'],
+      ['--allow-inspector', '--allow-inspector'],
+      ['--allow-fs-write=/w', '--allow-fs-write'],
+      ['--allow-fs-write /w', '--allow-fs-write'],
+      ['--max-old-space-size=512 --allow-fs-read=/r', '--allow-fs-read'],
+      ['--allow"-worker"', '--allow-worker'],
+      ['"--allow-worker"', '--allow-worker'],
+      ['--allow_child_process', '--allow-child-process'],
+      ['--permission', '--permission'],
+      ['--permission-audit', '--permission-audit'],
+      ['--experimental-permission', '--experimental-permission'],
+      ['--no-permission', '--no-permission'],
+      ['--env-file=/e', '--env-file'],
+      ['--env-file-if-exists=/e', '--env-file-if-exists'],
+      ['--experimental-config-file=/c.json', '--experimental-config-file'],
+      ['--experimental-default-config-file', '--experimental-default-config-file']
+    ];
+    for (const [text, flag] of rows) {
+      const said = refusal(text);
+      assert.ok(typeof(said) === 'string', `${text}: refused`);
+      assert.strictEqual(said, `--hardened: NODE_OPTIONS holds ${flag}, which would loosen Node's permission model for the server. Remove it from NODE_OPTIONS, or run without --hardened.`, text);
+    }
+  });
+
+  it('names the flag alone, never a value or another word', () => {
+    const said = refusal('--title=private-title --permission --allow-fs-read=/very/private/path');
+    assert.ok(said.startsWith('--hardened: NODE_OPTIONS holds --permission, '), said);
+    assert.ok(!said.includes('private'), said);
+    // (a name with more after it than a flag's letters: the letters alone)
+    const tab = refusal('--allow-worker\tmore');
+    assert.ok(tab.startsWith('--hardened: NODE_OPTIONS holds --allow-worker, '), tab);
+    assert.ok(!tab.includes('more'), tab);
+  });
+
+  it('a NODE_OPTIONS with no permission flag, or none at all, starts', () => {
+    for (const text of [undefined, '', '--max-old-space-size=512', '--enable-source-maps --title=ch', '-r ./x.js', '--preserve-symlinks']) {
+      assert.strictEqual(hardened.nodeOptionsRefusal(text === undefined ? {} : {NODE_OPTIONS: text}), null, String(text));
+    }
+  });
+
+  describe('the backstop: a split that misses the flag still refuses', () => {
+    const split = workerEntry.nodeOptionWords;
+    before(() => { workerEntry.nodeOptionWords = () => ['--max-old-space-size=512']; });
+    after(() => { workerEntry.nodeOptionWords = split; });
+    it('refused, naming NODE_OPTIONS and no word of it', () => {
+      for (const text of ['--allow"-worker"', '--allow_worker', '--per\\mission', '--experimental-config-file=/c.json']) {
+        const said = refusal(text);
+        assert.strictEqual(said, '--hardened: NODE_OPTIONS holds something Node may read as a permission flag (--allow-*, --permission) or as a file of flags. Remove it from NODE_OPTIONS, or run without --hardened.', text);
+        assert.ok(!said.includes('worker') && !said.includes('/c.json'), said);
+      }
+      assert.strictEqual(refusal('--max-old-space-size=512'), null);
+    });
+  });
+
+  it('end to end: the start exits 2 before it makes or starts anything', () => {
+    const top = tmp.mkdtemp('ch-nopt79-');
+    // (a module folder that can't be made: a start past the check stops at
+    // it, never a server)
+    fs.writeFileSync(path.join(top, 'file'), '');
+    for (const [text, flag] of [['--allow-child-process', '--allow-child-process'], ['--allow"-worker"', '--allow-worker']]) {
+      const r = require('child_process').spawnSync(process.execPath, [path.join(__dirname, '..', '..', 'framework.js'),
+        '--workerThread', '--hardened', '--debug', '--debugKey', 'k', '--port', String(testPort(9864)),
+        '--modulePath', path.join(top, 'file', 'modules'), '--moduleDataPath', path.join(top, 'data')],
+      {encoding: 'utf8', timeout: 20000, cwd: top, env: Object.assign({}, process.env, {NODE_OPTIONS: text})});
+      assert.strictEqual(r.status, 2, `${r.stdout}\n${r.stderr}`);
+      assert.ok(r.stderr.includes(`--hardened: NODE_OPTIONS holds ${flag}, `), r.stderr);
+      assert.deepStrictEqual(fs.readdirSync(top), ['file'], 'nothing made');
+    }
+  });
+  tmp.hooks();
+});

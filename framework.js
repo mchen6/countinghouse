@@ -289,6 +289,18 @@ if (options.testLateLoads === true && options.hardened === true) {
   console.error('--testLateLoads is a test-only probe: it cannot be used with --hardened');
   process.exit(2);
 }
+// --hardened's server runs in this process's environment: a NODE_OPTIONS
+// that holds a Node permission flag would change what it is allowed, so the
+// start stops, naming NODE_OPTIONS and the flag (lib/hardened-launch.js
+// nodeOptionsRefusal). Every --hardened start: the first process, and one
+// that NODE_OPTIONS' own --permission restricted.
+if (options.hardened === true) {
+  var nodeOptionsRefusal = require('./lib/hardened-launch').nodeOptionsRefusal(process.env);
+  if (nodeOptionsRefusal != null) {
+    console.error(nodeOptionsRefusal);
+    process.exit(2);
+  }
+}
 // --settingsFile names the file countinghouse_settings changes, and the tool
 // is served only in the single-identity profile (ch-local start): anywhere
 // else the flag would half-apply (its options.settingsTool on, the tool not

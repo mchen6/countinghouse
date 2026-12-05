@@ -224,6 +224,7 @@ one) as well as the ports it binds.
 | `test/sandbox/68-runtime-isolation.js` | 9759 |
 | `test/sandbox/69-compatibility-table.js` | 9777 |
 | `test/sandbox/73-uninstall-store-down.js` | 9834, 9835 (its Redis proxy) |
+| `test/sandbox/79-hardened-node-options.js` | 9864 |
 | `test/single-thread/01-facade.js` | 9636 |
 | `test/single-thread/02-identity.js` | 9636 |
 | `test/single-thread/03-resolve.js` | 9727 |
