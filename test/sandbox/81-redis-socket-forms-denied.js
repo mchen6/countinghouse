@@ -146,6 +146,14 @@ describe('sandbox 81: the Redis socket a --redisUrl names is denied, in every fo
       assert.ok(denied.includes(path.join(top, given)), `${given} as given: ${JSON.stringify(denied)}`);
       assert.ok(denied.includes(path.join(realReal, leads)), `${given} by where it leads: ${JSON.stringify(denied)}`);
     }
+    // (a relative link whose target climbs with '..', in a folder reached through a link: the kernel climbs from the
+    // folder's real path, never from the path as written)
+    fs.mkdirSync(path.join(real, 'run'));
+    fs.mkdirSync(path.join(top, 'var'));
+    fs.symlinkSync(path.join(real, 'run'), path.join(top, 'var', 'run'));
+    fs.symlinkSync(path.join('..', 'data', 'r.sock'), path.join(real, 'run', 'climb.sock'));
+    const climb = config.deniedEndpoints(path.join(top, 'var', 'run', 'climb.sock'), null).socketPaths;
+    assert.ok(climb.includes(path.join(realReal, 'data', 'r.sock')), `'..' from the real folder: ${JSON.stringify(climb)}`);
     // (a loop of links leads nowhere: the path as given, and the start goes on)
     fs.symlinkSync(path.join(top, 'loop-b'), path.join(top, 'loop-a'));
     fs.symlinkSync(path.join(top, 'loop-a'), path.join(top, 'loop-b'));
