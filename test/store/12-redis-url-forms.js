@@ -355,5 +355,60 @@ describe('store 12: a --redisUrl is read one way, and what node_redis would send
       assert.deepStrictEqual(wrong, []);
     });
   });
+
+  // A server that echoes a command's arguments (Redis's reply to an unknown command, with AUTH renamed away; a proxy)
+  // puts AUTH's in an error's text: what the store's clients and the job queue log of it holds no part of the user or
+  // password --redisUrl carries, decoded or as written.
+  describe('an error a Redis says', () => {
+    const options = require('../../lib/cli-options');
+    const LOG = require('../../lib/logger');
+    const redisResilient = require('../../lib/redis-resilient');
+    const {EventEmitter} = require('events');
+    // (a password holding characters a URL encodes: the echo has it decoded)
+    const password = `${secret}/${user}`;
+    const url = `redis://${user}:${encodeURIComponent(password)}@127.0.0.1:1`;
+    const echoed = () => new Error(`ERR unknown command 'AUTH', with args beginning with: '${user}' '${password}' ` +
+      `(${encodeURIComponent(password)})`);
+    let saved;
+    let logged;
+    before(() => {
+      saved = {redisUrl: options.redisUrl, debug: options.debug, logE: LOG.E, createClient: redisResilient.createClient};
+      LOG.E = (e) => { logged.push(e); return e; };
+      options.debug = false;
+    });
+    after(() => {
+      options.redisUrl = saved.redisUrl;
+      options.debug = saved.debug;
+      LOG.E = saved.logE;
+      redisResilient.createClient = saved.createClient;
+    });
+    const said = () => logged.map((e) => (e instanceof Error ? `${e.code || ''} ${e.message}` : String(e))).join('\n');
+    const shows = (text) => [user, secret, encodeURIComponent(password)].filter((v) => text.includes(v));
+
+    it('the store\'s client logs it with no part of the user or password', () => {
+      const clients = [];
+      redisResilient.createClient = () => { const c = new EventEmitter(); clients.push(c); return c; };
+      void require('../../lib/store').createStore(Object.assign({}, options, {store: 'redis', redisUrl: url})).usedNonces;
+      assert.strictEqual(clients.length, 1, 'the store part made its client');
+      logged = [];
+      clients[0].emit('error', echoed());
+      const text = said();
+      assert.ok(logged.length === 1 && /unknown command 'AUTH'/.test(text), `logged: ${shownOf(text)}`);
+      assert.deepStrictEqual(shows(text).map(shownOf), [], shownOf(text));
+    });
+
+    it('the job queue logs it with no part of the user or password', () => {
+      const jobControl = require('../../lib/job-control');
+      options.redisUrl = url;
+      const queueEvents = new EventEmitter();
+      // (the handlers installed on a stand-in for the queue's events: only its 'error' is emitted)
+      jobControl.installJobEventHandlers.call({queueEvents, jobQueue: null});
+      logged = [];
+      queueEvents.emit('error', echoed());
+      const text = said();
+      assert.ok(logged.length === 1 && /unknown command 'AUTH'/.test(text), `logged: ${shownOf(text)}`);
+      assert.deepStrictEqual(shows(text).map(shownOf), [], shownOf(text));
+    });
+  });
   trees.hooks();
 });
