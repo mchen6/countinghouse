@@ -151,6 +151,9 @@ describe('sandbox 79: --hardened refuses a NODE_OPTIONS that holds a permission 
       assert.strictEqual(hardened.commandLineRefusal([], args), `--hardened: the command line after the script holds ${flag}, which some Node versions read there too, as a file of flags that could loosen Node's permission model for the server. Remove it, or run without --hardened.`, args.join(' '));
     }
     assert.strictEqual(hardened.commandLineRefusal([], ['--env-fileX=/e.env']), ENV('--env-file'));
+    // (a word that is a runtime option's value is read as Node reads it, a
+    // word of its own: refused)
+    assert.strictEqual(hardened.commandLineRefusal([], ['--debugKey', '--env-filex']), ENV('--env-file'));
     // (the runtime's own options, and a path or value that holds the words)
     for (const args of [['--hardened', '--workerThread'], ['--allow-child-process'], ['--modulePath', '/srv/config-file/m'], ['--debugKey=--config-file'], ['-experimental-config-file']]) {
       assert.strictEqual(hardened.commandLineRefusal([], args), null, args.join(' '));
@@ -244,7 +247,8 @@ describe('sandbox 79: --hardened refuses a NODE_OPTIONS that holds a permission 
   // start's folder; the file is empty, so it sets nothing. Some Node 22.16
   // builds garble the path and stop before the script runs (exit 9,
   // "Cannot read configuration from"): the check never ran, so that run is
-  // skipped, never counted as the check's refusal)
+  // skipped on Node 22, never counted as the check's refusal; on any other
+  // Node it fails)
   it('end to end: a config file of flags after framework.js stops the start', async function() {
     this.timeout(45000);
     const top = tmp.mkdtemp('ch-nopt79-');
@@ -252,7 +256,7 @@ describe('sandbox 79: --hardened refuses a NODE_OPTIONS that holds a permission 
     const conf = path.join(tmp.mkdtemp('ch-nopt79-conf-'), 'empty.json');
     fs.writeFileSync(conf, '{}');
     const r = await start([], top, {NODE_OPTIONS: ''}, [`--experimental-config-file=${path.relative(top, conf)}`]);
-    if (r.status === 9 && r.stderr.includes('Cannot read configuration from')) return this.skip();
+    if (r.status === 9 && r.stderr.includes('Cannot read configuration from') && process.versions.node.split('.')[0] === '22') return this.skip();
     assert.strictEqual(r.status, 2, `${r.stdout}\n${r.stderr}`);
     assert.ok(r.stderr.includes('--hardened: the command line after the script holds --experimental-config-file, '), r.stderr);
     assert.deepStrictEqual(fs.readdirSync(top), ['file'], 'nothing made');
@@ -296,6 +300,22 @@ describe('sandbox 79: --hardened refuses a NODE_OPTIONS that holds a permission 
     const r = await start(['--permission', '--allow-fs-read=*', '--env-file=q.env'], top, {NODE_OPTIONS: undefined});
     assert.ok(!r.stderr.includes('--hardened: this process runs under') && !r.stderr.includes('--hardened: NODE_OPTIONS holds'), r.stderr);
     assert.ok(PAST_THE_CHECK(r), `${r.status}\n${r.stderr}`);
+  });
+
+  // (the same, with NODE_OPTIONS in the env file: it lands in the
+  // environment, where the NODE_OPTIONS check refuses it, under the model
+  // or not)
+  it('end to end: an env file before the script whose NODE_OPTIONS holds a permission flag stops the start, plain or by hand', async function() {
+    this.timeout(45000);
+    for (const flags of [[], ['--permission', '--allow-fs-read=*']]) {
+      const top = tmp.mkdtemp('ch-nopt79-');
+      fs.writeFileSync(path.join(top, 'file'), '');
+      fs.writeFileSync(path.join(top, 'w.env'), 'NODE_OPTIONS=--no-allow-worker\n');
+      const r = await start(flags.concat(['--env-file=w.env']), top, {NODE_OPTIONS: undefined});
+      assert.strictEqual(r.status, 2, `${flags.join(' ')}\n${r.stdout}\n${r.stderr}`);
+      assert.ok(r.stderr.includes('--hardened: NODE_OPTIONS holds --no-allow-worker, '), r.stderr);
+      assert.deepStrictEqual(fs.readdirSync(top).sort(), ['file', 'w.env'], 'nothing made');
+    }
   });
   tmp.hooks();
 });
