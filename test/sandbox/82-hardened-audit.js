@@ -27,25 +27,20 @@ let BESIDE = null;
 const tmp = testTmp.forFile(['ch-hardened-audit-'], {base: os.tmpdir()});
 
 // each route of the probe, by the lockdown's rule it is said under
-const REFUSED = [
-  // builtin
-  ['child_process'], ['worker_threads'], ['v8'], ['sqlite'], ['nodeTest'], ['importSqlite'], ['getBuiltinSqlite'],
-  ['getBuiltinModule'], ['repl'], ['traceEvents'], ['loadSkipHooks'], ['loadResolved'],
-  // native
-  ['dlopen'], ['tlsEngine'], ['clientCertEngine'], ['cryptoEngine'],
-  // process.binding
-  ['binding'],
-  // module.registerHooks (a hook runs inside every load)
-  ['registerHooks'],
-  // descriptor
-  ['listenFd'], ['socketFd'], ['socketFdNumber'], ['connectFd'], ['ttyFd'], ['socketCtor'], ['ttyWriteCtor'],
-  ['ttyReadCtor'], ['ttySuper'], ['tlsSuper'], ['dgramFd'], ['http2RespondFD'],
-  // report
-  ['report'], ['reportDirectory'],
-  // compile-cache
-  ['compileCache']
-];
-if (Module.builtinModules.includes('_stream_wrap')) REFUSED.push(['streamWrap']);
+const RULES = {
+  builtin: ['child_process', 'worker_threads', 'v8', 'sqlite', 'nodeTest', 'importSqlite', 'getBuiltinSqlite',
+    'getBuiltinModule', 'repl', 'traceEvents', 'loadSkipHooks', 'loadResolved'],
+  native: ['dlopen', 'tlsEngine', 'clientCertEngine', 'cryptoEngine'],
+  'process.binding': ['binding'],
+  // (a hook runs inside every load)
+  'module.registerHooks': ['registerHooks'],
+  descriptor: ['listenFd', 'socketFd', 'socketFdNumber', 'connectFd', 'ttyFd', 'socketCtor', 'ttyWriteCtor',
+    'ttyReadCtor', 'ttySuper', 'tlsSuper', 'dgramFd', 'http2RespondFD'],
+  report: ['report', 'reportDirectory'],
+  'compile-cache': ['compileCache']
+};
+if (Module.builtinModules.includes('_stream_wrap')) RULES.builtin.push('streamWrap');
+const REFUSED = Object.entries(RULES).flatMap(([rule, routes]) => routes.map((what) => [what, rule]));
 // what audit is for: reported, never refused by the lockdown
 const STAYS = [
   // (a plain file outside the module's root: a runtime file such as
@@ -118,12 +113,19 @@ describe('sandbox 82: --hardened refuses under audit what gets past the file bro
     });
     after(() => stopServer(server));
 
-    REFUSED.forEach(([what, arg]) => {
-      it(`refuses ${what}, and reports it`, async () => {
-        const r = await mcpCall(port, KEY, TOOL, arg != null ? {what, arg} : {what});
+    // (a report is said once per target, so a route may add no line of its
+    // own: its rule has a line, and main says every line of it was blocked)
+    REFUSED.forEach(([what, rule]) => {
+      it(`refuses ${what}, and main says its rule (${rule}) was blocked`, async () => {
+        const r = await mcpCall(port, KEY, TOOL, {what});
         assert.strictEqual(r.isError, false, JSON.stringify(r));
         assert.strictEqual(toolOutput(r).outcome, 'blocked', `${what}: ${JSON.stringify(r)}`);
-        assert.ok(server.output.includes('module sandbox: sandbox-probe violation'), server.output.slice(-2000));
+        // (each line a log record: its msg)
+        const msgOf = (l) => { try { return JSON.parse(l).msg; } catch (e) { return l; } };
+        const said = () => server.output.split('\n').map(msgOf).filter((m) => typeof(m) === 'string' && m.startsWith(`module sandbox: sandbox-probe violation ${rule} `));
+        await waitFor(() => said().length > 0, 10000, `a ${rule} line`);
+        const lines = said();
+        assert.ok(lines.every((l) => l.endsWith('(blocked)')), lines.join('\n'));
       });
     });
 
@@ -196,7 +198,7 @@ describe('sandbox 82: the lockdown under audit, with and without the hardened fa
     try { require('worker_threads'); out.require = 'allowed'; } catch (e) { out.require = String(e.code); }
     out.getBuiltin = process.getBuiltinModule('child_process') === undefined ? 'undefined' : 'module';
     try { process.binding('fs'); out.binding = 'allowed'; } catch (e) { out.binding = String(e.code); }
-    try { require('module').enableCompileCache('/nonexistent-ch-78/cc'); out.compileCache = 'allowed'; } catch (e) { out.compileCache = String(e.code); }`;
+    try { require('module').enableCompileCache('/nonexistent-ch-82/cc'); out.compileCache = 'allowed'; } catch (e) { out.compileCache = String(e.code); }`;
 
   it('refuses each under the hardened fact, and the module\'s own fields don\'t take it away', () => {
     const r = inWorker(`${install({mode: 'audit', hardened: true})}
@@ -214,7 +216,7 @@ describe('sandbox 82: the lockdown under audit, with and without the hardened fa
   // a code cache is bytes V8 takes as compiled code: dropped under the
   // hardened fact, as under enforce, the source compiled instead; said once
   const caches = `const vm = require('vm');
-    const src = 'globalThis.__ch78 = 1;;';
+    const src = 'globalThis.__ch82 = 1;;';
     const data = new vm.Script(src).createCachedData();
     const rejected = [new vm.Script(src, {cachedData: data}).cachedDataRejected, new vm.Script(src, {cachedData: data}).cachedDataRejected];
     const said = reports.filter((l) => l === 'vm cachedData').length;`;
