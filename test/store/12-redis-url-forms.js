@@ -496,10 +496,22 @@ describe('store 12: a --redisUrl is read one way, and what node_redis would send
       assert.deepStrictEqual(shows(text).map(shownOf), [], shownOf(text));
     });
 
-    // (the job queue worker's own calls on Redis -- run, pause, resume, close -- log what they fail with through the
-    // job queue's one cut, as its 'error' listeners do: a lexical pin, since they run inside BullMQ's worker)
-    it('the job queue worker\'s calls on Redis log a failure through the one cut', () => {
+    it('a client for that count that could not be made is logged with no part of the user or password', async() => {
+      const jobControl = require('../../lib/job-control');
+      logged = [];
+      assert.strictEqual(await jobControl.countLegacy(() => { throw echoed(); }), false);
+      const text = said();
+      assert.ok(logged.length === 1 && /unknown command 'AUTH'/.test(text), `logged: ${shownOf(text)}`);
+      assert.deepStrictEqual(shows(text).map(shownOf), [], shownOf(text));
+    });
+
+    // (every error the job queue logs goes through the cut: its calls on Redis -- the worker's run, pause, resume and
+    // close, moving a job back, a scheduler's lookup and removal, a job's data written -- run inside BullMQ, so this
+    // is a lexical pin: no error is handed to the log as it came)
+    it('the job queue logs no error as it came: each goes through the one cut', () => {
       const source = fs.readFileSync(path.join(__dirname, '..', '..', 'lib', 'job-control.js'), 'utf8').split('\n');
+      const raw = source.map((line, i) => [i + 1, line]).filter(([, line]) => /LOG\.E\([A-Za-z_]+\)/.test(line)).map(([n, line]) => `${n}: ${line.trim()}`);
+      assert.deepStrictEqual(raw, []);
       const calls = source.map((line, i) => [i + 1, line]).filter(([, line]) => /worker\.(run|pause|resume|close)\(/.test(line) && /catch|LOG\.|queueErrorSaid/.test(line) &&
         !/\.catch\(\(\) => undefined\)/.test(line));
       assert.ok(calls.length >= 5, `found ${calls.length}`);
