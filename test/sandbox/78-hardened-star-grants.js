@@ -88,7 +88,8 @@ describe('sandbox 78: --hardened refuses a granted path that holds a *', functio
 
   it('a dependency found by its real path is named by its package name, never by a path under it', function() {
     if (WIN) return this.skip(); // (no Windows file name holds a *)
-    for (const name of ['dep', '@scope/dep-x.y_z~']) {
+    // (an older package's capitals, which npm still installs, shown too)
+    for (const name of ['dep', '@scope/dep-x.y_z~', 'JSONStream', '@Scope/Dep']) {
       assert.strictEqual(installWith(name, false), `--hardened: a dependency of countinghouse (${name}) is installed, by its real path, under a folder whose name holds a *. ${WILD} Move or relink that dependency, or countinghouse, so that no folder in its real path holds a *, or run without --hardened.`);
     }
   });
@@ -114,20 +115,37 @@ describe('sandbox 78: --hardened refuses a granted path that holds a *', functio
     assert.ok(nameless.startsWith('--hardened: a dependency of countinghouse, whose name can\'t be shown,') && !nameless.includes('/x*y'), nameless);
     const own = hardened.starRefusal([[{own: true}, '/x*y/lib']]);
     assert.ok(own.startsWith('--hardened: a file of countinghouse itself is installed') && !own.includes('/x*y'), own);
+    // (a path no source was recorded for: a refusal all the same, never a TypeError)
+    assert.strictEqual(hardened.starRefusal([[null, '/a*b']]), '--hardened: a granted path, /a*b, holds a *. Node\'s permission model reads a * as a wildcard, so the grant would reach every path that starts with /a. Use a path without a *, or run without --hardened.');
     const first = hardened.starRefusal([['--modulePath', '/m*'], ['--moduleDataPath', '/d*']]);
     assert.strictEqual(first, '--hardened: --modulePath (/m*) has a * in its path. Node\'s permission model reads a * as a wildcard, so the grant would reach every path that starts with /m. Use a path without a *, or run without --hardened.');
   });
 
-  it('end to end: the start exits 2, naming the option and the path, and makes no folder', function() {
+  // (spawned detached, its own process group, killed whole on every path: a
+  // start past the check would relaunch the server as a grandchild)
+  let group = null;
+  afterEach(() => {
+    if (group != null) { try { process.kill(-group, 'SIGKILL'); } catch (e) { /* gone */ } }
+    group = null;
+  });
+  it('end to end: the start exits 2, naming the option and the path, and makes no folder', async function() {
     if (WIN) return this.skip(); // (no Windows file name holds a *)
     const top = tmp.mkdtemp('ch-star78-');
     const data = path.join(top, 'd*ata');
     // (a module folder that can't be made: a start past the check stops at
     // it, never a server)
     fs.writeFileSync(path.join(top, 'file'), '');
-    const r = require('child_process').spawnSync(process.execPath, [path.join(__dirname, '..', '..', 'framework.js'),
+    const child = require('child_process').spawn(process.execPath, [path.join(__dirname, '..', '..', 'framework.js'),
       '--workerThread', '--hardened', '--debug', '--debugKey', 'k', '--port', String(testPort(9863)),
-      '--modulePath', path.join(top, 'file', 'modules'), '--moduleDataPath', data], {encoding: 'utf8', timeout: 20000, cwd: top});
+      '--modulePath', path.join(top, 'file', 'modules'), '--moduleDataPath', data], {cwd: top, detached: true, stdio: ['ignore', 'pipe', 'pipe']});
+    group = child.pid;
+    const r = {stdout: '', stderr: ''};
+    child.stdout.on('data', (d) => { r.stdout += d; });
+    child.stderr.on('data', (d) => { r.stderr += d; });
+    r.status = await new Promise((resolve) => {
+      const t = setTimeout(() => resolve('no exit within 20 s'), 20000);
+      child.on('close', (code) => { clearTimeout(t); resolve(code); });
+    });
     assert.strictEqual(r.status, 2, `${r.stdout}\n${r.stderr}`);
     assert.ok(r.stderr.includes(`--hardened: --moduleDataPath (${data}) has a * in its path. ${WILDCARD}, so the grant would reach every path that starts with ${path.join(top, 'd')}.`), r.stderr);
     assert.deepStrictEqual(fs.readdirSync(top), ['file'], 'no folder made');
