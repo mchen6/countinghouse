@@ -182,7 +182,8 @@ describe('store 12: a --redisUrl is read one way, and what node_redis would send
       '--redisUrl unix:///run/it\'s/r.sock isn\'t a form the store can use. Give the socket\'s path itself. Earlier ' +
       'versions sent the store\'s data with this form to database 0 of the Redis at 127.0.0.1:6379, if one was there.');
     // (a path holding a control character, which would reach the terminal raw, is named, never given to paste)
-    for (const url of ['unix:///run/a%0Ab.sock', 'unix:///run/a%1B%5B2Jb.sock']) {
+    for (const url of ['unix:///run/a%0Ab.sock', 'unix:///run/a%1B%5B2Jb.sock', 'unix:///run/%E2%80%AEkcos.r',
+      'unix:///run/a%E2%80%8Bb.sock', 'unix:///run/a%E2%80%A8b.sock']) {
       assert.strictEqual(redisUrlProblem(url),
         `--redisUrl ${url} isn't a form the store can use. Give the socket's path itself. Earlier versions sent the ` +
         'store\'s data with this form to database 0 of the Redis at 127.0.0.1:6379, if one was there.');
@@ -385,10 +386,13 @@ describe('store 12: a --redisUrl is read one way, and what node_redis would send
       `(${encodeURIComponent(password)})`);
     let saved;
     let logged;
+    const clients = [];
     before(() => {
       saved = {redisUrl: options.redisUrl, debug: options.debug, logE: LOG.E, createClient: redisResilient.createClient};
       LOG.E = (e) => { logged.push(e); return e; };
       options.debug = false;
+      options.redisUrl = url;
+      redisResilient.createClient = () => { const c = new EventEmitter(); clients.push(c); return c; };
     });
     after(() => {
       options.redisUrl = saved.redisUrl;
@@ -400,8 +404,6 @@ describe('store 12: a --redisUrl is read one way, and what node_redis would send
     const shows = (text) => [user, secret, encodeURIComponent(password)].filter((v) => text.includes(v));
 
     it('the store\'s client logs it with no part of the user or password', () => {
-      const clients = [];
-      redisResilient.createClient = () => { const c = new EventEmitter(); clients.push(c); return c; };
       void require('../../lib/store').createStore(Object.assign({}, options, {store: 'redis', redisUrl: url})).usedNonces;
       assert.strictEqual(clients.length, 1, 'the store part made its client');
       logged = [];
@@ -413,7 +415,6 @@ describe('store 12: a --redisUrl is read one way, and what node_redis would send
 
     it('the job queue logs it with no part of the user or password', () => {
       const jobControl = require('../../lib/job-control');
-      options.redisUrl = url;
       const queueEvents = new EventEmitter();
       // (the handlers installed on a stand-in for the queue's events: only its 'error' is emitted)
       jobControl.installJobEventHandlers.call({queueEvents, jobQueue: null});
@@ -422,6 +423,37 @@ describe('store 12: a --redisUrl is read one way, and what node_redis would send
       const text = said();
       assert.ok(logged.length === 1 && /unknown command 'AUTH'/.test(text), `logged: ${shownOf(text)}`);
       assert.deepStrictEqual(shows(text).map(shownOf), [], shownOf(text));
+    });
+
+    // Redis echoes the arguments up to about 128 bytes, so a long password is cut short in the echo; a proxy may cut
+    // it anywhere. No 12 characters of it may show.
+    it('an echo that cuts a long password short shows no part of it', () => {
+      const {withoutCredentials} = require('../../lib/redis-url');
+      // (150 characters made at run time, sharing nothing with the user: what shows is the password's own)
+      const long = require('crypto').randomBytes(75).toString('hex');
+      const longUrl = `redis://${user}:${long}@127.0.0.1:1`;
+      const runs = (text) => {
+        const found = [];
+        for (let i = 0; i + 12 <= long.length; i++) if (text.includes(long.slice(i, i + 12))) found.push(i);
+        return found;
+      };
+      for (const echo of [
+        `ERR unknown command 'AUTH', with args beginning with: '${user}' '${long.slice(0, 118)}' `,
+        `proxy refused: AUTH ${user} ${long.slice(0, 40)}`,
+        `proxy refused: AUTH ${user} ${long.slice(0, 7)}`]) {
+        const text = withoutCredentials(echo, longUrl);
+        assert.deepStrictEqual(runs(text), [], shownOf(text.split(long.slice(0, 7)).join('<password>')));
+        assert.ok(!text.includes(long.slice(0, 7)), 'no 7 leading characters of it either');
+      }
+    });
+
+    it('a short user or password is cut where it stands alone, never inside another word', () => {
+      const {withoutCredentials} = require('../../lib/redis-url');
+      const shortUrl = ['redis://', 'default', ':', 'e', '@host:6379'].join('');
+      const said = 'Redis connection to host:6379 failed - connect ECONNREFUSED';
+      assert.strictEqual(withoutCredentials(said, shortUrl), said);
+      assert.strictEqual(withoutCredentials("ERR unknown command 'AUTH', with args beginning with: 'default' 'e' ", shortUrl),
+        "ERR unknown command 'AUTH', with args beginning with: …");
     });
   });
   trees.hooks();
