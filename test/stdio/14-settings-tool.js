@@ -944,23 +944,26 @@ describe('stdio 14: countinghouse_settings', () => {
     const realpaths = require(LIB);
     const handedOver = JSON.stringify({'\u0000linkPlaces': {}, '\u0000ceiling': {state: 'trusted', file: '/etc/countinghouse/ceiling.json', text: '{"version":1,"requestTimeout":3600000}'}});
     // a child given `marker` and fd 3 as `fd3` ('none', 'junk', 'silent': a
-    // pipe never written, 'handed': the relaunch's write, 'stdin': none, with
-    // a hand-over on stdin) -> what receive did, and when; a child still
-    // running at `bound` ms is killed and reported as hung
-    const childTakes = (marker, fd3, {nodeArgs = ['--permission', `--allow-fs-read=${path.dirname(LIB)}`, '--allow-worker'], bound = 10000} = {}) => new Promise((resolve) => {
+    // pipe never written, 'handed': the relaunch's write, 'handed-file': the
+    // hand-over in a file, 'stdin': none, with a hand-over on stdin) -> what
+    // receive did, and when; a child still running at `bound` ms is killed
+    // and reported as hung. maxBytes: receive's bound on the size
+    const childTakes = (marker, fd3, {nodeArgs = ['--permission', `--allow-fs-read=${path.dirname(LIB)}`, ...require('../../lib/hardened-launch').readerFlags()], bound = 10000, maxBytes} = {}) => new Promise((resolve) => {
       const dir = tmpDirs.mkdtemp('ch-settings-');
       const junk = path.join(dir, 'junk');
-      fs.writeFileSync(junk, 'not a hand-over');
+      fs.writeFileSync(junk, fd3 === 'handed-file' ? handedOver : 'not a hand-over');
       const stdio = [fd3 === 'stdin' ? 'pipe' : 'ignore', 'pipe', 'pipe'];
-      if (fd3 === 'junk') stdio.push(fs.openSync(junk, 'r'));
+      if (fd3 === 'junk' || fd3 === 'handed-file') stdio.push(fs.openSync(junk, 'r'));
       else if (fd3 === 'silent' || fd3 === 'handed') stdio.push('pipe');
-      const code = `const r = require(${JSON.stringify(LIB)}); let out; try { r.receive({waitMs: 1000}); out = {took: r.received(), ceiling: r.ceiling() !== undefined}; } catch (e) { out = {threw: String(e && e.message)}; } process.stdout.write(JSON.stringify(out)); process.exit(0);`;
+      const code = `const r = require(${JSON.stringify(LIB)}); let out; try { r.receive({waitMs: 1000${maxBytes != null ? `, maxBytes: ${maxBytes}` : ''}}); out = {took: r.received(), ceiling: r.ceiling() !== undefined}; } catch (e) { out = {threw: String(e && e.message)}; } process.stdout.write(JSON.stringify(out)); process.exit(0);`;
       const env = Object.assign({}, process.env);
       delete env[realpaths.ENV];
       if (marker != null) env[realpaths.ENV] = marker;
       const child = spawn(process.execPath, nodeArgs.concat(['-e', code]), {env, stdio, detached: process.platform !== 'win32'});
       if (typeof(stdio[3]) === 'number') fs.closeSync(stdio[3]);
-      if (fd3 === 'handed') child.stdio[3].end(handedOver);
+      // (a child that refuses before reading closes its end: the write's
+      // EPIPE or ECONNRESET is that child's, not the test's)
+      if (fd3 === 'handed') child.stdio[3].on('error', () => {}).end(handedOver);
       if (fd3 === 'stdin') child.stdin.end(handedOver);
       let out = '';
       child.stdout.on('data', (c) => { out += c; });
@@ -990,6 +993,27 @@ describe('stdio 14: countinghouse_settings', () => {
       }
     });
 
+    it('a hand-over past the bound on its size refuses the start, from a pipe or a file; one within it is taken', async function() {
+      this.timeout(30000);
+      const under = Buffer.byteLength(handedOver) - 1;
+      const big = `--hardened: the hand-over from the relaunching process is larger than ${under} bytes, more than any hand-over holds; the server does not start`;
+      for (const fd3 of ['handed', 'handed-file']) {
+        const got = await childTakes('3', fd3, {maxBytes: under});
+        assert.ok(got.threw === big, `${fd3}: ${JSON.stringify(got)}`);
+        const fits = await childTakes('3', fd3, {maxBytes: under + 1});
+        assert.ok(fits.took === true && fits.ceiling === true, `${fd3}: ${JSON.stringify(fits)}`);
+      }
+    });
+
+    it('a start under --permission without --allow-worker says its reader could not start, not that nothing came', async function() {
+      this.timeout(30000);
+      const got = await childTakes('3', 'silent', {nodeArgs: ['--permission', `--allow-fs-read=${path.dirname(LIB)}`]});
+      assert.ok(got.threw === '--hardened: the hand-over from the relaunching process could not be read: its reader, a worker thread, could not start (ERR_ACCESS_DENIED); the server does not start', JSON.stringify(got));
+    });
+
+    // (fd 3 not open is refused by its fstat, before any read: the old
+    // reader refused it too. The never-written pipe below is the new
+    // reader's test)
     it('a fd 3 not open, or junk, refuses the start', async function() {
       this.timeout(30000);
       const none = await childTakes('3', 'none');
@@ -1015,7 +1039,7 @@ describe('stdio 14: countinghouse_settings', () => {
           fs.writeFileSync(junk, 'not a hand-over');
           const stdio = ['ignore', 'ignore', 'pipe', fd3 === 'junk' ? fs.openSync(junk, 'r') : 'pipe'];
           const env = Object.assign({}, process.env, {[realpaths.ENV]: '3'});
-          const child = spawn(process.execPath, [path.join(__dirname, '..', '..', 'framework.js'), '--workerThread', '--hardened', '--stdio', '--singleIdentity', '--store', 'local', '--storePath', path.join(dir, `store-${fd3}`)], {env, stdio, detached: process.platform !== 'win32'});
+          const child = spawn(process.execPath, [path.join(__dirname, '..', '..', 'framework.js'), '--workerThread', '--moduleSandbox', 'enforce', '--hardened', '--stdio', '--singleIdentity', '--store', 'local', '--storePath', path.join(dir, `store-${fd3}`)], {env, stdio, detached: process.platform !== 'win32'});
           if (typeof(stdio[3]) === 'number') fs.closeSync(stdio[3]);
           let err = '';
           child.stderr.on('data', (c) => { err += c; });
@@ -1098,7 +1122,7 @@ describe('stdio 14: countinghouse_settings', () => {
       const t = withCeiling({state: 'untrusted', file: '/etc/countinghouse/ceiling.json', problem: 'it cannot be examined under --hardened (ERR_ACCESS_DENIED)', hardened: true});
       for (const [name, value] of [['maxOutputBytes', '64MiB'], ['autoUpgrade', 'on'], ['moduleSandbox', 'audit']]) {
         const err = await refused(t.set(name, value), 'SETTING_CEILING_HARDENED');
-        assert.strictEqual(err.message, "This server runs under Node's permission model but wasn't handed the operator's ceiling (/etc/countinghouse/ceiling.json, if there is one) when it started, so it can't tell what the ceiling allows, and no setting can be loosened in conversation. Nothing was changed. A tighter value still works. To loosen one, whoever starts the server can start it with countinghouse's own --hardened option, which hands the ceiling over; give the value as a start option (still held to any ceiling); or start it without --hardened.");
+        assert.strictEqual(err.message, "This server runs under Node's permission model and doesn't have the operator's ceiling (/etc/countinghouse/ceiling.json, if there is one): nothing handed it over when the server started, and the model keeps it from reading the file itself. So it can't tell what the ceiling allows and refuses anything the ceiling could forbid: loosening a setting, or taking on settings a module declares. Nothing was changed, and a tighter value still works. Whoever starts the server can give the value as a start option, start it with countinghouse's --hardened option, which reads the ceiling first and hands it over, or start it without Node's permission model.");
       }
       assert.deepStrictEqual(await t.set('requestTimeout', '10s'), {name: 'requestTimeout', old: 60000, new: 10000, applies: 'now'});
     });
@@ -1254,7 +1278,7 @@ describe('stdio 14: countinghouse_settings', () => {
     assert.deepStrictEqual(settingsTool.applyControlSet({name: EN, value: false}), {ok: false, code: 'CONTROL_NOT_LIVE'}, 'a module is turned off by its enabled.<module> in the file');
     assert.deepStrictEqual(settingsTool.applyControlSet({name: 'pack.ci-failure-triage', value: false}), {ok: false, code: 'CONTROL_UNKNOWN_SETTING'}, 'no setting is a pack\'s (M5b)');
     assert.deepStrictEqual(settingsTool.applyControlSet({name: 'nope', value: 1}), {ok: false, code: 'CONTROL_UNKNOWN_SETTING'});
-    assert.deepStrictEqual(settingsTool.applyControlSet({name: 'requestTimeout', value: 9999}), {ok: false, code: 'SETTING_OUT_OF_BOUNDS'});
+    assert.deepStrictEqual(settingsTool.applyControlSet({name: 'requestTimeout', value: 121}), {ok: false, code: 'SETTING_OUT_OF_BOUNDS'}, 'one second above the most, 120 s');
   });
 
   it('control set: a value above the one the workers started with applies at the next start; back to it applies now', () => {

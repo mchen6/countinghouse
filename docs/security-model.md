@@ -301,9 +301,11 @@ should be, a folder that can't be searched, or too many links on the way)
 gets the kernel's own answer only when the broker finds the failure inside
 the module's folders, and it looks only there: a file of the module's own
 on the way answers `ENOTDIR`. Anywhere else the path answers as one that
-leads outside: `ENOENT` under `enforce`; under `audit` a read gets the
-kernel's answer from the check and is reported, and a write is refused
-`EACCES`. So under `enforce`, whatever lies out there (a file, a folder, a
+leads outside: `ENOENT` under `enforce`; under `audit` a read is reported
+and gets the error the system gives that read, looking no further along the
+path than the check did. If that look succeeds, the folder can't be looked
+at, or Node's permission model refuses the check, the check's own answer
+stands. A write is refused `EACCES`. So under `enforce`, whatever lies out there (a file, a folder, a
 loop or nothing), the module gets the same answer. The broker follows links
 on the way as the kernel does (as many as the system allows: 40 on Linux,
 32 on macOS) while they stay in the module's folders. A link whose `..`
@@ -962,8 +964,9 @@ countinghouse's own code (the folders its package installs) or the code of
 its dependencies, or holds a link anywhere inside it (a symbolic link, a
 junction, or a hard link to a file outside it), or more than 10,000
 entries, too many to check. Each is compared by its real path and by the folder's
-identity, so one folder reached by two paths, or mounted inside it, is
-still that folder. The server then writes the file through that real path,
+identity, so one folder reached by two paths is still that folder, and a
+protected folder, or a folder above one, mounted anywhere inside the
+settings file's folder refuses the start as well. The server then writes the file through that real path,
 and a file in the store through the store's own `--storePath` spelling.
 This applies to the whole process, **main thread included**, so it limits what
 any module can reach on the host even under `audit`, but cannot separate a
@@ -1532,12 +1535,19 @@ messages, a resource's and a template's title and description, and a
 question's dialog. Each hidden character becomes a space, so no two words
 are joined by what was hidden between them. These are characters a model
 reads and a person doesn't see: controls, line separators, bidi controls,
-zero-width characters, tags, variation selectors and fillers. They form
-countinghouse's one class, `lib/conditions-why.json`'s `hiddenClass`, the
-same one ch-local checks.
+zero-width characters, tags, variation selectors and fillers, the class
+in `lib/conditions-why.json`'s `hiddenClass` that ch-local checks too, and
+every other default-ignorable code point (Unicode's
+`Default_Ignorable_Code_Point`), which shows as nothing as well.
 - A prompt's message keeps its `\n` and `\t`.
 - An emoji keeps its joiner (U+200D between two pictographic characters)
   and its VS-16 (right after one).
+- A Mongolian variation selector right after a Mongolian letter is part
+  of the word's spelling, so one is kept; a second in a row becomes a
+  space. Where the letter has no form for that selector, the selector shows
+  as nothing. So two values a module declares (two enum members, say) can
+  look the same to a person and still differ: the word with the selector
+  and without it, or with a different one.
 - A resource's name is an identifier, by the meta-schema.
 - A completion candidate is a value the client sends back, so one with a
   hidden character is left out rather than changed.
@@ -2246,6 +2256,15 @@ and the short list of what the in-process sandbox cannot give.
   count nor adds one that lands in a declared folder. That holds too when a
   module moves a link the operator made, which can change where a relative
   link leads.
+- **Case, composition and ignorable characters in a declared folder's name.** It is judged by the folder's identity where the volume gives one, and otherwise by name, and only ever toward refusing.
+  - A missing read-only folder: On a volume that tells cases apart, while a read-only declared folder is missing, no folder can be made in its place, inside the writable folder that holds it, under a name that matches the declared folder's in all but case, Unicode composition or characters Unicode marks as ignorable; a folder already there by such a name is the module's own. Where the volume gives no file ids, a folder by such a name beside the declared one is refused too. If the declared folder has been moved from its place (its parent renamed, or a link put in its place), even a folder already there by such a name is refused.
+  - With file ids: Inside a declared folder, where the volume gives file ids, a folder declared inside it is found by any name the volume takes for it, by another case or with a character Unicode marks as ignorable; without them, see below.
+  - Host paths: A declared folder outside `/data` that isn't inside another declared folder, named by its own host path, counts as outside when that path is spelled another way. With `/srv/proj` declared and `/srv/proj/lib` declared inside it, `/srv/proj/LIB` reaches `lib`, while `/srv/PROJ/lib` and `/srv/PROJ/x` are outside. Outside means a read is refused, or under `audit` reported; a write is refused in both modes.
+  - Without file ids: On Linux, where a volume gives no file ids, a writable folder declared inside another writable one, when named by another case, is taken as part of the folder holding it: by that name it can be renamed or removed, and folders can be made and removed in it. Under `enforce` no file on such a volume can be opened (see Volumes without file ids). Under `audit` a file written by that name goes through into the inner folder, which the module may write anyway; it isn't reported, and it is counted where the folder holding it counts writes, as `/data` does. On macOS and Windows the name reaches the inner folder itself.
+- **A read-only folder inside a folder a module may write.** At each start every read-only declared folder is walked name by name, as the system resolves it. Under `enforce` the start is refused while such a folder inside a writable one isn't there, or while its path can't be checked; a read-only folder anywhere whose path can't be checked is refused too. Under `audit` the module starts, the folder is reported, and it stays read-only by its declared name, though the module can still reach it through a link of its own. Once it is there, from the next start, the folders and links between the writable folder and it, and the folder itself, are busy (`EBUSY`) to a rename, a removal or a replacement by the module, by the names the volume takes for them. Where the volume gives no file ids, they are matched by their real paths, and on Linux a name in another case isn't matched. A link the module makes at one of those names is refused with `EEXIST`. While any name is pinned, a name the runtime can't look at is busy too: a module that makes a folder of its own unsearchable gets `EBUSY`, not `EACCES`, from names in it. Under `audit` this `EBUSY` isn't reported.
+  - A read-only folder inside a folder a module may write is checked per worker. Two workers writing the outer folder at once, two sessions of the same module included, can race those checks: in our tests they replaced or removed a file in the read-only part, or moved the read-only folder itself. Under `audit` this isn't reported. Under `audit`, a write into the read-only folder through a link the module made earlier isn't reported either; `enforce` refuses it. To keep a file safe from a module, don't grant the module write on a folder around it.
+  - A read-only folder declared through a path of the operator's that the system can resolve but the runtime can't look at (under Node's permission model or `--hardened`), and that the operator routed through a link the module made, isn't checked.
+  - A per-session module's start isn't refused this way under `enforce`: it fails at its first call, and the reason is only in the log.
 - **A stuck host operation delays a restart by at most 35 s.** After that
   the next start goes ahead and logs what was still running; a late write
   can land in the fresh `/tmp`, or leave the quota count a little off.
@@ -2306,13 +2325,20 @@ and the short list of what the in-process sandbox cannot give.
   change any module's settings, within what each module declares and never
   past a value the operator's ceiling fixes, turn a module on or off (its
   `enabled.*` row), and rewrite the history the confirm rule reads. Under
-  `audit` and `enforce` no module can write them.
+  `enforce` no module can write them. Under `audit` a module can, in two
+  ways. It can start a thread the sandbox doesn't hold (`worker_threads`,
+  which the relaunched server is granted), which writes with the server's
+  rights. And Node's diagnostic report (`process.report.writeReport`)
+  writes a file of Node's own content past the sandbox, which is reported,
+  not stopped.
   Under `--hardened`, a settings file's folder that also holds the
   `--remoteCredentials` file, a module-settings or module-policy file, the
-  device config, the held-back list (`--heldBackFile`), module code
-  (`--modulesRoot`) or the session directory (`--sessionDir`) is granted
-  write too, so the server could rewrite what it holds. Keep the settings
-  file in a folder apart from them.
+  device config, the held-back list (`--heldBackFile`), or the records of
+  ch-local's that the settings tool reads beside the settings file
+  (`modules.json`, `own.json`, `upgrade-available.json`) is granted write
+  too, so the server could rewrite what it holds (module code given with
+  `--modulesRoot`, and the session directory, can't be used with
+  `--hardened`). Keep the settings file in a folder apart from them.
 - **Resource limits can misfire.** When the main thread's own check runs
   late (a long synchronous task, or a paused VM), it restarts the clock
   instead of blaming the worker. A main thread that is busy without
