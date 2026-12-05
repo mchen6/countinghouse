@@ -30,6 +30,35 @@ async function setup(mode) {
 describe('fs-broker 35: an NTFS stream in a module\'s own roots (Windows)', function() {
   this.timeout(60000);
 
+  // (a mkdtemp prefix is placed by the folder holding it: a ":" in its last
+  // name still makes a stream, refused as one -- a win32 namespace over
+  // this machine's own disk, its host paths split as this machine's)
+  for (const mode of ['enforce', 'audit']) {
+    it(`a mkdtemp prefix whose last name has a ":" is a stream (${mode}, a win32 namespace on every OS)`, async () => {
+      const base = tmp.mkdtemp('broker-streams-');
+      const dirs = {app: path.join(base, 'app'), data: path.join(base, 'data'), tmp: path.join(base, 'tmp')};
+      Object.values(dirs).forEach((d) => fs.mkdirSync(d));
+      const namespace = createNamespace({moduleRoot: dirs.app, dataDir: dirs.data, tmpDir: dirs.tmp, declared: [], protectedPaths: [], platform: 'win32'});
+      await namespace.prepare();
+      namespace.hostPath = path;
+      const reports = [];
+      const broker = new FsBroker({name: 'm', mode, namespace, cwd: '/', report: (rule, target) => reports.push(`${rule} ${target}`)});
+      try {
+        const got = await broker.handle('mkdtemp', ['/data/note:']).then(() => 'ok', (e) => e.code);
+        assert.ok(reports.includes('win-stream /data/note:'), reports.join(', '));
+        if (mode === 'enforce') {
+          assert.strictEqual(got, 'ENOENT');
+          assert.deepStrictEqual(fs.readdirSync(dirs.data), [], 'nothing made');
+        }
+        // (a ":" in the folder's own name: the folder's check, reported once)
+        reports.length = 0;
+        const err = await broker.handle('mkdtemp', ['/data/a:b/c']).then(() => null, (e) => e);
+        assert.deepStrictEqual(reports.filter((r) => r.startsWith('win-stream')), ['win-stream /data/a:b']);
+        if (mode === 'enforce') assert.deepStrictEqual([err.code, err.path], ['ENOENT', '/data/a:b/c']);
+      } finally { await broker.closeAll(); }
+    });
+  }
+
   it('which paths name one (on every OS)', () => {
     for (const p of STREAMS) assert.strictEqual(hasStream(p), true, p);
     for (const p of ['/data/note', '/data/a b/c', '/app/x.json', '/tmp/a.b/c']) assert.strictEqual(hasStream(p), false, p);

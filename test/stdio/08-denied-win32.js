@@ -307,6 +307,11 @@ describe('stdio 08: the always-denied set on Windows, and sticky identities (iss
       // the drive letter's case only: d: is D:, any other letter's case counts
       assert.strictEqual(n.rootForReal('d:\\m\\data\\a').name, 'data');
       assert.strictEqual(n.rootForReal('D:\\M\\data\\a'), null);
+      // (a root's own real path, as a walk coming back into it compares it)
+      assert.strictEqual(n.sameReal('d:\\m\\data', 'D:\\m\\data'), true);
+      assert.strictEqual(n.sameReal('D:\\m\\data', 'D:\\m\\data'), true);
+      assert.strictEqual(n.sameReal('D:\\M\\data', 'D:\\m\\data'), false);
+      assert.strictEqual(n.sameReal('D:\\m\\data\\a', 'D:\\m\\data'), false);
     });
 
     it('a "\\"-form declared path inside, or holding, a protected path is refused', async () => {
