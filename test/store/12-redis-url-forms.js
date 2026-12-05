@@ -15,6 +15,7 @@
 // connects anywhere: node_redis's dial is captured (dials()), and the
 // starts refused exit before any client is made.
 const assert = require('assert');
+const fs = require('fs');
 const net = require('net');
 const tls = require('tls');
 const path = require('path');
@@ -182,8 +183,9 @@ describe('store 12: a --redisUrl is read one way, and what node_redis would send
       '--redisUrl unix:///run/it\'s/r.sock isn\'t a form the store can use. Give the socket\'s path itself. Earlier ' +
       'versions sent the store\'s data with this form to database 0 of the Redis at 127.0.0.1:6379, if one was there.');
     // (a path holding a control character, which would reach the terminal raw, is named, never given to paste)
+    // (and one holding anything but printable ASCII, which may show other than it runs)
     for (const url of ['unix:///run/a%0Ab.sock', 'unix:///run/a%1B%5B2Jb.sock', 'unix:///run/%E2%80%AEkcos.r',
-      'unix:///run/a%E2%80%8Bb.sock', 'unix:///run/a%E2%80%A8b.sock']) {
+      'unix:///run/a%E2%80%8Bb.sock', 'unix:///run/a%E2%80%A8b.sock', 'unix:///run/caf%C3%A9.sock', 'unix:///run/%D0%B0.sock']) {
       assert.strictEqual(redisUrlProblem(url),
         `--redisUrl ${url} isn't a form the store can use. Give the socket's path itself. Earlier versions sent the ` +
         'store\'s data with this form to database 0 of the Redis at 127.0.0.1:6379, if one was there.');
@@ -454,6 +456,55 @@ describe('store 12: a --redisUrl is read one way, and what node_redis would send
       assert.strictEqual(withoutCredentials(said, shortUrl), said);
       assert.strictEqual(withoutCredentials("ERR unknown command 'AUTH', with args beginning with: 'default' 'e' ", shortUrl),
         "ERR unknown command 'AUTH', with args beginning with: …");
+      // (alone: between any two characters that are not a letter or a digit; a password made at run time)
+      const pw = `q${require('crypto').randomBytes(2).toString('hex')}`;
+      const pwUrl = ['redis://', ':', pw, '@host:6379'].join('');
+      for (const text of [`proxy refused (${pw})`, `pass=${pw};`, `redis://x:${pw}@h`, `[${pw}]`]) {
+        assert.ok(!withoutCredentials(text, pwUrl).includes(pw), `${text.split(pw).join('<pw>')}: ${withoutCredentials(text, pwUrl).split(pw).join('<pw>')}`);
+      }
+      assert.strictEqual(withoutCredentials(`${pw}x and x${pw}`, pwUrl), `${pw}x and x${pw}`);
+    });
+
+    it('a user is cut only where it stands alone, a password wherever six of its first characters stand', () => {
+      const {withoutCredentials} = require('../../lib/redis-url');
+      const long = require('crypto').randomBytes(12).toString('hex');
+      const defaultUrl = ['redis://', 'default', ':', long, '@host:6379'].join('');
+      assert.strictEqual(withoutCredentials('the defaults apply', defaultUrl), 'the defaults apply');
+      assert.strictEqual(withoutCredentials('proxy refused: AUTH default', defaultUrl), 'proxy refused: AUTH …');
+      // (a user of 25 characters made at run time)
+      const longUser = `u${require('crypto').randomBytes(12).toString('hex')}`;
+      const userUrl = `redis://${longUser}:${long}@host:6379`;
+      const cutShort = withoutCredentials(`proxy refused: AUTH ${longUser.slice(0, 10)}`, userUrl);
+      assert.ok(cutShort.includes(longUser.slice(0, 10)), 'a user cut short is not taken for the user (it is no secret of its own)');
+      assert.ok(!withoutCredentials(`proxy refused: AUTH ${longUser} x`, userUrl).includes(longUser), 'the user alone is cut');
+      assert.ok(!withoutCredentials(`proxy refused: AUTH x ${long.slice(0, 8)}`, userUrl).includes(long.slice(0, 8)));
+    });
+
+    it('what is left of the old shared prefix, when it could not be counted, is said with no part of the user or password', async() => {
+      const jobControl = require('../../lib/job-control');
+      const refusing = () => ({cmd: () => Promise.reject(echoed()), end: () => {}});
+      const warned = [];
+      const logW = LOG.W;
+      LOG.W = (m) => { warned.push(String(m)); };
+      try {
+        assert.strictEqual(await jobControl.countLegacy(refusing), false);
+      } finally {
+        LOG.W = logW;
+      }
+      const text = warned.join('\n');
+      assert.ok(/could not be counted/.test(text), `warned: ${shownOf(text)}`);
+      assert.deepStrictEqual(shows(text).map(shownOf), [], shownOf(text));
+    });
+
+    // (the job queue worker's own calls on Redis -- run, pause, resume, close -- log what they fail with through the
+    // job queue's one cut, as its 'error' listeners do: a lexical pin, since they run inside BullMQ's worker)
+    it('the job queue worker\'s calls on Redis log a failure through the one cut', () => {
+      const source = fs.readFileSync(path.join(__dirname, '..', '..', 'lib', 'job-control.js'), 'utf8').split('\n');
+      const calls = source.map((line, i) => [i + 1, line]).filter(([, line]) => /worker\.(run|pause|resume|close)\(/.test(line) && /catch|LOG\.|queueErrorSaid/.test(line) &&
+        !/\.catch\(\(\) => undefined\)/.test(line));
+      assert.ok(calls.length >= 5, `found ${calls.length}`);
+      const uncut = calls.filter(([, line]) => !/queueErrorSaid/.test(line)).map(([n, line]) => `${n}: ${line.trim()}`);
+      assert.deepStrictEqual(uncut, []);
     });
   });
   trees.hooks();
