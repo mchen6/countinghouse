@@ -1508,7 +1508,11 @@ every other default-ignorable code point (Unicode's
 - An emoji keeps its joiner (U+200D between two pictographic characters)
   and its VS-16 (right after one).
 - A Mongolian variation selector right after a Mongolian letter is part
-  of the word's spelling, and is kept (one: a second in a row is a space).
+  of the word's spelling, so one is kept; a second in a row becomes a
+  space. Where the letter has no form for that selector, the selector shows
+  as nothing. So two values a module declares (two enum members, say) can
+  look the same to a person and still differ: the word with the selector
+  and without it, or with a different one.
 - A resource's name is an identifier, by the meta-schema.
 - A completion candidate is a value the client sends back, so one with a
   hidden character is left out rather than changed.

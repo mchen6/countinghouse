@@ -86,6 +86,12 @@ describe('mcp-contract 34: declared text reaches the client cleaned (M18)', func
         assert.strictEqual(clientText.line(`\u1810${fvs}`), '\u1810 ', `${at} after a Mongolian digit`);
         assert.strictEqual(clientText.line(`${NGA}${fvs}${fvs}${GA}`), `${NGA}${fvs} ${GA}`, `${at} doubled`);
         assert.strictEqual(clientText.line(`${NGA}\u180b${fvs}${GA}`), `${NGA}\u180b ${GA}`, `${at} after another selector`);
+        // a joiner after a letter's kept selector is between two letters, as after a visible mark; after a
+        // selector made a space it is no part of the word
+        assert.strictEqual(clientText.line(`${NGA}${fvs}${ZWJ}${GA}`), `${NGA}${fvs}${ZWJ}${GA}`, `${at} then a joiner`);
+        assert.strictEqual(clientText.line(`${NGA}${fvs}${ZWNJ}${GA}`), `${NGA}${fvs}${ZWNJ}${GA}`, `${at} then a non-joiner`);
+        assert.strictEqual(clientText.line(`${NGA}${fvs}${fvs}${ZWJ}${GA}`), `${NGA}${fvs}  ${GA}`, `${at} doubled, then a joiner`);
+        assert.strictEqual(clientText.line(`${NGA}${fvs}${ZWJ}`), `${NGA}${fvs} `, `${at} then a joiner at the end`);
       }
       // so a declared enum of Mongolian words is usable, and sent as declared;
       // one whose selector follows no Mongolian letter is not
