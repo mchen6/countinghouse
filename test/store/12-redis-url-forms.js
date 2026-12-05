@@ -85,7 +85,12 @@ describe('store 12: a --redisUrl is read one way, and what node_redis would send
     'unix, a password holding an unencoded /': `unix://${user}:12/${secret}@/run/redis/redis.sock`,
     // (and a '?' or '#': the rest is read as a query or a fragment, the user as the host)
     'a password holding an unencoded ?': `redis://${user}:12?${secret}@127.0.0.1:1`,
-    'a password holding an unencoded #': `redis://${user}:12#${secret}@127.0.0.1:1`
+    'a password holding an unencoded #': `redis://${user}:12#${secret}@127.0.0.1:1`,
+    // (port 0: node_redis dials 6379 for it, ioredis 0, and the denied set holds 0. A .invalid host: a start that
+    // took it would reach no Redis)
+    'port 0': 'redis://redis-s12.invalid:0',
+    'port 0, written 00000': 'redis://redis-s12.invalid:00000',
+    'port 0, with a user and password': `redis://${user}:${secret}@redis-s12.invalid:0`
   });
 
   // (two clients each, of two databases, as the store's parts ask: where each
@@ -194,6 +199,17 @@ describe('store 12: a --redisUrl is read one way, and what node_redis would send
         '(redis://<user>:<password>@host:6379), or a password alone as redis://:<password>@host:6379. For a Redis user ' +
         'that needs no password, give any password.', shownOf(url));
     }
+    // (port 0, however written: node_redis would dial 6379, the job queue 0)
+    assert.strictEqual(redisUrlProblem('redis://host:0'),
+      '--redisUrl redis://host:0 names port 0, which no connection can reach. The store would have dialed port 6379 instead. ' +
+      'Give the port the Redis listens on (redis://host:<port>).');
+    for (const url of [`redis://${user}:${secret}@host:00000`, `rediss://:${secret}@host:0`]) {
+      const scheme = url.slice(0, url.indexOf(':'));
+      assert.strictEqual(redisUrlProblem(url),
+        `--redisUrl ${scheme}://…@host:0 names port 0, which no connection can reach. The store would have dialed port ` +
+        `6379 instead. Give the port the Redis listens on (${scheme}://…@host:<port>, with your own user and password where ` +
+        'it shows …).', shownOf(url));
+    }
     // what it takes, and what isn't a Redis URL at all
     for (const ok of ['redis://host:6379', 'redis://host:6379/', `redis://:${secret}@host:6379`, '/run/redis.sock']) {
       assert.strictEqual(redisUrlProblem(ok), null, ok);
@@ -243,7 +259,9 @@ describe('store 12: a --redisUrl is read one way, and what node_redis would send
       'a user with no password': `redis://${user}@${at}`,
       'a password holding an unencoded /': `redis://${user}:12/${secret}@${at}`,
       'a password holding an unencoded ?': `redis://${user}:12?${secret}@${at}`,
-      'a password holding an unencoded #': `redis://${user}:12#${secret}@${at}`
+      'a password holding an unencoded #': `redis://${user}:12#${secret}@${at}`,
+      'port 0': 'redis://redis-s12.invalid:0',
+      'port 0, with a user and password': `redis://${user}:${secret}@redis-s12.invalid:00000`
     };
     const wrong = [];
     // (each start is its own process group, recorded with the helper's servers: its group is killed at the bound,
