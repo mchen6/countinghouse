@@ -474,18 +474,22 @@ describe('fs-broker 48: a read-only root inside a writable root is pinned there'
         const ln = path.join(out, 'ln');
         try {
           fs.mkdirSync(path.join(out, 'ro'), {recursive: true});
+          fs.mkdirSync(path.join(out, 'else'));
           fs.symlinkSync(path.join(t.W, 'a'), ln);
+          fs.symlinkSync('else', path.join(out, 'olk'));
           refuse.code = 'ERR_ACCESS_DENIED';
           refuse.lstat = (p) => p === out || p === ln;
           refuse.realpath = (p) => p === out || p === ln;
           const ns = createNamespace({moduleRoot: t.dirs.app, dataDir: t.dirs.data, tmpDir: t.dirs.tmp, mode,
             declared: [{path: t.V, access: 'rw'}, {path: path.join(out, 'ro'), access: 'r'}, {path: path.join(ln, 'vendor'), access: 'r'},
-              {path: path.join(ln, 'none'), access: 'r'}, {path: path.join(ln, 'lk'), access: 'r'}], protectedPaths: []});
+              {path: path.join(ln, 'none'), access: 'r'}, {path: path.join(ln, 'lk'), access: 'r'},
+              {path: path.join(out, 'ro', 'later'), access: 'r'}, {path: path.join(out, 'olk'), access: 'r'}], protectedPaths: []});
           await ns.prepare();
           refuse.lstat = null;
           refuse.realpath = null;
           // (a folder found in W; one not there, whose place is unknown; a
-          // link, whose own place is unknown, leading into W)
+          // link, whose own place is unknown, leading into W. Not below a
+          // folder realpath gave, out/ro, nor a link leading outside W)
           assert.deepStrictEqual(ns.refusedAtStart, [
             {path: path.join(ln, 'vendor'), reason: `is inside ${t.V}, which the module can write, and its path can't be checked`},
             {path: path.join(ln, 'none'), reason: 'can\'t be checked, and its path may pass through a folder the module can write'},
@@ -575,6 +579,29 @@ describe('fs-broker 48: a read-only root inside a writable root is pinned there'
           assert.strictEqual(await answer(t.broker.handle('rename', [`${t.V}/x`, `${t.V}/y`])), 'EBUSY');
           assert.strictEqual(await answer(t.broker.handle('rmdir', [`${t.V}/x`])), 'EBUSY');
           assert.ok(fs.statSync(path.join(t.W, 'x')).isDirectory());
+        } finally { await t.done(); }
+      });
+
+      // (a pinned link's place is a spelling of its name: compared folded,
+      // with ids too, whatever is there by another case now)
+      it('with file ids, a name by another case than a pinned link is busy, a link or a folder', async function() {
+        const t = await setup(this, mode, [['ln/vendor', 'r']], (W) => {
+          fs.mkdirSync(path.join(W, 'real', 'vendor'), {recursive: true});
+          if (!hostLink(this, 'real', path.join(W, 'ln'))) return false;
+        });
+        if (t == null) return;
+        try {
+          try {
+            fs.symlinkSync('real', path.join(t.W, 'LN'));
+            fs.mkdirSync(path.join(t.W, 'Ln'));
+          } catch (e) {
+            if (e.code === 'EEXIST') return this.skip(); // (a volume that folds case)
+            throw e;
+          }
+          // (as the darwin and Windows rules fold names)
+          t.broker.homeRules = Object.assign({}, t.broker.homeRules, {key: (q) => q.toUpperCase()});
+          assert.strictEqual(await answer(t.broker.handle('rename', [`${t.V}/LN`, `${t.V}/y`])), 'EBUSY');
+          assert.strictEqual(await answer(t.broker.handle('rename', [`${t.V}/Ln`, `${t.V}/z`])), 'EBUSY');
         } finally { await t.done(); }
       });
 
@@ -714,22 +741,27 @@ describe('fs-broker 48: a read-only root inside a writable root is pinned there'
     fs.mkdirSync(path.join(w, 'b'));
     fs.symlinkSync('../b', path.join(w, 'a', 'lk'));
     fs.mkdirSync(ro, {recursive: true});
+    fs.mkdirSync(path.join(base, 'out', 'else'));
+    const later = path.join(ro, 'later');
+    const olk = path.join(base, 'out', 'olk');
+    fs.symlinkSync('else', olk);
     Object.values(dirs).forEach((d) => fs.mkdirSync(d));
     // (the operator's link, outside W and not granted, into W)
     if (!hostLink(this, path.join(w, 'a'), ln)) return;
     const install = path.resolve(__dirname, '..', '..');
     const flags = permissionFlags({modulePath: path.join(base, 'modules'), moduleDataPath: path.join(base, 'store')}, install, base)
-      .concat([w, ro, through, none, lk].concat(Object.values(dirs)).map((p) => `--allow-fs-read=${p}`));
+      .concat([w, ro, olk, through, none, lk].concat(Object.values(dirs)).map((p) => `--allow-fs-read=${p}`));
     const child = 'const [lib, cfg] = process.argv.slice(1); const ns = require(lib).createNamespace(JSON.parse(cfg));' +
       ' ns.prepare().then(() => process.stdout.write(JSON.stringify(ns.refusedAtStart)));';
     const refused = (mode, declared) => JSON.parse(execFileSync(process.execPath, flags.concat(['-e', child, path.join(install, 'lib', 'fs-broker', 'namespace.js'),
       JSON.stringify(Object.assign({mode, declared, protectedPaths: []}, dirs))]), {encoding: 'utf8', timeout: 30000}));
     const inW = `is inside ${w}, which the module can write, and its path can't be checked`;
-    // (the folders above it refused to the walk, as written: nothing in W;
-    // then through the operator's link into W: a folder, one not there, a
-    // link -- in both modes, audit saying what enforce refuses)
+    // (the folders above it refused to the walk, as written: nothing in W,
+    // nor one not there below it, nor a link leading outside W; then
+    // through the operator's link into W: a folder, one not there, a link
+    // -- in both modes, audit saying what enforce refuses)
     for (const mode of ['enforce', 'audit']) {
-      assert.deepStrictEqual([refused(mode, [{path: w, access: 'rw'}, {path: ro, access: 'r'}]),
+      assert.deepStrictEqual([refused(mode, [{path: w, access: 'rw'}, {path: ro, access: 'r'}, {path: later, access: 'r'}, {path: olk, access: 'r'}]),
         refused(mode, [{path: w, access: 'rw'}, {path: through, access: 'r'}, {path: none, access: 'r'}, {path: lk, access: 'r'}])],
       [[], [{path: through, reason: inW}, {path: none, reason: 'can\'t be checked, and its path may pass through a folder the module can write'}, {path: lk, reason: inW}]], mode);
     }
