@@ -117,22 +117,14 @@ describe('fs-broker 39: a failed resolution tells nothing of what is outside', f
         for (const [name, target] of rows) fs.symlinkSync(target, path.join(t.dirs.data, name), WIN ? 'dir' : undefined);
         const leaves = rows.map(([name]) => `/data/${name}/x`);
         const hosts = rows.map(([name]) => path.join(t.dirs.data, name, 'x'));
-        // (the kernel's answer to a read: a stat's. An audit read that fails
-        // to resolve answers the check's own errno, the call never run. On
-        // Windows the check's native realpath of a path through the link to
-        // itself answers ELOOP, where a stat answers ENOENT, and of the link
-        // alone ENOENT: that row is held there to the realpath the check
-        // takes -- of the name for the reads that follow it (stat,
-        // readFile, open, readdir), of its folder for those that act on a
-        // link itself (lstat, readlink: checkHost's viaParent) -- every
-        // other row to the stat's)
+        // (the kernel's answer to a read: its own kind of look at the name,
+        // a stat for the reads that follow it, an lstat for those that act
+        // on a link itself. An audit read that fails to resolve, the call
+        // never run, answers that look's errno: the place's own case below)
         const kernelFor = async(op) => {
+          const look = (op === 'lstat' || op === 'readlink') ? fsp.lstat : fsp.stat;
           const kernel = [];
-          for (const [i, h] of hosts.entries()) {
-            kernel.push(WIN && rows[i][0] === 'via-loop'
-              ? await fsp.realpath(op === 'lstat' || op === 'readlink' ? path.dirname(h) : h).then(() => 'ok', (e) => e.code)
-              : await native(h));
-          }
+          for (const h of hosts) kernel.push(await look(h).then(() => 'ok', (e) => e.code));
           return kernel;
         };
         for (const [op, args] of Object.entries(READS)) {
@@ -722,6 +714,56 @@ describe('fs-broker 39: a failed resolution tells nothing of what is outside', f
       } finally { await t.done(); }
     });
   }
+
+  // An audit read whose path fails to resolve outside the roots answers the
+  // errno the system gives that read -- its own kind of look at the name, a
+  // stat or an lstat -- not the check's realpath's, where the two differ (on
+  // Windows a path through a link to itself is ELOOP to a realpath, ENOENT
+  // to a stat). The check's realpath of the name and of its folder is made
+  // here to answer ELOOP: the look's ENOENT is the answer; a look that
+  // succeeds now (a race) keeps the check's ELOOP; enforce's one answer
+  // stands. (fsp.realpath replaced in before(), put back in after())
+  describe('an audit read that fails to resolve answers its own look\'s errno', () => {
+    const realpath = fsp.realpath;
+    let looped = new Set();
+    before(() => {
+      fsp.realpath = function(p) {
+        if (looped.has(String(p))) return Promise.reject(Object.assign(new Error(`ELOOP: too many symbolic links encountered, realpath '${p}'`), {code: 'ELOOP', syscall: 'realpath', path: String(p)}));
+        return realpath.apply(this, arguments);
+      };
+    });
+    after(() => { fsp.realpath = realpath; });
+    for (const mode of ['audit', 'enforce']) {
+      it(`${mode}: the check's realpath says ELOOP, a stat ENOENT`, async function() {
+        const t = await setup(mode);
+        try {
+          if (!linkOrSkip(this, path.join(t.dirs.out, 'nothing'), path.join(t.dirs.data, 'via-nothing'), WIN ? 'dir' : undefined)) return;
+          fs.mkdirSync(path.join(t.dirs.out, 'dir'));
+          fs.writeFileSync(path.join(t.dirs.out, 'dir', 'x'), 'outside the roots');
+          fs.symlinkSync(path.join(t.dirs.out, 'dir'), path.join(t.dirs.data, 'via-dir'), WIN ? 'dir' : undefined);
+          const missing = path.join(t.dirs.data, 'via-nothing', 'x');
+          const there = path.join(t.dirs.data, 'via-dir', 'x');
+          looped = new Set([missing, path.dirname(missing), there, path.dirname(there)]);
+          // (the check sees ELOOP; the system answers ENOENT, and the
+          // file through via-dir is there)
+          assert.strictEqual(await answer(fsp.realpath(missing)), 'ELOOP');
+          assert.strictEqual(await native(missing), 'ENOENT');
+          assert.strictEqual(await fsp.lstat(missing).then(() => 'ok', (e) => e.code), 'ENOENT');
+          assert.strictEqual(await native(there), 'ok');
+          for (const [op, args] of Object.entries(READS)) {
+            assert.strictEqual(await answer(t.broker.handle(...args('/data/via-nothing/x'))), 'ENOENT', `${op} /data/via-nothing/x`);
+            // (audit: the look found the file, a race -- the check's code;
+            // enforce: the one answer)
+            assert.strictEqual(await answer(t.broker.handle(...args('/data/via-dir/x'))), mode === 'audit' ? 'ELOOP' : 'ENOENT', `${op} /data/via-dir/x`);
+          }
+          for (const leaf of ['/data/via-nothing/x', '/data/via-dir/x']) assert.ok(t.reports.includes(`escape ${leaf}`), `escape ${leaf}: ${t.reports.join(', ')}`);
+        } finally {
+          looped = new Set();
+          await t.done();
+        }
+      });
+    }
+  });
 
   // (the walk's own lstats: checkHost's look at a leaf under a parent it
   // resolved, outside too, for the denied set, is not the walk's; nor is
