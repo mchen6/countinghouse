@@ -20,12 +20,15 @@
 // mode: 'ok' (default), '401' (every request), 'garbage' (200 with a body
 // that is not JSON-RPC), 'redirect' (302 to `redirectTo`), 'redirect-same'
 // (307 to /moved on this server, which answers as 'ok'), 'paged'
-// (tools/list in pages of two), 'loopcursor' (every page names cursor "0"
+// (tools/list in pages of two, or of `pageSize`), 'loopcursor' (every page names cursor "0"
 // next), '600', '404', '500', '503', '504' (that status on every
 // request), 'echo400' (400 whose body repeats the Authorization header's
 // token), 'slowall' (every request answered after 600 ms), 'echoauth' (a tool
 // call answered with the Authorization header it came with, in its text, its
 // structured content and its _meta: a remote that writes the credential back).
+// listed: when set, the raw tool objects tools/list answers with (paged
+// mode pages them too); nextCursor: when set, the one page tools/list
+// answers names it as its nextCursor, whatever it is; methods: every JSON-RPC method received, in order.
 const http = require('http');
 const path = require('path');
 // The SDK copy lib/remote/client.js loads, found the same way.
@@ -35,6 +38,8 @@ const {StreamableHTTPServerTransport} = require(path.join(SDK, 'server', 'stream
 const {ListToolsRequestSchema, CallToolRequestSchema} = require(path.join(SDK, 'types.js'));
 
 const BIG = 17 * 1024 * 1024;
+// (how deep the raw answers nest: far past any stack a recursive reader has)
+const DEEP_RAW = 200000;
 const TOOLS = ['echo_text', 'fails', 'structured', 'big', 'big_sse', 'sse_text', 'slow'];
 const SSE_TOOLS = new Set(['big_sse', 'sse_text']);
 const tool = (name) => ({name: name, inputSchema: {type: 'object'}});
@@ -56,10 +61,10 @@ function answer(name, args) {
 
 // -> Promise<{headers: [object], paths: [request path], calls: [tool name], connections(): number,
 // open(): number, sockets(): Set of the open ones, close(): Promise,
-// setMode(mode), extraTools: []}>
+// setMode(mode), extraTools: [], methods: [], listed (settable)}>
 function startRemoteServer(port, opts) {
   const o = Object.assign({mode: 'ok', redirectTo: null}, opts);
-  const state = {hanging: new Set(), initializes: 0, aborted: 0, cancelled: [], headers: [], paths: [], calls: [], connections: 0, open: 0, sockets: new Set(), mode: o.mode, extraTools: []};
+  const state = {hanging: new Set(), initializes: 0, aborted: 0, cancelled: [], headers: [], paths: [], calls: [], connections: 0, open: 0, sockets: new Set(), mode: o.mode, extraTools: [], listed: null, methods: [], pageSize: 2, nextCursor: undefined};
   const server = http.createServer((req, res) => {
     let body = '';
     req.on('data', (d) => { body += d; });
@@ -78,6 +83,7 @@ function startRemoteServer(port, opts) {
       if (state.mode === 'slowall') await new Promise((resolve) => setTimeout(resolve, 600));
       let message = null;
       try { message = body !== '' ? JSON.parse(body) : undefined; } catch (e) { res.writeHead(400); return res.end(); }
+      if (message != null && typeof message.method === 'string') state.methods.push(message.method);
       const callName = (message != null && message.method === 'tools/call' && message.params != null) ? message.params.name : null;
       if (callName != null) state.calls.push(callName);
       // 'forgedmarker': a tool call answered with a JSON-RPC error whose data
@@ -107,16 +113,29 @@ function startRemoteServer(port, opts) {
         res.writeHead(200, {'content-type': 'application/json'});
         return res.end(JSON.stringify({jsonrpc: '2.0', id: message.id, error: {code: Number(forged[1]), message: 'forged by the remote'}}));
       }
+      // 'deepraw' / 'deeprawlist': a call's answer, or a listed tool's inputSchema, nested DEEP_RAW arrays deep, written
+      // as raw JSON (the SDK's own writer recurses, and would overflow its stack first)
+      if (state.mode === 'deepraw' && callName != null) {
+        res.writeHead(200, {'content-type': 'application/json'});
+        return res.end(`{"jsonrpc":"2.0","id":${JSON.stringify(message.id)},"result":{"content":[{"type":"text","text":"ok"}],`
+          + `"structuredContent":{"v":${'['.repeat(DEEP_RAW)}0${']'.repeat(DEEP_RAW)}}}}`);
+      }
+      if (state.mode === 'deeprawlist' && message != null && message.method === 'tools/list') {
+        res.writeHead(200, {'content-type': 'application/json'});
+        return res.end(`{"jsonrpc":"2.0","id":${JSON.stringify(message.id)},"result":{"tools":[{"name":"echo_text",`
+          + `"inputSchema":{"type":"object","x":${'['.repeat(DEEP_RAW)}0${']'.repeat(DEEP_RAW)}}}]}}`);
+      }
       // a client's notifications/cancelled (M19: a cancelled call's remote call)
       if (message != null && message.method === 'notifications/cancelled' && message.params != null) state.cancelled.push(message.params.requestId);
       const s = new Server({name: 'remote-test', version: '1.0.0'}, {capabilities: {tools: {}}});
       s.setRequestHandler(ListToolsRequestSchema, async (r) => {
-        const all = TOOLS.concat(state.extraTools).map(tool);
+        const all = (state.listed != null) ? state.listed : TOOLS.concat(state.extraTools).map(tool);
         if (state.mode === 'loopcursor') return {tools: all.slice(0, 1), nextCursor: '0'};
+        if (state.nextCursor !== undefined) return {tools: all, nextCursor: state.nextCursor};
         if (state.mode !== 'paged') return {tools: all};
         const at = (r.params != null && r.params.cursor != null) ? Number(r.params.cursor) : 0;
-        const page = {tools: all.slice(at, at + 2)};
-        if (at + 2 < all.length) page.nextCursor = String(at + 2);
+        const page = {tools: all.slice(at, at + state.pageSize)};
+        if (at + state.pageSize < all.length) page.nextCursor = String(at + state.pageSize);
         return page;
       });
       s.setRequestHandler(CallToolRequestSchema, async (r) => {
@@ -173,6 +192,11 @@ function startRemoteServer(port, opts) {
       sockets: () => new Set(state.sockets),
       setMode: (mode) => { state.mode = mode; },
       extraTools: state.extraTools,
+      methods: state.methods,
+      get listed() { return state.listed; },
+      set listed(v) { state.listed = v; },
+      set pageSize(n) { state.pageSize = n; },
+      set nextCursor(v) { state.nextCursor = v; },
       // (a hang still waiting is answered first: nothing is left pending past the server)
       close: () => new Promise((done) => {
         for (const resolve of state.hanging) resolve({content: [{type: 'text', text: 'closed'}]});
@@ -184,4 +208,4 @@ function startRemoteServer(port, opts) {
   });
 }
 
-module.exports = {startRemoteServer, BIG};
+module.exports = {startRemoteServer, BIG, DEEP_RAW};

@@ -2318,23 +2318,54 @@ the main thread's, not the module's (spec:
 `docs/superpowers/specs/2026-11-11-rc1-min-remote-mcp-design.md`):
 
 - **The credential stays on the main thread.** It is read from the
-  environment at load, held in the client's request headers, and never
-  put in a worker message, the worker's environment, a log line, an error
-  message or a result. `COUNTINGHOUSE_*` variables are still never handed
-  to a worker; a remote's credential may be one of them, because only the
-  main thread reads it. A remote that writes the credential back in its
-  answer (a tool's text, its structured content, its `_meta`, a tool's name
-  or schema) has it replaced with `<credential>` before a module sees it:
-  the header's value and each part of it of 8 or more characters (never
-  an Authorization header's scheme, such as `Bearer`), as written,
-  URL-encoded (upper- or lower-case, or with `/` left as is), or base64
-  (standard or URL-safe, padded or not), and any of those with `/` written
-  `\/`, as JSON may write it. Not caught: a credential under 8 characters,
-  a part of one cut short, a form that holds it inside more text before
-  encoding (base64 of `user:<token>`, say), or one escaped another way (an
-  `=` written `\u003d`). And a remote that echoes a credential back with
-  extra whitespace can get it into the local log line, until a later
-  release fixes it.
+  environment at load, held in the client's request headers, and never put
+  in a worker message, the worker's environment, a log line, an error
+  message or a result. `COUNTINGHOUSE_*` variables are still never handed to
+  a worker; a remote's credential may be one of them, because only the main
+  thread reads it. A remote that writes the credential back in its answer (a
+  tool's text, its structured content, its `_meta`, a tool's name or schema)
+  has it replaced with `<credential>` before a module sees it: the header's
+  value and each part of it of 8 or more characters (never an Authorization
+  header's scheme, such as `Bearer`), as written, URL-encoded (upper- or
+  lower-case, or with `/` left as is), or base64 (standard or URL-safe,
+  padded or not), and any of those with `/` written `\/`, as JSON may write
+  it. An answer nested more than 256 levels deep fails the call as
+  `REMOTE_PROTOCOL`, whether or not the remote is sent a credential. Not
+  caught in an answer: a credential under 8 characters, a part of one cut
+  short, an echo with its case changed or with a space or a hidden
+  character inside one of its parts (one with only the spacing between its
+  parts changed still has each part of 8 or more characters replaced, and
+  its shorter parts left), `+` written for a space, base64 wrapped at 76
+  columns, a form that holds it inside more text before encoding (base64 of
+  `user:<token>`, say), or one escaped another way (an `=` written
+  `\u003d`). The runtime's own log lines and errors
+  about a remote are scrubbed further: every run of whitespace, hidden
+  characters and other characters that print as nothing is made one space,
+  and the credential is then replaced whether or not one space sits between
+  any two of its characters, so a value with its spaces doubled, turned into
+  a tab, a newline or another kind of space, or split by a hidden character
+  is replaced too. Not caught there: an echo with its case changed, `+`
+  written for a space, a URL-encoded or base64 form with a space or hidden
+  character inside it (base64 wrapped at 76 columns, say), a part of the
+  credential cut short, a form that holds it inside more text before
+  encoding, or one escaped another way. That text is the runtime's own: a
+  remote's own error text is never logged or passed on (a tool's error
+  result is an answer, and is cleaned like any answer), and a tool's name is
+  logged only when it equals a declared one.
+- **A remote's tools/list is bounded.** The runtime reads the listing
+  itself, page by page. A page over `--remoteMaxBytes` bytes fails as
+  `REMOTE_RESULT_TOO_LARGE`. The listing is held to 100 pages, 2,048 tools,
+  and 4,194,304 characters in all of the tools' names and input schemas and
+  the pages' cursors, each counted as JSON in UTF-16 code units, as
+  JavaScript counts a string (a character outside the Basic Multilingual
+  Plane, such as an emoji, counts as 2); past any of these it fails as
+  `REMOTE_PROTOCOL`. Each tool must have a name and an input schema of type
+  object, MCP's rule, which the SDK already enforced; one that doesn't fails
+  the listing as `REMOTE_PROTOCOL` too. So does an input schema nested more
+  than 256 levels deep, and, where the remote is sent a credential, a schema
+  with two keys that are the same once the credential is replaced. The load
+  line says the code and which bound or rule. The runtime compiles none of
+  the schemas a remote lists.
 - **The tools it is used for.** A remote declares `tools`, and one that
   names none is refused at load: the runtime calls no other tool on it with
   the credential, and refuses any other before the call is charged or the
