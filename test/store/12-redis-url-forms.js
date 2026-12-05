@@ -73,7 +73,11 @@ describe('store 12: a --redisUrl is read one way, and what node_redis would send
     'a host given as a path, /\\': '/\\127.0.0.1:1/5',
     'a path with an empty host, ///': '///run/redis/redis.sock',
     'a database behind a dot segment': 'redis://127.0.0.1:1/5/..',
-    'a database of percent-encoded dots': 'redis://127.0.0.1:1/%2e%2e'
+    'a database of percent-encoded dots': 'redis://127.0.0.1:1/%2e%2e',
+    // (url.parse sent a user alone as the password; given as the user, node_redis would send no AUTH and ioredis an
+    // empty password)
+    'a user with no password': `redis://${user}@127.0.0.1:1`,
+    'a user and an empty password': `redis://${user}:@127.0.0.1:1`
   });
 
   // (two clients each, of two databases, as the store's parts ask: where each
@@ -124,7 +128,6 @@ describe('store 12: a --redisUrl is read one way, and what node_redis would send
     try {
       const cases = [
         ['a user holding an encoded colon', `redis://a%3Ab:${secret}@127.0.0.1:1`, {user: 'a:b', password: secret, tls: false}],
-        ['a user alone', `redis://${user}@127.0.0.1:1`, {user, password: undefined, tls: false}],
         // (every part of a userinfo built at run time: no literal a scanner reads as a password)
         ['a password holding an encoded @', `redis://:${user}%40${secret}@127.0.0.1:1`, {user: undefined, password: `${user}@${secret}`, tls: false}],
         ['rediss:, TLS', `rediss://:${secret}@127.0.0.1:1`, {user: undefined, password: secret, tls: true}]
@@ -157,18 +160,30 @@ describe('store 12: a --redisUrl is read one way, and what node_redis would send
       'Redis at 127.0.0.1:6379, if one was there.');
     assert.strictEqual(redisUrlProblem(`redis+unix:///run/my%20redis/r.sock?password=${secret}`),
       '--redisUrl redis+unix:///run/my%20redis/r.sock?… isn\'t a form the store can use. Give the socket\'s path itself ' +
-      '(--redisUrl /run/my redis/r.sock). Earlier versions sent the store\'s data with this form to database 0 of the ' +
+      '(--redisUrl \'/run/my redis/r.sock\'). Earlier versions sent the store\'s data with this form to database 0 of the ' +
       'Redis at 127.0.0.1:6379, if one was there.');
+    // (a path a shell would split is single-quoted; one holding a single quote is named, never given to paste)
+    assert.strictEqual(redisUrlProblem('unix:///run/it\'s/r.sock'),
+      '--redisUrl unix:///run/it\'s/r.sock isn\'t a form the store can use. Give the socket\'s path itself. Earlier ' +
+      'versions sent the store\'s data with this form to database 0 of the Redis at 127.0.0.1:6379, if one was there.');
     assert.strictEqual(redisUrlProblem('redis://host:6379/5'),
       '--redisUrl redis://host:6379/5 can\'t choose a database: the store uses its own. Give redis://host:6379.');
     assert.strictEqual(redisUrlProblem(`redis://${user}:${secret}@host:6379/5`),
-      '--redisUrl redis://…@host:6379/5 can\'t choose a database: the store uses its own. Give redis://…@host:6379.');
+      '--redisUrl redis://…@host:6379/5 can\'t choose a database: the store uses its own. Give redis://…@host:6379 (with ' +
+      'your own user and password where it shows …).');
     assert.strictEqual(redisUrlProblem(`redis://host:6379/?path=/run/elsewhere.sock&password=${secret}`),
-      '--redisUrl redis://host:6379/?… can\'t carry options: the store sets its own. Give redis://host:6379, with a ' +
-      'password, if one is needed, before the host (redis://:<password>@host:6379).');
+      '--redisUrl redis://host:6379/?… can\'t carry options: the store sets its own. Give redis://host:6379, with a user ' +
+      'and password, if they are needed, before the host (redis://<user>:<password>@host:6379).');
     assert.strictEqual(redisUrlProblem(`rediss://:${secret}@host:6380?db=2`),
-      '--redisUrl rediss://…@host:6380?… can\'t carry options: the store sets its own. Give rediss://…@host:6380, with a ' +
-      'password, if one is needed, before the host (rediss://:<password>@host:6380).');
+      '--redisUrl rediss://…@host:6380?… can\'t carry options: the store sets its own. Give rediss://…@host:6380 (with ' +
+      'your own user and password where it shows …).');
+    // (a user with no password: node_redis would send no AUTH, and ioredis AUTH with an empty password)
+    for (const url of [`redis://${user}@host:6379`, `redis://${user}:@host:6379`]) {
+      assert.strictEqual(redisUrlProblem(url),
+        '--redisUrl redis://…@host:6379 names a user with no password. Give the password with it ' +
+        '(redis://<user>:<password>@host:6379), or a password alone as redis://:<password>@host:6379. For a Redis user ' +
+        'that needs no password, give any password.', shownOf(url));
+    }
     // what it takes, and what isn't a Redis URL at all
     for (const ok of ['redis://host:6379', 'redis://host:6379/', `redis://:${secret}@host:6379`, '/run/redis.sock']) {
       assert.strictEqual(redisUrlProblem(ok), null, ok);
@@ -213,7 +228,8 @@ describe('store 12: a --redisUrl is read one way, and what node_redis would send
       'unix, with a user and password': `unix://${user}:${secret}@${encoded}`,
       'a host given as a path, //': `//${at}/5`,
       'a host given as a path, /\\': `/\\${at}/5`,
-      'a database behind a dot segment': `redis://${at}/5/..`
+      'a database behind a dot segment': `redis://${at}/5/..`,
+      'a user with no password': `redis://${user}@${at}`
     };
     const wrong = [];
     try {

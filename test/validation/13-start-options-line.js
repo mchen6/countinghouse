@@ -106,13 +106,18 @@ describe('validation 13: the start line\'s options', () => {
 
   it('keeps --dbUrl under couchdb, without credentials', () => {
     const secret = `pw${'X'.repeat(8)}`;
+    // (a user is masked too: an old redis://<password>@host is read as a user)
+    const name = `us${'Y'.repeat(8)}`;
     cli.setOptions({workerThread: false, debug: true, authProvider: 'couchdb', dbUrl: `http://admin:${secret}@127.0.0.1:5984`,
-      redisUrl: `redis://user:${secret}@127.0.0.1:9749`});
-    const o = cli.getOptionsForLog();
+      redisUrl: `redis://${name}:${secret}@127.0.0.1:9749`});
+    let o = cli.getOptionsForLog();
     assert.ok('dbUrl' in o);
-    assert.ok(!JSON.stringify(o).includes(secret), JSON.stringify({dbUrl: o.dbUrl, redisUrl: o.redisUrl}));
+    assert.ok(![secret, name].some((s) => JSON.stringify(o).includes(s)), JSON.stringify({dbUrl: o.dbUrl, redisUrl: o.redisUrl}));
     assert.match(o.dbUrl, /127\.0\.0\.1:5984/);
     assert.match(o.redisUrl, /127\.0\.0\.1:9749/);
+    cli.setOptions({workerThread: false, redisUrl: `redis://${name}@127.0.0.1:9749`});
+    o = cli.getOptionsForLog();
+    assert.ok(!JSON.stringify(o).includes(name), o.redisUrl);
   });
 
   // A query may carry a password (node_redis takes ?password=), and a start
