@@ -263,9 +263,9 @@ describe('stdio 15: countinghouse_settings, spawned', function() {
   // ceiling: its true state and cause, never the child's (the Fable review of
   // #681, M2). The parent's read is the test's ceiling; the relaunched
   // child's is real (the preload stands aside there). A start under
-  // --permission by hand has no parent: it reads the ceiling itself (to serve
+  // --permission by hand, handed nothing, reads the ceiling itself (to serve
   // at all it needs reads above its install, lib/hardened-launch.js
-  // startProblem) and says its own line. The values applied are the same.
+  // startProblem) and says its own line. Both run the given value, 90 s.
   it('with --settingsFile, --hardened and --requestTimeout 90: the relaunched child says nothing, its parent says the ceiling\'s state; a start under --permission by hand says its own; both run 90', async function() {
     if (process.platform !== 'linux') this.skip();
     this.timeout(180000);

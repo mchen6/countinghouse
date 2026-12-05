@@ -371,14 +371,16 @@ function readStartCeiling() {
 var startCeiling;
 if (options.settingsTool === true) {
   var hardenedParent = (options.hardened === true && process.permission == null);
-  // The relaunched child is the process that took the parent's hand-over,
-  // validated (receive read and parsed it), not any start under --permission:
-  // one by hand has no parent, reads the ceiling itself and says its own
-  // line. The hand-over's marker is an environment variable, and it decides
-  // only whether this duplicate line prints: the values applied are the same
-  // either way, so it is no loosening by environment. A forged hand-over
-  // hides only that start's own line, and whoever can set it can already run
-  // anything (the threat baseline).
+  // The relaunched child is the process that took a hand-over, validated
+  // (receive read and parsed it), not any start under --permission: one by
+  // hand with none reads the ceiling itself and says its own line. The
+  // hand-over's marker is an environment variable, and a hand-over carries
+  // the ceiling the server goes by: whoever starts node --permission by hand
+  // with the marker and a descriptor of their own runs the server by the
+  // ceiling they hand it. The ceiling binds a server --hardened's first
+  // process relaunches, and one started without the permission model; who
+  // chooses a process's environment and descriptors already chooses how it
+  // starts (the threat baseline; docs/security-model.md).
   var hardenedChild = (options.hardened === true && process.permission != null && require('./lib/hardened-realpaths').received());
   var startSettings = require('./lib/settings-tool');
   startCeiling = readStartCeiling();

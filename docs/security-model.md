@@ -955,11 +955,14 @@ too), and the SQLite auth directory. With `--settingsFile`, the settings
 file's folder is granted read and write too, where the settings tool writes
 beside the file, but only when it is a folder of the file's own (a file in
 the store needs nothing more): a start is refused when that folder is a file
-system root, is or holds your home folder, is or holds countinghouse's
-installation, the module folder, the module data folder or the store, or is
-inside countinghouse's own code (the folders its package installs) or the
-code of its dependencies, each compared by its real path. The server then
-writes the file through that real path. This
+system root, has a `*` in its path, is or holds your home folder (the
+environment's and the account's), is or holds countinghouse's installation,
+the module folder or the module data folder, holds the store, is inside
+countinghouse's own code (the folders its package installs) or the code of
+its dependencies, or holds a link anywhere inside it. Each is compared by
+its real path and by the folder's identity, so one folder reached by two
+paths is still that folder. The server then writes the file through that
+real path. This
 applies to the whole process, **main thread included**, so it limits what
 any module can reach on the host even under `audit`, but cannot separate a
 module from countinghouse's own data in the directories the process may
@@ -1198,8 +1201,14 @@ and on Windows the PowerShell the ACL check needs). So the first process,
 before it relaunches the server, reads and checks the ceiling as any start
 does, and hands the server its read on the same channel as the real paths
 (file descriptor 3): a trusted ceiling's values, or why it can't be trusted
-or read. The server goes by that read and nothing else: never an
-environment variable or an argument. A hand-over that carries no ceiling, or
+or read. The server goes by that read and nothing else, never an argument.
+But an environment variable tells a relaunched server to read that
+descriptor, so whoever starts `node --permission` by hand, with that
+variable set and a descriptor of their own, runs the server under whatever
+ceiling they hand it. The ceiling binds a server the first process
+relaunches, and a server started without the permission model. It doesn't
+bind someone who starts the server by hand that way, who controls its
+environment and command line anyway. A hand-over that carries no ceiling, or
 one that is not a ceiling, fails closed (`SETTING_CEILING_HARDENED`); text
 that does not parse as a ceiling reads as one that cannot be trusted, never
 as no ceiling. The read is the start's, and the watch above reads the same
@@ -2289,11 +2298,13 @@ and the short list of what the in-process sandbox cannot give.
   symlinked `node_modules` work under `--hardened`, and pnpm installs work
   without it.
 - **`--hardened` and the settings file's folder.** Under `--hardened` with
-  `--moduleSandbox off`, any module can write the settings file, wherever it
-  sits: `--hardened` limits the server, and under `off` modules run with the
-  server's rights. A module could then change any module's settings, within
-  what each module declares and never past a value the operator's ceiling
-  fixes. Under `audit` and `enforce` no module can write it.
+  `--moduleSandbox off`, any module can write the settings file and the
+  history beside it, wherever they sit: `--hardened` limits the server, and
+  under `off` modules run with the server's rights. A module could then
+  change any module's settings, within what each module declares and never
+  past a value the operator's ceiling fixes, turn a module on or off (its
+  `enabled.*` row), and rewrite the history the confirm rule reads. Under
+  `audit` and `enforce` no module can write them.
   Under `--hardened`, a settings file's folder that also holds the
   `--remoteCredentials` file, a module-settings or module-policy file, the
   device config, the held-back list (`--heldBackFile`), module code

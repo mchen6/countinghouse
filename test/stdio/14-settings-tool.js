@@ -667,6 +667,11 @@ describe('stdio 14: countinghouse_settings', () => {
       assert.deepStrictEqual(runs(child(trustedAt({requestTimeout: 7000}), {requestTimeout: 7000, requestTimeoutGiven: true})), [7000, 16 * MiB, null]);
       assert.strictEqual(child(trustedAt({requestTimeout: 7000}), {requestTimeout: 90000, requestTimeoutGiven: true}).refusal,
         `--requestTimeout 90 is above the operator's ceiling (${F}): at most 7 seconds here`);
+      // the launcher is judged as any start too: nothing tells it apart, so no
+      // bound is passed on, and none refuses for not being whole seconds
+      assert.strictEqual(settingsTool.startLimits.length, 2);
+      assert.deepStrictEqual(runs(settingsTool.startLimits(trustedAt({requestTimeout: 2007}), o({}), {hardenedParent: true})), [2007, 16 * MiB, null],
+        'a launcher\'s start: the bound, never a refusal for a bound that isn\'t whole seconds');
     });
 
     // ch-local starts the runtime at its own timeout default, 60 s, with
@@ -883,9 +888,9 @@ describe('stdio 14: countinghouse_settings', () => {
       childProcess.spawn = (cmd, args) => {
         // (fd 3 records the events listened for: the hand-over's write has
         // its 'error' listener, lib/hardened-realpaths.js send)
-        const entry = {cmd, args, fd3: []};
+        const entry = {cmd, args, fd3: [], handed: null};
         spawned.push(entry);
-        return {stdio: [null, null, null, {on(event) { entry.fd3.push(event); }, end() {}}], on() {}, kill() {}};
+        return {stdio: [null, null, null, {on(event) { entry.fd3.push(event); }, end(text) { entry.handed = text; }}], on() {}, kill() {}};
       };
       fsBroker.serverLinkPlaces = () => ({});
       // hardened-launch keeps its own reference to spawn: a fresh load takes the stub
@@ -901,11 +906,11 @@ describe('stdio 14: countinghouse_settings', () => {
         .forEach((l) => process.removeListener(sig, l)));
     });
     // relaunch as a start with these arguments of its own -> the child's arguments
-    const relaunched = (own) => {
+    const relaunched = (own, ceiling, settingsFile) => {
       spawned = [];
       const argv = process.argv;
       process.argv = [process.execPath, ENTRY].concat(own);
-      try { launch.relaunch(FLAGS, {}); } finally { process.argv = argv; }
+      try { launch.relaunch(FLAGS, {}, ceiling, settingsFile); } finally { process.argv = argv; }
       assert.ok(spawned.length === 1 && spawned[0].cmd === process.execPath, `spawned ${spawned.length}`);
       assert.ok(spawned[0].fd3.includes('error'), `fd 3 listened for: ${JSON.stringify(spawned[0].fd3)}`);
       return spawned[0].args;
@@ -915,6 +920,15 @@ describe('stdio 14: countinghouse_settings', () => {
       for (const own of [['--stdio=true', '--', '--requestTimeout', '90'], ['--stdio=true', '--hardened', '--', 'x'], ['--hardened', '--stdio=true'], []]) {
         assert.deepStrictEqual(relaunched(own), FLAGS.concat(process.execArgv, [ENTRY], own), JSON.stringify(own));
       }
+    });
+
+    it('a trusted bound under the defaults and the settings file go on fd 3, never as arguments', () => {
+      const ceiling = {state: 'trusted', file: '/etc/countinghouse/ceiling.json', text: '{"version":1,"requestTimeout":7}'};
+      const own = ['--stdio=true', '--hardened'];
+      assert.deepStrictEqual(relaunched(own, ceiling, path.join(path.parse(process.cwd()).root, 'conf', 's.json')), FLAGS.concat(process.execArgv, [ENTRY], own));
+      const handed = Object.values(JSON.parse(spawned[0].handed));
+      assert.ok(handed.some((v) => JSON.stringify(v) === JSON.stringify(ceiling)), spawned[0].handed);
+      assert.ok(handed.includes(path.join(path.parse(process.cwd()).root, 'conf', 's.json')), spawned[0].handed);
     });
   });
 

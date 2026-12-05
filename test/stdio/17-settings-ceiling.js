@@ -355,7 +355,9 @@ describe('stdio 17: the operator\'s ceiling (part 3, section 4)', () => {
 
     it('a process that took no hand-over reads the ceiling itself', () => {
       assert.strictEqual(require('../../lib/hardened-realpaths').received(), false);
-      assert.ok(['none', 'trusted', 'untrusted'].includes(readCeiling({file: path.join(os.tmpdir(), 'ch-no-such-dir', 'ceiling.json')}).state));
+      // (a file that isn't there, read here: no ceiling, never the hand-over's
+      // "handed the server no ceiling")
+      assert.deepStrictEqual(readCeiling({file: path.join(os.tmpdir(), 'ch-no-such-dir', 'ceiling.json')}), {state: 'none'});
     });
   });
 });

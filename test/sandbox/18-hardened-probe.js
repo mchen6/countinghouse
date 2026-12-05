@@ -6,6 +6,7 @@
 // message instead of failing later (user decision, 2026-11-04).
 const assert = require('assert');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const hardened = require('../../lib/hardened-launch');
 const {mkdtemp} = require('../helpers/test-tmp');
@@ -124,13 +125,17 @@ describe('sandbox 18: --hardened grant probe', function() {
       base = mkdtemp('settings-folder-');
       for (const d of ['install', 'modules', 'data', 'store', 'conf']) fs.mkdirSync(path.join(base, d));
       // (the installation's shipped folders, as its package.json lists them)
-      fs.writeFileSync(path.join(base, 'install', 'package.json'), JSON.stringify({name: 'countinghouse', files: ['framework.js', 'bin/', 'lib/']}));
+      fs.writeFileSync(path.join(base, 'install', 'package.json'), JSON.stringify({name: 'countinghouse', files: ['framework.js', 'bin/', 'lib/', 'spec/schema.json']}));
       const options = {modulePath: path.join(base, 'modules'), moduleDataPath: path.join(base, 'data'), store: 'local', storePath: path.join(base, 'store'),
         authConfigPath: path.join(base, 'keys', 'auth.json')};
       return {options, install: path.join(base, 'install')};
     };
     const folder = (options, install, settingsFile, home = path.join(base, 'no-home'), codeRoots = []) =>
-      hardened.settingsFolder(Object.assign({}, options, {settingsFile}), install, base, fs.realpathSync.native, {homedir: () => home, codeRoots});
+      hardened.settingsFolder(Object.assign({}, options, {settingsFile}), install, base, fs.realpathSync.native, {homedirs: () => [home], codeRoots});
+    // what a folder of its own is granted: the folder, and the file through it
+    const granted = (dir, name = 's.json') => ({dir, refusal: null, file: path.join(dir, name)});
+    // (a folder link: a junction on Windows, which needs no privilege)
+    const dirLink = (target, p) => fs.symlinkSync(target, p, process.platform === 'win32' ? 'junction' : 'dir');
     const refusedAs = (r, said) => {
       assert.strictEqual(r.dir, null, JSON.stringify(r));
       assert.ok(typeof(r.refusal) === 'string' && r.refusal.startsWith('--hardened: the settings file\'s folder, '), JSON.stringify(r));
@@ -144,14 +149,14 @@ describe('sandbox 18: --hardened grant probe', function() {
       assert.ok(flags.includes(`--allow-fs-write=${conf}`) && flags.includes(`--allow-fs-read=${conf}`), flags.join(' '));
       const none = hardened.permissionFlags(options, install, base);
       assert.ok(!none.some((f) => f.endsWith(`=${conf}`)), none.join(' '));
-      assert.deepStrictEqual(folder(options, install, null), {dir: null, refusal: null});
+      assert.deepStrictEqual(folder(options, install, null), {dir: null, refusal: null, file: null});
     });
 
     it('a settings file in the store needs nothing more: the store is granted already', () => {
       const {options, install} = layout();
       fs.mkdirSync(path.join(base, 'store', 'inner'));
       for (const f of [path.join(base, 'store', 'settings.json'), path.join(base, 'store', 'inner', 'settings.json')]) {
-        assert.deepStrictEqual(folder(options, install, f), {dir: null, refusal: null}, f);
+        assert.deepStrictEqual(folder(options, install, f), {dir: null, refusal: null, file: f}, f);
         const flags = hardened.permissionFlags(Object.assign({}, options, {settingsFile: f}), install, base);
         assert.deepStrictEqual(flags.filter((x) => x.startsWith('--allow-fs-write=')),
           hardened.permissionFlags(options, install, base).filter((x) => x.startsWith('--allow-fs-write=')), f);
@@ -168,7 +173,7 @@ describe('sandbox 18: --hardened grant probe', function() {
         `holds your home folder, ${fs.realpathSync.native(path.join(base, 'conf', 'me'))}`);
       // a folder inside the home folder is the usual place, and is granted
       assert.deepStrictEqual(folder(options, install, path.join(base, 'conf', 'me', 'settings.json'), path.join(base, 'conf')),
-        {dir: fs.realpathSync.native(path.join(base, 'conf', 'me')), refusal: null});
+        granted(fs.realpathSync.native(path.join(base, 'conf', 'me')), 'settings.json'));
     });
 
     it('refuses a folder that is, or is inside, the installation\'s code or a dependency\'s code root: write there could rewrite the runtime\'s own code', () => {
@@ -180,7 +185,7 @@ describe('sandbox 18: --hardened grant probe', function() {
       refusedAs(folder(options, install, path.join(install, 'bin', 's.json')), 'is the countinghouse installation\'s code');
       refusedAs(folder(options, install, path.join(install, 'node_modules', 'ajv', 's.json')), `is inside the countinghouse installation's code, ${real(path.join(install, 'node_modules'))}`);
       // a folder the package doesn't ship holds none of its code (a checkout's test/.tmp)
-      assert.deepStrictEqual(folder(options, install, path.join(install, 'notes', 's.json')), {dir: real(path.join(install, 'notes')), refusal: null});
+      assert.deepStrictEqual(folder(options, install, path.join(install, 'notes', 's.json')), granted(real(path.join(install, 'notes'))));
       fs.mkdirSync(path.join(base, 'dep', 'inner'), {recursive: true});
       const dep = [real(path.join(base, 'dep'))];
       refusedAs(folder(options, install, path.join(base, 'dep', 'inner', 's.json'), undefined, dep), `is inside a dependency of the countinghouse installation, ${dep[0]}`);
@@ -198,7 +203,7 @@ describe('sandbox 18: --hardened grant probe', function() {
       } finally { identity.codeRootsFor = saved; }
       // a folder inside the module folder or the module data folder stays granted (the owner's ruling)
       fs.mkdirSync(path.join(base, 'modules', 'own'));
-      assert.deepStrictEqual(folder(options, install, path.join(base, 'modules', 'own', 's.json')), {dir: real(path.join(base, 'modules', 'own')), refusal: null});
+      assert.deepStrictEqual(folder(options, install, path.join(base, 'modules', 'own', 's.json')), granted(real(path.join(base, 'modules', 'own'))));
       // a package.json that can't be read refuses: fail closed
       fs.rmSync(path.join(install, 'package.json'));
       const r = folder(options, install, path.join(install, 'notes', 's.json'));
@@ -240,7 +245,95 @@ describe('sandbox 18: --hardened grant probe', function() {
       fs.symlinkSync(path.join(base, 'modules'), path.join(base, 'to-modules'));
       refusedAs(folder(options, install, path.join(base, 'to-modules', 's.json')), 'is the module folder (--modulePath)');
       fs.symlinkSync(path.join(base, 'conf'), path.join(base, 'to-conf'));
-      assert.deepStrictEqual(folder(options, install, path.join(base, 'to-conf', 's.json')), {dir: fs.realpathSync.native(path.join(base, 'conf')), refusal: null});
+      assert.deepStrictEqual(folder(options, install, path.join(base, 'to-conf', 's.json')), granted(fs.realpathSync.native(path.join(base, 'conf'))));
+    });
+
+    it('refuses a folder that holds a link anywhere inside it, naming the link: write through it would reach wherever it leads', () => {
+      const {options, install} = layout();
+      const conf = fs.realpathSync.native(path.join(base, 'conf'));
+      // (a folder link: conf/rt -> the installation, then conf/rt/lib/x.js)
+      dirLink(install, path.join(conf, 'rt'));
+      refusedAs(folder(options, install, path.join(conf, 's.json')), `holds a link, ${path.join(conf, 'rt')}`);
+      fs.unlinkSync(path.join(conf, 'rt'));
+      // deep inside, a link to a folder outside
+      fs.mkdirSync(path.join(conf, 'a', 'b'), {recursive: true});
+      dirLink(path.join(base, 'data'), path.join(conf, 'a', 'b', 'deep'));
+      refusedAs(folder(options, install, path.join(conf, 's.json')), `holds a link, ${path.join(conf, 'a', 'b', 'deep')}`);
+      fs.unlinkSync(path.join(conf, 'a', 'b', 'deep'));
+      assert.deepStrictEqual(folder(options, install, path.join(conf, 's.json')), granted(conf));
+      // a file link too (one the settings tool could write through), where this system makes one
+      if (process.platform === 'win32') return;
+      fs.writeFileSync(path.join(base, 'outside.txt'), '');
+      fs.symlinkSync(path.join(base, 'outside.txt'), path.join(conf, 'a', 'f'));
+      refusedAs(folder(options, install, path.join(conf, 's.json')), `holds a link, ${path.join(conf, 'a', 'f')}`);
+    });
+
+    it('a file the installation\'s package ships protects its folder: <install>/spec, where spec/schema.json is', () => {
+      const {options, install} = layout();
+      const real = (p) => fs.realpathSync.native(p);
+      fs.mkdirSync(path.join(install, 'spec', 'inner'), {recursive: true});
+      refusedAs(folder(options, install, path.join(install, 'spec', 's.json')), 'is the countinghouse installation\'s code');
+      refusedAs(folder(options, install, path.join(install, 'spec', 'inner', 's.json')), `is inside the countinghouse installation's code, ${real(path.join(install, 'spec'))}`);
+      // a file at the top (framework.js) makes no folder of the installation its code
+      fs.mkdirSync(path.join(install, 'notes'));
+      assert.deepStrictEqual(folder(options, install, path.join(install, 'notes', 's.json')), granted(real(path.join(install, 'notes'))));
+    });
+
+    it('the home folder is the account\'s as well as the environment\'s: an environment variable only adds a home; none found refuses', () => {
+      const {options, install} = layout();
+      let account;
+      try { account = os.userInfo().homedir; } catch (e) { account = null; }
+      const saved = {HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE};
+      const at = (v) => { for (const k of ['HOME', 'USERPROFILE']) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } };
+      const restore = () => { for (const k of ['HOME', 'USERPROFILE']) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; } };
+      const byDefault = (file) => hardened.settingsFolder(Object.assign({}, options, {settingsFile: file}), install, base);
+      try {
+        // the environment's home (os.homedir), by default
+        at(path.join(base, 'conf'));
+        refusedAs(byDefault(path.join(base, 'conf', 's.json')), 'is your home folder');
+        // the account's, with the environment naming another, one not there
+        at(path.join(base, 'no-home'));
+        if (account != null && fs.existsSync(account)) refusedAs(byDefault(path.join(account, 's.json')), 'is your home folder');
+      } finally { restore(); }
+      // neither found: refused, with why
+      const r = hardened.settingsFolder(Object.assign({}, options, {settingsFile: path.join(base, 'conf', 's.json')}), install, base, fs.realpathSync.native, {homedirs: () => []});
+      assert.ok(r.dir === null && r.refusal === '--hardened: no home folder could be found (neither the environment nor the account names one), so the settings file\'s folder can\'t be checked before it is granted write: the start is refused', JSON.stringify(r));
+    });
+
+    it('compares folders by identity too: one folder under two paths the real paths don\'t join (a bind mount) is still that folder', () => {
+      const {options, install} = layout();
+      // (the folder's path taken as given, standing in for a second real path)
+      const asGiven = (o, file) => hardened.settingsFolder(Object.assign({}, o, {settingsFile: file}), install, base, (p) => path.resolve(p), {homedirs: () => [path.join(base, 'no-home')]});
+      dirLink(path.join(base, 'modules'), path.join(base, 'alias'));
+      refusedAs(asGiven(options, path.join(base, 'alias', 's.json')), 'is the module folder (--modulePath)');
+      fs.mkdirSync(path.join(base, 'conf', 'm'));
+      dirLink(path.join(base, 'conf'), path.join(base, 'alias-conf'));
+      refusedAs(asGiven(Object.assign({}, options, {modulePath: path.join(base, 'conf', 'm')}), path.join(base, 'alias-conf', 's.json')),
+        `holds the module folder (--modulePath), ${fs.realpathSync.native(path.join(base, 'conf', 'm'))}`);
+      fs.mkdirSync(path.join(install, 'lib', 'inner'), {recursive: true});
+      dirLink(path.join(install, 'lib'), path.join(base, 'alias-lib'));
+      refusedAs(asGiven(options, path.join(base, 'alias-lib', 'inner', 's.json')),
+        `is inside the countinghouse installation's code, ${fs.realpathSync.native(path.join(install, 'lib'))}`);
+    });
+
+    it('refuses a folder whose real path holds a *: Node\'s --allow-fs-write reads it as a wildcard', function() {
+      if (process.platform === 'win32') this.skip();
+      const {options, install} = layout();
+      fs.mkdirSync(path.join(base, 'a*b'));
+      refusedAs(folder(options, install, path.join(base, 'a*b', 's.json')), 'holds a * in its path, which Node\'s --allow-fs-write reads as a wildcard');
+    });
+
+    it('a settings file in the store by another spelling is reached through the store\'s own, which is granted', () => {
+      const {options, install} = layout();
+      fs.mkdirSync(path.join(base, 'store', 'inner'));
+      dirLink(path.join(base, 'store'), path.join(base, 'to-store'));
+      const viaLink = Object.assign({}, options, {storePath: path.join(base, 'to-store')});
+      const real = path.join(fs.realpathSync.native(path.join(base, 'store')), 'inner', 's.json');
+      assert.deepStrictEqual(folder(viaLink, install, real), {dir: null, refusal: null, file: path.join(base, 'to-store', 'inner', 's.json')});
+      const out = {};
+      const flags = hardened.permissionFlags(Object.assign({}, viaLink, {settingsFile: real}), install, base, undefined, out);
+      assert.strictEqual(out.settingsFile, path.join(base, 'to-store', 'inner', 's.json'));
+      assert.ok(!flags.some((f) => f.startsWith('--allow-fs-write=') && f.includes('inner')), flags.join(' '));
     });
 
     it('a real path that can\'t be read refuses the start, naming which', () => {

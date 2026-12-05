@@ -9,9 +9,9 @@
 // - a reread of a module's settings (the settings tool's write);
 // and the listing (get) says how each module setting changes by that read.
 // The server's call cap, not given, starts as at any start, by that read: 60 s
-// without a ceiling, never above a trusted one's bound (a bound from 30 s up
-// reaches it only so: the parent's flag carries one under 30 s), and 30 s when
-// the read can't be trusted (fail closed). Before, 30 s whatever the read.
+// without a ceiling, never above a trusted one's bound, whatever that bound
+// (no flag from the parent carries one), and 30 s when the read can't be
+// trusted (fail closed). Before, 30 s whatever the read.
 // Before, the server's own read was refused (ERR_ACCESS_DENIED), so all three
 // failed closed under any ceiling, none included (SETTING_CEILING_HARDENED). The
 // parent is given the test's ceiling (test/fixtures/ceiling-preload.js, which
