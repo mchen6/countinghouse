@@ -706,6 +706,36 @@ describe('fs-broker 48: a read-only root inside a writable root is pinned there'
         });
       });
 
+      // (a namespace whose paths are in another form than the host's, as the tests build:
+      // the host answers in its own form, which is no place for a path in
+      // the other's, so a path not there is kept as written, as before --
+      // the host's answers emulated, so this runs everywhere)
+      describe('a namespace for another system than the host\'s, the host\'s answers stubbed', () => {
+        const other = WIN ? {platform: 'linux', top: '/', base: '/m/', answer: 'C:\\'} : {platform: 'win32', top: 'D:\\', base: 'D:\\m\\', answer: '/'};
+        const at = (n) => other.base + n;
+        let was = null;
+        before(() => {
+          was = {realpath: fsp.realpath, lstat: fsp.lstat};
+          const gone = (q) => Promise.reject(Object.assign(new Error(`ENOENT, stubbed: ${q}`), {code: 'ENOENT'}));
+          const ours = (q) => typeof(q) === 'string' && (q.startsWith(other.base) || q === other.base.slice(0, -1));
+          fsp.realpath = (q, ...rest) => (q === other.top ? Promise.resolve(other.answer) : ours(q) ? gone(q) : was.realpath(q, ...rest));
+          fsp.lstat = (q, ...rest) => (ours(q) ? gone(q) : was.lstat(q, ...rest));
+        });
+        after(() => {
+          fsp.realpath = was.realpath;
+          fsp.lstat = was.lstat;
+        });
+
+        it('a root not there is kept as written, not placed by the host\'s answer for a folder above it', async() => {
+          const ns = createNamespace({moduleRoot: at('mod'), dataDir: at('data'), tmpDir: at('tmp'), mode, platform: other.platform,
+            declared: [{path: at('w'), access: 'rw'}], protectedPaths: []});
+          await ns.prepare();
+          assert.deepStrictEqual([ns.refused, ns.refusedAtStart, ns.pinned], [[], [], []]);
+          assert.deepStrictEqual(ns.roots.map((r) => r.real), [at('mod'), at('data'), at('tmp'), at('w')]);
+          assert.strictEqual((ns.rootForReal(`${at('data')}${other.base.slice(-1)}x`) || {}).name, 'data');
+        });
+      });
+
       // (outside every writable root, a walk that couldn't be finished may
       // lead into one; past a file, it can't)
       it('an inner root whose path can\'t be checked, inside no writable root, is refused; one past a file is not', async function() {
