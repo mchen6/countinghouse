@@ -518,7 +518,8 @@ if (options.hardened === true && process.permission == null) {
   try {
     hardenedFlags = hardenedLaunch.permissionFlags(options, __dirname, process.cwd(), realpathRecorder.realpath, hardenedGranted);
   } catch (e) {
-    // the settings file's folder, which may not be granted write
+    // a path it may not grant (the settings file's folder; a * in any
+    // granted path): said as it is
     if (e == null || typeof(e.refusal) !== 'string') throw e;
     console.error(e.refusal);
     process.exit(2);

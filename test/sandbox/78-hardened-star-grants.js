@@ -3,10 +3,10 @@
 // --allow-fs-write), and Node reads everything from a * on in such a path as
 // a wildcard: a grant on /srv/ch/data* reaches /srv/ch/data-other and
 // /srv/ch/database too. So no granted path may hold one: the start is
-// refused, naming what gave the path -- an option and the path the operator
-// gave it, or, for a dependency of the installation found by its real path,
-// its kind alone, never a path under it. A folder the start would make is
-// refused before it is made.
+// refused, naming what gave the path -- an option and the path it resolves
+// to, or, for a dependency of the installation found by its real path, its
+// kind alone, never a path under it. A folder the start would make is refused
+// before it is made when its own path holds the *.
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
