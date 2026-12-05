@@ -128,5 +128,20 @@ describe('validation 38: no server a test starts outlives its file', function() 
     assert.ok(typeof helper.stopOn === 'function' && typeof helper.stopAll === 'function');
   });
 
+  // (test3.js to test7.js fork their server themselves: track() records it with the helper's own, so stopOn(port), the
+  // exit-time stop and the root afterAll cover it; and the root afterAll can wait on stopAll's answer)
+  it('a process a file spawned itself is stopped, and waited for, once track() records it', async () => {
+    const helper = require('../helpers/sandbox-server');
+    assert.ok(typeof helper.track === 'function', 'track() is there');
+    const proc = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {detached: true, stdio: 'ignore', windowsHide: true});
+    try {
+      assert.ok(helper.track(proc, HELD_PORT) === proc);
+      await helper.stopOn(HELD_PORT);
+      assert.ok(proc.exitCode != null || proc.signalCode != null, 'stopped, and its exit waited for');
+    } finally {
+      killAll([proc.pid]);
+    }
+  });
+
   trees.hooks();
 });

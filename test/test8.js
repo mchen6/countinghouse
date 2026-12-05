@@ -22,6 +22,9 @@ const peerChannelTestFiles = fs.readdirSync(`${__dirname}/direct-peer-channels`)
 global.COUNTINGHOUSE_TEST8_PARTS = true;
 
 describe("Test started in COUNTINGHOUSE multi-thread mode with --directPeerChannels", () => {
+  // (kept for after(): the private home is removed once the run ends, so the
+  // server's exit is waited for, bounded, after its /shutdown)
+  let server = null;
   before(function (done) {
     this.timeout(0);
     console.log('starting countinghouse...');
@@ -29,7 +32,7 @@ describe("Test started in COUNTINGHOUSE multi-thread mode with --directPeerChann
     // window open 2 s, whatever the boot time (lib/module-manager.js restartModule).
     process.env.COUNTINGHOUSE_TEST_RESTART_HOLD_MS = '2000';
     process.env.COUNTINGHOUSE_TEST_RESTART_HOLD_MODULE = 'echo-device-module';
-    const server = exec(`"./bin/countinghouse" --workerThread --debug --bindAddr 127.0.0.1 --port ${testPort(9527)}${redisFlag()} --debugKey aabbcc --directPeerChannels --loadModule ./pre-installed-packages/echo-device-module --loadModule ./pre-installed-packages/echo-device-client-module`, (err, stdout, stderr) =>{console.log(err)});
+    server = exec(`"./bin/countinghouse" --workerThread --debug --bindAddr 127.0.0.1 --port ${testPort(9527)}${redisFlag()} --debugKey aabbcc --directPeerChannels --loadModule ./pre-installed-packages/echo-device-module --loadModule ./pre-installed-packages/echo-device-client-module`, (err, stdout, stderr) =>{console.log(err)});
     waitForReady(server, done);
   });
 
@@ -58,12 +61,15 @@ describe("Test started in COUNTINGHOUSE multi-thread mode with --directPeerChann
     require(`./direct-peer-channels/${file}`);
   });
 
-  after((done) => {
+  after(function (done) {
+    this.timeout(15000);
     console.log('test ended');
+    const gone = (server == null || server.exitCode != null || server.signalCode != null) ? Promise.resolve()
+      : new Promise((resolve) => { server.once('exit', resolve); setTimeout(resolve, 5000).unref(); });
     request(url).post('/shutdown')
     .set('X-CH-Key', 'aabbcc') // /shutdown is now admin-gated (lib/routes/admin-only.js) -- this server's --debugKey
     .end(() => {
-      done();
+      gone.then(() => done());
     });
   });
 });

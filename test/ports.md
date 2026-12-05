@@ -29,6 +29,7 @@ new port adds its row here in the same PR, so the next allocation is a diff.
 | 9834–9839 | B (2026-11-27): validation 38, sandbox 73, auth 64 and 65 |
 | 9840–9849 | B (2026-11-27): questions 09; metering 07 (9843, 9844); usage 30 (9845, 9846); usage 31 (9847, 9848, 9849) |
 | 9840–9849 | B (2026-11-27): questions 09; metering 07 (9843, 9844); usage 30 (9845, 9846) |
+| 9860–9869 | B (2026-12-04): fs-broker 46 (9860) |
 | 10840–10849 | C: run-local with CH_TEST_PORT_BASE=10840, its servers and its private Redis (10849) (2026-11-16) |
 
 ## By file
@@ -116,6 +117,7 @@ one) as well as the ports it binds.
 | `test/fs-broker/14-hoisted-install.js` | 9633 |
 | `test/fs-broker/29-handle-stream-close.js` | 9758 |
 | `test/fs-broker/45-write-positions.js` | 9731 |
+| `test/fs-broker/46-private-home.js` | 9860 |
 | `test/job-control/test001.js` | 9527 |
 | `test/load-module/test001.js` | 9527 |
 | `test/load-module/test002.js` | 9527 |
