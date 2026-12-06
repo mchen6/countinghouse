@@ -411,3 +411,54 @@ describe('fs-broker 50: an operator\'s link that comes back by ".." from a name 
     });
   }
 });
+
+// A root's own way read as text (rootChain), with the platform given: on
+// Windows a name of dots and spaces counts as "..", a drive's path as Node
+// writes it (\\?\C:\...) is read as that drive's, and any other absolute or
+// drive-relative form counts as a way that can't be read: answered as
+// outside. The looks are stubbed, in the hooks.
+describe('fs-broker 50: a root\'s own way read as text, by platform (rootChain)', () => {
+  let own;
+  let tree;
+  before(() => {
+    own = {lstat: fsp.lstat, readlink: fsp.readlink};
+    const look = (p) => {
+      const at = tree[p];
+      if (at == null) return Promise.reject(Object.assign(new Error('not there'), {code: 'ENOENT'}));
+      return Promise.resolve(at);
+    };
+    fsp.lstat = (p) => look(String(p)).then((at) => ({isSymbolicLink: () => at.link != null, isDirectory: () => at.dir === true}));
+    fsp.readlink = (p) => look(String(p)).then((at) => (at.link != null ? at.link : Promise.reject(Object.assign(new Error('not a link'), {code: 'EINVAL'}))));
+  });
+  after(() => Object.assign(fsp, own));
+  const chain = (win32, real, links) => {
+    const dir = {dir: true};
+    tree = win32 ?
+      {'C:\\W': dir, 'C:\\W\\real': dir, 'C:\\W\\real\\cache': dir, 'C:\\real': dir, 'C:\\real\\cache': dir, 'C:\\decl': dir, 'C:\\decl\\cache': dir} :
+      {'/W': dir, '/W/real': dir, '/W/real/cache': dir, '/decl': dir, '/decl/cache': dir};
+    for (const [at, link] of Object.entries(links)) tree[at] = {link};
+    const self = {ns: {win32, hostPath: win32 ? path.win32 : path.posix}};
+    return FsBroker.prototype.rootChain.call(self, {real});
+  };
+  const outside = {lands: null, dotDot: true};
+
+  it('on Windows, a name of dots and spaces counts as ".."', async () => {
+    for (const link of ['.. \\decl', '...\\decl', '. .\\decl', 'real\\..\\..\\decl']) {
+      assert.deepStrictEqual(await chain(true, 'C:\\W\\l\\cache', {'C:\\W\\l': link}), outside, link);
+    }
+    // (on POSIX such a name is a name: not there, the way ends)
+    assert.deepStrictEqual(await chain(false, '/W/l/cache', {'/W/l': '.. /decl'}), {lands: null, dotDot: false});
+  });
+
+  it('on Windows, a drive\'s path as Node writes it is read as that drive\'s', async () => {
+    assert.deepStrictEqual(await chain(true, 'C:\\W\\l\\cache', {'C:\\W\\l': '\\\\?\\C:\\real'}), {lands: 'C:\\real\\cache', dotDot: false});
+    assert.deepStrictEqual(await chain(true, 'C:\\W\\l\\cache', {'C:\\W\\l': 'C:\\real'}), {lands: 'C:\\real\\cache', dotDot: false});
+    assert.deepStrictEqual(await chain(true, 'C:\\W\\l\\cache', {'C:\\W\\l': 'real'}), {lands: 'C:\\W\\real\\cache', dotDot: false});
+  });
+
+  it('on Windows, any other absolute or drive-relative form is a way that can\'t be read: outside', async () => {
+    for (const link of ['\\real', '\\\\?\\UNC\\server\\share', '\\\\server\\share\\real', '\\\\.\\C:\\real', 'D:real', 'real\\x:y']) {
+      assert.deepStrictEqual(await chain(true, 'C:\\W\\l\\cache', {'C:\\W\\l': link}), outside, link);
+    }
+  });
+});
