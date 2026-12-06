@@ -2341,9 +2341,13 @@ and the short list of what the in-process sandbox cannot give.
   stuck worker doesn't end it: the restarted worker's calls in those folders
   wait for it, as another worker's calls would. Its start waits up to 70 s
   for it in all. Past that, under `audit` the start goes on; under
-  `enforce` it is refused with `MODULE_START_WAITING` (retryable: a load or
-  a restart of the module is tried again after its backoff, and this never
-  counts toward suspending the module; meanwhile a reloaded module's tools
+  `enforce` it is refused with `MODULE_START_WAITING` (retryable: a
+  restart, a load or reload by `/load-module` or `/reload-module`, and a
+  module of the startup list are tried again after their backoff, and this
+  never counts toward suspending the module; a load the control channel
+  makes, as ch-local's does when it applies a change to a home's packs while
+  the runtime runs, is taken back instead and not tried again; meanwhile a
+  reloaded module's tools
   stay listed and answer `MODULE_RESTARTING` with the time of the next
   attempt. A per-session module's worker for a new session isn't started
   either: that session's calls answer `SESSION_WORKER_NOT_STARTED`

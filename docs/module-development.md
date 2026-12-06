@@ -1246,7 +1246,11 @@ is caught and logged, and does not end the worker). Then:
   earlier worker left running (one stuck on a hung network mount, say), by
   a call still running in another module that declares the same folder, or
   while such a module checks the folder at its own start. The runtime tries
-  a load again by itself; meanwhile a reloaded module's tools stay listed
+  the load again by itself, unless the load came over the control channel,
+  as ch-local's does when it applies a change to a home's packs while the
+  runtime runs (then the load is taken back, the change that asked for it is
+  refused, and its caller may retry); meanwhile a reloaded module's tools
+  stay listed
   and answer `MODULE_RESTARTING` with the time of the next attempt, and a
   module loading for the first time has none listed until it starts. This
   never counts toward suspending your module. Retry shortly. A per-session

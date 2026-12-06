@@ -23,15 +23,23 @@ describe('sandbox 84: a load refused for a walk still waiting is tried again by 
     cli.setOptions({workerThread: true, moduleSandbox: 'enforce'});
   });
   after(() => restore(keptOptions));
+  // a row's stubs and options put back, if its own callback did not
+  let undo = null;
+  afterEach(() => {
+    if (undo != null) undo();
+    undo = null;
+  });
 
   const {deviceIDForName} = require('../../lib/call-address');
   const NAME = 'ch-wait-x';
   const SPEC = {deviceID: 'D-w', friendlyName: NAME};
   const PKG = {name: NAME, version: '2.0.0'};
   // a module manager with a fake clock: each start answers from `answers`
-  // ('wait' refused, 'ok' started), recording what it was asked to start
-  // (pins: the spawn pins the module's device IDs before its walk, as the
-  // real one does: pinnedDeviceIDs and the back map, pinnedDevicePackages)
+  // ('wait' refused for the walk, 'refused' by the sandbox, 'failed' as a
+  // worker that died loading, 'ok' started), recording what it was asked to
+  // start (pins: the spawn pins the module's device IDs before its walk, by
+  // the real spawn's rule: pinnedDeviceIDs, then the back map,
+  // pinnedDevicePackages, by ModuleManager.repinAtSpawn)
   function runtime(answers, {pins = false} = {}) {
     let now = 0;
     const timers = [];
@@ -47,10 +55,12 @@ describe('sandbox 84: a load refused for a walk still waiting is tried again by 
       if (pins) {
         mm.pinnedFriendlyNames[name] = name;
         mm.pinnedDeviceIDs[name] = new Set([deviceIDForName(name)]);
-        for (const id of mm.pinnedDeviceIDs[name]) mm.pinnedDevicePackages.set(id, name);
+        ModuleManager.repinAtSpawn(mm, name, operator === true);
       }
       const a = answers.shift();
       if (a === 'wait') return cb(new CountinghouseError('MODULE_START_WAITING'));
+      if (a === 'refused') return cb(new CountinghouseError('MODULE_SANDBOX_REFUSED'));
+      if (a === 'failed') return cb(new CountinghouseError('LOAD_MODULE_FAIL'));
       mm.supervisor.track(name, {modulePath, version});
       return cb(null, {hostModuleName: name});
     };
@@ -163,6 +173,12 @@ describe('sandbox 84: a load refused for a walk still waiting is tried again by 
       assert.strictEqual(refused.mm.supervisor.status(NAME).state, 'restarting');
       assert.strictEqual(new DeviceManager(refused.mm).moduleOfDevice(deviceIDForName(NAME)), null, 'after a refused retry');
       const never = runtime([]);
+      // REST, the route its pin decides: the same answer as for a device
+      // never hosted, byte for byte
+      const restA = await rest(refused.mm, deviceIDForName(NAME));
+      const restB = await rest(never.mm, deviceIDForName(NAME));
+      assert.strictEqual(restB.status, 404, JSON.stringify(restB));
+      assert.deepStrictEqual(restA, restB);
       for (const tool of ['ch_wait_x_svc_run', 'ch-wait-x', NAME]) {
         const a = await call(refused.mm, tool);
         const b = await call(never.mm, tool);
@@ -177,6 +193,72 @@ describe('sandbox 84: a load refused for a walk still waiting is tried again by 
     }
   });
 
+  // POST /devices/<id>/invoke-action, by the real route, its key granted
+  // every device (userAuth passed): {status, body}. A call the route lets
+  // through is answered as the dispatch answers a device out of the map,
+  // DEVICE_NOT_FOUND (lib/device-manager.js workerFor's caller).
+  const rest = (mm, deviceID) => {
+    const express = require('express');
+    const request = require('supertest');
+    const Session = require('../../lib/session');
+    const DeviceManager = require('../../lib/device-manager');
+    const cdif = {deviceManager: new DeviceManager(mm),
+      invokeDeviceAction: (id, svc, act, args, session) => session.callbackWithoutTimer(new CountinghouseError('DEVICE_NOT_FOUND', id)),
+      rateLimit: (key, cb) => cb(null, {limited: false})};
+    const app = express();
+    app.use(express.json());
+    app.use('/devices/:deviceID', (req, res, next) => { req.session = new Session(req, res, 'u', 'k', 0, req.params.deviceID, null, null); next(); },
+      express.Router({mergeParams: true}).use('/invoke-action', require('../../lib/routes/invoke-action')(null, cdif)));
+    return request(app).post(`/devices/${deviceID}/invoke-action`).send({serviceID: 'urn:x:svc', actionName: 'run', input: {}})
+      .then((r) => ({status: r.status, body: r.body}));
+  };
+
+  // (every refusal of a retry, not only one for a walk: the spawn pinned the
+  // module's IDs again, and a module whose first load never started is
+  // answered as one never hosted, retried or suspended)
+  [['refused', 'suspended'], ['failed', 'restarting']].forEach(([answer, state]) => {
+    it(`a first load refused for its walk, then a retry ${answer === 'refused' ? 'the sandbox refuses' : 'whose worker died loading'}: its device ID resolves to no module, by REST too`, async () => {
+      const kept = snapshot();
+      cli.setOptions({workerThread: true, moduleSandbox: 'enforce', redisUrl: 'redis://127.0.0.1:1'});
+      cli.debug = true;
+      try {
+        const r = runtime(['wait', answer], {pins: true});
+        await quiet(async () => {
+          await load(r.mm);
+          r.fire();
+        });
+        assert.strictEqual(r.starts.length, 2, 'the retry ran');
+        assert.strictEqual(r.mm.supervisor.status(NAME).state, state);
+        const DeviceManager = require('../../lib/device-manager');
+        assert.strictEqual(new DeviceManager(r.mm).moduleOfDevice(deviceIDForName(NAME)), null);
+        assert.deepStrictEqual(await rest(r.mm, deviceIDForName(NAME)), await rest(runtime([]).mm, deviceIDForName(NAME)));
+      } finally {
+        restore(kept);
+      }
+    });
+  });
+
+  it('a retry\'s spawn never takes back an ID another module pinned meanwhile; an operator\'s load does', async () => {
+    const r = runtime(['wait', 'wait', 'ok'], {pins: true});
+    const id = deviceIDForName(NAME);
+    await quiet(async () => {
+      await load(r.mm);
+      // another module pins the same ID while this one waits
+      r.mm.pinnedDevicePackages.set(id, 'ch-other');
+      r.fire();
+    });
+    assert.strictEqual(r.starts.length, 2, 'the retry ran');
+    assert.strictEqual(r.mm.pinnedDevicePackages.get(id), 'ch-other', 'the retry left it');
+    // the operator's load takes it back
+    await quiet(async () => {
+      r.mm.supervisor.clear(NAME);
+      const err = await load(r.mm);
+      assert.strictEqual(err, null);
+    });
+    assert.strictEqual(r.starts[2].operator, true);
+    assert.strictEqual(r.mm.pinnedDevicePackages.get(id), NAME);
+  });
+
   it('a validate whose walk is cut answers MODULE_START_WAITING, retryable: no verdict on the module', function(done) {
     this.timeout(30000);
     const path = require('path');
@@ -189,10 +271,18 @@ describe('sandbox 84: a load refused for a walk still waiting is tried again by 
     const original = fsBroker.createForWorker;
     // (the walk cut, as createForWorker refuses it under enforce)
     fsBroker.createForWorker = () => Promise.reject(Object.assign(new Error('The module could not start yet; retry shortly.'), {code: 'MODULE_START_WAITING'}));
-    const finish = (e) => {
+    // (put back on every path, a row that times out or throws included:
+    // afterEach runs it if the callback never did)
+    let undone = false;
+    undo = () => {
+      if (undone) return;
+      undone = true;
       fsBroker.createForWorker = original;
       restore(kept);
       trees.remove(base);
+    };
+    const finish = (e) => {
+      undo();
       done(e);
     };
     mm.validateModuleSandboxed(path.join(__dirname, '..', 'fixtures', 'validate-probe'), 20000, (err, result) => {

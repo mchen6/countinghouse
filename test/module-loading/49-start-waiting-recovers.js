@@ -64,6 +64,9 @@ describe('module-loading 49: a first load refused while a shared folder is held 
     assert.strictEqual(testWalkBoundMs(Object.assign({COUNTINGHOUSE_TEST_WALK_BOUND_MS: '1000'}, MARK)), 1000);
     for (const v of ['', 'x', '-1', '1.5', 'Infinity']) assert.strictEqual(testWalkBoundMs(Object.assign({COUNTINGHOUSE_TEST_WALK_BOUND_MS: v}, MARK)), null, v);
     assert.strictEqual(testWalkBoundMs(MARK), null);
+    // (never past the stuck-host rule's own bound: the variable can only cut a walk sooner)
+    const {IDLE_BOUND_MS} = require('../../lib/module-lifecycle');
+    assert.strictEqual(testWalkBoundMs(Object.assign({COUNTINGHOUSE_TEST_WALK_BOUND_MS: String(IDLE_BOUND_MS * 10)}, MARK)), IDLE_BOUND_MS);
   });
 
   it('refused with MODULE_START_WAITING first; then, with no operator action, its tool answers', async function() {
@@ -90,6 +93,22 @@ describe('module-loading 49: a first load refused while a shared folder is held 
     assert.ok(!heldAnswered, 'the load answered only after hold-z\'s call returned');
     assert.ok(JSON.stringify(r.body).includes('MODULE_START_WAITING'), `${r.status} ${JSON.stringify(r.body)}`);
     assert.ok(/module sandbox: hold-x could not start yet; trying again in [0-9]+ ms/.test(server.output), 'the supervisor took the retry');
+    // while it waits, answered as a module never hosted: its tool as an
+    // unknown tool (by the name of one that never existed), and REST as a
+    // device never hosted (a name no module declares), byte for byte
+    const unknownAs = (a, name) => JSON.stringify(a).split(name).join('<tool>');
+    const waitingTool = await mcpCall(PORT, KEY, 'hold_x_holdservice_ping', {}, {allowUnknownTool: true});
+    const neverTool = await mcpCall(PORT, KEY, 'hold_never_holdservice_ping', {}, {allowUnknownTool: true});
+    assert.ok(/unknown tool/.test(JSON.stringify(neverTool)), JSON.stringify(neverTool));
+    assert.strictEqual(unknownAs(waitingTool, 'hold_x_holdservice_ping'), unknownAs(neverTool, 'hold_never_holdservice_ping'));
+    const {deviceIDForName} = require('../../lib/call-address');
+    const invoke = {serviceID: 'urn:countinghouse-test:serviceID:holdService', actionName: 'ping', input: {}};
+    const waitingRest = await post(PORT, KEY, `/devices/${deviceIDForName('hold-x')}/invoke-action`, invoke);
+    const neverRest = await post(PORT, KEY, `/devices/${deviceIDForName('hold-never')}/invoke-action`, invoke);
+    assert.strictEqual(neverRest.status, 404, JSON.stringify(neverRest));
+    assert.deepStrictEqual(waitingRest, neverRest);
+    // (all inside the hold: hold-z's call still running, so no retry has started it)
+    assert.ok(!heldAnswered, 'hold-z\'s call returned before the waiting answers were read');
     // no operator action: once hold-z's call returns, the retry starts it and its tool answers
     await waitFor(async () => {
       // (unknown until it starts: listed for nothing while a first load waits)
