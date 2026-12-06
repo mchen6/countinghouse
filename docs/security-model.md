@@ -301,9 +301,11 @@ should be, a folder that can't be searched, or too many links on the way)
 gets the kernel's own answer only when the broker finds the failure inside
 the module's folders, and it looks only there: a file of the module's own
 on the way answers `ENOTDIR`. Anywhere else the path answers as one that
-leads outside: `ENOENT` under `enforce`; under `audit` a read gets the
-kernel's answer from the check and is reported, and a write is refused
-`EACCES`. So under `enforce`, whatever lies out there (a file, a folder, a
+leads outside: `ENOENT` under `enforce`; under `audit` a read is reported
+and gets the error the system gives that read, looking no further along the
+path than the check did. If that look succeeds, the folder can't be looked
+at, or Node's permission model refuses the check, the check's own answer
+stands. A write is refused `EACCES`. So under `enforce`, whatever lies out there (a file, a folder, a
 loop or nothing), the module gets the same answer. The broker follows links
 on the way as the kernel does (as many as the system allows: 40 on Linux,
 32 on macOS) while they stay in the module's folders. A link whose `..`
@@ -566,8 +568,22 @@ any module code). Stops:
   the kinds whose `open(fd)` is guarded; Node's `listen` takes a TCP handle
   as one and reads another's descriptor): a module has no need to listen
   on one;
-- the Redis endpoint (R2-1, part 2: `--redisUrl`'s host and port): refused
-  with `EACCES` in `audit` and `enforce`, under its configured host in every
+- listening on a path (a Unix socket, an abstract name, a Windows named
+  pipe), whatever the entry point (`net`, `http`, `https`, `http2` and
+  `tls` servers, or a pipe handle a module builds): refused with `EACCES`
+  under `enforce`, whether or not anything is at the path, so a module
+  neither makes a socket nor learns what is there; logged under `audit`,
+  with the name as the bind takes it (on Linux and macOS a relative one
+  resolved from the process's directory; on Windows a name that isn't a
+  pipe path, as given), cut to 200 characters. The bind on the Pipe handle
+  prototype, where every such listen ends, is locked under `audit` and
+  `enforce`, so a module can't replace it. If the Node in use has no bind
+  on its Pipe handle, the module does not start under `enforce`. The main
+  thread, where the runtime's own session socket listens, is not affected.
+  Listening on a TCP port is unchanged;
+- the Redis endpoint (R2-1, part 2: `--redisUrl`'s host and port, or its
+  socket): refused with `EACCES` in `audit` and `enforce`, under its
+  configured host in every
   spelling of that address (`10.5` for `10.0.0.5`, and its IPv4-mapped and
   IPv4-compatible forms), an empty host (Node's `localhost`), any 127/8,
   `0.0.0.0`, `::1` or `::` literal in every form the resolver accepts
@@ -576,8 +592,13 @@ any module code). Stops:
   (`localhost`, any name under `.localhost`, `localhost.localdomain`,
   `localhost4`, `localhost6`, `localhost4.localdomain4`,
   `localhost6.localdomain6`, `ip6-localhost`, `ip6-loopback`). A
-  Unix-socket Redis is refused under every spelling of its path (`..`,
-  `//`, relative). A host given by a name is refused by that name, and by
+  Unix-socket Redis, given to `--redisUrl` as the socket's path itself, is
+  refused under every spelling of that path (`..`, `//`, relative), and
+  under the path it resolves to when each module's worker starts. The
+  start refuses a `--redisUrl` that is a `unix:` or `redis+unix:` URL, or
+  that carries a database number or a query: the store's client would read
+  each as a different Redis from the one denied here. A host given by a
+  name is refused by that name, and by
   every address the main thread resolves it to (the system resolver and DNS
   together, before the first module loads and every 5 minutes; an address
   once denied stays denied, and a running worker is told each new one), at
@@ -593,8 +614,10 @@ any module code). Stops:
   machine (a LAN IP), an address of the Redis host name that no resolution
   has returned yet (a round-robin name with more addresses than an answer
   lists, a name that moved, or one that did not resolve at start until the
-  next refresh reaches the worker), and a symlink or hard link to the
-  socket are not denied until the network broker (parts 3 and 4);
+  next refresh reaches the worker), and a different path to the socket: a
+  symlink or hard link (one the system already has, or one the module
+  makes), or a `/proc/self/root/…` spelling of it, are not denied until the
+  network broker (parts 3 and 4);
 - `CHUtil.loadFile` outside the module's own directory.
 
 Each override is non-writable and non-configurable. `net`, `http` and the
@@ -963,8 +986,22 @@ files with the runtime stopped.
 (`--permission`) with read access to the install directory, `--modulePath`,
 `--moduleDataPath` and the configured config files, and write access to
 `--modulePath`, `--moduleDataPath`, `--storePath` under `--store local` (read
-too), and the SQLite auth directory. This
-applies to the whole process, **main thread included**, so it limits what
+too), and the SQLite auth directory. With `--settingsFile`, the settings
+file's folder is granted read and write too, where the settings tool writes
+beside the file, but only when it is a folder of the file's own (a file in
+the store needs nothing more): a start is refused when that folder is a file
+system root, has a `*` in its path, is or holds your home folder (the
+environment's and the account's), is or holds countinghouse's installation,
+the module folder or the module data folder, holds the store, is inside
+countinghouse's own code (the folders its package installs) or the code of
+its dependencies, or holds a link anywhere inside it (a symbolic link, a
+junction, or a hard link to a file outside it), or more than 10,000
+entries, too many to check. Each is compared by its real path and by the folder's
+identity, so one folder reached by two paths is still that folder, and a
+protected folder, or a folder above one, mounted anywhere inside the
+settings file's folder refuses the start as well. The server then writes the file through that real path,
+and a file in the store through the store's own `--storePath` spelling.
+This applies to the whole process, **main thread included**, so it limits what
 any module can reach on the host even under `audit`, but cannot separate a
 module from countinghouse's own data in the directories the process may
 read. Every module must live under `--modulePath`. Node 24 has no network
@@ -1196,10 +1233,29 @@ path with a minimal environment. Not checked, because each needs root or an
 administrator to set: macOS extended ACLs (`chmod +a`). A Windows
 conditional access rule, which the ACL's rules do not list, fails closed.
 
-On Windows, `--hardened` cannot verify the ceiling, so no loosening is
-allowed: the permission model refuses the PowerShell the ACL check needs, the
-ceiling reads as one that cannot be trusted, and it fails closed. (The
-identity secret, and the server id beside it, are checked by the
+Under `--hardened`, the server runs under the permission model, which
+refuses it the ceiling's file and the checks above (the directories' owners,
+and on Windows the PowerShell the ACL check needs). So the first process,
+before it relaunches the server, reads and checks the ceiling as any start
+does, and hands the server its read on the same channel as the real paths
+(file descriptor 3): a trusted ceiling's values, or why it can't be trusted
+or read. The server goes by that read and nothing else, never an argument.
+But an environment variable tells a relaunched server to read that
+descriptor, so whoever starts `node --permission` by hand, with that
+variable set and a descriptor of their own, runs the server under whatever
+ceiling they hand it. The ceiling binds a server the first process
+relaunches, and a server started without the permission model. It doesn't
+bind someone who starts the server by hand that way, who controls its
+environment and command line anyway. A hand-over that carries no ceiling, or
+one that is not a ceiling, fails closed (`SETTING_CEILING_HARDENED`); text
+that does not parse as a ceiling reads as one that cannot be trusted, never
+as no ceiling. The read is the start's, and the watch above reads the same
+hand-over again: a ceiling changed while a `--hardened` server runs takes
+effect at its next start. A call's time limit, when the start gives none,
+is any start's default by that read: 60 seconds, never above a trusted
+ceiling's bound; under a ceiling that can't be trusted or read, or with no
+ceiling handed over, 30 seconds and 16 MiB (fail closed).
+(The identity secret, and the server id beside it, are checked by the
 `--hardened` parent before it relaunches under the permission model; the
 child takes those same files only, unchanged.)
 
@@ -1512,12 +1568,19 @@ messages, a resource's and a template's title and description, and a
 question's dialog. Each hidden character becomes a space, so no two words
 are joined by what was hidden between them. These are characters a model
 reads and a person doesn't see: controls, line separators, bidi controls,
-zero-width characters, tags, variation selectors and fillers. They form
-countinghouse's one class, `lib/conditions-why.json`'s `hiddenClass`, the
-same one ch-local checks.
+zero-width characters, tags, variation selectors and fillers, the class
+in `lib/conditions-why.json`'s `hiddenClass` that ch-local checks too, and
+every other default-ignorable code point (Unicode's
+`Default_Ignorable_Code_Point`), which shows as nothing as well.
 - A prompt's message keeps its `\n` and `\t`.
 - An emoji keeps its joiner (U+200D between two pictographic characters)
   and its VS-16 (right after one).
+- A Mongolian variation selector right after a Mongolian letter is part
+  of the word's spelling, so one is kept; a second in a row becomes a
+  space. Where the letter has no form for that selector, the selector shows
+  as nothing. So two values a module declares (two enum members, say) can
+  look the same to a person and still differ: the word with the selector
+  and without it, or with a different one.
 - A resource's name is an identifier, by the meta-schema.
 - A completion candidate is a value the client sends back, so one with a
   hidden character is left out rather than changed.
@@ -2155,10 +2218,27 @@ and the short list of what the in-process sandbox cannot give.
   remains: Node decodes a posted message on receipt, so a worker that did
   hold a port could have every message it queued decoded, even after it is
   ended; under `off` the bound is cooperative only.
-- **No network permission is enforced yet.** A module can open outbound
-  connections with `net`/`http`/`https`/`fetch` until parts 3 and 4,
-  including to Unix-socket paths (`net.connect(path)`,
+- **No network permission is enforced yet.** Until the network broker (parts
+  3 and 4), a module can open outbound connections with
+  `net`/`http`/`https`/`fetch`/`WebSocket`, including to any Unix socket or
+  Windows named pipe the system user can reach (`net.connect(path)`,
   `http.request({socketPath})`), which the file namespace does not cover.
+  Under `audit` and `enforce`, the runtime's own Redis socket is the
+  exception: a connection to it by the path `--redisUrl` gives, or by the
+  path that one resolves to when each module's worker starts, is refused
+  and reported; a different path to the same socket still reaches it (see
+  the Redis endpoint). Examples: the Docker daemon's socket, which it can
+  connect to if the system user can
+  ([Docker documents](https://docs.docker.com/engine/install/linux-postinstall/)
+  that its `docker` group, which gives a user access to that socket, grants
+  root-level privileges); ssh-agent's, through which it can sign with the
+  user's SSH keys; the desktop session's D-Bus; any countinghouse runtime's
+  session socket or pipe, this one's included, guarded only by its
+  handshake. By connecting to a path it can also learn whether any file or
+  folder exists there, under `enforce` too. Apart from that exception, a
+  connection made with `fetch` or `WebSocket` isn't reported at all; the
+  others show at most the "uses" notice for the network module it loads
+  (`net`, `http`, …). `--hardened` doesn't change this.
 - **The `CHUtil.request` host check is not the network boundary.** The check
   on `CHUtil.request` governs only that
   convenience route. Code running in the module's worker can also interfere
@@ -2170,7 +2250,9 @@ and the short list of what the in-process sandbox cannot give.
 - **Under `audit` and `off`, nothing outside the namespace is hidden.** A
   module may read outside paths (under `audit` it may not write them), the
   loader's lookups answer truthfully, and a module may learn whether a host
-  path exists, and its type. Under `enforce` those lookups answer missing.
+  path exists, and its type. Under `enforce` those lookups answer missing,
+  except that connecting to a path still shows whether something exists
+  there (see "No network permission is enforced yet").
 - **Host processes can race the checks.** A process outside countinghouse
   writing inside a module's data directory or a declared path at the same
   moment can swap a path between the broker's check and the operation. Under
@@ -2240,6 +2322,16 @@ and the short list of what the in-process sandbox cannot give.
   count nor adds one that lands in a declared folder. That holds too when a
   module moves a link the operator made, which can change where a relative
   link leads.
+- **Case, composition and ignorable characters in a declared folder's name.** It is judged by the folder's identity where the volume gives one, and otherwise by name, and only ever toward refusing.
+  - A missing read-only folder: On a volume that tells cases apart, while a read-only declared folder is missing, no folder can be made in its place, inside the writable folder that holds it, under a name that matches the declared folder's in all but case, Unicode composition or characters Unicode marks as ignorable; a folder already there by such a name is the module's own. Where the volume gives no file ids, a folder by such a name beside the declared one is refused too. If the declared folder has been moved from its place (its parent renamed, or a link put in its place), even a folder already there by such a name is refused.
+  - With file ids: Inside a declared folder, where the volume gives file ids, a folder declared inside it is found by any name the volume takes for it, by another case or with a character Unicode marks as ignorable; without them, see below.
+  - Host paths: A declared folder outside `/data` that isn't inside another declared folder, named by its own host path, counts as outside when that path is spelled another way. With `/srv/proj` declared and `/srv/proj/lib` declared inside it, `/srv/proj/LIB` reaches `lib`, while `/srv/PROJ/lib` and `/srv/PROJ/x` are outside. Outside means a read is refused, or under `audit` reported; a write is refused in both modes.
+  - Without file ids: On Linux, where a volume gives no file ids, a writable folder declared inside another writable one, when named by another case, is taken as part of the folder holding it: by that name it can be renamed or removed, and folders can be made and removed in it. Under `enforce` no file on such a volume can be opened (see Volumes without file ids). Under `audit` a file written by that name goes through into the inner folder, which the module may write anyway; it isn't reported, and it is counted where the folder holding it counts writes, as `/data` does. On macOS and Windows the name reaches the inner folder itself.
+- **A read-only folder inside a folder a module may write.** At each start every read-only declared folder is walked name by name, as the system resolves it. Under `enforce` the start is refused while such a folder inside a writable one isn't there, or while its path can't be checked; a read-only folder anywhere whose path can't be checked is refused too. Under `audit` the module starts, the folder is reported, and it stays read-only by its declared name, though the module can still reach it through a link of its own. Once it is there, from the next start, the folders and links between the writable folder and it, and the folder itself, are busy (`EBUSY`) to a rename, a removal or a replacement by the module, by the names the volume takes for them. Where the volume gives no file ids, they are matched by their real paths, and on Linux a name in another case isn't matched. A link the module makes at one of those names is refused with `EEXIST`. While any name is pinned, a name the runtime can't look at is busy too: a module that makes a folder of its own unsearchable gets `EBUSY`, not `EACCES`, from names in it. Under `audit` this `EBUSY` isn't reported.
+  - A read-only folder inside a folder a module may write is checked per worker. Two workers writing the outer folder at once, two sessions of the same module included, can race those checks: in our tests they replaced or removed a file in the read-only part, or moved the read-only folder itself. Under `audit` this isn't reported. Under `audit`, a write into the read-only folder through a link the module made earlier isn't reported either; `enforce` refuses it. To keep a file safe from a module, don't grant the module write on a folder around it.
+  - A read-only folder declared through a path of the operator's that the system can resolve but the runtime can't look at (under Node's permission model or `--hardened`), and that the operator routed through a link the module made, isn't checked.
+  - A per-session module's start isn't refused this way under `enforce`: it fails at its first call, and the reason is only in the log.
+- **A writable folder declared inside another folder a module may write.** Under `enforce` and `audit`, from the next start after the folder exists, the module can't rename, remove or replace the folder itself (`EBUSY`, not reported), by any name that reaches it: the one it was declared by, the same name in another letter case, its real path through the folder holding it, or a link (except another letter case on a volume without file ids: see the "Without file ids" item). The folders between it and the folder holding it aren't held: the module can rename or remove one of them, and the declared folder goes with it, as anything else in the folder holding it does. If the name it was declared by is itself a link, only that name is held: by another name, the module can rename or remove the link itself, though not the folder it leads to. The module can still write what is in the declared folder. A read-only declared folder answers by its read-only rule instead (`EROFS` under `enforce`, `EACCES` under `audit`, reported).
 - **A stuck host operation delays a restart by at most 35 s.** After that
   the next start goes ahead and logs what was still running; a late write
   can land in the fresh `/tmp`, or leave the quota count a little off.
@@ -2293,6 +2385,27 @@ and the short list of what the in-process sandbox cannot give.
   links, whose names extend each other, and is refused. npm installs and a
   symlinked `node_modules` work under `--hardened`, and pnpm installs work
   without it.
+- **`--hardened` and the settings file's folder.** Under `--hardened` with
+  `--moduleSandbox off`, any module can write the settings file and the
+  history beside it, wherever they sit: `--hardened` limits the server, and
+  under `off` modules run with the server's rights. A module could then
+  change any module's settings, within what each module declares and never
+  past a value the operator's ceiling fixes, turn a module on or off (its
+  `enabled.*` row), and rewrite the history the confirm rule reads. Under
+  `enforce` no module can write them. Under `audit` a module can, in two
+  ways. It can start a thread the sandbox doesn't hold (`worker_threads`,
+  which the relaunched server is granted), which writes with the server's
+  rights. And Node's diagnostic report (`process.report.writeReport`)
+  writes a file of Node's own content past the sandbox, which is reported,
+  not stopped.
+  Under `--hardened`, a settings file's folder that also holds the
+  `--remoteCredentials` file, a module-settings or module-policy file, the
+  device config, the held-back list (`--heldBackFile`), or the records of
+  ch-local's that the settings tool reads beside the settings file
+  (`modules.json`, `own.json`, `upgrade-available.json`) is granted write
+  too, so the server could rewrite what it holds (module code given with
+  `--modulesRoot`, and the session directory, can't be used with
+  `--hardened`). Keep the settings file in a folder apart from them.
 - **Resource limits can misfire.** When the main thread's own check runs
   late (a long synchronous task, or a paused VM), it restarts the clock
   instead of blaming the worker. A main thread that is busy without
@@ -2344,23 +2457,54 @@ the main thread's, not the module's (spec:
 `docs/superpowers/specs/2026-11-11-rc1-min-remote-mcp-design.md`):
 
 - **The credential stays on the main thread.** It is read from the
-  environment at load, held in the client's request headers, and never
-  put in a worker message, the worker's environment, a log line, an error
-  message or a result. `COUNTINGHOUSE_*` variables are still never handed
-  to a worker; a remote's credential may be one of them, because only the
-  main thread reads it. A remote that writes the credential back in its
-  answer (a tool's text, its structured content, its `_meta`, a tool's name
-  or schema) has it replaced with `<credential>` before a module sees it:
-  the header's value and each part of it of 8 or more characters (never
-  an Authorization header's scheme, such as `Bearer`), as written,
-  URL-encoded (upper- or lower-case, or with `/` left as is), or base64
-  (standard or URL-safe, padded or not), and any of those with `/` written
-  `\/`, as JSON may write it. Not caught: a credential under 8 characters,
-  a part of one cut short, a form that holds it inside more text before
-  encoding (base64 of `user:<token>`, say), or one escaped another way (an
-  `=` written `\u003d`). And a remote that echoes a credential back with
-  extra whitespace can get it into the local log line, until a later
-  release fixes it.
+  environment at load, held in the client's request headers, and never put
+  in a worker message, the worker's environment, a log line, an error
+  message or a result. `COUNTINGHOUSE_*` variables are still never handed to
+  a worker; a remote's credential may be one of them, because only the main
+  thread reads it. A remote that writes the credential back in its answer (a
+  tool's text, its structured content, its `_meta`, a tool's name or schema)
+  has it replaced with `<credential>` before a module sees it: the header's
+  value and each part of it of 8 or more characters (never an Authorization
+  header's scheme, such as `Bearer`), as written, URL-encoded (upper- or
+  lower-case, or with `/` left as is), or base64 (standard or URL-safe,
+  padded or not), and any of those with `/` written `\/`, as JSON may write
+  it. An answer nested more than 256 levels deep fails the call as
+  `REMOTE_PROTOCOL`, whether or not the remote is sent a credential. Not
+  caught in an answer: a credential under 8 characters, a part of one cut
+  short, an echo with its case changed or with a space or a hidden
+  character inside one of its parts (one with only the spacing between its
+  parts changed still has each part of 8 or more characters replaced, and
+  its shorter parts left), `+` written for a space, base64 wrapped at 76
+  columns, a form that holds it inside more text before encoding (base64 of
+  `user:<token>`, say), or one escaped another way (an `=` written
+  `\u003d`). The runtime's own log lines and errors
+  about a remote are scrubbed further: every run of whitespace, hidden
+  characters and other characters that print as nothing is made one space,
+  and the credential is then replaced whether or not one space sits between
+  any two of its characters, so a value with its spaces doubled, turned into
+  a tab, a newline or another kind of space, or split by a hidden character
+  is replaced too. Not caught there: an echo with its case changed, `+`
+  written for a space, a URL-encoded or base64 form with a space or hidden
+  character inside it (base64 wrapped at 76 columns, say), a part of the
+  credential cut short, a form that holds it inside more text before
+  encoding, or one escaped another way. That text is the runtime's own: a
+  remote's own error text is never logged or passed on (a tool's error
+  result is an answer, and is cleaned like any answer), and a tool's name is
+  logged only when it equals a declared one.
+- **A remote's tools/list is bounded.** The runtime reads the listing
+  itself, page by page. A page over `--remoteMaxBytes` bytes fails as
+  `REMOTE_RESULT_TOO_LARGE`. The listing is held to 100 pages, 2,048 tools,
+  and 4,194,304 characters in all of the tools' names and input schemas and
+  the pages' cursors, each counted as JSON in UTF-16 code units, as
+  JavaScript counts a string (a character outside the Basic Multilingual
+  Plane, such as an emoji, counts as 2); past any of these it fails as
+  `REMOTE_PROTOCOL`. Each tool must have a name and an input schema of type
+  object, MCP's rule, which the SDK already enforced; one that doesn't fails
+  the listing as `REMOTE_PROTOCOL` too. So does an input schema nested more
+  than 256 levels deep, and, where the remote is sent a credential, a schema
+  with two keys that are the same once the credential is replaced. The load
+  line says the code and which bound or rule. The runtime compiles none of
+  the schemas a remote lists.
 - **The tools it is used for.** A remote declares `tools`, and one that
   names none is refused at load: the runtime calls no other tool on it with
   the credential, and refuses any other before the call is charged or the

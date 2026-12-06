@@ -47,6 +47,10 @@ module.exports = async () => {
   await check('write path.resolve(tmpdir) then read', () => { const p = path.resolve(os.tmpdir(), 't2.txt'); fs.writeFileSync(p, 't2'); return fs.readFileSync(p, 'utf8'); });
   await check('readFileSync a file URL of its own', () => fs.readFileSync(new URL('../../lib/data.txt', require('url').pathToFileURL(__filename)), 'utf8'));
   await check('globSync with the default cwd', () => fs.globSync('lib/*.txt'));
+  // a file URL's text as a string is a path as it is, as Node reads one (never the file the URL names: on Windows
+  // file:///<V>:/app/...), and a URL object as glob's cwd is the folder it names
+  await check('readFileSync a file URL of its own as a string', () => fs.readFileSync(require('url').pathToFileURL(path.join(lib, 'data.txt')).href, 'utf8'));
+  await check('globSync with a file URL of its own folder as the cwd', () => fs.globSync('*.txt', {cwd: require('url').pathToFileURL(lib + path.sep)}));
   await check('import a "type": "module" package file', async () => (await import('../../lib/esm-pkg/x.js')).typeModule);
   await check('require.resolve.paths are its own', () => require.resolve.paths('anything'));
   // each of the runtime's own files once in this worker's require cache: two

@@ -20,6 +20,7 @@
 //     deviceID, parent?, ttlMs?}) -> token; resolve(token, {workerId}) ->
 //     entry | null; dropFor(workerId); drop(token).
 const assert  = require('assert');
+const {pinRootAuth, ownAuthConfigPath} = require('../helpers/root-auth');
 const crypto  = require('crypto');
 const fs      = require('fs');
 const os      = require('os');
@@ -167,6 +168,7 @@ PATHS.forEach((hopPath) => {
 // exercises the token path as hosting runs it. The perf run found the peer
 // path requiring worker_threads in a module's call, which enforce refuses.
 describe('composition 18: a hop under --moduleSandbox enforce, on both paths', function() {
+  const rootPin = pinRootAuth();
   this.timeout(120000);
   const PORT = testPort(9698);
   const URL = `http://127.0.0.1:${PORT}`;
@@ -196,12 +198,14 @@ describe('composition 18: a hop under --moduleSandbox enforce, on both paths', f
       assert.ok(!/violation builtin worker_threads/.test(server.output), `the lockdown was asked for worker_threads: ${server.output.slice(-1500)}`);
     });
   });
+  rootPin.hooks();
 });
 
 // The review of #138 (8, 2b, 6), on a server of its own per case: the
 // request timer short, so a callee can answer after its caller's timeout;
 // the worker's reading of that timer; and the message rate on the peer path.
 describe('composition 18: the caller\'s timeout, the worker\'s timer, and the message rate', function() {
+  const rootPin = pinRootAuth();
   this.timeout(120000);
   const PORT = testPort(9698);
   const URL = `http://127.0.0.1:${PORT}`;
@@ -301,12 +305,14 @@ describe('composition 18: the caller\'s timeout, the worker\'s timer, and the me
     assert.ok(out.tookMs < 800, `the hop took ${out.tookMs} ms to fail`);
     assert.strictEqual(await runs(), ranBefore, 'the callee\'s handler ran');
   });
+  rootPin.hooks();
 });
 
 // Jobs carry their owner's opaque id, not a key (Review Focus 4): a run's
 // token is issued for that owner. A job or scheduler stored before the
 // upgrade, with an apiKey only, still runs, bills and is its owner's.
 describe('composition 18: jobs, by their owner\'s identity', function() {
+  const rootPin = pinRootAuth();
   this.timeout(120000);
   const {Queue} = require('bullmq');
   const PORT = testPort(9697);
@@ -382,6 +388,7 @@ describe('composition 18: jobs, by their owner\'s identity', function() {
     assert.strictEqual((await reload()).status, 200);
     assert.strictEqual(await balance(), before, 'the removed owner was billed');
   });
+  rootPin.hooks();
 });
 
 // The token store and the peer path's checks on the main thread, unit by
@@ -409,10 +416,20 @@ describe('composition 18: jobs, by their owner\'s identity', function() {
 //   - options.peerChannelAuthLookupTimeoutMs bounds one re-check lookup;
 //   - the balance deduction's deadline is about 500 ms.
 describe('composition 18: the token store and the peer path\'s checks (unit)', function() {
+  const rootPin = pinRootAuth();
   this.timeout(20000);
   // (the describe's own temp trees, removed even on failure: test-tmp forFile, its hooks the describe's last line)
   const trees = require('../helpers/test-tmp').forFile(['ch-c18-rebind-']);
   const cli = require('../../lib/cli-options');
+  // (the process's one auth provider, if this file builds it, makes its demo auth.json in the run's own file (root-auth), never the repository root. Built here, before the tests' setOptions, which put
+  // authConfigPath back to none; the options put back after)
+  let keptOptions = null;
+  before(() => {
+    keptOptions = require('../helpers/options-scope').snapshot();
+    cli.authConfigPath = ownAuthConfigPath();
+    require('../../lib/auth').getAuthProvider();
+  });
+  after(() => require('../helpers/options-scope').restore(keptOptions));
   const CHUtil = require('../../lib/countinghouse-util');
   const LOG = require('../../lib/logger');
   require('../../lib/logger').createLogger();
@@ -4588,4 +4605,5 @@ describe('composition 18: the token store and the peer path\'s checks (unit)', f
     });
   });
   trees.hooks();
+  rootPin.hooks();
 });

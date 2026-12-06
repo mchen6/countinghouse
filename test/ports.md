@@ -28,7 +28,9 @@ new port adds its row here in the same PR, so the next allocation is a diff.
 | 9834–9839 | B (2026-11-27): validation 38, sandbox 73, auth 64 |
 | 9834–9839 | B (2026-11-27): validation 38, sandbox 73, auth 64 and 65 |
 | 9840–9849 | B (2026-11-27): questions 09; metering 07 (9843, 9844); usage 30 (9845, 9846); usage 31 (9847, 9848, 9849) |
+| 9853–9859 | B (2026-12-05): store 12 (9853, 9854), store 13 (9855, 9856) |
 | 9840–9849 | B (2026-11-27): questions 09; metering 07 (9843, 9844); usage 30 (9845, 9846) |
+| 9860–9869 | B (2026-12-04): fs-broker 46 (9860), fs-broker 47 (9861–9862), sandbox 78 (9863) |
 | 10840–10849 | C: run-local with CH_TEST_PORT_BASE=10840, its servers and its private Redis (10849) (2026-11-16) |
 
 ## By file
@@ -116,6 +118,8 @@ one) as well as the ports it binds.
 | `test/fs-broker/14-hoisted-install.js` | 9633 |
 | `test/fs-broker/29-handle-stream-close.js` | 9758 |
 | `test/fs-broker/45-write-positions.js` | 9731 |
+| `test/fs-broker/46-private-home.js` | 9860 |
+| `test/fs-broker/47-file-url-strings.js` | 9861–9862 |
 | `test/job-control/test001.js` | 9527 |
 | `test/load-module/test001.js` | 9527 |
 | `test/load-module/test002.js` | 9527 |
@@ -176,6 +180,7 @@ one) as well as the ports it binds.
 | `test/remote/10-hardened-install.js` | 9699, 9726 |
 | `test/remote/11-hop-then-remote.js` | 9742–9743 |
 | `test/remote/16-charge-bound.js` | 9828 |
+| `test/remote/20-rpc-code-logged.js` | 9865 |
 | `test/sandbox/01-modes.js` | 9605 |
 | `test/sandbox/02-permissions.js` | 9606, 9850 |
 | `test/sandbox/04-load-time.js` | 9607 |
@@ -222,12 +227,15 @@ one) as well as the ports it binds.
 | `test/sandbox/68-runtime-isolation.js` | 9759 |
 | `test/sandbox/69-compatibility-table.js` | 9777 |
 | `test/sandbox/73-uninstall-store-down.js` | 9834, 9835 (its Redis proxy) |
+| `test/sandbox/78-hardened-star-grants.js` | 9863 |
 | `test/single-thread/01-facade.js` | 9636 |
 | `test/single-thread/02-identity.js` | 9636 |
 | `test/single-thread/03-resolve.js` | 9727 |
 | `test/stdio/03-module-data-dirs.js` | 9733 (a `--redisUrl` nothing listens on) |
 | `test/stdio/56-toplevel-throw-exits.js` | 9851 |
 | `test/store/08-blob-options.js` | 9579 |
+| `test/store/12-redis-url-forms.js` | 9853 (a start that exits 2 before it listens), 9854 (its Redis stand-in, which counts connections) |
+| `test/store/13-rejected-password-not-printed.js` | 9855 (its Redis stand-in, which refuses the password), 9856 (the start, which serves) |
 | `test/test1.js` | 9527 |
 | `test/test2.js` | 9527 |
 | `test/test3.js` | 9527 |

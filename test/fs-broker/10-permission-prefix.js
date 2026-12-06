@@ -47,10 +47,12 @@ describe('fs-broker 10: permission grants that share a prefix', function() {
     fs.mkdirSync(dir);
     fs.mkdirSync(`${dir}_data`);
     const realpaths = require('../../lib/hardened-realpaths');
+    const {readerFlags} = require('../../lib/hardened-launch');
     const code = `require(${JSON.stringify(path.join(ROOT, 'lib', 'hardened-realpaths'))}).receive();
       try { console.log(require(${JSON.stringify(path.join(ROOT, 'lib', 'fs-broker'))}).realDir(${JSON.stringify(dir)})); } catch (e) { console.log(e.code); }`;
     const out = await new Promise((resolve) => {
-      const child = spawn(process.execPath, ['--permission', `--allow-fs-read=${ROOT}`, `--allow-fs-read=${dir}`, `--allow-fs-read=${dir}_data`, '-e', code],
+      // (the relaunch's own grants for reading the hand-over)
+      const child = spawn(process.execPath, ['--permission', `--allow-fs-read=${ROOT}`, `--allow-fs-read=${dir}`, `--allow-fs-read=${dir}_data`, ...readerFlags(), '-e', code],
         {env: Object.assign({}, process.env, realpaths.childEnv()), stdio: ['ignore', 'pipe', 'ignore', 'pipe']});
       let text = '';
       child.stdout.on('data', (c) => { text += c; });
@@ -138,13 +140,13 @@ describe('fs-broker 10: permission grants that share a prefix', function() {
       const grants = {read: [dir, `${dir}_data`, w, `${w}_x`], write: [`${dir}_data`, w, `${w}_x`]};
       const ns = {moduleRoot: dir, dataDir: `${dir}_data/m/data`, tmpDir: `${dir}_data/m/tmp`, declared: [{path: w, access: 'rw'}]};
       const ops = [['lstat', ['/app/package.json']], ['readlink', ['/app/pkg-link']], ['lstat', [`${w}/f`]],
-        ['mkdir', [`${w}/new`]], ['unlink', [`${w}/f`]], ['rename', [`${w}/g`, `${w}/h`]]];
+        ['mkdir', [`${w}/new`]], ['unlink', [`${w}/f`]], ['rename', [`${w}/g`, `${w}/h`]], ['mkdtemp', [`${w}/job-`]]];
       try {
         const out = brokerUnder(grants, {mode, ns, ops, refused: [dir, w]});
         if (out == null) return unpreparable(this);
         if (!out.refused.every((r) => r) && mode === 'enforce') this.test.title += ` -- Node ${process.version} allows the directories themselves: checked as plain roots`;
-        assert.deepStrictEqual({answers: out.answers, reports: out.reports}, {answers: ['ok', 'ok', 'ok', 'ok', 'ok', 'ok'], reports: []}, mode);
-        assert.deepStrictEqual(fs.readdirSync(w).sort(), ['h', 'new'], mode);
+        assert.deepStrictEqual({answers: out.answers, reports: out.reports}, {answers: ['ok', 'ok', 'ok', 'ok', 'ok', 'ok', 'ok'], reports: []}, mode);
+        assert.deepStrictEqual(fs.readdirSync(w).sort().map((n) => n.replace(/^job-.{6}$/, 'job-')), ['h', 'job-', 'new'], mode);
       } finally {
         fs.rmSync(base, {recursive: true, force: true});
         base = null;

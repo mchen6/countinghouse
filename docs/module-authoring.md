@@ -201,7 +201,7 @@ Every `tools/call` on a listed module is counted at the runtime's boundary.
   image, audio and inline resource blocks (`inlineBytesOut`), and the bytes
   behind its resource links (`linkedBytesOut`).
 
-A scenario's result also carries a receipt. `_meta['countinghouse/receipt']`
+A scenario's successful result also carries a receipt. `_meta['countinghouse/receipt']`
 holds `{calls, bytesIn, bytesOut, servers}`, and a second text block holds its
 sentence, for example `read 3.1 MB in 14 calls to github; 2.4 KB reached the
 model.`. `structuredContent` is your output exactly as validated, except that
@@ -211,19 +211,13 @@ field named `receipt` is refused `RECEIPT_RESERVED`, because there the name is t
 `receipt` field (a payments receipt, say) passes through untouched: the
 runtime adds no receipt to it.
 
-A scenario's error or refusal that reached a server carries the same receipt,
-and a sentence of its own after your error text: what was read, how the call
-ended, and that only this answer reached the model. It names a code
-only when it is one of the runtime's own codes (a timeout's
-`DEVICE_NOT_RESPONDING`, say). Your own codes are never named, and a refusal
-you raised with `ctx.error(code, message, null, {kind: 'caller'})` reads as
-the module refusing the request. An error or refusal that read nothing carries
-no receipt.
+A scenario's error or refusal carries no receipt, whatever it read. Its
+usage is still recorded, and the usage report counts it.
 
-If a server call was still running when the call answered (it timed out
-while one was out, say), the receipt holds `complete: false` and its sentence
-says the figures are the least that was read: `read at least 7 B in 1 call to
-github (some calls were still running)`. A server call that ends after the
+If a server call was still running when the call answered, the receipt holds
+`complete: false` and its sentence says the figures are the least that was
+read: `read at least 7 B in 1 call to github (some calls were still
+running)`. A server call that ends after the
 answer is never recorded. Counting starts when a server call goes out, so a
 hop to a part that hasn't made its server call yet doesn't count. A cancelled
 call gets no receipt, because a cancelled request is sent no answer.
@@ -234,9 +228,8 @@ makes over a direct peer channel, because such a hop carries no usage call
 id. A call that took one while it was still open says so: its receipt holds
 `directHops: true` (a fact, not a count), and its sentence says that server
 calls made through direct channels are not counted, beside whatever was
-counted, instead of "no server was called". A failure or refusal that took
-one gets its receipt too. A hop matched after the call answered (one the
-call didn't wait for) is not seen.
+counted, instead of "no server was called". A hop matched after the call
+answered (one the call didn't wait for) is not seen.
 `ctx.usage()` says the same while the call runs.
 In the single-identity profile, which ch-local starts, peer channels are off
 and every server call is counted.

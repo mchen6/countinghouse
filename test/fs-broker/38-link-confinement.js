@@ -390,7 +390,8 @@ describe('fs-broker 38: links never take a module past its roots', function() {
         assert.strictEqual(fs.readFileSync(path.join(t.dirs.out, 'there'), 'utf8'), 'outside the roots');
         // (a hook between the check and the cut swaps the name for a link out:
         // the open passes O_NOFOLLOW and refuses it, as any open that writes,
-        // under audit as under enforce -- test 43)
+        // under audit as under enforce -- test 43; Windows has none, and the
+        // checks after the open refuse what it reached)
         let swapped = false;
         t.broker.hooks.afterCheck = async (syscall, host) => {
           if (swapped || !String(host).endsWith(`${path.sep}g`)) return;
@@ -400,10 +401,12 @@ describe('fs-broker 38: links never take a module past its roots', function() {
         };
         fs.writeFileSync(path.join(t.dirs.data, 'g'), 'abcdef');
         await assert.rejects(t.broker.handle('truncate', ['/data/g', 0]), code('ENOENT'));
-        // (Windows has no O_NOFOLLOW: the open follows the link, and the
-        // check after it refuses the file it reached as an escape)
-        assert.ok(t.reports.includes(process.platform === 'win32' ? 'escape /data/g' : 'link-appeared /data/g'), t.reports.join(', '));
         assert.strictEqual(fs.readFileSync(path.join(t.dirs.out, 'there'), 'utf8'), 'outside the roots', 'the outside file is uncut');
+        // (where the system has an O_NOFOLLOW the open refuses the link,
+        // reported link-appeared; Windows has none, so the open follows it
+        // and the checks after the open refuse what it reached, reported
+        // escape -- openNoting)
+        assert.ok(t.reports.includes(fs.constants.O_NOFOLLOW !== undefined ? 'link-appeared /data/g' : 'escape /data/g'), t.reports.join(', '));
       } finally { await t.done(); }
     });
 

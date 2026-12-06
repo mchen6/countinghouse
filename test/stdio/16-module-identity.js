@@ -49,6 +49,9 @@ const EXPECT = {
   'write path.resolve(tmpdir) then read': (c) => c.value === 't2',
   'readFileSync a file URL of its own': (c) => /^hello from the module\r?\n$/.test(c.value),
   'globSync with the default cwd': (c) => c.ok && c.value.map((p) => p.replace(/\\/g, '/')).includes('lib/data.txt'),
+  // (a string is never decoded as a URL: no file of that name)
+  'readFileSync a file URL of its own as a string': (c) => !c.ok && typeof(c.code) === 'string',
+  'globSync with a file URL of its own folder as the cwd': (c) => c.ok && c.value.includes('data.txt'),
   'import a "type": "module" package file': (c) => c.value === true,
   // only its own lookup paths: none of the host's (the install, the home directory)
   'require.resolve.paths are its own': (c) => c.ok && c.value.length > 0 && c.value.every((p) => (WIN ? /^[A-Z]:\\(app\\|node_modules$)/ : /^\/(app\/|node_modules$)/).test(p))

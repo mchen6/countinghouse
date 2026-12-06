@@ -317,6 +317,15 @@ if (process.permission != null) {
     console.error(e.message);
     process.exit(2);
   }
+  // The settings file through the folder its parent granted, by its real
+  // path (Node's permission model checks a path as it is spelled, and the
+  // parent walked the folder's links by this spelling): before anything
+  // walks or reads it (startProblem, below; the ceiling; the settings tool)
+  var handedSettingsFile = require('./lib/hardened-realpaths').settingsFile();
+  if (options.hardened === true && handedSettingsFile != null && options.settingsFile != null &&
+      require('path').basename(handedSettingsFile) === require('path').basename(options.settingsFile)) {
+    options.settingsFile = handedSettingsFile;
+  }
 }
 // Under the permission model without that hand-over (node --permission by
 // hand, not --hardened): the links the install is reached through cannot be
@@ -341,36 +350,41 @@ if (process.permission != null) {
 // maxOutputBytes) and before the start value is recorded (captureAtStart).
 // Under --hardened the parent, which only relaunches, refuses as any start
 // does (it can read the ceiling, and adding --hardened, a tightening, is never
-// a way past a trusted ceiling's refusal). The child, which serves, can't
-// examine the ceiling under --permission, so it starts each cap not given at
-// the runtime's own default; where a trusted bound is below that, the parent
-// passes the bound on as the flag (startLimits' childArgs), and the child runs
-// at it, as a start without --hardened does. The parent's line about a
-// ceiling not applied is the only one, with the ceiling's true state: the
-// child's read would always blame the permission model.
-if (options.settingsTool === true) {
-  var hardenedParent = (options.hardened === true && process.permission == null);
-  // The relaunched child is the process that took the parent's hand-over,
-  // validated (receive read and parsed it), not any start under --permission:
-  // one by hand has no parent, reads the ceiling itself and says its own
-  // line. The hand-over's marker is an environment variable, and it decides
-  // only whether this duplicate line prints: the values applied are the same
-  // either way, so it is no loosening by environment. A forged hand-over
-  // hides only that start's own line, and whoever can set it can already run
-  // anything (the threat baseline).
-  var hardenedChild = (options.hardened === true && process.permission != null && require('./lib/hardened-realpaths').received());
-  var startSettings = require('./lib/settings-tool');
-  var startCeiling;
+// a way past a trusted ceiling's refusal). The child, which serves, holds the
+// parent's read, handed over (below), and starts each cap not given by it, as
+// any start does. The parent's line about a ceiling not applied is the only
+// one.
+// The operator's ceiling as this start reads it, or {state: 'unreadable',
+// file, problem: an error's code, never its text} when reading it threw. In
+// --hardened's relaunched server, the parent's read, handed over
+// (lib/settings-ceiling.js readCeiling).
+function readStartCeiling() {
   try {
-    startCeiling = startSettings.cachedCeiling(() => require('./lib/settings-ceiling').readCeiling());
+    return require('./lib/settings-tool').cachedCeiling(() => require('./lib/settings-ceiling').readCeiling());
   } catch (e) {
-    // the file and the fault only: an error's code, never its text
     var unreadableFile = null;
     try { unreadableFile = require('./lib/settings-ceiling').ceilingFile(); } catch (e2) { unreadableFile = null; }
-    startCeiling = {state: 'unreadable', file: unreadableFile,
+    return {state: 'unreadable', file: unreadableFile,
       problem: (e != null && typeof(e.code) === 'string' && /^[A-Z0-9_]{1,40}$/.test(e.code)) ? e.code : 'an unexpected error'};
   }
-  var startLimits = startSettings.startLimits(startCeiling, options, {hardenedParent: hardenedParent});
+}
+var startCeiling;
+if (options.settingsTool === true) {
+  var hardenedParent = (options.hardened === true && process.permission == null);
+  // The relaunched child is the process that took a hand-over, validated
+  // (receive read and parsed it), not any start under --permission: one by
+  // hand with none reads the ceiling itself and says its own line. The
+  // hand-over's marker is an environment variable, and a hand-over carries
+  // the ceiling the server goes by: whoever starts node --permission by hand
+  // with the marker and a descriptor of their own runs the server by the
+  // ceiling they hand it. The ceiling binds a server --hardened's first
+  // process relaunches, and one started without the permission model; who
+  // chooses a process's environment and descriptors already chooses how it
+  // starts (the threat baseline; docs/security-model.md).
+  var hardenedChild = (options.hardened === true && process.permission != null && require('./lib/hardened-realpaths').received());
+  var startSettings = require('./lib/settings-tool');
+  startCeiling = readStartCeiling();
+  var startLimits = startSettings.startLimits(startCeiling, options);
   if (startLimits.refusal != null) {
     console.error(startLimits.refusal);
     process.exit(2);
@@ -380,7 +394,6 @@ if (options.settingsTool === true) {
   // it has relaunched the server, any other start's before the validators
   // boot (below). The relaunched child says none (its parent did).
   var startNotice = hardenedChild ? null : startLimits.notice;
-  var hardenedChildArgs = hardenedParent ? startLimits.childArgs : [];
   if (!hardenedParent) {
     options.requestTimeout = startLimits.requestTimeout;
     options.maxOutputBytes = startLimits.maxOutputBytes;
@@ -454,9 +467,11 @@ if (options.store === 'local' && options.redisUrlExplicit === true) {
   console.error('--store local keeps no Redis, and --redisUrl names one: choose one');
   process.exit(2);
 }
-// a --redisUrl that isn't a Redis URL: refused, naming the option, never its value (lib/redis-url.js)
-if (options.store === 'redis' && require('./lib/redis-url').redisUrlOf(options.redisUrl) == null) {
-  console.error(require('./lib/redis-url').NOT_A_REDIS_URL);
+// a --redisUrl the store can't use: refused, with what to give instead, never its user, password or query
+// (lib/redis-url.js)
+var redisUrlProblem = options.store === 'redis' ? require('./lib/redis-url').redisUrlProblem(options.redisUrl) : null;
+if (redisUrlProblem != null) {
+  console.error(redisUrlProblem);
   process.exit(2);
 }
 var bindAddress = require('./lib/bind-address');
@@ -486,6 +501,11 @@ if (options.hardened === true && process.permission == null) {
   try {
     hardenedLaunch.prepareGrants(options, process.cwd());
   } catch (e) {
+    // (a path it may not grant: said as it is)
+    if (e != null && typeof(e.refusal) === 'string') {
+      console.error(e.refusal);
+      process.exit(2);
+    }
     console.error('--hardened: cannot create the module folder ' + options.modulePath + ' or the module data directory ' +
       options.moduleDataPath + ': ' + e.message + ' -- set --modulePath and --moduleDataPath to writable directories');
     process.exit(2);
@@ -495,7 +515,17 @@ if (options.hardened === true && process.permission == null) {
   // them and sends the results; the probe checks any granted directory it did
   // not resolve, and refuses clearly instead of failing after the relaunch.
   var realpathRecorder = require('./lib/hardened-realpaths').recorder(require('fs').realpathSync.native);
-  var hardenedFlags = hardenedLaunch.permissionFlags(options, __dirname, process.cwd(), realpathRecorder.realpath);
+  var hardenedFlags;
+  var hardenedGranted = {};
+  try {
+    hardenedFlags = hardenedLaunch.permissionFlags(options, __dirname, process.cwd(), realpathRecorder.realpath, hardenedGranted);
+  } catch (e) {
+    // a path it may not grant (the settings file's folder; a * in any
+    // granted path): said as it is
+    if (e == null || typeof(e.refusal) !== 'string') throw e;
+    console.error(e.refusal);
+    process.exit(2);
+  }
   hardenedLaunch.precompute(options, __dirname, realpathRecorder);
   // Skipped: what the parent resolved, and what those resolved to (the child
   // receives a real path as an answer; it never resolves one again).
@@ -551,7 +581,14 @@ if (options.hardened === true && process.permission == null) {
       process.exit(2);
     }
   }
-  hardenedLaunch.relaunch(hardenedFlags, realpathRecorder.known(), hardenedChildArgs);
+  // (the server can't look at the operator's ceiling under --permission: it
+  // is handed this process's read, the start's own when it made one, and
+  // reads none itself; lib/settings-ceiling.js readCeiling)
+  var handedCeiling = require('./lib/settings-ceiling').handOver(startCeiling !== undefined ? startCeiling : readStartCeiling());
+  // the settings file by the spelling of the folder granted: the link walk
+  // handed over (relaunch, fs-broker serverLinkPlaces) and the server use it
+  if (hardenedGranted.settingsFile != null) options.settingsFile = hardenedGranted.settingsFile;
+  hardenedLaunch.relaunch(hardenedFlags, realpathRecorder.known(), handedCeiling, hardenedGranted.settingsFile);
   // (a refusal only the child can make comes after it: the parent can't know it)
   if (startNotice != null) console.error(startNotice);
   // (this process's top level ends here: it waits for the server it started,
