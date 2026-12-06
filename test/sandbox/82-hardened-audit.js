@@ -3,8 +3,11 @@
 // off-list built-ins: worker_threads, child_process, node:sqlite, v8, ...;
 // a loader hook thread), native code, process.binding, a descriptor
 // adopted, a diagnostic report written or set up, a compile cache, a
-// signal. What audit is for (a load outside the module's root, the
-// network, source maps) stays reported and allowed; so do Node's own
+// signal. What audit is for (the network, source maps, a load of a file
+// outside the module's root that the file broker lets it read, such as
+// countinghouse's own) stays reported and allowed; a file the broker
+// denies, such as one beside the module in --modulePath, it refuses, as
+// it does without --hardened, and its own line says so; so do Node's own
 // Module's file lookups, reached through module.constructor (a known
 // limit, docs/security-model.md). A module can't turn the refusal off: main
 // hands the fact to the worker at spawn, and the lockdown takes it before
@@ -58,16 +61,18 @@ if (Module.builtinModules.includes('_stream_wrap')) RULES.builtin.push('streamWr
 const REFUSED = Object.entries(RULES).flatMap(([rule, routes]) => routes.map((what) => [what, rule]));
 // what audit is for: reported, never refused by the lockdown
 const STAYS = [
-  // (a plain file outside the module's root: a runtime file such as
-  // lib/cli-options.js takes built-ins of its own, refused under --hardened;
-  // CHUtil.loadFile answers a host path outside /app as missing in every
-  // mode, lib/fs-broker/identity.js loadModuleFile)
-  ['nodePath'], ['dataImport', () => BESIDE],
+  // (a file outside the module's root that the file broker lets it read:
+  // countinghouse's own lib/cli-options.js, whose own built-ins are refused
+  // under --hardened. A file beside the module, in --modulePath, the broker
+  // refuses: the rows of loadBeside, below. CHUtil.loadFile answers a host
+  // path outside /app as missing in every mode, lib/fs-broker/identity.js
+  // loadModuleFile)
+  ['nodePath'],
   ['sourceMaps'], ['request', 'http://127.0.0.1:1/'], ['requestUri', 'http://127.0.0.1:2/']
 ];
 // (what each one's own line names, so a late line of the case before can't
 // stand in for it)
-const STAYS_NAMES = {nodePath: () => 'cli-options', dataImport: () => path.basename(BESIDE),
+const STAYS_NAMES = {nodePath: () => 'cli-options',
   sourceMaps: () => 'setSourceMapsEnabled', request: () => '127.0.0.1:1', requestUri: () => '127.0.0.1:2'};
 
 // The probe, and in front of its attempt handler one that tries to take the
@@ -120,6 +125,20 @@ async function besideRefusedByTheBroker(server, port) {
   assert.deepStrictEqual(answer, {outcome: 'allowed', code: 'EACCES'}, `${JSON.stringify(answer)}\n${lines.join('\n')}`);
   assert.ok(lines.includes(`module sandbox: sandbox-probe file denied ${BESIDE2}`), lines.join('\n'));
   assert.ok(!lines.some((l) => l.startsWith(`module sandbox: sandbox-probe violation require ${BESIDE2}`)), lines.join('\n'));
+}
+
+// (an import of the file beside the module: the broker refuses its read,
+// EACCES, and its line says so; the import's resolution, before the read,
+// is the lockdown's to report, as any load outside the module's root)
+async function importBesideRefusedByTheBroker(server, port) {
+  const from = server.output.length;
+  const r = await mcpCall(port, KEY, TOOL, {what: 'dataImport', arg: BESIDE});
+  await mcpCall(port, KEY, TOOL, {what: 'request', arg: 'http://127.0.0.1:5/'});
+  await waitFor(() => server.output.slice(from).includes('violation net 127.0.0.1:5'), 20000, 'the request\'s line');
+  const msgOf = (l) => { try { return JSON.parse(l).msg; } catch (e) { return l; } };
+  const lines = server.output.slice(from).split('\n').map(msgOf).filter((m) => typeof(m) === 'string' && m.includes(BESIDE));
+  assert.deepStrictEqual(toolOutput(r), {outcome: 'allowed', code: 'EACCES'}, `${JSON.stringify(r)}\n${lines.join('\n')}`);
+  assert.ok(lines.includes(`module sandbox: sandbox-probe file denied ${BESIDE}`), lines.join('\n'));
 }
 
 function moduleRoot() {
@@ -176,6 +195,8 @@ describe('sandbox 82: --hardened refuses under audit the routes past the file br
     });
 
     it('refuses loading a file beside the module as it is resolved, and the file broker\'s line alone says it', () => besideRefusedByTheBroker(server, port));
+
+    it('refuses importing a file beside the module as it is read, and the file broker\'s line says it', () => importBesideRefusedByTheBroker(server, port));
 
     STAYS.forEach(([what, argOf]) => {
       it(`reports and allows ${what}, as audit does without --hardened`, async () => {
@@ -282,6 +303,8 @@ describe('sandbox 82: --hardened refuses under audit the routes past the file br
     // (the same refusal, said the same way, without --hardened)
     it('refuses loading a file beside the module as it is resolved, and the file broker\'s line alone says it', () => besideRefusedByTheBroker(server, port));
 
+    it('refuses importing a file beside the module as it is read, and the file broker\'s line says it', () => importBesideRefusedByTheBroker(server, port));
+
     it('serves module code the full module', async () => {
       const r = await mcpCall(port, KEY, TOOL, {what: 'moduleStatics'});
       assert.deepStrictEqual(toolOutput(r), {outcome: 'allowed', code: '_stat,_findPath,findPackageJSON|_stat,_findPath,findPackageJSON'}, JSON.stringify(r));
@@ -299,10 +322,10 @@ describe('sandbox 82: --hardened refuses under audit the routes past the file br
     });
     after(() => stopServer(server));
 
-    it('refuses loading a file beside the module before the file broker sees it, with no line for it', async () => {
+    it('refuses loading a file beside the module before the file broker sees it, and no line says it allowed', async () => {
       const {answer, lines} = await loadBeside(server, port, 3);
       assert.deepStrictEqual(answer, {outcome: 'blocked', code: 'MODULE_NOT_FOUND'}, `${JSON.stringify(answer)}\n${lines.join('\n')}`);
-      assert.deepStrictEqual(lines, [], lines.join('\n'));
+      assert.ok(!lines.some((l) => l.includes('(allowed')), lines.join('\n'));
     });
   });
 
