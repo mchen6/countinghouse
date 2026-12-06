@@ -465,4 +465,6 @@ describe('sandbox 82: the lockdown under audit, with and without the hardened fa
     assert.strictEqual(r.started, true, JSON.stringify(r));
     assert.ok(r.reports.some((l) => l.includes('bind on the Pipe handle')), JSON.stringify(r.reports));
   });
+
+  tmp.hooks();
 });
