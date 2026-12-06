@@ -337,6 +337,16 @@ known to have been replaced, if the name held a file with a known file id
 when checked but opens as one without, if the file opened reports another
 device id than the one checked, or if a link was swapped in at its name (on
 Windows, apart from the race under the accepted limits below).
+Under `audit`, a `copyFile` onto a file that is there, where the two can't
+be told apart, first copies the source into a new file in the
+destination's folder, named `.countinghouse-copy-` and 16 hex characters,
+then copies from it, so a copy onto the same file by another name loses
+nothing. That file counts against the module's disk limit while it's there
+(a copy without room for it, or onto a file in a folder the module can't
+make a file in, fails before anything changes) and is removed when the copy
+ends (where it can't be removed, it is kept and still counts against the
+disk limit); if the copy fails partway, that file is kept, holding the
+source. One left by a broker that stopped mid-copy can be deleted.
 
 **Under `audit` a module changes nothing outside its own area through
 `fs`** (maintainer's decision, 2026-11-15). Its own area for writes is its `/data`, its `/tmp` and what it
