@@ -255,11 +255,11 @@ describe('sandbox 79: --hardened refuses a NODE_OPTIONS that holds a permission 
   });
 
   // (a config file of flags after the script, by a path relative to the
-  // start's folder; the file is empty, so it sets nothing. Some Node 22.16
-  // builds garble the path and stop before the script runs (exit 9,
-  // "Cannot read configuration from"): the check never ran, so that run is
-  // skipped on Node 22, never counted as the check's refusal; on any other
-  // Node it fails)
+  // start's folder; the file is empty, so it sets nothing. Some Node builds
+  // (22.16 and 24.0.0 seen) garble the path and stop before the script runs,
+  // with Node's own failure (exit 9, "Cannot read configuration from"),
+  // which the runtime never gives: the check never ran, so that run is
+  // skipped, never counted as the check's refusal)
   it('end to end: a config file of flags after framework.js stops the start', async function() {
     this.timeout(45000);
     const top = tmp.mkdtemp('ch-nopt79-');
@@ -267,7 +267,7 @@ describe('sandbox 79: --hardened refuses a NODE_OPTIONS that holds a permission 
     const conf = path.join(tmp.mkdtemp('ch-nopt79-conf-'), 'empty.json');
     fs.writeFileSync(conf, '{}');
     const r = await start([], top, {NODE_OPTIONS: ''}, [`--experimental-config-file=${path.relative(top, conf)}`]);
-    if (r.status === 9 && r.stderr.includes('Cannot read configuration from') && process.versions.node.split('.')[0] === '22') return this.skip();
+    if (r.status === 9 && r.stderr.includes('Cannot read configuration from')) return this.skip();
     assert.strictEqual(r.status, 2, `${r.stdout}\n${r.stderr}`);
     assert.ok(r.stderr.includes('--hardened: the command line after the script holds --experimental-config-file, '), r.stderr);
     assert.deepStrictEqual(fs.readdirSync(top), ['file'], 'nothing made');
