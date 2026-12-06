@@ -2334,7 +2334,10 @@ and the short list of what the in-process sandbox cannot give.
   the file, so they look at its name instead. Off Linux, a host process that
   swaps a folder on the way for a link for the open, and back again before
   that look, goes unseen; on Windows the same holds for a link at the file's
-  name. Either way the write can land where the link led.
+  name. Either way the write can land where the link led. Under `audit`,
+  `--hardened` included, a write on a volume that gives no file ids, whose
+  file can't be told from the one the check saw, is allowed and reported
+  once for that volume; `enforce` refuses it.
 - **Volumes that report the same device id.** A volume is told from
   another by the device id the system reports. On Windows that is the
   volume's serial number: two volumes that both report 0 (where the serial
@@ -2345,7 +2348,7 @@ and the short list of what the in-process sandbox cannot give.
   line of its own.
 - **Host paths leak in one place.** For a CommonJS file imported directly by
   an ES module, Node 24 gives `__filename` and stack frames the host path.
-- **Descriptor and handle adoption is refused only under `enforce`.**
+- **Descriptor and handle adoption is refused under `enforce`, and under `audit` with `--hardened`; plain `audit` reports it.**
 - **HTTP/2 `respondWithFile` is not available** to modules in any mode: it
   hands the descriptor to native code, which cannot read a brokered one. Read
   the file with `fs` and stream it.

@@ -668,7 +668,8 @@ if (options.hardened === true) {
     logger.I('module sandbox: audit under --hardened refuses these routes past the file broker (built-ins the sandbox leaves out, ' +
       'such as threads and child processes; native code; process.binding; taking over a descriptor; listening on a Unix socket or named pipe; ' +
       'sending signals; diagnostic reports; ' +
-      'compile caches; loader hooks). Writes outside a module\'s own folders are refused under audit as under enforce; everything else, ' +
+      'compile caches; loader hooks). Writes outside a module\'s own folders are refused under audit as under enforce, except a write on ' +
+      'a volume with no file ids that can\'t be checked, which is allowed and reported; everything else, ' +
       'apart from the runtime\'s own Redis, is reported and allowed.');
   }
 }

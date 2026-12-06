@@ -148,7 +148,8 @@ describe('sandbox 82: --hardened refuses under audit the routes past the file br
       assert.ok(server.output.includes('module sandbox: audit under --hardened refuses these routes past the file broker (built-ins the sandbox leaves out, ' +
         'such as threads and child processes; native code; process.binding; taking over a descriptor; listening on a Unix socket or named pipe; ' +
         'sending signals; diagnostic reports; ' +
-        'compile caches; loader hooks). Writes outside a module\'s own folders are refused under audit as under enforce; everything else, ' +
+        'compile caches; loader hooks). Writes outside a module\'s own folders are refused under audit as under enforce, except a write on ' +
+        'a volume with no file ids that can\'t be checked, which is allowed and reported; everything else, ' +
         'apart from the runtime\'s own Redis, is reported and allowed.'), 'the start line');
     });
 
@@ -197,6 +198,16 @@ describe('sandbox 82: --hardened refuses under audit the routes past the file br
         assert.strictEqual(toolOutput(r).outcome, 'allowed', `${what}: ${JSON.stringify(r)}`);
       });
     }
+
+    // (an adoption is reported, not refused: main's line for it)
+    it('reports and allows adopting a descriptor, and main says it', async () => {
+      const msgOf = (l) => { try { return JSON.parse(l).msg; } catch (e) { return l; } };
+      const said = () => server.output.split('\n').map(msgOf).filter((m) => typeof(m) === 'string' && m.startsWith('module sandbox: sandbox-probe violation descriptor '));
+      const r = await mcpCall(port, KEY, TOOL, {what: 'listenFd'});
+      assert.strictEqual(toolOutput(r).outcome, 'allowed', JSON.stringify(r));
+      await waitFor(() => said().length > 0, 10000, 'the descriptor line');
+      assert.ok(said().every((l) => l.endsWith('(allowed, audit)')), said().join('\n'));
+    });
 
     it('serves module code the full module', async () => {
       const r = await mcpCall(port, KEY, TOOL, {what: 'moduleStatics'});
