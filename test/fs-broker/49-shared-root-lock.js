@@ -555,10 +555,13 @@ describe('fs-broker 49: brokers sharing a writable root share its lock', functio
         }
       });
 
-      // (the registrations moved while a call waited for its locks: it takes
-      // the keys worked out again; moving each time, it gives up, EIO)
-      for (const [what, moves, expected, takes] of [['once: it takes the new keys and runs', 1, 'ok', 2],
-        ['at every look: it gives up, EIO, and never loops', Infinity, 'EIO', null]]) {
+      // (the registrations moved while a call waited for its locks so that
+      // its own keys changed: it takes the keys worked out again; changing
+      // each time, it gives up, EIO. Moved with its own keys the same -- any
+      // other worker's start or end -- it runs as it is)
+      for (const [what, moves, ownKeys, expected, takes] of [['its keys changed once: it takes the new keys and runs', 1, true, 'ok', 2],
+        ['its keys changed at every look: it gives up, EIO, and never loops', Infinity, true, 'EIO', null],
+        ['at every look, its own keys the same: it runs, taking them once', Infinity, false, 'ok', 1]]) {
         it(`a call whose roots' registrations moved while it waited, ${what}`, async function() {
           const t = await tree(this);
           if (t == null) return;
@@ -566,8 +569,10 @@ describe('fs-broker 49: brokers sharing a writable root share its lock', functio
           const locks = x.fsb.broker.rootLocks;
           let moved = 0;
           let acquired = 0;
+          // (a key no root has: passed by acquire, but a change in the set)
           x.fsb.broker.rootLocks = Object.create(locks, {
             version: {get: () => locks.version + moved},
+            keysOver: {value: (paths) => locks.keysOver(paths).concat(ownKeys && moved > 0 ? [`/moved-${moved}`] : [])},
             acquire: {value: async(keys, alone, signal) => {
               const held = await locks.acquire(keys, alone, signal);
               acquired++;
@@ -630,6 +635,92 @@ describe('fs-broker 49: brokers sharing a writable root share its lock', functio
     lock.release(false);
     lock.release(false);
     assert.ok(lock.readers === 0 && lock.writer === false);
+  });
+
+  // (a wait past its bound or deadline, its signal aborted already: a free
+  // lock is still taken at once; a held one is refused, nothing queued)
+  it('a lock asked for with its signal aborted already is taken if free, and refused without queuing if not', async () => {
+    const {RwLock} = require('../../lib/fs-broker/rwlock');
+    const lock = new RwLock();
+    const ac = new AbortController();
+    ac.abort();
+    assert.strictEqual(await turnState(lock.acquire(false, ac.signal)), 'granted');
+    await lock.acquire(false);
+    assert.strictEqual(await turnState(lock.acquire(true, ac.signal)), 'ECANCELED');
+    assert.strictEqual(lock.queue.length, 0);
+    lock.release(false);
+    lock.release(false);
+    assert.ok(lock.readers === 0 && lock.writer === false);
+  });
+
+  // (a spawn's walk cut at one shared key still takes the free ones after
+  // it, without waiting, so it doesn't walk them unheld)
+  it('a wait cut at one key still takes each later key that is free, without waiting', async () => {
+    const {RootLocks} = require('../../lib/fs-broker/root-locks');
+    const locks = new RootLocks('linux');
+    const roots = [{real: '/srv/a', host: '/srv/a', writable: true}, {real: '/srv/b', host: '/srv/b', writable: true}];
+    const drops = [locks.register(roots), locks.register(roots)];
+    const a = locks.keysOver(['/srv/a']);
+    const both = locks.keysOver(['/srv/a', '/srv/b']);
+    const stuck = await locks.acquire(a, new Set(a));
+    const ac = new AbortController();
+    // (asked for first: the walk's wait queues as it is asked for)
+    const queued = locks.queued();
+    const walking = locks.acquire(both, null, ac.signal);
+    await queued;
+    ac.abort();
+    const walked = await walking;
+    assert.strictEqual(walked.cut, true);
+    assert.deepStrictEqual(walked.map(([key, , , loose]) => [key, loose]), [[both[1], false]]);
+    const other = locks.acquire(locks.keysOver(['/srv/b']), new Set(locks.keysOver(['/srv/b'])));
+    assert.strictEqual(await turnState(other.then(() => undefined)), 'waits', 'a change in b ran while the walk held it');
+    locks.release(walked, false);
+    locks.release(await other);
+    locks.release(stuck);
+    drops.forEach((d) => d());
+    assert.strictEqual(locks.keysUnder('/srv').length, 0);
+  });
+
+  // (a change that never ran -- a wait cut, keys taken again, a closed
+  // broker -- doesn't move the count, so no sharer drops its caches)
+  it('a hold let go without its act running leaves the change count as it was', async () => {
+    const {RootLocks} = require('../../lib/fs-broker/root-locks');
+    const locks = new RootLocks('linux');
+    const drop = locks.register([{real: '/srv/w', host: '/srv/w', writable: true}]);
+    const keys = locks.keysOver(['/srv/w']);
+    const seen = new Map();
+    locks.changed(await locks.acquire(keys, null).then((h) => { locks.release(h); return h; }), seen);
+    const unrun = await locks.acquire(keys, new Set(keys));
+    locks.release(unrun, false);
+    const look = await locks.acquire(keys, null);
+    assert.strictEqual(locks.changed(look, seen), false, 'a hold whose act never ran seen as a change');
+    locks.release(look);
+    const ran = await locks.acquire(keys, new Set(keys));
+    locks.release(ran);
+    const after = await locks.acquire(keys, null);
+    assert.strictEqual(locks.changed(after, seen), true);
+    locks.release(after);
+    drop();
+  });
+
+  // (a failure other than a wait given up, part way through: what was
+  // taken is let go, so a key's counted calls still drain)
+  it('an unexpected failure part way through taking the keys lets go of the ones taken', async () => {
+    const {RootLocks} = require('../../lib/fs-broker/root-locks');
+    const locks = new RootLocks('linux');
+    const dropA = locks.register([{real: '/srv/a', host: '/srv/a', writable: true}]);
+    const roots = [{real: '/srv/b', host: '/srv/b', writable: true}];
+    const dropsB = [locks.register(roots), locks.register(roots)];
+    const both = locks.keysOver(['/srv/a', '/srv/b']);
+    assert.strictEqual(both.length, 2);
+    const b = locks.entries.get(both[1]);
+    b.lock.acquire = () => Promise.reject(new Error('the lock broke'));
+    await assert.rejects(locks.acquire(both, null), /the lock broke/);
+    assert.strictEqual(locks.entries.get(both[0]).loose, 0, 'the key taken first still counted');
+    assert.strictEqual(locks.entries.get(both[0]).users, 1);
+    dropA();
+    dropsB.forEach((d) => d());
+    assert.strictEqual(locks.keysUnder('/srv').length, 0);
   });
 
   it('a root only one broker has registered is held by none: its calls never wait for each other', async () => {
