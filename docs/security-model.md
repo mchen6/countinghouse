@@ -341,7 +341,12 @@ made, following its way as it stood when the module started, provided that
 way could be followed then and no link on it sits in a folder the module can
 write. Otherwise its way is taken by its text: where a link on it has a
 `..`, or it can't be read to its end, the folder answers as outside,
-whatever is out there. Under `--hardened` the runtime can't look at folders
+whatever is out there. A writable declared folder that is there is kept as
+written too, and answers the same way, where its way has a `..` anywhere past
+a link in a folder the module can write, or where, past such a link, its way
+can't be read to its end (such as a name missing, a link that can't be read,
+or too many links).
+Under `--hardened` the runtime can't look at folders
 above the ones it was granted, so a declared folder's own way can't be read
 there: a declared folder out of place, or one not there yet that was kept as
 written, answers as outside (`ENOENT` under `enforce`) for every path

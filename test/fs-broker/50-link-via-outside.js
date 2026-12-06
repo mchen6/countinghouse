@@ -442,40 +442,179 @@ describe('fs-broker 50: an operator\'s link that comes back by ".." from a name 
       });
 
       // (a way that passes through a folder inside the root's own folder
-      // before a ".." brings it back (W/x -> r/s/.., the root W/r): that
-      // folder is on its way too, and held, so no link can take its place)
-      it('a writable root there whose way dips into its own folder and comes back by "..": the folder it dips into is busy, and it answers one way, whatever is out there', async function() {
+      // before a ".." brings it back (W/x -> r/s/.., the root W/x): a ".."
+      // past a link in a writable root, so kept as written, and nothing on
+      // its way held)
+      it('a writable root there whose way dips into its own folder and comes back by "..": kept as written at start, nothing on its way held', async function() {
         if (WIN) return this.skip();
-        const got = {};
-        for (const state of ['absent', 'folder', 'file']) {
+        {
           const base = fs.realpathSync(tmp.mkdtemp('via-outside-'));
           const d = {app: path.join(base, 'app'), data: path.join(base, 'data'), tmp: path.join(base, 'tmp'), W: path.join(base, 'W'), decl: path.join(base, 'decl')};
           Object.values(d).forEach((x) => fs.mkdirSync(x));
-          if (state === 'folder') fs.mkdirSync(path.join(base, 'side'));
-          if (state === 'file') fs.writeFileSync(path.join(base, 'side'), 'a file');
           fs.mkdirSync(path.join(d.W, 'r', 's'), {recursive: true});
           fs.symlinkSync('r/s/..', path.join(d.W, 'x'));
-          fs.symlinkSync('../side/../decl', path.join(d.W, 'via'));
           const x = path.join(d.W, 'x');
           const declared = [{path: d.W, access: 'rw'}, {path: d.decl, access: 'rw'}, {path: x, access: 'rw'}];
           const namespace = createNamespace({moduleRoot: d.app, dataDir: d.data, tmpDir: d.tmp, mode, declared, protectedPaths: []});
           await namespace.prepare();
           const broker = new FsBroker({name: 'm', mode, namespace, cwd: '/', report: () => {}});
           try {
-            const row = {};
-            row.renameDip = await answer(broker.handle('rename', [path.join(d.W, 'r', 's'), path.join(d.W, 'r', 's2')]));
-            row.rmdirDip = await answer(broker.handle('rmdir', [path.join(d.W, 'r', 's')]));
-            row.renameOnto = await answer(broker.handle('rename', [path.join(d.W, 'via'), path.join(d.W, 'r', 's')]));
+            const row = {kept: namespace.roots.find((r) => r.host === x).real === x};
             row.write = await answer(broker.handle('writeFile', [path.join(x, 'f'), 'module', 'w', 0o666]));
-            row.stat = await answer(broker.handle('stat', [path.join(x, 'nothing', 'f')]));
+            row.renameDip = await answer(broker.handle('rename', [path.join(d.W, 'r', 's'), path.join(d.W, 'r', 's2')]));
+            row.rmdirDip = await answer(broker.handle('rmdir', [path.join(d.W, 'r', 's2')]));
             row.real = fs.readdirSync(path.join(d.W, 'r')).sort();
-            got[state] = row;
+            assert.deepStrictEqual(row, {kept: true, write: mode === 'enforce' ? 'ENOENT' : 'EACCES', renameDip: 'ok', rmdirDip: 'ok', real: []});
           } finally {
             await broker.closeAll();
           }
         }
-        assert.deepStrictEqual(got.absent, {renameDip: 'EBUSY', rmdirDip: 'EBUSY', renameOnto: 'EBUSY', write: 'ok', stat: 'ENOENT', real: ['f', 's']}, JSON.stringify(got));
-        for (const state of ['folder', 'file']) assert.deepStrictEqual(got[state], got.absent, `${state}: ${JSON.stringify(got)}`);
+      });
+
+      // The layout of the first row above, for the rows below: W/l -> real,
+      // the root W/l/cache, W/via -> ../side/../decl. (lay: the folders and
+      // links, side as asked; prep: a namespace and a broker over them)
+      const lay = (state) => {
+        const base = fs.realpathSync(tmp.mkdtemp('via-outside-'));
+        const d = {base, app: path.join(base, 'app'), data: path.join(base, 'data'), tmp: path.join(base, 'tmp'), W: path.join(base, 'W'), decl: path.join(base, 'decl')};
+        Object.values(d).forEach((x) => { if (x !== base) fs.mkdirSync(x); });
+        if (state === 'folder') fs.mkdirSync(path.join(base, 'side'));
+        if (state === 'file') fs.writeFileSync(path.join(base, 'side'), 'a file');
+        fs.mkdirSync(path.join(d.W, 'real', 'cache'), {recursive: true});
+        fs.symlinkSync('real', path.join(d.W, 'l'));
+        fs.symlinkSync('../side/../decl', path.join(d.W, 'via'));
+        d.cache = path.join(d.W, 'l', 'cache');
+        return d;
+      };
+      const prep = async(d) => {
+        const declared = [{path: d.W, access: 'rw'}, {path: d.decl, access: 'rw'}, {path: d.cache, access: 'rw'}];
+        const namespace = createNamespace({moduleRoot: d.app, dataDir: d.data, tmpDir: d.tmp, mode, declared, protectedPaths: []});
+        await namespace.prepare();
+        return new FsBroker({name: 'm', mode, namespace, cwd: '/', report: () => {}});
+      };
+      // (a start after such a move: the root's way, past a link in a
+      // writable root, applies a ".." to a name outside every root. It is
+      // kept as written, and answers one way whatever is out there)
+      it('a writable root there whose way, past a link in a writable root, applies ".." to a name outside every root: kept as written at start, one answer whatever is out there', async function() {
+        if (WIN) return this.skip();
+        const got = {};
+        for (const state of ['absent', 'folder', 'file']) {
+          const d = lay(state);
+          fs.unlinkSync(path.join(d.W, 'l'));
+          fs.renameSync(path.join(d.W, 'via'), path.join(d.W, 'l'));
+          fs.mkdirSync(path.join(d.decl, 'cache'));
+          fs.writeFileSync(path.join(d.decl, 'cache', 'f'), 'in decl');
+          const c = await prep(d);
+          try {
+            const row = {};
+            row.stat = await answer(c.handle('stat', [path.join(d.cache, 'f')]));
+            row.statRoot = await answer(c.handle('stat', [d.cache]));
+            row.readdir = await answer(c.handle('readdir', [d.cache]));
+            row.writeIn = await answer(c.handle('writeFile', [path.join(d.cache, 'w'), 'module', 'w', 0o666]));
+            row.decl = fs.readdirSync(path.join(d.decl, 'cache')).sort();
+            got[state] = row;
+          } finally {
+            await c.closeAll();
+          }
+        }
+        // (under audit a read outside gets the errno the system gives it, as
+        // any read outside does: only the writes, refused, and what is in
+        // decl are one answer there)
+        const refused = mode === 'enforce' ? 'ENOENT' : 'EACCES';
+        const shown = (row) => (mode === 'enforce' ? row : {writeIn: row.writeIn, decl: row.decl});
+        assert.deepStrictEqual(shown(got.absent), shown({stat: 'ENOENT', statRoot: 'ENOENT', readdir: 'ENOENT', writeIn: refused, decl: ['f']}), JSON.stringify(got));
+        for (const state of ['folder', 'file']) assert.deepStrictEqual(shown(got[state]), shown(got.absent), `${state}: ${JSON.stringify(got)}`);
+      });
+
+      // (a start whose walk, past a link in a writable root, finds a name
+      // missing that the system found -- removed by a host process between
+      // the two looks, emulated: the walk's lstat of it stubbed to ENOENT.
+      // The way has no "..": W/l -> <base>/R2/side, R2 a read-only root,
+      // the root W/l/cache. With side there to both, followed: the write
+      // lands in R2/side/cache. Missing to the walk: kept as written, and
+      // answered as every kept folder is)
+      it('a writable root there whose walk, past a link in a writable root, finds a name missing that the system found: kept as written at start', async function() {
+        if (WIN) return this.skip();
+        const d = lay('absent');
+        const R2 = path.join(d.base, 'R2');
+        const side = path.join(R2, 'side');
+        fs.mkdirSync(path.join(side, 'cache'), {recursive: true});
+        fs.unlinkSync(path.join(d.W, 'l'));
+        fs.symlinkSync(side, path.join(d.W, 'l'));
+        const declared = [{path: d.W, access: 'rw'}, {path: R2, access: 'r'}, {path: d.cache, access: 'rw'}];
+        const refused = mode === 'enforce' ? 'ENOENT' : 'EACCES';
+        const got = {};
+        for (const state of ['there', 'vanishing']) {
+          let looks = 0;
+          const namespace = createNamespace({moduleRoot: d.app, dataDir: d.data, tmpDir: d.tmp, mode, declared, protectedPaths: []});
+          const lstat = fsp.lstat;
+          try {
+            if (state === 'vanishing') fsp.lstat = (q, ...rest) => (String(q) === side ? (looks++, Promise.reject(Object.assign(new Error('gone'), {code: 'ENOENT'}))) : lstat(q, ...rest));
+            await namespace.prepare();
+          } finally {
+            fsp.lstat = lstat;
+          }
+          const c = new FsBroker({name: 'm', mode, namespace, cwd: '/', report: () => {}});
+          try {
+            got[state] = {looks: looks > 0, real: namespace.roots.find((r) => r.host === d.cache).real,
+              stat: await answer(c.handle('stat', [d.cache])),
+              writeIn: await answer(c.handle('writeFile', [path.join(d.cache, 'w'), 'module', 'w', 0o666])),
+              written: fs.readdirSync(path.join(side, 'cache'))};
+          } finally {
+            await c.closeAll();
+            fs.rmSync(path.join(side, 'cache', 'w'), {force: true});
+          }
+        }
+        assert.deepStrictEqual(got, {
+          there: {looks: false, real: path.join(side, 'cache'), stat: 'ok', writeIn: 'ok', written: ['w']},
+          vanishing: {looks: true, real: d.cache, stat: 'ENOENT', writeIn: refused, written: []}});
+      });
+
+      // (a way with a ".." anywhere past such a link is kept as written,
+      // wherever the ".." climbs from: out of a folder outside every root,
+      // a link there whose target is ".", a folder left by a dip into a root
+      // below it, above the root the link is in and back down by its name,
+      // or to the folder beside it)
+      it('a writable root there whose way has a ".." anywhere past a link in a writable root: kept as written at start', async function() {
+        if (WIN) return this.skip();
+        const d = lay('folder');
+        // (decl/cache there from the start: each way leads to it, so the
+        // root is there and only the rule on its way decides)
+        fs.mkdirSync(path.join(d.decl, 'cache'));
+        const b = path.basename(d.base);
+        const inner = path.join(d.base, 'inner');
+        fs.mkdirSync(path.join(inner, 'W2'), {recursive: true});
+        fs.symlinkSync('.', path.join(inner, 'o'));
+        const refused = mode === 'enforce' ? 'ENOENT' : 'EACCES';
+        const shapes = [
+          {W: d.W, name: 'back', target: `../../${b}/side/../decl`},
+          {W: path.join(inner, 'W2'), name: 'x', target: '../o/../decl'},
+          {W: d.W, name: 'dip', target: `../../${b}/data/../../${b}/decl`},
+          {W: d.W, name: 'up', target: `../../${b}/decl`},
+          {W: d.W, name: 'sibling', target: '../decl'},
+        ];
+        const got = {};
+        const want = {};
+        for (const k of shapes) {
+          fs.symlinkSync(k.target, path.join(k.W, k.name));
+          const cache = path.join(k.W, k.name, 'cache');
+          assert.strictEqual(fs.realpathSync.native(cache), path.join(d.decl, 'cache'), `${k.target}: leads to decl/cache, as the system resolves it`);
+          const declared = [{path: k.W, access: 'rw'}, {path: d.decl, access: 'rw'}, {path: cache, access: 'rw'}];
+          const namespace = createNamespace({moduleRoot: d.app, dataDir: d.data, tmpDir: d.tmp, mode, declared, protectedPaths: []});
+          await namespace.prepare();
+          const c = new FsBroker({name: 'm', mode, namespace, cwd: '/', report: () => {}});
+          try {
+            got[k.target] = {kept: namespace.roots.find((r) => r.host === cache).real === cache,
+              writeIn: await answer(c.handle('writeFile', [path.join(cache, 'w'), 'module', 'w', 0o666])),
+              stat: mode === 'enforce' ? await answer(c.handle('stat', [cache])) : null,
+              decl: fs.readdirSync(path.join(d.decl, 'cache'))};
+            want[k.target] = {kept: true, writeIn: refused, stat: mode === 'enforce' ? 'ENOENT' : null, decl: []};
+          } finally {
+            await c.closeAll();
+          }
+          fs.rmSync(path.join(d.decl, 'cache', 'w'), {force: true});
+        }
+        assert.deepStrictEqual(got, want);
       });
 
       // (a check the walk can't make -- here a link on the way it can't
