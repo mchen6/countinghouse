@@ -42,13 +42,17 @@ async function setup(ctx, mode, make, decl) {
     declared: [{path: declaredAs(decl != null ? decl(dirs) : dirs.decl), access: 'rw'}], protectedPaths: []});
   await namespace.prepare();
   const reports = [];
-  const broker = new FsBroker({name: 'm', mode, namespace, cwd: '/', report: (rule) => reports.push(rule)});
-  return {dirs, namespace, broker, reports, done: () => broker.closeAll()};
+  // (said: each report with its path)
+  const said = [];
+  const broker = new FsBroker({name: 'm', mode, namespace, cwd: '/', report: (rule, target) => { reports.push(rule); said.push(`${rule} ${target}`); }});
+  return {dirs, namespace, broker, reports, said, done: () => broker.closeAll()};
 }
 
-// Every op through /data/<name>: each answer, and the rules reported.
+// Every op through /data/<name>: each answer, the rules reported, and each
+// op's own reports with their paths (per).
 async function through(t, name, more = []) {
   const got = {};
+  const per = {};
   for (const [label, op, args] of more.concat([
     ['stat', 'stat', [`/data/${name}/x`]],
     ['readFile', 'readFile', [`/data/${name}/x`]],
@@ -57,8 +61,12 @@ async function through(t, name, more = []) {
     ['mkdir -p', 'mkdir', [`/data/${name}/n/m`, {recursive: true}]],
     // (a link of the module's own through the operator's: symlinkLandsInRoot)
     ['symlink', 'symlink', [`${name}/x`, '/data/m']]
-  ])) got[label] = await answer(t.broker.handle(op, args));
-  return {got, reports: [...new Set(t.reports)].sort()};
+  ])) {
+    const from = t.said.length;
+    got[label] = await answer(t.broker.handle(op, args));
+    per[label] = t.said.slice(from);
+  }
+  return {got, reports: [...new Set(t.reports)].sort(), per};
 }
 
 const sideStates = {
@@ -81,6 +89,14 @@ describe('fs-broker 50: an operator\'s link that comes back by ".." from a name 
 
   for (const mode of ['enforce', 'audit']) {
     describe(mode, () => {
+      // (on Windows a recursive mkdir past an operator's link, its parent
+      // not there yet, is refused, as it was before this change: the walk
+      // that judges a path that fails to resolve (failsWhere) takes a link
+      // target with a "\" or a ":", or a leading "/", as outside, and
+      // Windows gives every link it makes such a target. The answer and the
+      // reports are a refused write's)
+      const madePast = WIN ? (mode === 'enforce' ? 'ENOENT' : 'EACCES') : 'ok';
+      const madePastReports = !WIN ? [] : mode === 'enforce' ? ['escape'] : ['denied', 'escape'];
       // (the answers through ../side/../decl, by side's state)
       const via = async(ctx, state) => {
         const t = await setup(ctx, mode, (dirs) => {
@@ -90,11 +106,23 @@ describe('fs-broker 50: an operator\'s link that comes back by ".." from a name 
           // (one back into /data itself, for a link of the module's own
           // that would land in its own root through it)
           fs.symlinkSync(WIN ? '..\\side\\..\\data' : '../side/../data', path.join(dirs.data, 'back'), 'dir');
+          // (a link of the module's own in /data, l -> x, and a file to copy:
+          // a call that answers a link at its leaf before it resolves the
+          // path -- leafLink -- reaches l through back)
+          for (const l of ['l', 'l2', 'l3']) fs.symlinkSync('x', path.join(dirs.data, l));
+          fs.writeFileSync(path.join(dirs.data, 's'), 'module');
         });
         if (t == null) return null;
         let seen;
         try {
-          seen = await through(t, 'via', [['symlink back', 'symlink', ['back/x', '/data/m2']]]);
+          seen = await through(t, 'via', [
+            ['symlink back', 'symlink', ['back/x', '/data/m2']],
+            // (a call on a link itself: the walk of the folder holding it)
+            ['lstat', 'lstat', ['/data/via/y']],
+            ['open wx', 'open', ['/data/back/l', 'wx']],
+            ['copyFile excl', 'copyFile', ['/data/s', '/data/back/l2', fs.constants.COPYFILE_EXCL]]
+          ].concat(fs.constants.O_NOFOLLOW === undefined ? [] :
+            [['open nofollow', 'open', ['/data/back/l3', fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW]]]));
         } finally {
           if (state === 'unsearchable') fs.chmodSync(path.join(t.dirs.base, 'side'), 0o755);
           await t.done();
@@ -125,8 +153,25 @@ describe('fs-broker 50: an operator\'s link that comes back by ".." from a name 
           // read outside does -- documented -- and a write is refused)
           const read = mode === 'enforce' ? 'ENOENT' : {file: 'ENOTDIR', unsearchable: 'EACCES'}[state] || 'ENOENT';
           const write = mode === 'enforce' ? 'ENOENT' : 'EACCES';
-          assert.deepStrictEqual(seen, {got: {'symlink back': 'EPERM', 'stat': read, 'readFile': read, 'readdir': read, 'writeFile': write, 'mkdir -p': write, 'symlink': 'EPERM'},
-            reports: mode === 'enforce' ? ['escape'] : ['denied', 'escape']});
+          const nofollow = fs.constants.O_NOFOLLOW === undefined ? {} : {'open nofollow': read};
+          assert.deepStrictEqual(seen.got, Object.assign({'symlink back': 'EPERM', 'lstat': read, 'open wx': write, 'copyFile excl': write,
+            'stat': read, 'readFile': read, 'readdir': read, 'writeFile': write, 'mkdir -p': write, 'symlink': 'EPERM'}, nofollow));
+          // (each refusal's own reports, at its own path: escape, and under
+          // audit a write's denied after it; a link the link rules refuse
+          // reports nothing. The broker reports a rule at a path once, so a
+          // later op at a path already reported adds nothing)
+          const readSaid = ['escape'];
+          const writeSaid = mode === 'enforce' ? ['escape'] : ['escape', 'denied'];
+          const ops = [['symlink back', null, []], ['lstat', '/data/via/y', readSaid], ['open wx', '/data/back/l', writeSaid],
+            ['copyFile excl', '/data/back/l2', writeSaid]].concat(fs.constants.O_NOFOLLOW === undefined ? [] : [['open nofollow', '/data/back/l3', readSaid]],
+            // (with nothing at side, via itself is a link to nothing: a read
+            // of it finds nothing, unreported, as any such read)
+            [['stat', '/data/via/x', readSaid], ['readFile', '/data/via/x', readSaid], ['readdir', '/data/via', state === 'absent' ? [] : readSaid],
+              ['writeFile', '/data/via/w', writeSaid], ['mkdir -p', '/data/via/n/m', writeSaid], ['symlink', null, []]]);
+          const before = new Set();
+          const per = {};
+          for (const [label, at, rules] of ops) per[label] = rules.map((r) => `${r} ${at}`).filter((k) => !before.has(k) && before.add(k));
+          assert.deepStrictEqual(seen.per, per);
         });
       }
 
@@ -136,9 +181,9 @@ describe('fs-broker 50: an operator\'s link that comes back by ".." from a name 
         if (t == null) return this.skip();
         try {
           const {got, reports} = await through(t, 'abs');
-          assert.deepStrictEqual(got, {'stat': 'ok', 'readFile': 'ok', 'readdir': 'ok', 'writeFile': 'ok', 'mkdir -p': 'ok', 'symlink': 'EPERM'});
-          assert.deepStrictEqual(reports, []);
-          assert.deepStrictEqual(fs.readdirSync(t.dirs.decl).sort(), ['n', 'w', 'x']);
+          assert.deepStrictEqual(got, {'stat': 'ok', 'readFile': 'ok', 'readdir': 'ok', 'writeFile': 'ok', 'mkdir -p': madePast, 'symlink': 'EPERM'});
+          assert.deepStrictEqual(reports, madePastReports);
+          assert.deepStrictEqual(fs.readdirSync(t.dirs.decl).sort(), WIN ? ['w', 'x'] : ['n', 'w', 'x']);
         } finally { await t.done(); }
       });
 
@@ -235,8 +280,9 @@ describe('fs-broker 50: an operator\'s link that comes back by ".." from a name 
           const t = await setup(this, mode, (dirs) => fs.symlinkSync(target(dirs), path.join(dirs.data, 'win'), 'dir'));
           if (t == null) return this.skip();
           try {
-            const {got} = await through(t, 'win');
-            assert.deepStrictEqual([got.stat, got.readFile, got.readdir, got.writeFile, got['mkdir -p']], ['ok', 'ok', 'ok', 'ok', 'ok']);
+            const {got, reports} = await through(t, 'win');
+            assert.deepStrictEqual([got.stat, got.readFile, got.readdir, got.writeFile, got['mkdir -p']], ['ok', 'ok', 'ok', 'ok', madePast]);
+            assert.deepStrictEqual(reports, madePastReports);
           } finally { await t.done(); }
         });
       }

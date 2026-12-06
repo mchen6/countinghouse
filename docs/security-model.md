@@ -308,22 +308,24 @@ at, or Node's permission model refuses the check, the check's own answer
 stands. A write is refused `EACCES`. So under `enforce`, whatever lies out there (a file, a folder, a
 loop or nothing), the module gets the same answer. The broker follows links
 on the way as the kernel does (as many as the system allows: 40 on Linux,
-32 on macOS) while they stay in the module's folders. A link whose `..`
-leaves them on the way counts as outside, whatever is at the names it passes
-out there (nothing, a folder, a file or a link), unless the very next name leads
-straight back into one of them by that folder's own path (an operator's
-link `/data/x` → `../decl`, where `/data` is backed by the host folder
-`/srv/m/data` and the operator declared `/srv/m/decl`). A link whose
+32 on macOS) while they stay in the module's folders. A link whose
+target leaves them by `..` counts as outside where it then applies a `..` to
+a name it entered out there, whatever is at that name (nothing, a folder, a
+file or a link). The names out there are taken as text, so a target that
+reaches one of them by that folder's own path with no such `..` leads back
+in (an operator's link `/data/x` → `../decl` or `../../m/decl`, where
+`/data` is backed by the host folder `/srv/m/data` and the operator declared
+`/srv/m/decl`). A link whose
 absolute target reaches them only through a link above them counts as
 outside even if it would lead back in. So does, on Windows, a link target
 with `\`, `:` or a leading `/`, which is the system's to resolve. The
 absolute-target rule holds only where a name on the way isn't there yet.
-Where the whole path is there, the system resolves it, so through an
-operator's absolute link that passes a link outside them, the module can
-tell whether that link leads back in. The broker
-doesn't read a link outside the module's folders: through one, a `..` in
-that link's own target is the system's to resolve, so what is at the name
-before that `..` can decide the answer.
+Where the whole path is there, the system resolves the names out there as it
+finds them, and the broker doesn't read a link outside the module's folders.
+So through an operator's link, absolute or relative, that passes such a link
+(`/data/x` → `../side/decl`, with `side` a link to `.`), or a link whose own
+target has a `..`, what that link leads to can decide the answer, and the
+module can tell whether it leads back in.
 
 **A write at a link in a read-only folder** (`/app`, or a path declared
 `r`) without `O_NOFOLLOW` (above) answers `ENOENT` under `enforce`,
