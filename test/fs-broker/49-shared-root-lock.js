@@ -743,6 +743,85 @@ describe('fs-broker 49: brokers sharing a writable root share its lock', functio
         });
       }
 
+      // (the cut log names the declared folder the walk was cut at: the
+      // deepest at the key, not the first declared folder over it)
+      it('a walk cut at a folder declared inside another one it declares names that inner folder', async function() {
+        const t = await tree(this);
+        if (t == null) return;
+        const inner = path.join(t.W, 'q');
+        const [z] = await spawnAll(t.base, mode, [[[{path: declaredAs(inner), access: 'rw'}], 'inner-z']]);
+        const stuck = stuckAt('rename', path.join(inner, 'moved'));
+        const logged = [];
+        let c = null;
+        try {
+          const changing = z.call('rename', [path.join(inner, 'vendor', 'file'), path.join(inner, 'moved')]);
+          await stuck.reached;
+          await closeAll([z]);
+          c = await spawnOne(t.base, mode, [{path: declaredAs(t.W), access: 'r'}, {path: declaredAs(inner), access: 'rw'}], 'inner-x', {walkBoundMs: 0, log: (line) => logged.push(line)});
+          assert.deepStrictEqual(logged, [`file broker: inner-x: a call from an ended worker is still running in ${declaredAs(inner)}, past the start's 0 s bound; the module starts without waiting longer, and its calls there wait for it`]);
+          stuck.release();
+          assert.strictEqual(await changing, 'ok');
+        } finally {
+          stuck.release();
+          await closeAll(c != null ? [c] : []);
+        }
+      });
+
+      // (a call holding its locks, still queued for the scheduler when its
+      // broker closes -- its worker ended -- never runs: EIO, nothing made)
+      it('a call still queued for the scheduler when its broker closes never runs: EIO, nothing made', async function() {
+        const t = await tree(this);
+        if (t == null) return;
+        const [x] = await spawnAll(t.base, mode, [[[{path: declaredAs(t.W), access: 'rw'}], 'closing-x']]);
+        let open = null;
+        let queuedFor = null;
+        const queued = new Promise((resolve) => { queuedFor = resolve; });
+        const gate = new Promise((resolve) => { open = resolve; });
+        x.fsb.broker.schedule = (fn) => { queuedFor(); return gate.then(fn); };
+        try {
+          const made = x.call('mkdir', [path.join(t.W, 'made')]);
+          await queued;
+          const closing = x.fsb.broker.closeAll();
+          open();
+          await closing;
+          assert.strictEqual(await made, 'EIO');
+          assert.strictEqual(fs.existsSync(path.join(t.W, 'made')), false, 'the call ran after its broker closed');
+        } finally {
+          open();
+          await closeAll([x]);
+        }
+      });
+
+      // (a call whose broker closed while it waited, and whose keys then
+      // moved, answers EIO without taking them again)
+      it('a call whose broker closed while it waited never takes its keys again: EIO', async function() {
+        const t = await tree(this);
+        if (t == null) return;
+        const [x] = await spawnAll(t.base, mode, [[[{path: declaredAs(t.W), access: 'rw'}], 'closed-retry-x']]);
+        const locks = x.fsb.broker.rootLocks;
+        let moved = 0;
+        let acquired = 0;
+        x.fsb.broker.rootLocks = Object.create(locks, {
+          version: {get: () => locks.version + moved},
+          keysOver: {value: (paths) => locks.keysOver(paths).concat(moved > 0 ? [`/moved-${moved}`] : [])},
+          acquire: {value: async(keys, alone, signal) => {
+            const held = await locks.acquire(keys, alone, signal);
+            acquired++;
+            if (acquired === 1) {
+              moved++;
+              await x.fsb.broker.closeAll();
+            }
+            return held;
+          }}});
+        try {
+          assert.strictEqual(await x.call('stat', [t.W]), 'EIO');
+          assert.strictEqual(acquired, 1, 'the closed broker\'s call took its keys again');
+        } finally {
+          x.fsb.broker.rootLocks = locks;
+          await closeAll([x]);
+        }
+      });
+
       // (a call whose keys moved while it waited, where a sibling call of
       // its broker worked out the new keys meanwhile: it still takes them
       // again, never going on with the keys it took before)

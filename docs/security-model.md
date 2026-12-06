@@ -2337,8 +2337,8 @@ and the short list of what the in-process sandbox cannot give.
   on its worker's declared folders, even after that worker has ended. The
   hold ends when the call returns or countinghouse restarts. Restarting the
   stuck worker doesn't end it: the restarted worker's calls in those folders
-  wait for it, as another worker's calls would. Its start waits up to 35 s
-  for it, then goes on, and the operator's log names the folder where an
+  wait for it, as another worker's calls would. Its start waits up to 70 s
+  for it in all, then goes on, and the operator's log names the folder where an
   ended worker's call is still running. A call still waiting for its turn
   when its 30 s deadline passes is answered `ETIMEDOUT` and never runs. This
   holds whether the call is waiting for a folder's lock or in its worker's
@@ -2372,9 +2372,10 @@ and the short list of what the in-process sandbox cannot give.
   - A read-only folder declared through a path of the operator's that the system can resolve but the runtime can't look at (under Node's permission model or `--hardened`), and that the operator routed through a link the module made, isn't checked.
   - A per-session module's start isn't refused this way under `enforce`: it fails at its first call, and the reason is only in the log.
 - **A writable folder declared inside another folder a module may write.** Under `enforce` and `audit`, from the next start after the folder exists, the module can't rename, remove or replace the folder itself (`EBUSY`, not reported), by any name that reaches it: the one it was declared by, the same name in another letter case, its real path through the folder holding it, or a link (except another letter case on a volume without file ids: see the "Without file ids" item). The folders between it and the folder holding it aren't held: the module can rename or remove one of them, and the declared folder goes with it, as anything else in the folder holding it does. If the name it was declared by is itself a link, only that name is held: by another name, the module can rename or remove the link itself, though not the folder it leads to. The module can still write what is in the declared folder. A read-only declared folder answers by its read-only rule instead (`EROFS` under `enforce`, `EACCES` under `audit`, reported).
-- **A stuck host operation delays a restart by at most 35 s.** After that
-  the next start goes ahead and logs what was still running, a hold on a
-  folder the module shares with another worker included. A late write can
+- **A stuck host operation delays a restart by at most 70 s:** up to 35 s
+  waiting for the ended worker, then up to 35 s more for the start's check
+  of its folders, when the stuck call holds one of them. After that the
+  start goes ahead and logs what was still running. A late write can
   land in the fresh `/tmp`, or leave the quota count a little off.
 - **The worker's environment holds only approved variables** (in `audit`
   and `enforce`). That includes no `NODE_PATH`, so a module cannot reach
