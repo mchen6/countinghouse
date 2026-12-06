@@ -2336,10 +2336,14 @@ and the short list of what the in-process sandbox cannot give.
 
   A file call stuck in the host (a hung network mount, say) keeps its hold
   on its worker's declared folders, even after that worker has ended. The
-  hold ends when the call returns or countinghouse restarts. Restarting the
+  hold ends when the call returns, or when countinghouse's process is
+  killed (a stop waits for the call: see the 70 s item). Restarting the
   stuck worker doesn't end it: the restarted worker's calls in those folders
   wait for it, as another worker's calls would. Its start waits up to 70 s
-  for it in all, then goes on, and the operator's log names the folder where an
+  for it in all. Past that, under `audit` the start goes on; under
+  `enforce` it is refused with `MODULE_START_WAITING` (retryable: a restart
+  is tried again after its backoff, and this never counts toward suspending
+  the module). Either way the operator's log names the folder where an
   ended worker's call is still running. A call still waiting for its turn
   when its 30 s deadline passes is answered `ETIMEDOUT` and never runs. This
   holds whether the call is waiting for a folder's lock or in its worker's
@@ -2375,8 +2379,14 @@ and the short list of what the in-process sandbox cannot give.
 - **A writable folder declared inside another folder a module may write.** Under `enforce` and `audit`, from the next start after the folder exists, the module can't rename, remove or replace the folder itself (`EBUSY`, not reported), by any name that reaches it: the one it was declared by, the same name in another letter case, its real path through the folder holding it, or a link (except another letter case on a volume without file ids: see the "Without file ids" item). The folders between it and the folder holding it aren't held: the module can rename or remove one of them, and the declared folder goes with it, as anything else in the folder holding it does. If the name it was declared by is itself a link, only that name is held: by another name, the module can rename or remove the link itself, though not the folder it leads to. The module can still write what is in the declared folder. A read-only declared folder answers by its read-only rule instead (`EROFS` under `enforce`, `EACCES` under `audit`, reported).
 - **A stuck host operation delays a restart:** by up to 70 s: up to 35 s
   waiting for the ended worker, then up to 35 s more for the start's check
-  of its folders, when the stuck call holds one of them. After that the
-  start goes ahead and logs what was still running. The bound doesn't
+  of its folders, when the stuck call holds one of them. After that, under
+  `audit` the start goes ahead; under `enforce` it is refused, and a
+  restart is tried again after its backoff until the call returns.
+  Stopping the runtime doesn't end the wait sooner: the stop itself waits
+  for that call before the process exits. Killing the process (`SIGKILL`
+  on Linux and macOS) ends it, unless the call is stuck in the system
+  itself, as on a volume that never answers, which can hold up even that.
+  Either way the log says what was still running. The bound doesn't
   cover a call on a file the ended worker still had open that is stuck in
   the system itself (a read from a pipe, or from a network volume that
   never answers): the restart waits until that call returns. A late write
