@@ -881,8 +881,8 @@ describe('stdio 14: countinghouse_settings', () => {
     // node's own flags for the child: what they are doesn't matter here
     const FLAGS = ['--permission', '--allow-fs-read=*'];
     // (the launcher's own, ahead of node's flags from its start: the debug
-    // signal turned off)
-    const OWN = ['--disable-sigusr1'];
+    // signal turned off where Node can)
+    const OWN = process.allowedNodeEnvironmentFlags.has('--disable-sigusr1') ? ['--disable-sigusr1'] : [];
     const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGBREAK', 'SIGUSR1'];
     let saved, spawned, launch;
     before(() => {

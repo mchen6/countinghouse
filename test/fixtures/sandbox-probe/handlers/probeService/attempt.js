@@ -217,9 +217,6 @@ const ATTEMPTS = {
     const has = (m) => ['_stat', '_findPath', 'findPackageJSON'].map((k) => (typeof(m[k]) === 'function' ? k : '-')).join(',');
     throw Object.assign(new Error('statics'), {code: `${has(require('module'))}|${has(process.getBuiltinModule('module'))}`});
   },
-  // the reduced module's resolver as resolve-from calls it: a parent made
-  // from a directory, its lookup paths from _nodeModulePaths; the file it
-  // names is the answer
   // (as a module, or resolve-from, calls it: a parent with its filename and
   // lookup paths, and a request with no extension)
   reducedResolve:   () => {

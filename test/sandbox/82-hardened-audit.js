@@ -26,13 +26,16 @@ const WIN_ACL = path.join(ROOT, 'lib', 'win-acl.js');
 // (a file beside the module, in --modulePath: outside the module's root)
 let BESIDE = null;
 // (a second file, and a second address: a line is said once per rule and
-// target, so each case that waits for its own names its own. This file is
-// under /var/tmp, outside the module's view: one under /tmp, where CI's
-// os.tmpdir() is, would be the module's own virtual /tmp, and not there)
+// target, so each case that waits for its own names its own)
 let BESIDE2 = null;
-// (under os.tmpdir(), as sandbox 09's: outside the runtime's own tree)
-const tmp = testTmp.forFile(['ch-hardened-audit-'], {base: os.tmpdir()});
-const outside = testTmp.forFile(['ch-hardened-outside-'], {base: process.platform === 'win32' ? os.tmpdir() : '/var/tmp'});
+// (outside the runtime's own tree, as sandbox 09's; and on POSIX under
+// /var/tmp, not os.tmpdir(): a file under /tmp, where CI's os.tmpdir() is,
+// would be the module's own virtual /tmp, where the files beside it are not)
+const tmp = testTmp.forFile(['ch-hardened-audit-'], {base: process.platform === 'win32' ? os.tmpdir() : '/var/tmp'});
+// (and a file outside every grant --hardened makes: in a tree of its own
+// beside the module's, not in --modulePath)
+let FAR = null;
+const far = testTmp.forFile(['ch-hardened-far-'], {base: process.platform === 'win32' ? os.tmpdir() : '/var/tmp'});
 
 // each route of the probe, by the lockdown's rule it is said under
 const RULES = {
@@ -62,6 +65,10 @@ const STAYS = [
   ['nodePath'], ['dataImport', () => BESIDE],
   ['loadSource', () => BESIDE2], ['sourceMaps'], ['request', 'http://127.0.0.1:1/'], ['requestUri', 'http://127.0.0.1:2/']
 ];
+// (what each one's own line names, so a late line of the case before can't
+// stand in for it)
+const STAYS_NAMES = {nodePath: () => 'cli-options', dataImport: () => path.basename(BESIDE), loadSource: () => BESIDE2,
+  sourceMaps: () => 'setSourceMapsEnabled', request: () => '127.0.0.1:1', requestUri: () => '127.0.0.1:2'};
 
 // The probe, and in front of its attempt handler one that tries to take the
 // refusal away before it asks for worker_threads: the fields the lockdown
@@ -103,7 +110,9 @@ function moduleRoot() {
   fs.writeFileSync(path.join(handlers, 'attempt.js'), UNTOGGLE_ROUTE);
   BESIDE = path.join(root, 'beside.js');
   fs.writeFileSync(BESIDE, 'module.exports = {beside: true};');
-  BESIDE2 = path.join(outside.mkdtemp('ch-hardened-outside-'), 'beside-2.js');
+  BESIDE2 = path.join(root, 'beside-2.js');
+  FAR = path.join(far.mkdtemp('ch-hardened-far-'), 'far.js');
+  fs.writeFileSync(FAR, 'module.exports = {compiled: true};');
   fs.writeFileSync(BESIDE2, 'module.exports = {beside: 2};');
   return root;
 }
@@ -151,7 +160,7 @@ describe('sandbox 82: --hardened refuses under audit the routes past the file br
         assert.strictEqual(r.isError, false, JSON.stringify(r));
         assert.notStrictEqual(toolOutput(r).outcome, 'blocked', `${what}: ${JSON.stringify(r)}\n${server.output.split('\n').filter((l) => l.includes('violation')).slice(-8).join('\n')}`);
         // (main's line for it says allowed, and nothing since says blocked)
-        const lines = () => server.output.slice(from).split('\n').filter((l) => l.includes('module sandbox: sandbox-probe violation '));
+        const lines = () => server.output.slice(from).split('\n').filter((l) => l.includes('module sandbox: sandbox-probe violation ') && l.includes(STAYS_NAMES[what]()));
         await waitFor(() => lines().some((l) => l.includes('(allowed, audit)')), 20000, `${what}'s line`);
         assert.ok(!lines().some((l) => l.includes('(blocked)')), lines().join('\n'));
       });
@@ -186,6 +195,17 @@ describe('sandbox 82: --hardened refuses under audit the routes past the file br
 
     // (the reduced module's resolver, where audit leaves Module._resolveFilename
     // a reporting accessor: resolve-from and import-fresh call it)
+    // (the known limit's other half: a load refused by Node's permission
+    // model, for a file outside every grant, is refused all the same, whether
+    // or not a line says it: one Node refuses it as it is resolved, before
+    // the hook could say it (24.21), another only as it is read, after the
+    // hook's line (22.16))
+    it('refuses a load of a file outside every grant, and loads nothing of it', async () => {
+      const r = toolOutput(await mcpCall(port, KEY, TOOL, {what: 'loadSource', arg: FAR}));
+      assert.deepStrictEqual(r, {outcome: 'allowed', code: 'ERR_ACCESS_DENIED'}, JSON.stringify(r));
+      assert.deepStrictEqual(toolOutput(await mcpCall(port, KEY, TOOL, {what: 'compiledInCache', arg: FAR})), {outcome: 'allowed', code: null}, 'it loaded');
+    });
+
     it('resolves through the reduced module\'s _resolveFilename, as a module or resolve-from calls it', async () => {
       const r = await mcpCall(port, KEY, TOOL, {what: 'reducedResolve'});
       assert.deepStrictEqual(toolOutput(r), {outcome: 'allowed', code: 'attempt-probe.js'}, JSON.stringify(r));
@@ -240,7 +260,7 @@ describe('sandbox 82: --hardened refuses under audit the routes past the file br
   });
 
   tmp.hooks();
-  outside.hooks();
+  far.hooks();
 });
 
 // An fs entry point the file broker's sweep can't lock (a preload makes one,
@@ -287,7 +307,7 @@ describe('sandbox 82: an fs key the broker can\'t lock, under audit', function()
   });
 
   tmp.hooks();
-  outside.hooks();
+  far.hooks();
 });
 
 // The --hardened launcher runs without --permission: SIGUSR1 to it would
@@ -319,17 +339,17 @@ describe('sandbox 82: the --hardened launcher and SIGUSR1', function() {
     assert.strictEqual(r.isError, false, JSON.stringify(r));
   });
 
-  it('starts the server with --disable-sigusr1', function() {
+  it('starts the server with --disable-sigusr1 where Node has it', function() {
     if (process.platform !== 'linux') this.skip();
     const children = fs.readFileSync(`/proc/${server.pid}/task/${server.pid}/children`, 'utf8').trim().split(/\s+/).filter(Boolean);
     assert.strictEqual(children.length, 1, `the launcher's children: ${children.join(' ')}`);
     const argv = fs.readFileSync(`/proc/${children[0]}/cmdline`, 'utf8').split('\0');
     assert.ok(argv.includes('--permission'), argv.join(' '));
-    assert.ok(argv.includes('--disable-sigusr1'), argv.join(' '));
+    assert.strictEqual(argv.includes('--disable-sigusr1'), process.allowedNodeEnvironmentFlags.has('--disable-sigusr1'), argv.join(' '));
   });
 
   tmp.hooks();
-  outside.hooks();
+  far.hooks();
 });
 
 // The lockdown alone, installed in a worker: the fact is read from the
@@ -497,5 +517,5 @@ describe('sandbox 82: the lockdown under audit, with and without the hardened fa
   });
 
   tmp.hooks();
-  outside.hooks();
+  far.hooks();
 });
