@@ -198,7 +198,8 @@ describe('sandbox 82: --hardened refuses under audit the routes past the file br
         'compile caches; loader hooks). Writes outside a module\'s own folders are refused under audit as under enforce, except a write on ' +
         'a volume with no file ids that can\'t be checked, which is allowed and reported. The always-denied files, the runtime\'s ' +
         'own Redis among them, stay refused, and a module whose folders overlap in a way enforce refuses doesn\'t start; ' +
-        'everything else is reported and allowed.'), 'the start line');
+        'reads outside a module\'s own folders are refused except countinghouse\'s code and the code it depends on ' +
+        '(and, with the sqlite auth store, that store\'s folder); everything else, such as the network, is reported and allowed.'), 'the start line');
     });
 
     it('the main thread says a refusal was blocked, as under enforce', async () => {
