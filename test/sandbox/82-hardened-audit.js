@@ -146,7 +146,8 @@ describe('sandbox 82: --hardened refuses under audit the routes past the file br
 
     it('says at start what audit refuses under --hardened, in the cleared words', () => {
       assert.ok(server.output.includes('module sandbox: audit under --hardened refuses these routes past the file broker (built-ins the sandbox leaves out, ' +
-        'such as threads and child processes; native code; process.binding; taking over a descriptor; sending signals; diagnostic reports; ' +
+        'such as threads and child processes; native code; process.binding; taking over a descriptor; listening on a Unix socket or named pipe; ' +
+        'sending signals; diagnostic reports; ' +
         'compile caches; loader hooks). Writes outside a module\'s own folders are refused under audit as under enforce; everything else, ' +
         'apart from the runtime\'s own Redis, is reported and allowed.'), 'the start line');
     });
