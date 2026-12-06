@@ -239,6 +239,54 @@ describe('fs-broker 50: an operator\'s link that comes back by ".." from a name 
         });
       }
 
+      // (a target that climbs past the folder holding the roots and comes
+      // back by its name, ../../<base>/decl: where the whole path is there,
+      // the names out there are taken as text and it leads back in; where a
+      // name on the way isn't there yet, only a target whose very next name
+      // out there is a folder's own path leads back in, so this one is
+      // refused -- failsWhere)
+      it('a link back by a name past the folder holding the roots leads back in only where the path is there', async function() {
+        if (WIN) return this.skip();
+        const t = await setup(this, mode, (dirs) => fs.symlinkSync(`../../${path.basename(dirs.base)}/decl`, path.join(dirs.data, 'up')));
+        if (t == null) return this.skip();
+        try {
+          // (mkdir -p /data/up/n/m: n, on the way, not there yet)
+          const {got, per} = await through(t, 'up');
+          const refused = mode === 'enforce' ? 'ENOENT' : 'EACCES';
+          assert.deepStrictEqual(got, {'stat': 'ok', 'readFile': 'ok', 'readdir': 'ok', 'writeFile': 'ok', 'mkdir -p': refused, 'symlink': 'EPERM'});
+          assert.deepStrictEqual(per['mkdir -p'], mode === 'enforce' ? ['escape /data/up/n/m'] : ['escape /data/up/n/m', 'denied /data/up/n/m']);
+          // (n alone, its parent there: made)
+          assert.strictEqual(await answer(t.broker.handle('mkdir', ['/data/up/n'])), 'ok');
+          assert.deepStrictEqual(fs.readdirSync(t.dirs.decl).sort(), ['n', 'w', 'x']);
+        } finally { await t.done(); }
+      });
+
+      // (the walk starts from the root the virtual path names, only where
+      // it is in place: out of place, the path answers as outside; not there
+      // yet, nothing on the way to learn, as the walk for a path that fails
+      // to resolve places it -- rootPlace, stubbed for /data alone)
+      it('the walk answers as outside from a root out of place, and leaves a root not there yet to the resolution', async function() {
+        if (WIN) return this.skip();
+        const t = await setup(this, mode, (dirs) => {
+          fs.mkdirSync(path.join(dirs.base, 'side'));
+          fs.symlinkSync('../side/../decl', path.join(dirs.data, 'via'));
+          fs.symlinkSync(dirs.decl, path.join(dirs.data, 'abs'));
+        });
+        if (t == null) return this.skip();
+        const rootPlace = t.broker.rootPlace;
+        const at = (v) => ({res: t.namespace.resolve(v, '/')});
+        try {
+          const as = async(place, v) => {
+            t.broker.rootPlace = async(r) => (r.name === 'data' ? place : rootPlace.call(t.broker, r));
+            try { return await t.broker.dotDotOutside(at(v), false); } finally { t.broker.rootPlace = rootPlace; }
+          };
+          assert.strictEqual(await as('in', '/data/abs/x'), false, 'an absolute link, its root in place');
+          assert.strictEqual(await as('out', '/data/abs/x'), true, 'the same, its root out of place');
+          assert.strictEqual(await as('in', '/data/via/x'), true, 'a ".." past a name outside, its root in place');
+          assert.strictEqual(await as('missing', '/data/via/x'), false, 'the same, its root not there yet');
+        } finally { await t.done(); }
+      });
+
       // (a check the walk can't make -- here a link on the way it can't
       // read, the host's answer stubbed -- is refused, as the path outside
       // is: one answer, whatever it would have found)

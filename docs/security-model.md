@@ -311,11 +311,13 @@ on the way as the kernel does (as many as the system allows: 40 on Linux,
 32 on macOS) while they stay in the module's folders. A link whose
 target leaves them by `..` counts as outside where it then applies a `..` to
 a name it entered out there, whatever is at that name (nothing, a folder, a
-file or a link). The names out there are taken as text, so a target that
-reaches one of them by that folder's own path with no such `..` leads back
-in (an operator's link `/data/x` → `../decl` or `../../m/decl`, where
-`/data` is backed by the host folder `/srv/m/data` and the operator declared
-`/srv/m/decl`). A link whose
+file or a link). Otherwise, where the whole path is there, the names out
+there are taken as text, so a target that reaches one of them by that
+folder's own path leads back in (an operator's link `/data/x` → `../decl` or
+`../../m/decl`, where `/data` is backed by the host folder `/srv/m/data` and
+the operator declared `/srv/m/decl`). Where a name on the way isn't there
+yet, only a target whose very next name out there leads straight back, as
+`../decl` does, leads back in; `../../m/decl` is then refused. A link whose
 absolute target reaches them only through a link above them counts as
 outside even if it would lead back in. So does, on Windows, a link target
 with `\`, `:` or a leading `/`, which is the system's to resolve. The
