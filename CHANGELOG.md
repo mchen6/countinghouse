@@ -24,6 +24,7 @@ the auth config.
   - A `--redisUrl` beginning `//` (`//host:6379/5`) was read as a host and database, and a database followed by `..` (`redis://host:6379/5/..`) as that database. Both are refused too.
   - Port 0 (`redis://host:0`) sent the store to port 6379. Give the port the Redis listens on.
   The meter CLI refuses the same forms. A Redis socket given as its path is now denied to modules too, by the path as given and by the path it resolves to when each module's worker starts. So is any other path to the same socket: a link to it or to its folder (one the system already has, such as `/var/run` → `/run`, or one a module makes), a hard link, or a `/proc/self/root/…` path (outside Linux with a limit: see the security model).
+- On Node 22, a connection the sandbox refuses now fails with `EACCES` on the request, as on Node 24, instead of an unhandled error that surfaced as a misleading "connection reset".
 - A Redis password that the Redis rejects is no longer printed. When `--redisUrl` carried a password the Redis refused, at start or on a reconnect, the runtime printed it to stderr as part of a job-queue error. If that output was collected into logs elsewhere, those logs may hold it.
 - A Redis error that repeats the arguments of a command it refuses (a Redis with AUTH renamed, or a proxy) no longer puts `--redisUrl`'s user or password in the log.
 - The start line no longer shows a `--redisUrl` or `--dbUrl` query, which can carry a password; it shows `?…`.
