@@ -238,6 +238,20 @@ describe('sandbox 84: a load refused for a walk still waiting is tried again by 
     });
   });
 
+  // (only a module waiting to start: one that ran keeps its pin, as before,
+  // even with nothing kept listed -- a crash before its devices registered)
+  it('a module that ran, crashed with nothing kept, and whose restart dies loading keeps its device ID', async () => {
+    const r = runtime(['ok', 'failed'], {pins: true});
+    await quiet(async () => {
+      assert.strictEqual(await load(r.mm), null);
+      r.mm.supervisor.exited(NAME, 'crash', {});
+      r.fire();
+    });
+    assert.strictEqual(r.starts.length, 2, 'the restart ran');
+    assert.strictEqual(r.mm.supervisor.status(NAME).state, 'restarting');
+    assert.strictEqual(r.mm.pinnedDevicePackages.get(deviceIDForName(NAME)), NAME);
+  });
+
   it('a retry\'s spawn never takes back an ID another module pinned meanwhile; an operator\'s load does', async () => {
     const r = runtime(['wait', 'wait', 'ok'], {pins: true});
     const id = deviceIDForName(NAME);

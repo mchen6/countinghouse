@@ -95,18 +95,36 @@ describe('module-loading 49: a first load refused while a shared folder is held 
     assert.ok(/module sandbox: hold-x could not start yet; trying again in [0-9]+ ms/.test(server.output), 'the supervisor took the retry');
     // while it waits, answered as a module never hosted: its tool as an
     // unknown tool (by the name of one that never existed), and REST as a
-    // device never hosted (a name no module declares), byte for byte
+    // device never hosted (a name no module declares), byte for byte. Read
+    // between the supervisor's retries: a retry's spawn holds the module's
+    // device ID while it walks (as any spawn does), so the answers are taken
+    // with no retry under way, by the server's own lines (one "restarting
+    // after" per retry started, one "could not start yet" for the load and
+    // for each retry refused), and taken again if one started meanwhile.
     const unknownAs = (a, name) => JSON.stringify(a).split(name).join('<tool>');
-    const waitingTool = await mcpCall(PORT, KEY, 'hold_x_holdservice_ping', {}, {allowUnknownTool: true});
-    const neverTool = await mcpCall(PORT, KEY, 'hold_never_holdservice_ping', {}, {allowUnknownTool: true});
-    assert.ok(/unknown tool/.test(JSON.stringify(neverTool)), JSON.stringify(neverTool));
-    assert.strictEqual(unknownAs(waitingTool, 'hold_x_holdservice_ping'), unknownAs(neverTool, 'hold_never_holdservice_ping'));
     const {deviceIDForName} = require('../../lib/call-address');
     const invoke = {serviceID: 'urn:countinghouse-test:serviceID:holdService', actionName: 'ping', input: {}};
-    const waitingRest = await post(PORT, KEY, `/devices/${deviceIDForName('hold-x')}/invoke-action`, invoke);
-    const neverRest = await post(PORT, KEY, `/devices/${deviceIDForName('hold-never')}/invoke-action`, invoke);
-    assert.strictEqual(neverRest.status, 404, JSON.stringify(neverRest));
-    assert.deepStrictEqual(waitingRest, neverRest);
+    const lines = (re) => server.output.split('\n').filter((l) => re.test(l)).length;
+    const retries = () => ({started: lines(/module sandbox: hold-x restarting after/), refused: lines(/module sandbox: hold-x could not start yet/) - 1});
+    let read = null;
+    await waitFor(async () => {
+      const before = retries();
+      if (before.started !== before.refused) return false;
+      const answers = {
+        waitingTool: await mcpCall(PORT, KEY, 'hold_x_holdservice_ping', {}, {allowUnknownTool: true}),
+        neverTool: await mcpCall(PORT, KEY, 'hold_never_holdservice_ping', {}, {allowUnknownTool: true}),
+        waitingRest: await post(PORT, KEY, `/devices/${deviceIDForName('hold-x')}/invoke-action`, invoke),
+        neverRest: await post(PORT, KEY, `/devices/${deviceIDForName('hold-never')}/invoke-action`, invoke)
+      };
+      const after = retries();
+      if (after.started !== before.started || after.refused !== before.refused) return false;
+      read = answers;
+      return true;
+    }, HOLD_MS, 'the waiting answers read with no retry under way', state);
+    assert.ok(/unknown tool/.test(JSON.stringify(read.neverTool)), JSON.stringify(read.neverTool));
+    assert.strictEqual(unknownAs(read.waitingTool, 'hold_x_holdservice_ping'), unknownAs(read.neverTool, 'hold_never_holdservice_ping'));
+    assert.strictEqual(read.neverRest.status, 404, JSON.stringify(read.neverRest));
+    assert.deepStrictEqual(read.waitingRest, read.neverRest);
     // (all inside the hold: hold-z's call still running, so no retry has started it)
     assert.ok(!heldAnswered, 'hold-z\'s call returned before the waiting answers were read');
     // no operator action: once hold-z's call returns, the retry starts it and its tool answers

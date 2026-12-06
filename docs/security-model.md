@@ -2336,28 +2336,27 @@ and the short list of what the in-process sandbox cannot give.
 
   A file call stuck in the host (a hung network mount, say) keeps its hold
   on its worker's declared folders, even after that worker has ended. The
-  hold ends when the call returns, or when countinghouse's process is
-  killed (a stop waits for the call: see the 70 s item). Restarting the
-  stuck worker doesn't end it: the restarted worker's calls in those folders
-  wait for it, as another worker's calls would. Its start waits up to 70 s
-  for it in all. Past that, under `audit` the start goes on; under
-  `enforce` it is refused with `MODULE_START_WAITING` (retryable: a
-  restart, a load or reload by `/load-module` or `/reload-module`, and a
-  module of the startup list are tried again after their backoff, and this
-  never counts toward suspending the module; a load the control channel
-  makes, as ch-local's does when it applies a change to a home's packs while
-  the runtime runs, is taken back instead and not tried again; meanwhile a
-  reloaded module's tools
-  stay listed and answer `MODULE_RESTARTING` with the time of the next
+  hold ends when the call returns, or when countinghouse's process is killed
+  (a stop waits for the call: see the 70 s item). Restarting the stuck
+  worker doesn't end it: the restarted worker's calls in those folders wait
+  for it, as another worker's calls would. Its start waits up to 70 s for it
+  in all. Past that, under `audit` the start goes on; under `enforce` it is
+  refused with `MODULE_START_WAITING` (retryable: a restart, a load or
+  reload by `/load-module` or `/reload-module`, and a module of the startup
+  list are tried again after their backoff, and this never counts toward
+  suspending the module; a load the control channel makes, as ch-local's
+  does when it applies a change to a home's packs while the runtime runs, is
+  taken back instead and not tried again; meanwhile a reloaded module's
+  tools stay listed and answer `MODULE_RESTARTING` with the time of the next
   attempt. A per-session module's worker for a new session isn't started
   either: that session's calls answer `SESSION_WORKER_NOT_STARTED`
-  (retryable) until the call returns.) Either way the operator's log names the folder where an
-  ended worker's call is still running. A call still waiting for its turn
-  when its 30 s deadline passes is answered `ETIMEDOUT` and never runs. This
-  holds whether the call is waiting for a folder's lock or in its worker's
-  queue for file calls. A call already running in the host
-  when its deadline passes keeps running, and while two of a worker's calls
-  are in that state, its other calls are answered `EIO`.
+  (retryable) until the call returns.) Either way the operator's log names
+  the folder where an ended worker's call is still running. A call still
+  waiting for its turn when its 30 s deadline passes is answered `ETIMEDOUT`
+  and never runs. This holds whether the call is waiting for a folder's lock
+  or in its worker's queue for file calls. A call already running in the
+  host when its deadline passes keeps running, and while two of a worker's
+  calls are in that state, its other calls are answered `EIO`.
 - **Host paths leak in one place.** For a CommonJS file imported directly by
   an ES module, Node 24 gives `__filename` and stack frames the host path.
 - **Descriptor and handle adoption is refused only under `enforce`.**
