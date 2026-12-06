@@ -758,6 +758,63 @@ describe('fs-broker 48: a read-only root inside a writable root is pinned there'
         } finally { await t.done(); }
       });
 
+      // (a root is the root itself by its real path, whatever name reaches
+      // it: busy, as by the name it was declared by)
+      const busy = async(t, at, label) => {
+        fs.mkdirSync(path.join(t.dirs.data, 'e'), {recursive: true});
+        const got = {};
+        const ops = [['rmdir', 'rmdir', [at]], ['rmdir -r', 'rmdir', [at, {recursive: true}]], ['rm', 'rm', [at, {recursive: true}]], ['unlink', 'unlink', [at]],
+          ['rename', 'rename', [at, '/data/moved']], ['rename onto', 'rename', ['/data/e', at]]];
+        for (const [name, op, args] of ops) got[name] = await answer(t.broker.handle(op, args));
+        assert.deepStrictEqual(got, Object.fromEntries(ops.map(([name]) => [name, 'EBUSY'])), label);
+      };
+
+      it('a writable root inside a writable one, reached through an operator\'s link, is still a root: busy to a removal and a rename', async function() {
+        const t = await setup(this, mode, [['own', 'rw']], (W) => { fs.mkdirSync(path.join(W, 'own')); });
+        if (t == null) return;
+        try {
+          if (!hostLink(this, t.W, path.join(t.dirs.data, 'lp'))) return;
+          await busy(t, `${t.V}/own`, 'by the name it was declared by');
+          await busy(t, '/data/lp/own', 'through the operator\'s link');
+          // (and through a link of the module's own)
+          assert.strictEqual(await answer(t.broker.handle('symlink', ['.', `${t.V}/l`])), 'ok');
+          await busy(t, `${t.V}/l/own`, 'through the module\'s own link');
+          assert.ok(fs.statSync(path.join(t.W, 'own')).isDirectory(), 'the root stays where it was declared');
+          assert.ok(fs.existsSync(path.join(t.dirs.data, 'e')), 'the folder a rename would have put there stays');
+          assert.deepStrictEqual(t.reports, []);
+          // (and in it, through the link, the module writes as ever)
+          assert.strictEqual(await answer(t.broker.handle('writeFile', ['/data/lp/own/f', 'x', 'w', 0o666])), 'ok');
+          assert.deepStrictEqual(fs.readdirSync(path.join(t.W, 'own')), ['f']);
+        } finally { await t.done(); }
+      });
+
+      it('a writable root declared through an operator\'s link is still a root by its real path, through the writable root holding it', async function() {
+        const t = await setup(this, mode, [], (W) => { fs.mkdirSync(path.join(W, 'own')); });
+        if (t == null) return;
+        const base = path.dirname(t.W);
+        let broker = null;
+        try {
+          if (!hostLink(this, t.W, path.join(base, 'lw'))) return;
+          const viaLink = vjoin(declaredAs(base), 'lw/own');
+          const ns = createNamespace({moduleRoot: t.dirs.app, dataDir: t.dirs.data, tmpDir: t.dirs.tmp, mode,
+            declared: [{path: t.V, access: 'rw'}, {path: viaLink, access: 'rw'}], protectedPaths: []});
+          await ns.prepare();
+          assert.deepStrictEqual([ns.refused, ns.refusedAtStart], [[], []]);
+          const reports = [];
+          broker = new FsBroker({name: 'm', mode, namespace: ns, cwd: '/', report: (rule, target) => reports.push(`${rule} ${target}`)});
+          await busy({broker, dirs: t.dirs}, viaLink, 'by the name it was declared by');
+          await busy({broker, dirs: t.dirs}, `${t.V}/own`, 'by its real path, through W');
+          assert.ok(fs.statSync(path.join(t.W, 'own')).isDirectory(), 'the root stays');
+          // (the folder a rename onto it would have taken stays, writable)
+          assert.strictEqual(await answer(broker.handle('writeFile', ['/data/e/f', 'x', 'w', 0o666])), 'ok');
+          assert.deepStrictEqual(fs.readdirSync(path.join(t.dirs.data, 'e')), ['f']);
+          assert.deepStrictEqual(reports, []);
+        } finally {
+          if (broker != null) await broker.closeAll();
+          await t.done();
+        }
+      });
+
       it('a module with no root inside a writable one pins nothing', async function() {
         const t = await setup(this, mode, []);
         if (t == null) return;
