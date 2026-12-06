@@ -77,8 +77,7 @@ describe('sandbox 81: the Redis socket a --redisUrl names is denied, in every fo
 
   // A socket configured by a path through a link (a /var/run/... that is /run/...) is denied by its real path too,
   // resolved on the main thread when the denied set is built: the denial compares paths as written, so a module
-  // connecting by the real path got past it. (A link the module makes itself, or /proc/self/root/..., is the residual
-  // the security model names.)
+  // connecting by the real path got past it. (Any other path to it is the next rows'.)
   for (const mode of ['audit', 'enforce']) {
     it(`${mode}: a socket configured through a link is refused by its real path too`, async function() {
       if (process.platform === 'win32') return this.skip();
@@ -122,6 +121,425 @@ describe('sandbox 81: the Redis socket a --redisUrl names is denied, in every fo
       assert.strictEqual(hits.sock, 0, 'nothing reached the socket');
     });
   }
+  // Any other path to the socket -- a link to its folder (one the system has, as /var/run -> /run, or one a module
+  // makes) or to the socket itself, a /proc/self/root/... spelling, a hard link -- is refused too. The worker can't
+  // tell: before a module connects to a Unix socket path, it asks the main thread, which compares what the kernel
+  // reaches (lib/fs-broker/broker.js connectTarget). On Linux the main thread holds the file it checked open, and the
+  // connect is made by /proc/self/fd/N, that very file: what the module changes after the check changes nothing.
+  // Elsewhere the connect goes by its path, checked just before.
+  const LINUX = process.platform === 'linux';
+  const PIN = /^\/proc\/self\/fd\/[0-9]+$/;
+  describe('the main thread\'s answer to whether a socket path reaches the Redis socket', () => {
+    const net = require('net');
+    const {createNamespace} = require('../../lib/fs-broker/namespace');
+    const {FsBroker} = require('../../lib/fs-broker/broker');
+    const brokerFor = async(top, denied, reports) => {
+      const dirs = {app: path.join(top, 'app'), data: path.join(top, 'data'), tmp: path.join(top, 'tmp')};
+      Object.values(dirs).forEach((d) => fs.mkdirSync(d));
+      const ns = createNamespace({moduleRoot: dirs.app, dataDir: dirs.data, tmpDir: dirs.tmp, declared: [], protectedPaths: []});
+      await ns.prepare();
+      return new FsBroker({name: 'socket-ask', mode: 'enforce', namespace: ns, cwd: '/app', report: (rule, target) => { if (reports != null) reports.push(`${rule} ${target}`); },
+        schedule: async(fn) => fn(), deniedSockets: () => denied});
+    };
+    const ask = (b, p) => b.handle('connectTarget', [p]).then((v) => v, (e) => `throws ${e && e.code}`);
+    const done = (b, pin) => b.handle('connectDone', [pin]);
+    // (the answer that lets a connect go on: a pin on Linux, false elsewhere; a pin is let go at once)
+    const goesOn = async(b, p, what) => {
+      const a = await ask(b, p);
+      if (LINUX) {
+        assert.ok(typeof(a) === 'string' && PIN.test(a), `${what}: ${a}`);
+        assert.strictEqual(await done(b, a), true, `${what}: its pin let go`);
+      } else {
+        assert.strictEqual(a, false, what);
+      }
+    };
+    const listenOn = (p, hits, key) => new Promise((resolve) => {
+      const srv = net.createServer((c) => { if (hits != null) hits[key]++; c.destroy(); });
+      srv.listen(p, () => resolve(srv));
+    });
+    const connectTo = (p) => new Promise((resolve) => {
+      const c = net.connect(p);
+      c.on('error', (e) => resolve(e.code));
+      c.on('connect', () => { c.destroy(); resolve('connected'); });
+    });
+    const closeAllOf = async(servers) => { for (const srv of servers) await new Promise((res) => srv.close(res)); };
+
+    it('another path to the socket is refused; another socket, a plain file, nothing there, go on as the connect would', async function() {
+      if (process.platform === 'win32') return this.skip();
+      const top = trees.mkdtemp('ch-sandbox-81-');
+      const real = path.join(top, 'run');
+      fs.mkdirSync(real);
+      const sock = path.join(fs.realpathSync.native(real), 'r.sock');
+      const other = path.join(top, 'other.sock');
+      const servers = [await listenOn(sock), await listenOn(other)];
+      try {
+        fs.symlinkSync(real, path.join(top, 'var-run'));
+        fs.symlinkSync(sock, path.join(top, 'to-sock'));
+        fs.writeFileSync(path.join(top, 'plain'), '');
+        const yes = {itself: sock, 'a link to its folder': path.join(top, 'var-run', 'r.sock'), 'a link to it': path.join(top, 'to-sock')};
+        if (LINUX) yes['/proc/self/root'] = `/proc/self/root${sock}`;
+        try {
+          fs.linkSync(sock, path.join(top, 'hard.sock'));
+          yes['a hard link'] = path.join(top, 'hard.sock');
+        } catch (e) { /* a system that refuses a hard link to the socket (protected_hardlinks): nothing to test */ }
+        const b = await brokerFor(top, config.deniedEndpoints(sock, null).socketPaths);
+        for (const [way, p] of Object.entries(yes)) assert.strictEqual(await ask(b, p), true, way);
+        await goesOn(b, other, 'another socket');
+        await goesOn(b, path.join(top, 'plain'), 'a plain file');
+        assert.strictEqual(await ask(b, path.join(top, 'none.sock')), LINUX ? 'ENOENT' : false, 'nothing there');
+        assert.strictEqual(await ask(b, path.join(top, 'plain', 'r.sock')), LINUX ? 'ENOTDIR' : false, 'under a file');
+        assert.strictEqual(await ask(b, 'run/r.sock'), 'throws EINVAL', 'a relative path');
+        assert.strictEqual(await ask(b, ''), 'throws EINVAL', 'an empty path');
+        assert.strictEqual(b.pins.size, 0, 'a pin was kept');
+        // (no Redis socket denied: nothing is, and nothing is pinned)
+        const none = await brokerFor(trees.mkdtemp('ch-sandbox-81-'), []);
+        assert.strictEqual(await ask(none, sock), false, 'nothing denied');
+      } finally {
+        await closeAllOf(servers);
+      }
+    });
+
+    it('while there\'s no socket there, a path that leads to where it will be made never connects', async function() {
+      if (process.platform === 'win32') return this.skip();
+      const top = trees.mkdtemp('ch-sandbox-81-');
+      const real = path.join(top, 'run');
+      fs.mkdirSync(real);
+      const sock = path.join(fs.realpathSync.native(real), 'r.sock');
+      fs.symlinkSync(real, path.join(top, 'var-run'));
+      fs.symlinkSync(sock, path.join(top, 'to-sock'));
+      const b = await brokerFor(top, config.deniedEndpoints(sock, null).socketPaths);
+      // (Linux: no file there now, so no connect is made -- the socket made later is a file no pin holds; elsewhere:
+      // matched by where the path leads)
+      const leads = LINUX ? 'ENOENT' : true;
+      assert.strictEqual(await ask(b, path.join(top, 'var-run', 'r.sock')), leads, 'a link to its folder');
+      assert.strictEqual(await ask(b, path.join(top, 'to-sock')), leads, 'a link to where it will be');
+      assert.strictEqual(await ask(b, path.join(top, 'var-run', 'other.sock')), LINUX ? 'ENOENT' : false, 'another name in its folder');
+    });
+
+    it('a path it can\'t look at is refused', async function() {
+      if (process.platform === 'win32' || (typeof(process.getuid) === 'function' && process.getuid() === 0)) return this.skip();
+      const top = trees.mkdtemp('ch-sandbox-81-');
+      const sock = path.join(top, 'r.sock');
+      const shut = path.join(top, 'shut');
+      fs.mkdirSync(shut);
+      fs.chmodSync(shut, 0o000);
+      try {
+        const b = await brokerFor(top, config.deniedEndpoints(sock, null).socketPaths);
+        assert.strictEqual(await ask(b, path.join(shut, 'x.sock')), true);
+      } finally {
+        fs.chmodSync(shut, 0o700);
+      }
+    });
+
+    // (Linux: the pin is what the connect lands on, whatever the path becomes after the check)
+    it('a link repointed at the socket after the check still connects to the file checked', async function() {
+      if (!LINUX) return this.skip();
+      const top = trees.mkdtemp('ch-sandbox-81-');
+      const sock = path.join(top, 'r.sock');
+      const other = path.join(top, 'other.sock');
+      const hits = {sock: 0, other: 0};
+      const servers = [await listenOn(sock, hits, 'sock'), await listenOn(other, hits, 'other')];
+      try {
+        const flip = path.join(top, 'flip.sock');
+        fs.symlinkSync(other, flip);
+        const b = await brokerFor(top, config.deniedEndpoints(sock, null).socketPaths);
+        // (connected as the worker would on the answer: by the pin, or on false by the path as given)
+        const a = await ask(b, flip);
+        assert.ok(a === false || (typeof(a) === 'string' && PIN.test(a)), String(a));
+        fs.unlinkSync(flip);
+        fs.symlinkSync(sock, flip);
+        assert.strictEqual(await connectTo(a === false ? flip : a), 'connected');
+        if (a !== false) assert.strictEqual(await done(b, a), true);
+        await new Promise((res) => setTimeout(res, 50));
+        assert.deepStrictEqual(hits, {sock: 0, other: 1});
+        // (and asked again, the path is refused: it reaches the socket now)
+        assert.strictEqual(await ask(b, flip), true);
+      } finally {
+        await closeAllOf(servers);
+      }
+    });
+
+    // (a /proc/self/fd/N the module names itself: the main thread opens what it reaches and checks it as any path --
+    // the runtime's own connection to Redis is no file a socket is bound to, and another connect's pin reaches only
+    // the file that connect was checked against)
+    it('a /proc/self/fd path of the runtime\'s own Redis connection, or of another connect\'s pin, never reaches the socket', async function() {
+      if (!LINUX) return this.skip();
+      const top = trees.mkdtemp('ch-sandbox-81-');
+      const sock = path.join(top, 'r.sock');
+      const other = path.join(top, 'other.sock');
+      const hits = {sock: 0, other: 0};
+      // (the stand-in for Redis keeps its connections open, as Redis does: the runtime's own one stays up)
+      const kept = [];
+      const redis = await new Promise((resolve) => {
+        const srv = net.createServer((c) => { hits.sock++; kept.push(c); c.on('error', () => {}); });
+        srv.listen(sock, () => resolve(srv));
+      });
+      const servers = [redis, await listenOn(other, hits, 'other')];
+      const own = net.connect(sock);
+      try {
+        await new Promise((resolve, reject) => { own.once('connect', resolve); own.once('error', reject); });
+        await new Promise((res) => setTimeout(res, 50));
+        assert.strictEqual(hits.sock, 1);
+        const b = await brokerFor(top, config.deniedEndpoints(sock, null).socketPaths);
+        const viaOwn = await ask(b, `/proc/self/fd/${own._handle.fd}`);
+        if (viaOwn !== true) {
+          assert.ok(PIN.test(viaOwn), String(viaOwn));
+          assert.notStrictEqual(await connectTo(viaOwn), 'connected', 'the runtime\'s own connection reached');
+          await done(b, viaOwn);
+        }
+        const pin = await ask(b, other);
+        const viaPin = await ask(b, pin);
+        assert.ok(PIN.test(viaPin), String(viaPin));
+        assert.strictEqual(await connectTo(viaPin), 'connected');
+        await done(b, viaPin);
+        await done(b, pin);
+        await new Promise((res) => setTimeout(res, 50));
+        assert.deepStrictEqual(hits, {sock: 1, other: 1});
+      } finally {
+        own.destroy();
+        for (const c of kept) c.destroy();
+        await closeAllOf(servers);
+      }
+    });
+
+    // (Linux: the pins a worker holds are capped: past the cap a connect is refused, and reported, never made
+    // unpinned; its pins go when it says so, or when its broker closes)
+    it('past the cap a connect is refused and reported; the broker\'s close lets go of every pin', async function() {
+      if (!LINUX) return this.skip();
+      const top = trees.mkdtemp('ch-sandbox-81-');
+      const sock = path.join(top, 'r.sock');
+      const other = path.join(top, 'other.sock');
+      const servers = [await listenOn(other)];
+      const reports = [];
+      try {
+        const b = await brokerFor(top, config.deniedEndpoints(sock, null).socketPaths, reports);
+        const pins = [];
+        for (;;) {
+          const a = await ask(b, other);
+          if (a === true) break;
+          assert.ok(PIN.test(a), String(a));
+          pins.push(a);
+          assert.ok(pins.length <= 64, 'no cap');
+        }
+        assert.ok(pins.length > 0);
+        assert.deepStrictEqual(reports, [`connect-check ${other}`]);
+        const fds = pins.map((p) => Number(p.slice('/proc/self/fd/'.length)));
+        assert.strictEqual(await done(b, pins[0]), true);
+        assert.ok(PIN.test(await ask(b, other)), 'a pin let go makes room');
+        assert.strictEqual(await done(b, '/proc/self/fd/999999'), false, 'not a pin of this broker');
+        await b.closeAll();
+        assert.strictEqual(b.pins.size, 0);
+        for (const fd of fds.slice(1)) assert.throws(() => fs.fstatSync(fd), /EBADF/, `pin ${fd} still open`);
+      } finally {
+        await closeAllOf(servers);
+      }
+    });
+
+    // (a module can't close the descriptor the main thread holds: a number its fs didn't hand out goes to the broker,
+    // which doesn't know it)
+    it('a module\'s close of the main thread\'s descriptor is EBADF, and the descriptor stays open', async function() {
+      if (!LINUX) return this.skip();
+      const {runBrokered} = require('../helpers/brokered-worker');
+      const top = trees.mkdtemp('ch-sandbox-81-');
+      const held = fs.openSync(top, 0o10000000);
+      try {
+        const script = path.join(top, 'close-it.js');
+        fs.writeFileSync(script, `module.exports = (fs, root, ctx) => {
+          const out = {};
+          try { fs.closeSync(ctx.extra.fd); out.sync = 'closed'; } catch (e) { out.sync = e.code; }
+          return new Promise((resolve) => fs.close(ctx.extra.fd, (e) => { out.cb = e ? e.code : 'closed'; resolve(out); }));
+        };`);
+        const m = await runBrokered(script, {mode: 'enforce', extra: {fd: held}});
+        assert.ok(m.ok, JSON.stringify(m));
+        assert.deepStrictEqual(m.r, {sync: 'EBADF', cb: 'EBADF'});
+        assert.ok(fs.fstatSync(held).isDirectory(), 'the descriptor was closed');
+      } finally {
+        fs.closeSync(held);
+      }
+    });
+  });
+
+  // (the worker: it asks about every Unix socket path a module connects to while a Redis socket is denied, by the
+  // path resolved, once for each connect; it connects by the path as given on no, by a pin on a pin, then lets the
+  // pin go however the connect ended; answers a code as the connect would; and refuses on anything else -- yes, a
+  // throw (no answer), anything else, no one to ask. An abstract name isn't asked, nor any path while no socket is
+  // denied.)
+  for (const mode of ['audit', 'enforce']) {
+    it(`${mode}: the worker connects only as the main thread answers, and asks only while a socket is denied`, async function() {
+      if (process.platform === 'win32') return this.skip();
+      const net = require('net');
+      const top = trees.mkdtemp('ch-sandbox-81-');
+      const sock = path.join(top, 'r.sock');
+      const other = path.join(top, 'other.sock');
+      const flip = path.join(top, 'flip.sock');
+      fs.symlinkSync(other, flip);
+      const hits = {sock: 0, other: 0};
+      const servers = [];
+      for (const [p, key] of [[sock, 'sock'], [other, 'other']]) {
+        servers.push(await new Promise((resolve) => {
+          const srv = net.createServer((c) => { hits[key]++; c.destroy(); });
+          srv.listen(p, () => resolve(srv));
+        }));
+      }
+      const run = (denied, asker, extra) => inWorker(`
+        const net = require('net');
+        const fs = require('fs');
+        const reports = [];
+        const asked = [];
+        const released = [];
+        let answer = null;
+        let pinned = null;
+        const answers = {no: () => false, yes: () => true, throws: () => { throw new Error('no answer'); }, maybe: () => 'maybe',
+          ENOENT: () => 'ENOENT', '/proc/self/fd/': () => '/proc/self/fd/',
+          // (a pin: the file checked held open, the path then repointed at the socket, as a module would)
+          pin: (p) => {
+            pinned = fs.openSync(p, 0o10000000);
+            fs.unlinkSync(p);
+            fs.symlinkSync(${JSON.stringify(sock)}, p);
+            return '/proc/self/fd/' + pinned;
+          }};
+        ${extra || ''}
+        require(${JSON.stringify(LOCKDOWN)}).install({moduleName: 'lockdown-probe', moduleRoot: process.cwd(), mode: ${JSON.stringify(mode)},
+          denied: ${JSON.stringify(denied)}}, (rule, target) => reports.push(rule + ' ' + target),
+          {connectTarget: ${asker ? '(p) => { asked.push(p); return answers[answer](p); }' : 'null'},
+           connectDone: (pin) => { released.push(pin); if (pinned != null) { fs.closeSync(pinned); pinned = null; } }});
+        const connect = (p) => new Promise((resolve) => {
+          let s;
+          try { s = net.connect(p); } catch (e) { return resolve('threw ' + (e.code || e.message)); }
+          s.on('error', (e) => resolve('refused ' + e.code));
+          s.on('connect', () => { s.destroy(); resolve('connected'); });
+        });
+        const out = {};
+        for (const a of ['no', 'yes', 'throws', 'maybe', 'ENOENT', '/proc/self/fd/', 'pin']) {
+          answer = a;
+          out[a] = await connect(a === 'pin' ? ${JSON.stringify(flip)} : ${JSON.stringify(other)});
+        }
+        ${LINUX ? "out.abstract = await connect('\\0ch-sandbox-81-abstract');" : ''}
+        out.asked = asked.length;
+        out.released = released;
+        out.reports = reports.filter((l) => l.startsWith('redis ')).length;
+        return out;`);
+      try {
+        const denied = config.deniedEndpoints(sock, null);
+        const r = run(denied, true);
+        const all = JSON.stringify(r);
+        assert.strictEqual(r.thrown, undefined, all);
+        assert.strictEqual(r.no, 'connected', all);
+        for (const a of ['yes', 'throws', 'maybe', '/proc/self/fd/']) assert.strictEqual(r[a], 'refused EACCES', `${a}: ${all}`);
+        assert.strictEqual(r.ENOENT, 'refused ENOENT', all);
+        assert.strictEqual(r.pin, 'connected', all);
+        assert.strictEqual(r.asked, 7, `one question a connect, the abstract name not asked: ${all}`);
+        assert.strictEqual(r.released.length, 1, all);
+        assert.ok(PIN.test(r.released[0]), all);
+        // (each refusal reported; one line for one path, as every report is)
+        assert.strictEqual(r.reports, 1, all);
+        await new Promise((res) => setTimeout(res, 50));
+        assert.deepStrictEqual(hits, {sock: 0, other: 2}, 'the pin\'s connect landed on the file checked');
+        // (a connect that throws inside the guard still lets its pin go)
+        fs.unlinkSync(flip);
+        fs.symlinkSync(other, flip);
+        const thrown = run(denied, true, `const {Pipe} = process.binding('pipe_wrap');
+          Pipe.prototype.connect = function() { throw Object.assign(new Error('the connect threw'), {code: 'TEST_THROW'}); };`);
+        assert.strictEqual(thrown.pin, 'threw TEST_THROW', JSON.stringify(thrown));
+        assert.strictEqual(thrown.released.length, 1, `the pin was let go: ${JSON.stringify(thrown)}`);
+        const none = run(denied, false);
+        for (const a of ['no', 'pin']) assert.strictEqual(none[a], 'refused EACCES', `no one to ask, ${a}: ${JSON.stringify(none)}`);
+        fs.unlinkSync(flip);
+        fs.symlinkSync(other, flip);
+        const nothing = run(config.deniedEndpoints(null, null), true);
+        assert.strictEqual(nothing.asked, 0, `no socket denied, nothing asked: ${JSON.stringify(nothing)}`);
+        for (const a of ['no', 'yes', 'throws', 'maybe', 'ENOENT']) assert.strictEqual(nothing[a], 'connected', `no socket denied, ${a}: ${JSON.stringify(nothing)}`);
+      } finally {
+        for (const srv of servers) await new Promise((res) => srv.close(res));
+      }
+    });
+  }
+
+  // End to end: a server whose --redisUrl is a Unix socket (here a stand-in that passes the runtime's own connection
+  // on to the test's Redis), and a module that connects to it through a link to its folder, as /var/run is to /run:
+  // refused EACCES and logged, as by the socket's own path; another socket connects.
+  describe('a module, through a link to the Redis socket\'s folder', () => {
+    const net = require('net');
+    const {startServer, stopServer, mcpCall, waitFor} = require('../helpers/sandbox-server');
+    const {testPort, redisUrlFor} = require('../helpers/test-env');
+    const {toolOutput} = require('../helpers/tool-result');
+    const ADMIN = 'redis-socket-admin-key';
+    const FIXTURE = path.join(__dirname, '..', 'fixtures', 'deny-probe');
+    const tool = 'deny_probe_probeservice_httpsocket';
+    const escape = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+    for (const [mode, port] of [['audit', testPort(9857)], ['enforce', testPort(9858)]]) {
+      it(`${mode}: is refused EACCES and logged; another socket connects`, async function() {
+        if (process.platform === 'win32') return this.skip();
+        const redisAt = new URL(redisUrlFor());
+        // (a socket path carries no password: a Redis that needs one can't stand behind it)
+        if (redisAt.password !== '' || redisAt.username !== '') return this.skip();
+        const top = trees.mkdtemp('ch-sandbox-81-');
+        const run = path.join(top, 'run');
+        fs.mkdirSync(run);
+        const sock = path.join(run, 'r.sock');
+        const other = path.join(top, 'other.sock');
+        const conns = new Set();
+        // (a connection whose first bytes are an HTTP request is the module's: the runtime's speak Redis)
+        const reached = {module: 0};
+        const standIn = await new Promise((resolve) => {
+          const srv = net.createServer((c) => {
+            const r = net.connect(Number(redisAt.port) || 6379, redisAt.hostname.replace(/^\[(.*)\]$/, '$1'));
+            c.once('data', (chunk) => { if (String(chunk).startsWith('GET ')) reached.module++; });
+            conns.add(c);
+            conns.add(r);
+            c.on('error', () => r.destroy());
+            r.on('error', () => c.destroy());
+            c.pipe(r).pipe(c);
+          });
+          srv.listen(sock, () => resolve(srv));
+        });
+        const web = await new Promise((resolve) => {
+          const srv = require('http').createServer((q, s) => s.end('ok'));
+          srv.listen(other, () => resolve(srv));
+        });
+        fs.symlinkSync(run, path.join(top, 'var-run'));
+        const store = path.join(top, 'store');
+        fs.mkdirSync(store);
+        const authPath = path.join(top, 'auth.json');
+        require('../helpers/private-auth').writePrivate(authPath, JSON.stringify({[ADMIN]: {userName: 'admin', devices: ['*'], admin: true}}));
+        const fixture = path.join(top, 'deny-probe');
+        fs.cpSync(FIXTURE, fixture, {recursive: true});
+        const pkg = JSON.parse(fs.readFileSync(path.join(fixture, 'package.json'), 'utf8'));
+        pkg.countinghouse.permissions = {fs: []};
+        fs.writeFileSync(path.join(fixture, 'package.json'), JSON.stringify(pkg, null, 2));
+        const policy = path.join(top, 'policy.json');
+        fs.writeFileSync(policy, JSON.stringify({modules: {'deny-probe': {approve: 'as-declared'}}}));
+        let server = null;
+        try {
+          server = await startServer(port, ['--workerThread', '--authProvider', 'file', '--authConfigPath', authPath, '--moduleDataPath', store,
+            '--moduleSandbox', mode, '--modulePolicy', policy, '--loadModule', fixture, '--redisUrl', sock]);
+          const linked = path.join(top, 'var-run', 'r.sock');
+          const viaLink = await mcpCall(port, ADMIN, tool, {socketPath: linked});
+          assert.deepStrictEqual(toolOutput(viaLink), {code: 'EACCES'}, JSON.stringify(viaLink));
+          await waitFor(() => new RegExp(`module sandbox: deny-probe violation redis ${escape(linked)}`).test(server.output), 5000,
+            'a denial line for the link', () => server.output.split('\n').filter((l) => l.includes('module sandbox')).slice(-8));
+          assert.strictEqual(reached.module, 0, 'the module reached the Redis socket');
+          const own = await mcpCall(port, ADMIN, tool, {socketPath: other});
+          assert.deepStrictEqual(toolOutput(own), {code: 'connected'}, JSON.stringify(own));
+          // (the server's own descriptors by /proc/self/fd -- its connections to Redis among them -- reach no socket)
+          if (process.platform === 'linux') {
+            for (let fd = 0; fd < 48; fd++) {
+              const r = await mcpCall(port, ADMIN, tool, {socketPath: `/proc/self/fd/${fd}`});
+              assert.notStrictEqual(toolOutput(r).code, 'connected', `/proc/self/fd/${fd}: ${JSON.stringify(r)}`);
+            }
+          }
+          assert.strictEqual(reached.module, 0, 'the module reached the Redis socket by /proc/self/fd');
+        } finally {
+          stopServer(server);
+          for (const c of conns) c.destroy();
+          await new Promise((res) => standIn.close(res));
+          await new Promise((res) => web.close(res));
+        }
+      });
+    }
+  });
+
   // Before the socket exists, more of its path may be missing than its name -- a Redis's own folder, made when it
   // starts (systemd's RuntimeDirectory) -- or the path itself may be a link to a socket not made yet: the link is
   // followed, a bounded number of times, and the real path of the deepest folder that exists taken with the rest.

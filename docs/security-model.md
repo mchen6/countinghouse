@@ -594,7 +594,18 @@ any module code). Stops:
   `localhost6.localdomain6`, `ip6-localhost`, `ip6-loopback`). A
   Unix-socket Redis, given to `--redisUrl` as the socket's path itself, is
   refused under every spelling of that path (`..`, `//`, relative), and
-  under the path it resolves to when each module's worker starts. The
+  under the path it resolves to when each module's worker starts. Any other
+  path to the same socket is refused too: a link to it or to a folder on
+  its way (one the system has, such as `/var/run` → `/run`, or one the
+  module makes), a hard link, or a `/proc/self/root/…` spelling. Before a
+  module connects to a Unix socket path, the main thread opens that path as
+  the connect would resolve it and compares the file with the Redis socket;
+  the connect is refused when it is the socket, or when the check can't be
+  made. On Linux the connect is then made to the very file checked, so a
+  link or file the module changes after the check changes nothing. On other
+  systems the connect goes by its path, and a module that changes a link or
+  file of its own between the check and the connect can still reach the
+  socket. The
   start refuses a `--redisUrl` that is a `unix:` or `redis+unix:` URL, or
   that carries a database number or a query: the store's client would read
   each as a different Redis from the one denied here. A host given by a
@@ -614,10 +625,9 @@ any module code). Stops:
   machine (a LAN IP), an address of the Redis host name that no resolution
   has returned yet (a round-robin name with more addresses than an answer
   lists, a name that moved, or one that did not resolve at start until the
-  next refresh reaches the worker), and a different path to the socket: a
-  symlink or hard link (one the system already has, or one the module
-  makes), or a `/proc/self/root/…` spelling of it, are not denied until the
-  network broker (parts 3 and 4);
+  next refresh reaches the worker), and, outside Linux, a link or file of
+  the module's own that it changes between that check and the connect, are
+  not denied until the network broker (parts 3 and 4);
 - `CHUtil.loadFile` outside the module's own directory.
 
 Each override is non-writable and non-configurable. `net`, `http` and the
