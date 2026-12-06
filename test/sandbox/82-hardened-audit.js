@@ -409,4 +409,48 @@ describe('sandbox 82: the lockdown under audit, with and without the hardened fa
     assert.strictEqual(r.started, true, JSON.stringify(r));
     assert.ok(r.reports.includes('unguarded _load (already locked by something else)'), JSON.stringify(r.reports));
   });
+
+  // A listen on a Unix socket path or a named pipe makes a socket past the
+  // file broker: refused under the hardened fact, as under enforce, with
+  // libuv's EACCES and nothing made (sandbox 80 has every entry point).
+  const listenAt = () => (process.platform === 'win32' ? `\\\\.\\pipe\\ch-82-${process.pid}-${Date.now()}`
+    : path.join(tmp.mkdtemp('ch-hardened-audit-'), 'h.sock'));
+  const listenIn = (cfg, at) => inWorker(`const net = require('net');
+    ${install(cfg)}
+    const code = await new Promise((resolve) => {
+      const s = net.createServer();
+      s.on('error', (e) => resolve(e.code));
+      s.listen(${JSON.stringify(at)}, () => s.close(() => resolve('listening')));
+    });
+    return {code, reports: reports.filter((l) => l.startsWith('listen-path '))};`);
+  it('refuses a listen on a socket path under the hardened fact, makes nothing, and says it', () => {
+    const at = listenAt();
+    const r = listenIn({mode: 'audit', hardened: true}, at);
+    assert.strictEqual(r.code, 'EACCES', JSON.stringify(r));
+    if (process.platform !== 'win32') assert.ok(!fs.existsSync(at), `a socket was made at ${at}`);
+    assert.strictEqual(r.reports.length, 1, JSON.stringify(r));
+  });
+  it('reports a listen on a socket path and lets it listen without the hardened fact', () => {
+    const r = listenIn({mode: 'audit'}, listenAt());
+    assert.strictEqual(r.code, 'listening', JSON.stringify(r));
+    assert.strictEqual(r.reports.length, 1, JSON.stringify(r));
+  });
+
+  // (a Node whose Pipe handle has no bind leaves every such listen
+  // unguarded: the start is refused under the hardened fact, as under
+  // enforce, and said without it)
+  const noPipeBind = "delete process.binding('pipe_wrap').Pipe.prototype.bind;";
+  it('refuses the start under the hardened fact when the Pipe handle has no bind', () => {
+    const r = inWorker(`${noPipeBind}
+      ${install({mode: 'audit', hardened: true})}
+      return {started: true};`);
+    assert.match(String(r.thrown), /cannot guard bind on the Pipe handle under Node [^;]*; not starting under --hardened/, JSON.stringify(r));
+  });
+  it('starts and reports a Pipe handle with no bind without the hardened fact', () => {
+    const r = inWorker(`${noPipeBind}
+      ${install({mode: 'audit'})}
+      return {started: true, reports: reports.filter((l) => l.startsWith('unguarded '))};`);
+    assert.strictEqual(r.started, true, JSON.stringify(r));
+    assert.ok(r.reports.some((l) => l.includes('bind on the Pipe handle')), JSON.stringify(r.reports));
+  });
 });
