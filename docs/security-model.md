@@ -2266,22 +2266,36 @@ and the short list of what the in-process sandbox cannot give.
   `O_NOFOLLOW`: there the checks after the open stand alone, refusing the
   descriptor, and a file such an open created where the link led can stay.
 - **Workers over the same folder take turns.** Two workers whose declared
-  folders overlap (the same folder, or one inside the other) never act between
-  each other's check and operation. This covers two sessions of one module,
-  and two modules that declare the same folder. While one renames, removes or
-  creates something there, or changes a file's mode, owner or times, the
-  other's calls on those folders wait. Afterwards it looks up again any real
-  path it had remembered there. The cost: changes there run one at a time, and
-  while one worker makes a change in the shared folder, the other's calls in
-  its own `/data` and `/tmp` wait too. Workers that only read the shared
-  folder never wait for each other. This holds within one countinghouse
-  process. Two processes over the same folder (two runtimes on one host, say)
-  race each other as host processes do (above). A file call stuck in the host
-  (a hung network mount, say) keeps its hold on the folders it shares with
-  other workers. While a stuck change holds them, the other workers' calls
-  wait, even those in their own `/data` and `/tmp`; while a stuck read holds
-  them, only their changes wait. The hold ends when the call returns or
-  countinghouse restarts; restarting only the stuck worker doesn't end it.
+  folders overlap (the same folder, or one inside the other), where at least
+  one of them may write there, never act between each other's check and
+  operation. This covers two sessions of one module, and two modules that
+  declare the same folder. While one renames, removes or creates something,
+  or changes a file's mode, owner or times, the other's calls wait.
+  Afterwards each other worker that shares the folder looks up again, at its
+  next call, any real path it had remembered there. The turns are per
+  worker, not per path. While a worker that may write the shared folder
+  makes any change, in its own `/data` or `/tmp` too, every call of the
+  other workers that share that folder waits, wherever it is, `/app` reads
+  included. Calls go in the order they arrived: once a change waits, the
+  calls after it wait behind it, reads too. A worker that waits for one
+  shared folder keeps the ones it already holds, so a wait can reach a
+  worker that shares only another folder with it. Workers that only read the
+  shared folder never wait for each other, and a worker whose folders no
+  other worker shares never waits for another at all. This holds within one
+  countinghouse process. Two processes over the same folder (two runtimes on
+  one host, say) race each other as host processes do (above). Folders are
+  matched by path, real and as declared. Two workers don't take turns over
+  the same tree reached by two paths that aren't links (a bind mount, say),
+  or over a folder declared through a link that lies in another shared
+  folder.
+
+  A file call stuck in the host (a hung network mount, say) keeps its hold
+  on the folders its worker shares with others. The hold ends when the call
+  returns or countinghouse restarts; restarting only the stuck worker
+  doesn't end it. A call that waits for it past its 30 s deadline is
+  answered `ETIMEDOUT` and never runs. A call already running in the host
+  when its deadline passes keeps running, and while two of a worker's calls
+  are in that state, its other calls are answered `EIO`.
 - **Host paths leak in one place.** For a CommonJS file imported directly by
   an ES module, Node 24 gives `__filename` and stack frames the host path.
 - **Descriptor and handle adoption is refused only under `enforce`.**
@@ -2309,8 +2323,9 @@ and the short list of what the in-process sandbox cannot give.
   - A read-only folder declared through a path of the operator's that the system can resolve but the runtime can't look at (under Node's permission model or `--hardened`), and that the operator routed through a link the module made, isn't checked.
   - A per-session module's start isn't refused this way under `enforce`: it fails at its first call, and the reason is only in the log.
 - **A stuck host operation delays a restart by at most 35 s.** After that
-  the next start goes ahead and logs what was still running; a late write
-  can land in the fresh `/tmp`, or leave the quota count a little off.
+  the next start goes ahead and logs what was still running, a hold on a
+  folder the module shares with another worker included. A late write can
+  land in the fresh `/tmp`, or leave the quota count a little off.
 - **The worker's environment holds only approved variables** (in `audit`
   and `enforce`). That includes no `NODE_PATH`, so a module cannot reach
   countinghouse's `lib/` by bare name. Under `enforce` `/proc/self/environ`
