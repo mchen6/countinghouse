@@ -16,26 +16,39 @@ describe('sandbox 84: a load refused for a walk still waiting is tried again by 
   const ModuleManager = require('../../lib/module-manager');
   const ModuleSupervisor = require('../../lib/module-supervisor');
   const CountinghouseError = require('../../lib/countinghouse-error').CountinghouseError;
-  before(() => cli.setOptions({workerThread: true, moduleSandbox: 'enforce'}));
-  after(() => cli.setOptions({workerThread: false}));
+  const {snapshot, restore} = require('../helpers/options-scope');
+  let keptOptions;
+  before(() => {
+    keptOptions = snapshot();
+    cli.setOptions({workerThread: true, moduleSandbox: 'enforce'});
+  });
+  after(() => restore(keptOptions));
 
+  const {deviceIDForName} = require('../../lib/call-address');
   const NAME = 'ch-wait-x';
   const SPEC = {deviceID: 'D-w', friendlyName: NAME};
   const PKG = {name: NAME, version: '2.0.0'};
   // a module manager with a fake clock: each start answers from `answers`
   // ('wait' refused, 'ok' started), recording what it was asked to start
-  function runtime(answers) {
+  // (pins: the spawn pins the module's device IDs before its walk, as the
+  // real one does: pinnedDeviceIDs and the back map, pinnedDevicePackages)
+  function runtime(answers, {pins = false} = {}) {
     let now = 0;
     const timers = [];
     const mm = Object.create(ModuleManager.prototype);
     events.EventEmitter.call(mm);
     Object.assign(mm, {modules: {}, unlisted: new Set(), endedDevices: {}, generations: {}, spawnsPending: {}, startupOrder: null, units: null,
-      startScenarios: [], startPlan: null});
+      startScenarios: [], startPlan: null, pinnedDeviceIDs: {}, pinnedFriendlyNames: {}, pinnedDevicePackages: new Map()});
     mm.supervisor = new ModuleSupervisor({now: () => now, setTimer: (fn, ms) => { timers.push({fn, at: now + ms}); return timers.length; },
       clearTimer: () => {}, restart: (name, record) => ModuleManager.supervisedRestart(mm, name, record)});
     const starts = [];
     mm.spawnModuleWorker = (modulePath, name, version, cb, stillWanted, operator) => {
       starts.push({modulePath, version, operator: operator === true, wanted: stillWanted == null || stillWanted()});
+      if (pins) {
+        mm.pinnedFriendlyNames[name] = name;
+        mm.pinnedDeviceIDs[name] = new Set([deviceIDForName(name)]);
+        for (const id of mm.pinnedDeviceIDs[name]) mm.pinnedDevicePackages.set(id, name);
+      }
       const a = answers.shift();
       if (a === 'wait') return cb(new CountinghouseError('MODULE_START_WAITING'));
       mm.supervisor.track(name, {modulePath, version});
@@ -67,9 +80,13 @@ describe('sandbox 84: a load refused for a walk still waiting is tried again by 
     const lines = await quiet(async () => {
       // a reload, its old worker unloaded: its device kept listed as reloading
       mm.markEndedDevices(['D-w'], NAME, 'MODULE_RELOADING', {specs: {'D-w': SPEC}, packageInfo: PKG});
+      // and one of its old worker's devices with nothing kept: not coming back as such
+      mm.markEndedDevices(['D-gone'], NAME, 'MODULE_RELOADING');
       const err = await load(mm);
       assert.ok(err != null && err.code === 'MODULE_START_WAITING', String(err && err.code));
       assert.strictEqual(err.retryable, true);
+      // settled, as a failed reload's are: never "reloading" for as long as the wait lasts
+      assert.strictEqual(mm.endedDevices['D-gone'].code, 'MODULE_UNLOADED');
       // still listed, now the supervisor's: restarting, with when
       assert.strictEqual(mm.endedDevices['D-w'].code, 'MODULE_RESTARTING');
       const st = mm.supervisor.status(NAME);
@@ -125,19 +142,21 @@ describe('sandbox 84: a load refused for a walk still waiting is tried again by 
   it('a tools/call for a tool of a module whose first load was refused is answered as one for a name that never existed', async () => {
     const gateway = require('../../lib/mcp/gateway');
     const DeviceManager = require('../../lib/device-manager');
-    const {snapshot, restore} = require('../helpers/options-scope');
     const kept = snapshot();
     cli.setOptions({workerThread: true, moduleSandbox: 'enforce', redisUrl: 'redis://127.0.0.1:1'});
     cli.debug = true;   // every device granted: what is listed is what this row looks at
     try {
       const call = (mm, name) => new Promise((resolve) => gateway.handle({jsonrpc: '2.0', id: 7, method: 'tools/call', params: {name, arguments: {}}},
         {deviceManager: new DeviceManager(mm)}, null, (err, r) => resolve(err != null ? {err: err.message} : r)));
-      const refused = runtime(['wait']);
+      const refused = runtime(['wait'], {pins: true});
       await quiet(async () => {
         const err = await load(refused.mm);
         assert.ok(err != null && err.code === 'MODULE_START_WAITING');
       });
       assert.strictEqual(refused.mm.supervisor.status(NAME).state, 'restarting');
+      // its pinned device ID resolves to no module while it waits (every reader of moduleOfDevice)
+      assert.ok(refused.mm.pinnedDeviceIDs[NAME].has(deviceIDForName(NAME)), 'the spawn pinned it');
+      assert.strictEqual(new DeviceManager(refused.mm).moduleOfDevice(deviceIDForName(NAME)), null);
       const never = runtime([]);
       for (const tool of ['ch_wait_x_svc_run', 'ch-wait-x', NAME]) {
         const a = await call(refused.mm, tool);
@@ -158,6 +177,7 @@ describe('sandbox 84: a load refused for a walk still waiting is tried again by 
     const path = require('path');
     const trees = require('../helpers/test-tmp').forFile(['ch-sandbox-84-']);
     const base = trees.mkdtemp('ch-sandbox-84-');
+    const kept = snapshot();
     cli.setOptions({workerThread: true, moduleSandbox: 'enforce', moduleDataPath: path.join(base, 'store')});
     const mm = new ModuleManager();
     const fsBroker = require('../../lib/fs-broker');
@@ -166,7 +186,7 @@ describe('sandbox 84: a load refused for a walk still waiting is tried again by 
     fsBroker.createForWorker = () => Promise.reject(Object.assign(new Error('The module could not start yet; retry shortly.'), {code: 'MODULE_START_WAITING'}));
     const finish = (e) => {
       fsBroker.createForWorker = original;
-      cli.setOptions({workerThread: true, moduleSandbox: 'enforce'});
+      restore(kept);
       trees.remove(base);
       done(e);
     };

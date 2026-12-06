@@ -1,0 +1,103 @@
+'use strict';
+// A first load refused under enforce because its walk could not take a
+// shared folder in time (MODULE_START_WAITING: another module's call still
+// running there) comes back by itself once that call returns: the
+// supervisor tries it again, the module starts, and its tool answers --
+// so its device resolves to it again after the wait took it out of the
+// device index (lib/module-manager.js startWaiting).
+// In a running server (PORT): module hold-z's tool writes a new file in
+// the folder both modules declare, its write held by the test-only broker
+// delay (lib/fs-broker/broker.js testDelayMs), so the call holds the
+// folder; hold-x is loaded meanwhile, its walk's bound made short by the
+// test-only walk bound (lib/fs-broker/index.js testWalkBoundMs), so the
+// load is refused well inside the hold, never on a margin.
+const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
+const os = require('os');
+const {remove} = require('../helpers/test-tmp');
+const {testPort} = require('../helpers/test-env');
+const {toolOutput} = require('../helpers/tool-result');
+const PORT = testPort(9866);
+// (the held write's delay and the walk's bound: the load is cut after
+// WALK_MS, its call still held for most of HOLD_MS)
+const HOLD_MS = 20000;
+const WALK_MS = 1000;
+
+// A module `name` under `dir` declaring `shared` writable, with one action:
+// hold (writes a new file in shared, held by the broker delay) or ping
+function writeModule(dir, name, shared) {
+  const svc = 'holdService';
+  fs.mkdirSync(path.join(dir, 'handlers', svc), {recursive: true});
+  fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({name, version: '1.0.0',
+    countinghouse: {permissions: {fs: [{path: shared, access: 'rw'}]}}}));
+  const action = (a) => ({name: a, description: `${a} (module-loading 49)`, input: {schema: `/${svc}/${a}/input`}, output: {schema: `/${svc}/${a}/output`}});
+  fs.writeFileSync(path.join(dir, 'api.json'), JSON.stringify({device: {friendlyName: name, manufacturer: 'countinghouse-test',
+    modelDescription: `${name}: module-loading 49`, serviceList: {[`urn:countinghouse-test:serviceID:${svc}`]: {actionList: [action('hold'), action('ping')]}}}}));
+  const out = {type: 'object', properties: {text: {type: 'string'}}, required: ['text']};
+  fs.writeFileSync(path.join(dir, 'schema.json'), JSON.stringify({$schema: 'https://json-schema.org/draft/2020-12/schema', $id: '#/', type: 'object',
+    [svc]: {hold: {input: {type: 'object'}, output: out}, ping: {input: {type: 'object'}, output: out}}}));
+  fs.writeFileSync(path.join(dir, 'handlers', svc, 'hold.js'),
+    `module.exports = async () => { require('fs').writeFileSync(${JSON.stringify(path.join(shared, 'held'))}, 'x'); return {output: {text: 'written'}}; };\n`);
+  fs.writeFileSync(path.join(dir, 'handlers', svc, 'ping.js'), "module.exports = async () => ({output: {text: 'pong'}});\n");
+  return dir;
+}
+
+describe('module-loading 49: a first load refused while a shared folder is held comes back by itself once the call returns', function() {
+  this.timeout(180000);
+  const {startServer, stopServer, mcpCall, post, waitFor} = require('../helpers/sandbox-server');
+  const KEY = ['module', 'loading', '49'].join('-');
+  let home = null;
+  let server = null;
+  afterEach(() => {
+    stopServer(server);
+    server = null;
+    if (home != null) remove(home);
+    home = null;
+  });
+
+  it('the walk bound hook is ignored without the test suite\'s own variable, and takes only a whole number of ms', () => {
+    const {testWalkBoundMs} = require('../../lib/fs-broker');
+    const MARK = {COUNTINGHOUSE_TEST_REQUIRE_THREAD_FLAG: '1'};
+    assert.strictEqual(testWalkBoundMs({COUNTINGHOUSE_TEST_WALK_BOUND_MS: '1000'}), null);
+    assert.strictEqual(testWalkBoundMs(Object.assign({COUNTINGHOUSE_TEST_WALK_BOUND_MS: '1000'}, MARK)), 1000);
+    for (const v of ['', 'x', '-1', '1.5', 'Infinity']) assert.strictEqual(testWalkBoundMs(Object.assign({COUNTINGHOUSE_TEST_WALK_BOUND_MS: v}, MARK)), null, v);
+    assert.strictEqual(testWalkBoundMs(MARK), null);
+  });
+
+  it('refused with MODULE_START_WAITING first; then, with no operator action, its tool answers', async function() {
+    if (process.platform === 'win32') return this.skip();
+    // (outside the runtime's own tree, whose folders no module may declare,
+    // and outside /tmp, a module's virtual one: as fs-broker 09's outside path)
+    home = fs.realpathSync(fs.mkdtempSync(path.join(os.homedir(), '.ch-ml49-')));
+    const shared = path.join(home, 'shared');
+    fs.mkdirSync(shared);
+    const z = writeModule(path.join(home, 'modules', 'hold-z'), 'hold-z', shared);
+    const x = writeModule(path.join(home, 'modules', 'hold-x'), 'hold-x', shared);
+    // (under enforce a declaration is granted only by the operator's policy)
+    const policy = path.join(home, 'policy.json');
+    fs.writeFileSync(policy, JSON.stringify({modules: {'hold-z': {approve: 'as-declared'}, 'hold-x': {approve: 'as-declared'}}}));
+    server = await startServer(PORT, ['--workerThread', '--debug', '--debugKey', KEY, '--moduleSandbox', 'enforce', '--modulePolicy', policy,
+      '--moduleDataPath', path.join(home, 'store'), '--loadModule', z],
+    {env: {COUNTINGHOUSE_TEST_BROKER_DELAY_MS: String(HOLD_MS), COUNTINGHOUSE_TEST_WALK_BOUND_MS: String(WALK_MS)}});
+    // hold-z's call holds the folder: its file is made at once, its write held
+    const holding = mcpCall(PORT, KEY, 'hold_z_holdservice_hold', {}).catch((e) => e);
+    // (on a timeout: hold-z's answer, if any, and the server's last lines)
+    const state = async () => `${JSON.stringify(await Promise.race([holding, new Promise((r) => setTimeout(() => r('no answer yet'), 10))]))}\n${server.output.split('\n').filter((l) => /"level":(40|50)|hold-/.test(l)).slice(-30).join('\n')}`;
+    await waitFor(async () => fs.existsSync(path.join(shared, 'held')), 20000, 'hold-z\'s write under way', state);
+    const loadedAt = Date.now();
+    const r = await post(PORT, KEY, '/load-module', {path: x});
+    // the refusal happened (the path under test ran), inside the hold
+    assert.ok(Date.now() - loadedAt < HOLD_MS / 2, `the load answered after ${Date.now() - loadedAt} ms`);
+    assert.ok(JSON.stringify(r.body).includes('MODULE_START_WAITING'), `${r.status} ${JSON.stringify(r.body)}`);
+    assert.ok(/module sandbox: hold-x could not start yet; trying again in [0-9]+ ms/.test(server.output), 'the supervisor took the retry');
+    // no operator action: once hold-z's call returns, the retry starts it and its tool answers
+    await waitFor(async () => {
+      // (unknown until it starts: listed for nothing while a first load waits)
+      const a = await mcpCall(PORT, KEY, 'hold_x_holdservice_ping', {}, {allowUnknownTool: true});
+      return a != null && a.isError === false && toolOutput(a).text === 'pong';
+    }, HOLD_MS + 60000, 'hold-x\'s tool answers');
+    const held = await holding;
+    assert.ok(held != null && held.isError === false && toolOutput(held).text === 'written', JSON.stringify(held));
+  });
+});
