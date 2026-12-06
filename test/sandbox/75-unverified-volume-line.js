@@ -29,8 +29,6 @@ const tmp = require('../helpers/test-tmp').forFile(['ch-unverified-75-'], {base:
 describe('sandbox 75: an unverified volume is logged as what it is', function() {
   this.timeout(60000);
   const fsBroker = require('../../lib/fs-broker');
-  const specs = require('../../lib/module-spec');
-  const build = specs.build;
   let was = null;
   let said = null;
   let createForWorker = null;
@@ -44,7 +42,6 @@ describe('sandbox 75: an unverified volume is logged as what it is', function() 
     createForWorker = fsBroker.createForWorker;
   });
   after(() => {
-    specs.build = build;
     fsBroker.createForWorker = createForWorker;
     LOG.E = was.E;
     LOG.I = was.I;
@@ -125,14 +122,8 @@ describe('sandbox 75: an unverified volume is logged as what it is', function() 
     options.setOptions({workerThread: true, moduleSandbox: 'audit', moduleDataPath: path.join(tmp.mkdtemp('ch-unverified-75-'), 'store')});
     const got = {};
     fsBroker.createForWorker = refusedAfter(got);
-    // (the spec the spawn builds, released here: a spawn whose broker
-    // isn't made doesn't release it itself)
-    let built = null;
-    specs.build = async function() { built = await build.apply(this, arguments); return built; };
     const ModuleManager = require('../../lib/module-manager');
     new ModuleManager().spawnModuleWorker(PROBE, 'validate-probe', '1.0.0', (err) => {
-      specs.build = build;
-      if (built != null) specs.release(built);
       try {
         assert.ok(err != null, 'the start was refused');
         assert.strictEqual(typeof(got.report), 'function', 'the spawn reached its broker');
