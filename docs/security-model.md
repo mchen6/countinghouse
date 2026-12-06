@@ -330,6 +330,16 @@ link, absolute or relative, that passes such a link (`/data/x` →
 `..`, what that link leads to can decide the answer, and the module can tell
 whether it leads back in.
 
+A folder the operator declared that is later swapped for a link is out of
+place, and every path under it answers as outside. The protected folders
+are checked first, against where that folder now is, read from the text of
+its own link chain: every path under a declared folder swapped for a link
+into a protected folder answers `EACCES`, whatever is below it. Where a link
+on that chain has a `..`, or a name on it isn't there, the answer stays
+outside. A declared folder that isn't there yet is placed where it would be
+made, unless a link on its own way has a `..`, or that way can't be read
+to its end; then it answers as outside, whatever is out there.
+
 **A write at a link in a read-only folder** (`/app`, or a path declared
 `r`) without `O_NOFOLLOW` (above) answers `ENOENT` under `enforce`,
 whether the link's target exists or not, reported as `link-dangling` when

@@ -292,6 +292,75 @@ describe('fs-broker 50: an operator\'s link that comes back by ".." from a name 
         } finally { await t.done(); }
       });
 
+      // (a writable root not there yet, declared through an operator's link
+      // with a ".." on its own way -- W/via -> ../side/../decl, the root
+      // W/via/cache -- or with such a link moved by the module into the
+      // place of one on a root's way that the namespace kept as written
+      // (W/l -> ro, the root W/l/cache): its own way is read as text, so
+      // the root itself answers one way whatever side is, and nothing is
+      // made in decl. With a link of the module's at decl/cache, an
+      // exclusive create by the root's name answers the same too)
+      for (const form of ['declared', 'renamed']) {
+        it(`a root not there yet with a ".." link on its own way (${form}) answers one way, whatever is out there`, async function() {
+          if (WIN) return this.skip();
+          const got = {};
+          // (a folder the process can't search: POSIX, not as root)
+          const states = ['absent', 'folder', 'file'].concat(process.getuid && process.getuid() === 0 ? [] : ['unsearchable']);
+          for (const state of states) {
+            for (const leaf of [false, true]) {
+              const base = fs.realpathSync(tmp.mkdtemp('via-outside-'));
+              const d = {app: path.join(base, 'app'), data: path.join(base, 'data'), tmp: path.join(base, 'tmp'), W: path.join(base, 'W'), decl: path.join(base, 'decl')};
+              Object.values(d).forEach((x) => fs.mkdirSync(x));
+              fs.writeFileSync(path.join(d.decl, 'x'), 'in decl');
+              if (state === 'folder' || state === 'unsearchable') fs.mkdirSync(path.join(base, 'side'));
+              if (state === 'file') fs.writeFileSync(path.join(base, 'side'), 'a file');
+              fs.symlinkSync('../side/../decl', path.join(d.W, 'via'));
+              const declared = [{path: d.W, access: 'rw'}, {path: d.decl, access: 'rw'}];
+              let cache;
+              if (form === 'declared') {
+                cache = path.join(d.W, 'via', 'cache');
+              } else {
+                fs.mkdirSync(path.join(d.W, 'ro'));
+                fs.symlinkSync('ro', path.join(d.W, 'l'));
+                declared.push({path: path.join(d.W, 'ro'), access: 'r'});
+                cache = path.join(d.W, 'l', 'cache');
+              }
+              declared.push({path: cache, access: 'rw'});
+              const namespace = createNamespace({moduleRoot: d.app, dataDir: d.data, tmpDir: d.tmp, mode, declared, protectedPaths: []});
+              await namespace.prepare();
+              assert.strictEqual(namespace.roots.find((r) => r.host === cache).real, cache, 'kept as written');
+              // (a link the module makes in decl since)
+              if (leaf) fs.symlinkSync('x', path.join(d.decl, 'cache'));
+              const rules = [];
+              const broker = new FsBroker({name: 'm', mode, namespace, cwd: '/', report: (rule) => rules.push(rule)});
+              if (state === 'unsearchable') fs.chmodSync(path.join(base, 'side'), 0o000);
+              try {
+                if (form === 'renamed') assert.strictEqual(await answer(broker.handle('rename', [path.join(d.W, 'via'), path.join(d.W, 'l')])), 'ok', 'the module moves the link');
+                const row = leaf ?
+                  {wx: await answer(broker.handle('open', [cache, 'wx']))} :
+                  {mkdir: await answer(broker.handle('mkdir', [cache, {recursive: true}])), writeFile: await answer(broker.handle('writeFile', [cache, 'module', 'w', 0o666]))};
+                row.decl = fs.readdirSync(d.decl).sort();
+                row.reports = rules;
+                got[`${state}${leaf ? ' with a leaf link' : ''}`] = row;
+              } finally {
+                if (state === 'unsearchable') fs.chmodSync(path.join(base, 'side'), 0o755);
+                await broker.closeAll();
+              }
+            }
+          }
+          // (the answers, and what is reported, the same whatever side is)
+          const refused = mode === 'enforce' ? 'ENOENT' : 'EACCES';
+          const one = got.absent;
+          const oneLeaf = got['absent with a leaf link'];
+          assert.deepStrictEqual([one.mkdir, one.writeFile, one.decl, oneLeaf.wx, oneLeaf.decl], [refused, refused, ['x'], refused, ['cache', 'x']], JSON.stringify(got));
+          assert.ok(one.reports.length > 0, `reported: ${JSON.stringify(got)}`);
+          for (const state of states) {
+            assert.deepStrictEqual(got[state], one, `${state}: ${JSON.stringify(got)}`);
+            assert.deepStrictEqual(got[`${state} with a leaf link`], oneLeaf, `${state} with a leaf link: ${JSON.stringify(got)}`);
+          }
+        });
+      }
+
       // (a check the walk can't make -- here a link on the way it can't
       // read, the host's answer stubbed -- is refused, as the path outside
       // is: one answer, whatever it would have found)
