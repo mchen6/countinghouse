@@ -456,12 +456,11 @@ describe('fs-broker 49: brokers sharing a writable root share its lock', functio
               during = await settledOrWaiting(made);
             }};
             assert.strictEqual(await x.call('rename', [path.join(shared, 'm', 'evil'), path.join(shared, 'moved')]), 'ok');
-            // (made through the operator's link, the folder lands outside
-            // the path the module declared: refused, as an escape, once its
-            // check ran -- after the change)
-            assert.strictEqual(await made, mode === 'enforce' ? 'ENOENT' : 'EACCES');
-            assert.ok(y.said.some(([rule]) => rule === 'escape'), JSON.stringify(y.said));
-            assert.strictEqual(fs.existsSync(path.join(shared, 'later')), false, 'nothing made');
+            // (made through the operator's link, in the folder it leads to,
+            // where its root is placed: made, once the change was done)
+            assert.strictEqual(await made, 'ok');
+            assert.ok(!y.said.some(([rule]) => rule === 'escape'), JSON.stringify(y.said));
+            assert.strictEqual(fs.statSync(path.join(shared, 'later')).isDirectory(), true, 'made where the link leads');
             assert.strictEqual(during, 'waits', 'the folder made while the shared one changed');
           } finally { await closeAll([x, y]); }
         });
