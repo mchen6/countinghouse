@@ -496,37 +496,41 @@ describe('fs-broker 49: brokers sharing a writable root share its lock', functio
       });
 
       // (the same, where another module declares the folder too, so the
-      // stuck change held its lock: the restart's walk waits its bound, then
-      // goes on, saying so in the operator's log, with no path)
-      it('a restart waiting for a change stuck in a folder it shares goes on after its bound, and logs it, naming no path', async function() {
-        const t = await tree(this);
-        if (t == null) return;
-        const declared = [{path: declaredAs(t.W), access: 'rw'}];
-        const [x, z] = await spawnAll(t.base, mode, [[declared, 'bound-x'], [declared, 'bound-z']]);
-        const stuck = stuckAt('rename', path.join(t.W, 'moved'));
-        const logged = [];
-        let spawning = null;
-        let c = null;
-        try {
-          const changing = x.call('rename', [path.join(t.W, 'm', 'evil'), path.join(t.W, 'moved')]);
-          await stuck.reached;
-          await closeAll([x]);
-          spawning = spawnOne(t.base, mode, declared, 'bound-x', {walkBoundMs: 50, log: (line) => logged.push(line)}).then((w) => { c = w; return 'started'; }, (e) => e);
-          let timer = null;
-          const got = await Promise.race([spawning, new Promise((resolve) => { timer = setTimeout(() => resolve('still waiting'), 10000); })]);
-          clearTimeout(timer);
-          assert.strictEqual(got, 'started');
-          assert.strictEqual(logged.length, 1, JSON.stringify(logged));
-          assert.ok(logged[0].includes('bound-x'), logged[0]);
-          assert.ok(!logged[0].includes(t.base) && !logged[0].includes(declaredAs(t.base)), `a path in the line: ${logged[0]}`);
-          stuck.release();
-          await changing;
-        } finally {
-          stuck.release();
-          if (spawning != null) await spawning;
-          await closeAll([z].concat(c != null ? [c] : []));
-        }
-      });
+      // stuck change held its lock: a start's bound is one, 35 s from its
+      // start, the lifecycle's wait for the ended broker included. Its walk
+      // waits only what is left of it, then goes on, saying so in the
+      // operator's log, with no path. The clock is the test's: the lifecycle
+      // spent all of the bound, or all but a moment)
+      for (const [label, left] of [['spent all of it', 0], ['left a moment of it', 30]]) {
+        it(`a restart in a folder it shares, whose lifecycle wait ${label}, goes on within the one bound, and logs it, naming no path`, async function() {
+          const t = await tree(this);
+          if (t == null) return;
+          const declared = [{path: declaredAs(t.W), access: 'rw'}];
+          const [x, z] = await spawnAll(t.base, mode, [[declared, 'bound-x'], [declared, 'bound-z']]);
+          const stuck = stuckAt('rename', path.join(t.W, 'moved'));
+          const logged = [];
+          const clock = 1e12;
+          let spawning = null;
+          let c = null;
+          try {
+            const changing = x.call('rename', [path.join(t.W, 'm', 'evil'), path.join(t.W, 'moved')]);
+            await stuck.reached;
+            await closeAll([x]);
+            spawning = spawnOne(t.base, mode, declared, 'bound-x', {startBy: clock + left, now: () => clock, log: (line) => logged.push(line)}).then((w) => { c = w; return 'started'; }, (e) => e);
+            let timer = null;
+            const got = await Promise.race([spawning, new Promise((resolve) => { timer = setTimeout(() => resolve('still waiting'), 10000); })]);
+            clearTimeout(timer);
+            assert.strictEqual(got, 'started');
+            assert.deepStrictEqual(logged, ['file broker: bound-x: an operation still under way in a folder it shares with another worker outlasted the start\'s 35 s bound; the module starts without waiting longer']);
+            stuck.release();
+            await changing;
+          } finally {
+            stuck.release();
+            if (spawning != null) await spawning;
+            await closeAll([z].concat(c != null ? [c] : []));
+          }
+        });
+      }
 
       it('a call that gives up waiting for another broker\'s lock never runs when it frees: ETIMEDOUT, nothing made', async function() {
         const t = await tree(this);
