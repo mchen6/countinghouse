@@ -307,15 +307,53 @@ path than the check did. If that look succeeds, the folder can't be looked
 at, or Node's permission model refuses the check, the check's own answer
 stands. A write is refused `EACCES`. So under `enforce`, whatever lies out there (a file, a folder, a
 loop or nothing), the module gets the same answer. The broker follows links
-on the way as the kernel does (as many as the system allows: 40 on Linux,
-32 on macOS) while they stay in the module's folders. A link whose `..`
-leaves them on the way counts as outside, unless the very next name leads
-straight back into one of them by that folder's own path (an operator's
-link `/data/x` → `../decl`, where `/data` is backed by the host folder
-`/srv/m/data` and the operator declared `/srv/m/decl`). A link whose
-absolute target reaches them only through a link above them counts as
-outside even if it would lead back in. So does, on Windows, a link target
-with `\`, `:` or a leading `/`, which is the system's to resolve.
+on the way as the kernel does (as many as the system allows: 40 on Linux, 32
+on macOS) while they stay in the module's folders. A link whose target
+leaves them by `..` counts as outside where it then applies a `..` to a name
+it entered out there, whatever is at that name (nothing, a folder, a file or
+a link). Otherwise, where the folder that holds the path's last name is
+there, the names out there are taken as text, so a target that reaches one
+of them by that folder's own path leads back in (an operator's link
+`/data/x` → `../decl` or `../../m/decl`, where `/data` is backed by the host
+folder `/srv/m/data` and the operator declared `/srv/m/decl`). Where a
+folder on the way isn't there yet, only a target whose very next name out
+there leads straight back, as `../decl` does, leads back in; `../../m/decl`
+is then refused. A link whose absolute target reaches them only through a
+link above them counts as outside even if it would lead back in. So does, on
+Windows, a link target with `\`, `:` or a leading `/`, which is the system's
+to resolve. The absolute-target rule holds only where a folder on the way
+isn't there yet. Where the folder that holds the path's last name is there,
+the system resolves the names out there as it finds them, and the broker
+doesn't read a link outside the module's folders. So through an operator's
+link, absolute or relative, that passes such a link (`/data/x` →
+`../side/decl`, with `side` a link to `.`), or a link whose own target has a
+`..`, what that link leads to can decide the answer, and the module can tell
+whether it leads back in.
+
+A folder the operator declared that is later swapped for a link is out of
+place, and every path under it answers as outside. The protected folders
+are checked first, against where that folder now is, read from the text of
+its own link chain: every path under a declared folder swapped for a link
+into a protected folder answers `EACCES`, whatever is below it. Where a link
+on that chain has a `..`, or a name on it isn't there, the answer stays
+outside. A declared folder that isn't there yet is placed where it would be
+made, following its way as it stood when the module started, provided that
+way could be followed then and no link on it sits in a folder the module can
+write. Otherwise its way is taken by its text: where a link on it has a
+`..`, or it can't be read to its end, the folder answers as outside,
+whatever is out there. A writable declared folder that is there is kept as
+written too, and answers the same way, where its way has a `..` anywhere past
+a link in a folder the module can write, or where, past such a link, its way
+can't be read to its end (such as a name missing, a link that can't be read,
+or too many links).
+Under `--hardened` the runtime can't look at folders
+above the ones it was granted, so a declared folder's own way can't be read
+there: a declared folder out of place, or one not there yet that was kept as
+written, answers as outside (`ENOENT` under `enforce`) for every path
+under it and for itself. An exclusive create by its own name doesn't answer
+`EEXIST`, under `enforce` a declared folder swapped for a link into a
+protected folder answers `ENOENT` rather than `EACCES`, and such a folder
+not there yet can't be made by the module: create it before starting.
 
 **A write at a link in a read-only folder** (`/app`, or a path declared
 `r`) without `O_NOFOLLOW` (above) answers `ENOENT` under `enforce`,
@@ -2329,11 +2367,12 @@ and the short list of what the in-process sandbox cannot give.
   - With file ids: Inside a declared folder, where the volume gives file ids, a folder declared inside it is found by any name the volume takes for it, by another case or with a character Unicode marks as ignorable; without them, see below.
   - Host paths: A declared folder outside `/data` that isn't inside another declared folder, named by its own host path, counts as outside when that path is spelled another way. With `/srv/proj` declared and `/srv/proj/lib` declared inside it, `/srv/proj/LIB` reaches `lib`, while `/srv/PROJ/lib` and `/srv/PROJ/x` are outside. Outside means a read is refused, or under `audit` reported; a write is refused in both modes.
   - Without file ids: On Linux, where a volume gives no file ids, a writable folder declared inside another writable one, when named by another case, is taken as part of the folder holding it: by that name it can be renamed or removed, and folders can be made and removed in it. Under `enforce` no file on such a volume can be opened (see Volumes without file ids). Under `audit` a file written by that name goes through into the inner folder, which the module may write anyway; it isn't reported, and it is counted where the folder holding it counts writes, as `/data` does. On macOS and Windows the name reaches the inner folder itself.
-- **A read-only folder inside a folder a module may write.** At each start every read-only declared folder is walked name by name, as the system resolves it. Under `enforce` the start is refused while such a folder inside a writable one isn't there, or while its path can't be checked; a read-only folder anywhere whose path can't be checked is refused too. Under `audit` the module starts, the folder is reported, and it stays read-only by its declared name, though the module can still reach it through a link of its own. Once it is there, from the next start, the folders and links between the writable folder and it, and the folder itself, are busy (`EBUSY`) to a rename, a removal or a replacement by the module, by the names the volume takes for them. Where the volume gives no file ids, they are matched by their real paths, and on Linux a name in another case isn't matched. A link the module makes at one of those names is refused with `EEXIST`. While any name is pinned, a name the runtime can't look at is busy too: a module that makes a folder of its own unsearchable gets `EBUSY`, not `EACCES`, from names in it. Under `audit` this `EBUSY` isn't reported.
+- **A read-only folder inside a folder a module may write.** At each start every read-only declared folder is walked name by name, as the system resolves it. Under `enforce` the start is refused while such a folder inside a writable one isn't there, or while its path can't be checked; a read-only folder anywhere whose path can't be checked is refused too. Under `audit` the module starts, the folder is reported, and it stays read-only by its declared name, though the module can still reach it through a link of its own. Once it is there, from the next start, the folders and links between the writable folder and it, and the folder itself, are busy (`EBUSY`) to a rename, a removal or a replacement by the module, by the names the volume takes for them. Where the volume gives no file ids, they are matched by their real paths, and on Linux a name in another case isn't matched. Where the volume gives no file ids, a link in the same folder as a pinned link is busy too. A link the module makes at one of those names is refused with `EEXIST`. While any name is pinned, a name the runtime can't look at is busy too: a module that makes a folder of its own unsearchable gets `EBUSY`, not `EACCES`, from names in it. Under `audit` this `EBUSY` isn't reported.
   - A read-only folder inside a folder a module may write is checked per worker. Two workers writing the outer folder at once, two sessions of the same module included, can race those checks: in our tests they replaced or removed a file in the read-only part, or moved the read-only folder itself. Under `audit` this isn't reported. Under `audit`, a write into the read-only folder through a link the module made earlier isn't reported either; `enforce` refuses it. To keep a file safe from a module, don't grant the module write on a folder around it.
   - A read-only folder declared through a path of the operator's that the system can resolve but the runtime can't look at (under Node's permission model or `--hardened`), and that the operator routed through a link the module made, isn't checked.
+  - Held names are shared within one runtime process only. A second runtime process on the same module data path can move a name on a held way: the first one's calls into a declared folder on that way then answer as outside, but a move and a move back timed around one of its calls aren't caught. Run one runtime process per module data path. On a volume whose file ids can change while it is mounted (some FUSE and network mounts), a declared folder on a held way can answer as outside until its worker restarts. Started by hand under `node --permission`, with a writable folder granted by a path through a link above it, the walk stops at that folder and nothing on its way is held.
   - A per-session module's start isn't refused this way under `enforce`: it fails at its first call, and the reason is only in the log.
-- **A writable folder declared inside another folder a module may write.** Under `enforce` and `audit`, from the next start after the folder exists, the module can't rename, remove or replace the folder itself (`EBUSY`, not reported), by any name that reaches it: the one it was declared by, the same name in another letter case, its real path through the folder holding it, or a link (except another letter case on a volume without file ids: see the "Without file ids" item). The folders between it and the folder holding it aren't held: the module can rename or remove one of them, and the declared folder goes with it, as anything else in the folder holding it does. If the name it was declared by is itself a link, only that name is held: by another name, the module can rename or remove the link itself, though not the folder it leads to. The module can still write what is in the declared folder. A read-only declared folder answers by its read-only rule instead (`EROFS` under `enforce`, `EACCES` under `audit`, reported).
+- **A writable folder declared inside another folder a module may write.** Under `enforce` and `audit`, from the next start after the folder exists, the folders and links between it and the folder holding it are busy (`EBUSY`, not reported) to a rename, a removal or a replacement by the module, as a read-only folder's are, so its name leads to the folder declared, as far as its way could be followed at start. A folder that is there but can't be looked at when the module starts counts as not there: nothing on its way is held at that start. The held names are shared by every worker the runtime runs, other modules' included, so a worker whose own start held nothing finds them busy too while a worker that held them runs. If a name on the way changes anyway while a worker holds it, by another runtime process on the same folders, every path in the declared folder answers as outside to that worker (`ENOENT`, and under `audit` `EACCES` for a write). Where the volume gives no file ids, a folder on that way replaced by another folder of the same name isn't caught. The same holds for a writable declared file, and for a declared folder or file reached through a link in the module's data or temporary folder. The folder itself can't be renamed, removed or replaced either, by any name that reaches it: the one it was declared by, the same name in another letter case, its real path through the folder holding it, or a link (except another letter case on a volume without file ids: see the "Without file ids" item). While any name is pinned, a name the runtime can't look at is busy too, and, where the volume gives no file ids, so is every link in a folder that holds a pinned link. The module can still write what is in the declared folder. A read-only declared folder answers by its read-only rule instead (`EROFS` under `enforce`, `EACCES` under `audit`, reported).
 - **A stuck host operation delays a restart by at most 35 s.** After that
   the next start goes ahead and logs what was still running; a late write
   can land in the fresh `/tmp`, or leave the quota count a little off.
