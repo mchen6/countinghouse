@@ -75,7 +75,8 @@ describe('sandbox 06: module supervisor', () => {
     const LOG = require('../../lib/logger');
     const kept = {E: LOG.E, I: LOG.I};
     const logged = [];
-    LOG.E = (e) => { logged.push(e instanceof Error ? e.message : String(e)); return e; };
+    const errors = [];
+    LOG.E = (e) => { errors.push(e instanceof Error ? e.message : String(e)); return e; };
     LOG.I = (line) => { logged.push(String(line)); };
     try {
       for (let i = 0; i < 6; i++) {
@@ -86,6 +87,8 @@ describe('sandbox 06: module supervisor', () => {
       assert.deepStrictEqual(givenUp, []);
       assert.strictEqual(h.sup.status('m').exits.length, 1);
       assert.strictEqual(logged.filter((l) => /^module sandbox: m could not start yet; trying again in [0-9]+ ms$/.test(l)).length, 6, JSON.stringify(logged));
+      // (a wait is no error: the walk's own line said which folder; nothing at error level here)
+      assert.deepStrictEqual(errors, []);
       // (any other failure is still an exit: three in the window suspend)
       restartFailed(mm, 'm', record, new Error('a crash'));
       restartFailed(mm, 'm', record, new Error('a crash'));

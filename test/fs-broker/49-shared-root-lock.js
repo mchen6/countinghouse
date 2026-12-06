@@ -165,9 +165,10 @@ describe('fs-broker 49: brokers sharing a writable root share its lock', functio
   for (const mode of ['enforce', 'audit']) {
     describe(mode, () => {
       // (past the walk's bound: under audit the start goes on, under enforce it is refused, retryable, in the
-      // catalogue's words, saying why only in the operator's log)
-      const cutTail = (ended) => (mode === 'enforce'
-        ? 'under enforce the start is refused (a restart is tried again after its backoff; a load can be retried; the wait ends when the call returns, or when the runtime\'s process is killed)'
+      // catalogue's words, saying why only in the operator's log, and whether the runtime tries it again: a
+      // module's load or restart, `retried`; a session's worker or a validate is its caller's to retry)
+      const cutTail = (ended, retried = false) => (mode === 'enforce'
+        ? `under enforce the start is refused${retried ? ' (tried again after its backoff; the wait ends when the call returns, or when the runtime\'s process is killed)' : ''}`
         : (ended ? 'the module starts without waiting longer, and its calls there wait for it' : 'the module starts without waiting longer'));
       // -> the started worker (audit), or null once the refusal is checked (enforce)
       const cutStart = async(p) => {
@@ -603,8 +604,8 @@ describe('fs-broker 49: brokers sharing a writable root share its lock', functio
         try {
           const changing = z.call('rename', [path.join(t.W, 'm', 'evil'), path.join(t.W, 'moved')]);
           await stuck.reached;
-          c = await cutStart(spawnOne(t.base, mode, declared, 'held-x', {walkBoundMs: 0, log: (line) => logged.push(line)}));
-          assert.deepStrictEqual(logged, [`file broker: held-x: an operation still under way in a folder it shares with another worker outlasted the start's 0 s bound; ${cutTail(false)}`]);
+          c = await cutStart(spawnOne(t.base, mode, declared, 'held-x', {walkBoundMs: 0, retried: true, log: (line) => logged.push(line)}));
+          assert.deepStrictEqual(logged, [`file broker: held-x: an operation still under way in a folder it shares with another worker outlasted the start's 0 s bound; ${cutTail(false, true)}`]);
           stuck.release();
           assert.strictEqual(await changing, 'ok');
         } finally {

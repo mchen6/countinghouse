@@ -2341,9 +2341,13 @@ and the short list of what the in-process sandbox cannot give.
   stuck worker doesn't end it: the restarted worker's calls in those folders
   wait for it, as another worker's calls would. Its start waits up to 70 s
   for it in all. Past that, under `audit` the start goes on; under
-  `enforce` it is refused with `MODULE_START_WAITING` (retryable: a restart
-  is tried again after its backoff, and this never counts toward suspending
-  the module). Either way the operator's log names the folder where an
+  `enforce` it is refused with `MODULE_START_WAITING` (retryable: a load or
+  a restart of the module is tried again after its backoff, and this never
+  counts toward suspending the module; meanwhile a reloaded module's tools
+  stay listed and answer `MODULE_RESTARTING` with the time of the next
+  attempt. A per-session module's worker for a new session isn't started
+  either: that session's calls answer `SESSION_WORKER_NOT_STARTED`
+  (retryable) until the call returns.) Either way the operator's log names the folder where an
   ended worker's call is still running. A call still waiting for its turn
   when its 30 s deadline passes is answered `ETIMEDOUT` and never runs. This
   holds whether the call is waiting for a folder's lock or in its worker's

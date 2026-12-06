@@ -1240,6 +1240,16 @@ is caught and logged, and does not end the worker). Then:
   `POST /restart-module`. A restart that the sandbox refuses (because the
   module's `package.json` or the policy changed, under `enforce`) suspends
   it at once.
+- Under `enforce`, a load of your module, or a per-session module's first
+  call in a session, can answer **`MODULE_START_WAITING`** (retryable)
+  while one of your declared folders is held: by a call that your module's
+  earlier worker left running (one stuck on a hung network mount, say), by
+  a call still running in another module that declares the same folder, or
+  while such a module checks the folder at its own start. The runtime tries
+  a load again by itself; meanwhile a reloaded module's tools stay listed
+  and answer `MODULE_RESTARTING` with the time of the next attempt, and a
+  module loading for the first time has none listed until it starts. This
+  never counts toward suspending your module. Retry shortly.
 
 Your module also sends at most `--moduleMessageRate` messages per second
 (default 2000) to the main thread, and Redis commands count; beyond that
