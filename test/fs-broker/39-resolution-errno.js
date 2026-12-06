@@ -556,9 +556,11 @@ describe('fs-broker 39: a failed resolution tells nothing of what is outside', f
         await assert.rejects(broker.handle('rename', [inner, `${dirs.proj}/inner-moved`]), (e) => e.code === out);
         await assert.rejects(broker.handle('rename', [`${dirs.proj}/hl`, inner]), (e) => e.code === out);
         assert.ok(fs.statSync(inner).isDirectory() && !fs.lstatSync(inner).isSymbolicLink(), 'the root as it was');
-        // (its parent displaced by the operator's link: outside)
-        await broker.handle('rename', [`${dirs.proj}/sub`, `${dirs.proj}/sub-moved`]);
-        await broker.handle('rename', [`${dirs.proj}/hl`, `${dirs.proj}/sub`]);
+        // (its parent, on its way, busy to the module; displaced by a host
+        // process, for the operator's link: outside)
+        await assert.rejects(broker.handle('rename', [`${dirs.proj}/sub`, `${dirs.proj}/sub-moved`]), (e) => e.code === 'EBUSY');
+        fs.renameSync(`${dirs.proj}/sub`, `${dirs.proj}/sub-moved`);
+        fs.renameSync(`${dirs.proj}/hl`, `${dirs.proj}/sub`);
         const leaves = [`${inner}/file-there/x`, `${inner}/nothing-there/x`];
         if (mode === 'enforce') {
           const got = await alike(leaves, (leaf) => broker.handle('stat', [leaf]));

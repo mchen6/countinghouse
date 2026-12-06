@@ -1059,13 +1059,16 @@ describe('fs-broker 48: a read-only root inside a writable root is pinned there'
         } finally { await t.done(); }
       });
 
-      it('a writable root inside a writable one is neither refused nor pinned', async function() {
+      // (one that is there has the names on its way pinned, as a read-only
+      // root's are: the module can't move a link with a ".." onto it; one
+      // not there yet is kept as written, and nothing is pinned for it)
+      it('a writable root inside a writable one isn\'t refused; the names on its way are pinned once it is there', async function() {
         const t = await setup(this, mode, [['x/own', 'rw'], ['later', 'rw']], (W) => { fs.mkdirSync(path.join(W, 'x', 'own'), {recursive: true}); });
         if (t == null) return;
         try {
           assert.deepStrictEqual(t.namespace.refused, []);
-          assert.deepStrictEqual(t.namespace.pinned, []);
-          assert.strictEqual(await answer(t.broker.handle('rename', [`${t.V}/x`, `${t.V}/x2`])), 'ok');
+          assert.deepStrictEqual(t.namespace.pinned.map((a) => path.basename(a.place)), ['x']);
+          assert.strictEqual(await answer(t.broker.handle('rename', [`${t.V}/x`, `${t.V}/x2`])), 'EBUSY');
         } finally { await t.done(); }
       });
 
