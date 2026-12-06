@@ -289,6 +289,18 @@ if (options.testLateLoads === true && options.hardened === true) {
   console.error('--testLateLoads is a test-only probe: it cannot be used with --hardened');
   process.exit(2);
 }
+// --hardened's server runs in this process's environment: a NODE_OPTIONS
+// that holds a Node permission flag would change what it is allowed, so the
+// start stops, naming NODE_OPTIONS and the flag (lib/hardened-launch.js
+// nodeOptionsRefusal). Every --hardened start: the first process, and one
+// that NODE_OPTIONS' own --permission restricted.
+if (options.hardened === true) {
+  var nodeOptionsRefusal = require('./lib/hardened-launch').nodeOptionsRefusal(process.env);
+  if (nodeOptionsRefusal != null) {
+    console.error(nodeOptionsRefusal);
+    process.exit(2);
+  }
+}
 // --settingsFile names the file countinghouse_settings changes, and the tool
 // is served only in the single-identity profile (ch-local start): anywhere
 // else the flag would half-apply (its options.settingsTool on, the tool not
@@ -316,6 +328,17 @@ if (process.permission != null) {
   } catch (e) {
     console.error(e.message);
     process.exit(2);
+  }
+  // --hardened under the model: by hand, the operator's own grants, unless
+  // the model is audit-only or a file of flags may make it so unseen
+  // (lib/hardened-launch.js byHandRefusal); the relaunched server's flags
+  // and words are its launcher's, already asked
+  if (options.hardened === true) {
+    var byHandRefusal = require('./lib/hardened-launch').byHandRefusal(process.execArgv, process.argv.slice(2));
+    if (byHandRefusal != null) {
+      console.error(byHandRefusal);
+      process.exit(2);
+    }
   }
   // The settings file through the folder its parent granted, by its real
   // path (Node's permission model checks a path as it is spelled, and the
@@ -498,6 +521,13 @@ if (options.hardened === true && process.permission == null) {
     process.exit(2);
   }
   var hardenedLaunch = require('./lib/hardened-launch');
+  // node's own flags, and the words after the script, passed on to the
+  // server after its grants
+  var commandLineRefusal = hardenedLaunch.commandLineRefusal(process.execArgv, process.argv.slice(2));
+  if (commandLineRefusal != null) {
+    console.error(commandLineRefusal);
+    process.exit(2);
+  }
   try {
     hardenedLaunch.prepareGrants(options, process.cwd());
   } catch (e) {

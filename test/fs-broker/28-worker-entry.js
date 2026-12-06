@@ -33,6 +33,21 @@ describe('fs-broker 28: a lean worker is started by the spelling its loader give
     assert.strictEqual(entryFor(link, 'lean-worker.js', {preserve: true}), path.join(link, 'lean-worker.js'));
   });
 
+  // NODE_OPTIONS split as Node splits it (src/node_options.cc
+  // ParseNodeOptionsEnvVar)
+  it('NODE_OPTIONS\' words as Node splits them', () => {
+    const {nodeOptionWords} = require('../../lib/fs-broker/worker-entry');
+    assert.deepStrictEqual(nodeOptionWords(''), []);
+    assert.deepStrictEqual(nodeOptionWords('  --a   --b=1 '), ['--a', '--b=1']);
+    // (a quote anywhere toggles quoting and is dropped; a space inside quotes stays)
+    assert.deepStrictEqual(nodeOptionWords('--allow"-worker" "--x=a b"'), ['--allow-worker', '--x=a b']);
+    assert.deepStrictEqual(nodeOptionWords('--r="/a b/c.js" --d'), ['--r=/a b/c.js', '--d']);
+    // (inside quotes a backslash takes the next character; outside, it is a character)
+    assert.deepStrictEqual(nodeOptionWords('"--t=\\"q\\"" a\\b'), ['--t="q"', 'a\\b']);
+    // (an empty quoted word is no word; a tab is part of one)
+    assert.deepStrictEqual(nodeOptionWords('"" --a\t--b'), ['--a\t--b']);
+  });
+
   it('as given when it cannot be resolved (the worker then fails to start as it did)', () => {
     assert.strictEqual(entryFor(path.join(base, 'nowhere'), 'lean-worker.js', {preserve: false}), path.join(base, 'nowhere', 'lean-worker.js'));
   });
@@ -50,6 +65,10 @@ describe('fs-broker 28: a lean worker is started by the spelling its loader give
     // and the last flag deciding (the variable, then NODE_OPTIONS, then the flags)
     assert.strictEqual(preservesSymlinks([], {NODE_PRESERVE_SYMLINKS: '1 '}), true);
     assert.strictEqual(preservesSymlinks([], {NODE_OPTIONS: '"--preserve-symlinks"'}), true);
+    // (a quote inside a word, and "_" in a flag's name: as Node reads them)
+    assert.strictEqual(preservesSymlinks([], {NODE_OPTIONS: '--preserve"-symlinks"'}), true);
+    assert.strictEqual(preservesSymlinks([], {NODE_OPTIONS: '--preserve_symlinks'}), true);
+    assert.strictEqual(preservesSymlinks(['--preserve_symlinks'], {}), true);
     assert.strictEqual(preservesSymlinks(['--preserve-symlinks', '--no-preserve-symlinks'], {}), false);
     assert.strictEqual(preservesSymlinks(['--no-preserve-symlinks'], {NODE_PRESERVE_SYMLINKS: '1'}), false);
     assert.strictEqual(preservesSymlinks(['--preserve-symlinks'], {NODE_OPTIONS: '--no-preserve-symlinks'}), true);
