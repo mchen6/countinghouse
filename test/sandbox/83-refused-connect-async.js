@@ -85,6 +85,7 @@ describe('sandbox 83: a connect refused at the handle fails on its request, as t
           const probe = net.connect(path.join(top, 'none.sock'));
           probe.on('error', () => {});
           const Handle = probe._handle.constructor;
+          probe.destroy();
           const handle = new Handle(0);
           let returned = false;
           let calls = 0;
@@ -109,7 +110,7 @@ describe('sandbox 83: a connect refused at the handle fails on its request, as t
         out.hits = hits;
         out.uncaught = uncaught;
         out.askedLink = asked.filter((p) => p === link).length;
-        for (const s of servers) s.close();
+        for (const s of servers) await new Promise((res) => s.close(() => res()));
         return out;`);
       const all = JSON.stringify(r);
       assert.strictEqual(r.hits.pipe, 0, `the denied socket was reached: ${all}`);
@@ -125,6 +126,17 @@ describe('sandbox 83: a connect refused at the handle fails on its request, as t
       assert.strictEqual(r.askedLink, 3, all);
       assert.strictEqual(r.allowed, 'connected', all);
     });
+  });
+  // (the operator's log says what happened: a refusal made under audit is
+  // logged as blocked, never "allowed, audit")
+  it('a refusal the lockdown makes in every mode is logged as blocked under audit too', () => {
+    const {violationBlocked} = require('../../lib/module-manager');
+    for (const rule of ['redis', 'connect-check']) {
+      assert.strictEqual(violationBlocked(rule, 'audit'), true, rule);
+      assert.strictEqual(violationBlocked(rule, 'enforce'), true, rule);
+    }
+    assert.strictEqual(violationBlocked('require', 'audit'), false);
+    assert.strictEqual(violationBlocked('require', 'enforce'), true);
   });
   trees.hooks();
 });
