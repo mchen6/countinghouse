@@ -2320,8 +2320,12 @@ and the short list of what the in-process sandbox cannot give.
   calls after it wait behind it, reads too. A worker that waits for one
   shared folder keeps the ones it already holds, so a wait can reach a
   worker that shares only another folder with it. Workers that only read the
-  shared folder never wait for each other, and a worker whose folders no
-  other worker shares never waits for another at all. This holds within one
+  shared folder never wait for each other. A worker whose folders no other
+  worker shares waits in two cases only: while a call its own earlier worker
+  made there is still running (restarting the worker doesn't end that call),
+  and while another module that declares a folder overlapping one of them
+  starts and checks it, for as long as that check takes, even if that folder
+  is then refused to it. This holds within one
   countinghouse process. Two processes over the same folder (two runtimes on
   one host, say) race each other as host processes do (above). Folders are
   matched by path, real and as declared. Two workers don't take turns over
@@ -2330,10 +2334,15 @@ and the short list of what the in-process sandbox cannot give.
   folder.
 
   A file call stuck in the host (a hung network mount, say) keeps its hold
-  on the folders its worker shares with others. The hold ends when the call
-  returns or countinghouse restarts; restarting only the stuck worker
-  doesn't end it. A call that waits for it past its 30 s deadline is
-  answered `ETIMEDOUT` and never runs. A call already running in the host
+  on its worker's declared folders, even after that worker has ended. The
+  hold ends when the call returns or countinghouse restarts. Restarting the
+  stuck worker doesn't end it: the restarted worker's calls in those folders
+  wait for it, as another worker's calls would. Its start waits up to 35 s
+  for it, then goes on, and the operator's log names the folder where an
+  ended worker's call is still running. A call still waiting for its turn
+  when its 30 s deadline passes is answered `ETIMEDOUT` and never runs. This
+  holds whether the call is waiting for a folder's lock or in its worker's
+  queue for file calls. A call already running in the host
   when its deadline passes keeps running, and while two of a worker's calls
   are in that state, its other calls are answered `EIO`.
 - **Host paths leak in one place.** For a CommonJS file imported directly by

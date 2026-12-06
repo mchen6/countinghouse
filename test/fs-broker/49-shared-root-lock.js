@@ -466,61 +466,88 @@ describe('fs-broker 49: brokers sharing a writable root share its lock', functio
         });
       }
 
+      // (a worker that shares its folder with another ends while its
+      // change, which holds the folder's lock alone, is stuck at its act in
+      // the host: the other's calls there wait until it returns, though its
+      // broker has closed -- the closed broker stays registered until its
+      // last hold is let go)
+      it('a change still running when its worker ends keeps the other sharer\'s calls waiting until it returns', async function() {
+        const t = await tree(this);
+        if (t == null) return;
+        const declared = [{path: declaredAs(t.W), access: 'rw'}];
+        const [x, z] = await spawnAll(t.base, mode, [[declared, 'ended-x'], [declared, 'ended-z']]);
+        const stuck = stuckAt('rename', path.join(t.W, 'moved'));
+        try {
+          const changing = x.call('rename', [path.join(t.W, 'm', 'evil'), path.join(t.W, 'moved')]);
+          await stuck.reached;
+          await closeAll([x]);
+          const made = z.call('mkdir', [path.join(t.W, 'made')]);
+          assert.strictEqual(await settledOrWaiting(made), 'waits', 'the other sharer ran beside the ended worker\'s change');
+          stuck.release();
+          assert.strictEqual(await changing, 'ok');
+          assert.strictEqual(await made, 'ok');
+          assert.strictEqual(sharedLocks().keysUnder(t.base).length, 1, 'the ended worker\'s registration went with its last hold');
+        } finally {
+          stuck.release();
+          await closeAll([z]);
+        }
+      });
+
       // (a module whose declared folder no other worker shares: its worker
       // ended while a change of its broker is stuck in the host, and it is
-      // started again; the stuck change holds nobody up)
-      it('a restart of a module that shares no folder never waits for a change stuck in its closed worker', async function() {
+      // started again. Its walk waits for the change, within its bound --
+      // here none -- then the start goes on, saying in the operator's log
+      // which folder an ended worker's call still runs over; the new
+      // worker's calls there wait for it, and run as soon as it returns:
+      // nothing waits for countinghouse to restart)
+      it('a restart of a module that shares no folder waits for a change still running in its ended worker, then runs at once when it returns', async function() {
         const t = await tree(this);
         if (t == null) return;
         const declared = [{path: declaredAs(t.W), access: 'rw'}];
         const [x] = await spawnAll(t.base, mode, [[declared, 'alone-x']]);
         const stuck = stuckAt('rename', path.join(t.W, 'moved'));
-        let spawning = null;
+        const logged = [];
         let c = null;
         try {
           const changing = x.call('rename', [path.join(t.W, 'm', 'evil'), path.join(t.W, 'moved')]);
           await stuck.reached;
           await closeAll([x]);
-          spawning = spawnOne(t.base, mode, declared, 'alone-x').then((w) => { c = w; }, (e) => e);
-          assert.strictEqual(await settledOrWaiting(spawning), 'settled', 'the restart waited for its closed worker\'s stuck change');
-          assert.ok(c != null, `the restart started: ${String(await spawning)}`);
+          c = await spawnOne(t.base, mode, declared, 'alone-x', {walkBoundMs: 0, log: (line) => logged.push(line)});
+          assert.deepStrictEqual(logged, [`file broker: alone-x: a call from an ended worker is still running in ${declaredAs(t.W)}, past the start's 0 s bound; the module starts without waiting longer, and its calls there wait for it`]);
+          const made = c.call('mkdir', [path.join(t.W, 'made')]);
+          assert.strictEqual(await settledOrWaiting(made), 'waits', 'the new worker ran beside its ended worker\'s change');
           stuck.release();
-          await changing;
-          assert.strictEqual(await c.call('mkdir', [path.join(t.W, 'made')]), 'ok');
+          assert.strictEqual(await changing, 'ok');
+          assert.strictEqual(await made, 'ok');
         } finally {
           stuck.release();
-          if (spawning != null) await spawning;
           await closeAll(c != null ? [c] : []);
         }
       });
 
-      // (the same, where another module declares the folder too, so the
-      // stuck change held its lock: a start's bound is one, 35 s from its
-      // start, the lifecycle's wait for the ended broker included. Its walk
-      // waits only what is left of it, then goes on, saying so in the
-      // operator's log, with no path. The clock is the test's: the lifecycle
-      // spent all of the bound, or all but a moment)
-      for (const [label, left] of [['spent all of it', 0], ['left a moment of it', 30]]) {
-        it(`a restart in a folder it shares, whose lifecycle wait ${label}, goes on within the one bound, and logs it, naming no path`, async function() {
+      // (the same, where another module declares the folder too: the walk
+      // waits its own bound, from when it begins, whatever the start spent
+      // before it; past it the start goes on, and logs it)
+      for (const bound of [0, 30]) {
+        it(`a restart in a folder it shares goes on past its walk's bound (${bound} ms), and logs it`, async function() {
           const t = await tree(this);
           if (t == null) return;
           const declared = [{path: declaredAs(t.W), access: 'rw'}];
           const [x, z] = await spawnAll(t.base, mode, [[declared, 'bound-x'], [declared, 'bound-z']]);
           const stuck = stuckAt('rename', path.join(t.W, 'moved'));
           const logged = [];
-          const clock = 1e12;
           let spawning = null;
           let c = null;
           try {
             const changing = x.call('rename', [path.join(t.W, 'm', 'evil'), path.join(t.W, 'moved')]);
             await stuck.reached;
             await closeAll([x]);
-            spawning = spawnOne(t.base, mode, declared, 'bound-x', {startBy: clock + left, now: () => clock, log: (line) => logged.push(line)}).then((w) => { c = w; return 'started'; }, (e) => e);
+            spawning = spawnOne(t.base, mode, declared, 'bound-x', {walkBoundMs: bound, log: (line) => logged.push(line)}).then((w) => { c = w; return 'started'; }, (e) => e);
             let timer = null;
             const got = await Promise.race([spawning, new Promise((resolve) => { timer = setTimeout(() => resolve('still waiting'), 10000); })]);
             clearTimeout(timer);
             assert.strictEqual(got, 'started');
-            assert.deepStrictEqual(logged, ['file broker: bound-x: an operation still under way in a folder it shares with another worker outlasted the start\'s 35 s bound; the module starts without waiting longer']);
+            assert.deepStrictEqual(logged, [`file broker: bound-x: a call from an ended worker is still running in ${declaredAs(t.W)}, past the start's ${bound / 1000} s bound; the module starts without waiting longer, and its calls there wait for it`]);
             stuck.release();
             await changing;
           } finally {
@@ -530,6 +557,132 @@ describe('fs-broker 49: brokers sharing a writable root share its lock', functio
           }
         });
       }
+
+      // (another worker's call, not an ended one's, holding the folder past
+      // the walk's bound: logged as that, naming no folder)
+      it('a start whose walk is held past its bound by another live worker\'s call goes on, and logs it', async function() {
+        const t = await tree(this);
+        if (t == null) return;
+        const declared = [{path: declaredAs(t.W), access: 'rw'}];
+        const [z] = await spawnAll(t.base, mode, [[declared, 'held-z']]);
+        const stuck = stuckAt('rename', path.join(t.W, 'moved'));
+        const logged = [];
+        let c = null;
+        try {
+          const changing = z.call('rename', [path.join(t.W, 'm', 'evil'), path.join(t.W, 'moved')]);
+          await stuck.reached;
+          c = await spawnOne(t.base, mode, declared, 'held-x', {walkBoundMs: 0, log: (line) => logged.push(line)});
+          assert.deepStrictEqual(logged, ['file broker: held-x: an operation still under way in a folder it shares with another worker outlasted the start\'s 0 s bound; the module starts without waiting longer']);
+          stuck.release();
+          assert.strictEqual(await changing, 'ok');
+        } finally {
+          stuck.release();
+          await closeAll([z].concat(c != null ? [c] : []));
+        }
+      });
+
+      // (the walk's bound starts at the walk: a start whose wait for its
+      // ended worker spent the whole of the start's time still waits for a
+      // moment's hold by another worker -- here, a session's worker, as the
+      // module manager starts it, its clock jumped past the bound while it
+      // waited for its lifecycle)
+      it('a session worker\'s walk waits its own bound, whatever the wait before it spent', async function() {
+        const t = await tree(this);
+        if (t == null) return;
+        const declared = [{path: declaredAs(t.W), access: 'rw'}];
+        const [z] = await spawnAll(t.base, mode, [[declared, 'walk-z']]);
+        const mod = path.join(t.base, 'modules', 'walk-s');
+        fs.mkdirSync(mod, {recursive: true});
+        fs.writeFileSync(path.join(mod, 'package.json'), JSON.stringify({name: 'walk-s'}));
+        const kept = require('../helpers/options-scope').snapshot();
+        const realNow = Date.now;
+        let jump = 0;
+        const stuck = stuckAt('rename', path.join(t.W, 'moved'));
+        let started = null;
+        let starting = null;
+        try {
+          require('../../lib/cli-options').setOptions({workerThread: true, moduleSandbox: mode, moduleDataPath: path.join(t.base, 'store'), modulePath: path.join(t.base, 'modules')});
+          Date.now = () => realNow() + jump;
+          const changing = z.call('rename', [path.join(t.W, 'm', 'evil'), path.join(t.W, 'moved')]);
+          await stuck.reached;
+          const ModuleManager = require('../../lib/module-manager');
+          const mm = new ModuleManager();
+          mm.lifecycle = {settled: async() => { jump = require('../../lib/module-lifecycle').IDLE_BOUND_MS + 1000; }};
+          mm.emptySessionTmp = async() => {};
+          const sess = {sid: '5'.repeat(32), record: {moduleSpec: null}};
+          starting = mm.startSessionWorker('walk-s', mod, {fs: declared, limits: null}, sess, {take: async() => null}, `walk-s\0${sess.sid}`, (fsb) => { started = fsb; }, null);
+          const state = await settledOrWaiting(starting);
+          if (state !== 'waits') assert.fail(`the walk was cut at once, the wait before it having spent its bound: the start ${await starting.then(() => (started != null ? 'started its worker' : 'settled'), (e) => `failed: ${e && e.stack}`)}`);
+          Date.now = realNow;
+          stuck.release();
+          assert.strictEqual(await changing, 'ok');
+          await starting;
+          assert.ok(started != null, 'the session\'s worker started');
+        } finally {
+          Date.now = realNow;
+          stuck.release();
+          if (starting != null) await starting.catch(() => {});
+          if (started != null) await started.bridge.close();
+          require('../helpers/options-scope').restore(kept);
+          await closeAll([z]);
+        }
+      });
+
+      // (an operator log that throws where the walk is cut lets go of what
+      // the walk took: here the free key after the one it was cut at, W2,
+      // which two other workers share, so a change there takes its lock)
+      it('a walk whose cut log throws lets go of the folders it took', async function() {
+        const t = await tree(this);
+        if (t == null) return;
+        const W2 = path.join(t.base, 'W2');
+        fs.mkdirSync(W2);
+        const [h, z, z2] = await spawnAll(t.base, mode, [[[{path: declaredAs(t.W), access: 'rw'}], 'leak-h'], [[{path: declaredAs(W2), access: 'rw'}], 'leak-z'],
+          [[{path: declaredAs(W2), access: 'rw'}], 'leak-z2']]);
+        const stuck = stuckAt('rename', path.join(t.W, 'moved'));
+        try {
+          const changing = h.call('rename', [path.join(t.W, 'm', 'evil'), path.join(t.W, 'moved')]);
+          await stuck.reached;
+          const spawned = await answer(spawnOne(t.base, mode, [{path: declaredAs(t.W), access: 'rw'}, {path: declaredAs(W2), access: 'rw'}], 'leak-x',
+            {walkBoundMs: 0, log: () => { throw Object.assign(new Error('the log failed'), {code: 'TEST_LOG'}); }}));
+          assert.strictEqual(spawned, 'TEST_LOG');
+          const made = z.call('mkdir', [path.join(W2, 'made')]);
+          assert.strictEqual(await settledOrWaiting(made), 'settled', 'the walk kept a hold on W2');
+          assert.strictEqual(await made, 'ok');
+          stuck.release();
+          assert.strictEqual(await changing, 'ok');
+        } finally {
+          stuck.release();
+          await closeAll([h, z, z2]);
+        }
+      });
+
+      // (a call that holds its locks but is still queued for the broker's
+      // scheduler when its deadline passes never runs: ETIMEDOUT, nothing
+      // made, its locks let go)
+      it('a call still queued for the scheduler at its deadline never runs: ETIMEDOUT, nothing made', async function() {
+        const t = await tree(this);
+        if (t == null) return;
+        const [x] = await spawnAll(t.base, mode, [[[{path: declaredAs(t.W), access: 'rw'}], 'queued-x']]);
+        let open = null;
+        let queuedFor = null;
+        const queued = new Promise((resolve) => { queuedFor = resolve; });
+        const gate = new Promise((resolve) => { open = resolve; });
+        x.fsb.broker.schedule = (fn) => { queuedFor(); return gate.then(fn); };
+        try {
+          const ac = new AbortController();
+          const made = answer(x.fsb.broker.handle('mkdir', [path.join(t.W, 'made')], ac.signal));
+          await queued;
+          ac.abort();
+          open();
+          assert.strictEqual(await made, 'ETIMEDOUT');
+          assert.strictEqual(fs.existsSync(path.join(t.W, 'made')), false, 'the call ran past its deadline');
+          x.fsb.broker.schedule = (fn) => fn();
+          assert.strictEqual(await x.call('mkdir', [path.join(t.W, 'next')]), 'ok', 'its locks were let go');
+        } finally {
+          open();
+          await closeAll([x]);
+        }
+      });
 
       it('a call that gives up waiting for another broker\'s lock never runs when it frees: ETIMEDOUT, nothing made', async function() {
         const t = await tree(this);
@@ -589,6 +742,40 @@ describe('fs-broker 49: brokers sharing a writable root share its lock', functio
           }
         });
       }
+
+      // (a call whose keys moved while it waited, where a sibling call of
+      // its broker worked out the new keys meanwhile: it still takes them
+      // again, never going on with the keys it took before)
+      it('a call whose keys a sibling call worked out again while it waited takes the new keys', async function() {
+        const t = await tree(this);
+        if (t == null) return;
+        const [x] = await spawnAll(t.base, mode, [[[{path: declaredAs(t.W), access: 'rw'}], 'sibling-x']]);
+        const locks = x.fsb.broker.rootLocks;
+        let moved = 0;
+        const takes = [];
+        let sibling = null;
+        x.fsb.broker.rootLocks = Object.create(locks, {
+          version: {get: () => locks.version + moved},
+          keysOver: {value: (paths) => locks.keysOver(paths).concat(moved > 0 ? ['/moved'] : [])},
+          acquire: {value: async(keys, alone, signal) => {
+            const held = await locks.acquire(keys, alone, signal);
+            takes.push(keys.includes('/moved'));
+            if (moved === 0) {
+              moved = 1;
+              sibling = x.call('stat', [t.W]);
+              await sibling;
+            }
+            return held;
+          }}});
+        try {
+          assert.strictEqual(await x.call('stat', [t.W]), 'ok');
+          assert.strictEqual(await sibling, 'ok');
+          assert.deepStrictEqual(takes, [false, true, true], 'the first call went on with the keys it took before they moved');
+        } finally {
+          x.fsb.broker.rootLocks = locks;
+          await closeAll([x]);
+        }
+      });
 
       // (a worker's /data and /tmp are never a lock's key: no other worker
       // can write there, because a folder declared inside --moduleDataPath,
