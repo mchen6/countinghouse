@@ -486,7 +486,8 @@ describe('fs-broker 49: brokers sharing a writable root share its lock', functio
           stuck.release();
           assert.strictEqual(await changing, 'ok');
           assert.strictEqual(await made, 'ok');
-          assert.strictEqual(sharedLocks().keysUnder(t.base).length, 1, 'the ended worker\'s registration went with its last hold');
+          await closeAll([z]);
+          assert.strictEqual(sharedLocks().keysUnder(t.base).length, 0, 'the ended worker\'s registration outlived its last hold');
         } finally {
           stuck.release();
           await closeAll([z]);
@@ -513,7 +514,7 @@ describe('fs-broker 49: brokers sharing a writable root share its lock', functio
           await stuck.reached;
           await closeAll([x]);
           c = await spawnOne(t.base, mode, declared, 'alone-x', {walkBoundMs: 0, log: (line) => logged.push(line)});
-          assert.deepStrictEqual(logged, [`file broker: alone-x: a call from an ended worker is still running in ${declaredAs(t.W)}, past the start's 0 s bound; the module starts without waiting longer, and its calls there wait for it`]);
+          assert.deepStrictEqual(logged, [`file broker: alone-x: an ended worker that shares ${declaredAs(t.W)} still has a call running, past the start's 0 s bound; the module starts without waiting longer, and its calls there wait for it`]);
           const made = c.call('mkdir', [path.join(t.W, 'made')]);
           assert.strictEqual(await settledOrWaiting(made), 'waits', 'the new worker ran beside its ended worker\'s change');
           stuck.release();
@@ -547,7 +548,7 @@ describe('fs-broker 49: brokers sharing a writable root share its lock', functio
             const got = await Promise.race([spawning, new Promise((resolve) => { timer = setTimeout(() => resolve('still waiting'), 10000); })]);
             clearTimeout(timer);
             assert.strictEqual(got, 'started');
-            assert.deepStrictEqual(logged, [`file broker: bound-x: a call from an ended worker is still running in ${declaredAs(t.W)}, past the start's ${bound / 1000} s bound; the module starts without waiting longer, and its calls there wait for it`]);
+            assert.deepStrictEqual(logged, [`file broker: bound-x: an ended worker that shares ${declaredAs(t.W)} still has a call running, past the start's ${bound / 1000} s bound; the module starts without waiting longer, and its calls there wait for it`]);
             stuck.release();
             await changing;
           } finally {
@@ -600,7 +601,12 @@ describe('fs-broker 49: brokers sharing a writable root share its lock', functio
         const stuck = stuckAt('rename', path.join(t.W, 'moved'));
         let started = null;
         let starting = null;
+        // (the walk's log, the operator's: a cut walk says so there)
+        const logger = require('../../lib/logger');
+        const realE = logger.E;
+        const logged = [];
         try {
+          logger.E = (e) => { logged.push(String(e && e.message != null ? e.message : e)); };
           require('../../lib/cli-options').setOptions({workerThread: true, moduleSandbox: mode, moduleDataPath: path.join(t.base, 'store'), modulePath: path.join(t.base, 'modules')});
           Date.now = () => realNow() + jump;
           const changing = z.call('rename', [path.join(t.W, 'm', 'evil'), path.join(t.W, 'moved')]);
@@ -618,7 +624,9 @@ describe('fs-broker 49: brokers sharing a writable root share its lock', functio
           assert.strictEqual(await changing, 'ok');
           await starting;
           assert.ok(started != null, 'the session\'s worker started');
+          assert.deepStrictEqual(logged.filter((l) => l.startsWith('file broker: walk-s')), [], 'the walk was cut');
         } finally {
+          logger.E = realE;
           Date.now = realNow;
           stuck.release();
           if (starting != null) await starting.catch(() => {});
@@ -758,7 +766,7 @@ describe('fs-broker 49: brokers sharing a writable root share its lock', functio
           await stuck.reached;
           await closeAll([z]);
           c = await spawnOne(t.base, mode, [{path: declaredAs(t.W), access: 'r'}, {path: declaredAs(inner), access: 'rw'}], 'inner-x', {walkBoundMs: 0, log: (line) => logged.push(line)});
-          assert.deepStrictEqual(logged, [`file broker: inner-x: a call from an ended worker is still running in ${declaredAs(inner)}, past the start's 0 s bound; the module starts without waiting longer, and its calls there wait for it`]);
+          assert.deepStrictEqual(logged, [`file broker: inner-x: an ended worker that shares ${declaredAs(inner)} still has a call running, past the start's 0 s bound; the module starts without waiting longer, and its calls there wait for it`]);
           stuck.release();
           assert.strictEqual(await changing, 'ok');
         } finally {
@@ -807,7 +815,7 @@ describe('fs-broker 49: brokers sharing a writable root share its lock', functio
           await closeAll([z]);
           const near = path.join(t.W, 'q');
           c = await spawnOne(t.base, mode, [{path: declaredAs(near), access: 'r'}, {path: declaredAs(path.join(near, 'vendor')), access: 'rw'}], 'outer-x', {walkBoundMs: 0, log: (line) => logged.push(line)});
-          assert.deepStrictEqual(logged, [`file broker: outer-x: a call from an ended worker is still running in ${declaredAs(near)}, past the start's 0 s bound; the module starts without waiting longer, and its calls there wait for it`]);
+          assert.deepStrictEqual(logged, [`file broker: outer-x: an ended worker that shares ${declaredAs(near)} still has a call running, past the start's 0 s bound; the module starts without waiting longer, and its calls there wait for it`]);
           stuck.release();
           assert.strictEqual(await changing, 'ok');
         } finally {
@@ -994,6 +1002,34 @@ describe('fs-broker 49: brokers sharing a writable root share its lock', functio
     locks.release(stuck);
     drops.forEach((d) => d());
     assert.strictEqual(locks.keysUnder('/srv').length, 0);
+  });
+
+  // (a key passed because its entry was gone when the call came to it, then
+  // registered again before the call's check: the call holds nothing there,
+  // so the check fails and the call takes its keys again)
+  it('a key passed as gone, registered again before the check, fails the check', async () => {
+    const {RootLocks} = require('../../lib/fs-broker/root-locks');
+    const locks = new RootLocks('linux');
+    const writer = {real: '/srv/w', host: '/srv/w', writable: true};
+    const dropY = locks.register([writer]);
+    const dropX = locks.register([{real: '/srv/w/q', host: '/srv/w/q', writable: false}]);
+    const keys = locks.keysOver(['/srv/w/q']);
+    assert.strictEqual(keys.length, 1);
+    dropY();
+    const held = await locks.acquire(keys, null);
+    assert.strictEqual(held.length, 0, 'the key had no entry');
+    const dropY2 = locks.register([writer]);
+    try {
+      assert.strictEqual(locks.stillHolds(held, keys, ['/srv/w/q']), false, 'the call held nothing over the writer registered again, and went on');
+      const again = await locks.acquire(locks.keysOver(['/srv/w/q']), null);
+      assert.strictEqual(again.length, 1);
+      assert.strictEqual(locks.stillHolds(again, locks.keysOver(['/srv/w/q']), ['/srv/w/q']), true);
+      locks.release(again);
+    } finally {
+      locks.release(held);
+      dropX();
+      dropY2();
+    }
   });
 
   // (a change that never ran -- a wait cut, keys taken again, a closed
