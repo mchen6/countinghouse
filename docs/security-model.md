@@ -2301,10 +2301,12 @@ and the short list of what the in-process sandbox cannot give.
   name. Either way the write can land where the link led.
 - **Volumes that report the same device id.** A volume is told from
   another by the device id the system reports. On Windows that is the
-  volume's serial number: two volumes without file ids that both report 0
-  (where the serial is unavailable), or the same serial, are taken for one.
-  Under `audit` a write whose file opens on the other isn't refused as one
-  on another volume, and the second gets no line of its own.
+  volume's serial number: two volumes that both report 0 (where the serial
+  is unavailable), or the same serial, are taken for one. Under `audit`, a
+  write checked on a volume that gives no file ids, whose file then opens
+  on the other volume, isn't refused as a write to another volume, whether
+  or not that other volume gives file ids, and the other volume gets no log
+  line of its own.
 - **Host paths leak in one place.** For a CommonJS file imported directly by
   an ES module, Node 24 gives `__filename` and stack frames the host path.
 - **Descriptor and handle adoption is refused only under `enforce`.**
