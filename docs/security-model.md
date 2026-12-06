@@ -332,8 +332,8 @@ be checked, not one found to escape. Later ones on that volume that can't
 be checked aren't logged again until the module's worker starts again;
 each session's worker logs its own. It is still refused if the file is
 known to have been replaced, if the name held a file with a known file id
-when checked but opens as one without, if the file opened is on another
-volume than the one checked, or if a link was swapped in at its name (on
+when checked but opens as one without, if the file opened reports another
+device id than the one checked, or if a link was swapped in at its name (on
 Windows, apart from the race under the accepted limits below).
 
 **Under `audit` a module changes nothing outside its own area through
@@ -352,7 +352,7 @@ followed, under `audit` as under `enforce`: the open is refused (`ENOENT`,
 or `ELOOP` to a module's own `O_NOFOLLOW`) and reported as `link-appeared`
 (on Windows, which has no `O_NOFOLLOW`, as `escape` when the broker's
 check had seen a file at that name with a known file id, or without one
-and the file opened is on another volume).
+and the file opened reports another device id).
 Under `audit`, an open for reading can still follow such a link,
 unreported.
 
@@ -2217,6 +2217,12 @@ and the short list of what the in-process sandbox cannot give.
   swaps a folder on the way for a link for the open, and back again before
   that look, goes unseen; on Windows the same holds for a link at the file's
   name. Either way the write can land where the link led.
+- **Volumes that report the same device id.** A volume is told from
+  another by the device id the system reports. On Windows that is the
+  volume's serial number: two volumes without file ids that both report 0
+  (where the serial is unavailable), or the same serial, are taken for one.
+  Under `audit` a write whose file opens on the other isn't refused as one
+  on another volume, and the second gets no line of its own.
 - **Host paths leak in one place.** For a CommonJS file imported directly by
   an ES module, Node 24 gives `__filename` and stack frames the host path.
 - **Descriptor and handle adoption is refused only under `enforce`.**
