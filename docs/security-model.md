@@ -309,13 +309,21 @@ stands. A write is refused `EACCES`. So under `enforce`, whatever lies out there
 loop or nothing), the module gets the same answer. The broker follows links
 on the way as the kernel does (as many as the system allows: 40 on Linux,
 32 on macOS) while they stay in the module's folders. A link whose `..`
-leaves them on the way counts as outside, unless the very next name leads
+leaves them on the way counts as outside, whatever is at the names it passes
+out there (nothing, a folder, a file or a link), unless the very next name leads
 straight back into one of them by that folder's own path (an operator's
 link `/data/x` → `../decl`, where `/data` is backed by the host folder
 `/srv/m/data` and the operator declared `/srv/m/decl`). A link whose
 absolute target reaches them only through a link above them counts as
 outside even if it would lead back in. So does, on Windows, a link target
-with `\`, `:` or a leading `/`, which is the system's to resolve.
+with `\`, `:` or a leading `/`, which is the system's to resolve. The
+absolute-target rule holds only where a name on the way isn't there yet.
+Where the whole path is there, the system resolves it, so through an
+operator's absolute link that passes a link outside them, the module can
+tell whether that link leads back in. The broker
+doesn't read a link outside the module's folders: through one, a `..` in
+that link's own target is the system's to resolve, so what is at the name
+before that `..` can decide the answer.
 
 **A write at a link in a read-only folder** (`/app`, or a path declared
 `r`) without `O_NOFOLLOW` (above) answers `ENOENT` under `enforce`,

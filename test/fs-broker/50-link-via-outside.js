@@ -1,0 +1,245 @@
+'use strict';
+
+// An operator's link whose text goes out of every root by a name and comes
+// back by "..", as /data/via -> ../side/../decl: the system resolves "side"
+// before the "..", so what is there (nothing, a folder, a file, a folder it
+// can't search, a link) would decide the answer, and a module would learn
+// it. A ".." applied to a name entered outside every root is an escape,
+// whatever is there. The forms with no such ".." are untouched: an absolute
+// link, one through a system link (macOS's /tmp, emulated), and on Windows
+// the drive-letter and "\" forms, which are the system's to resolve.
+
+const assert = require('assert');
+const fs = require('fs');
+const fsp = require('fs/promises');
+const path = require('path');
+const {createNamespace} = require('../../lib/fs-broker/namespace');
+const {FsBroker} = require('../../lib/fs-broker/broker');
+const tmp = require('../helpers/test-tmp').forFile(['via-outside-']);
+
+const WIN = process.platform === 'win32';
+// (a declared folder as a module declares it: on Windows without its drive
+// letter; the folders on the cwd's drive)
+const declaredAs = (p) => (WIN ? p.slice(2).split(path.sep).join('/') : p);
+const sameDrive = (p) => !WIN || p.slice(0, 2).toUpperCase() === process.cwd().slice(0, 2).toUpperCase();
+const answer = (pr) => pr.then(() => 'ok', (e) => e.code || String(e));
+
+// base holds app, data, tmp, decl (declared rw, holding x); `make` makes
+// the operator's files (side, links) in base before the namespace is
+// prepared; `decl` names the declared folder's host path, base/decl unless
+// given.
+async function setup(ctx, mode, make, decl) {
+  const base = fs.realpathSync(tmp.mkdtemp('via-outside-'));
+  if (!sameDrive(base)) { ctx.skip(); return null; }
+  const dirs = {base, app: path.join(base, 'app'), data: path.join(base, 'data'), tmp: path.join(base, 'tmp'), decl: path.join(base, 'decl')};
+  for (const k of ['app', 'data', 'tmp', 'decl']) fs.mkdirSync(dirs[k]);
+  fs.writeFileSync(path.join(dirs.decl, 'x'), 'in decl');
+  try { if (make(dirs) === false) return null; } catch (e) {
+    if (WIN && (e.code === 'EPERM' || e.code === 'EACCES')) { ctx.skip(); return null; }
+    throw e;
+  }
+  const namespace = createNamespace({moduleRoot: dirs.app, dataDir: dirs.data, tmpDir: dirs.tmp, mode,
+    declared: [{path: declaredAs(decl != null ? decl(dirs) : dirs.decl), access: 'rw'}], protectedPaths: []});
+  await namespace.prepare();
+  const reports = [];
+  const broker = new FsBroker({name: 'm', mode, namespace, cwd: '/', report: (rule) => reports.push(rule)});
+  return {dirs, namespace, broker, reports, done: () => broker.closeAll()};
+}
+
+// Every op through /data/<name>: each answer, and the rules reported.
+async function through(t, name, more = []) {
+  const got = {};
+  for (const [label, op, args] of more.concat([
+    ['stat', 'stat', [`/data/${name}/x`]],
+    ['readFile', 'readFile', [`/data/${name}/x`]],
+    ['readdir', 'readdir', [`/data/${name}`]],
+    ['writeFile', 'writeFile', [`/data/${name}/w`, 'module', 'w', 0o666]],
+    ['mkdir -p', 'mkdir', [`/data/${name}/n/m`, {recursive: true}]],
+    // (a link of the module's own through the operator's: symlinkLandsInRoot)
+    ['symlink', 'symlink', [`${name}/x`, '/data/m']]
+  ])) got[label] = await answer(t.broker.handle(op, args));
+  return {got, reports: [...new Set(t.reports)].sort()};
+}
+
+const sideStates = {
+  absent: () => {},
+  folder: (side) => fs.mkdirSync(side),
+  file: (side) => fs.writeFileSync(side, 'a file'),
+  // (a folder the module's process can't search: POSIX only)
+  unsearchable: (side) => {
+    if (WIN || (process.getuid && process.getuid() === 0)) return false;
+    fs.mkdirSync(side);
+    fs.chmodSync(side, 0o000);
+  },
+  // (a link to the declared folder itself)
+  link: (side, dirs) => fs.symlinkSync(dirs.decl, side, 'dir')
+};
+
+describe('fs-broker 50: an operator\'s link that comes back by ".." from a name outside every root', function() {
+  this.timeout(20000);
+  tmp.hooks();
+
+  for (const mode of ['enforce', 'audit']) {
+    describe(mode, () => {
+      // (the answers through ../side/../decl, by side's state)
+      const via = async(ctx, state) => {
+        const t = await setup(ctx, mode, (dirs) => {
+          const side = path.join(dirs.base, 'side');
+          if (sideStates[state](side, dirs) === false) return false;
+          fs.symlinkSync(WIN ? '..\\side\\..\\decl' : '../side/../decl', path.join(dirs.data, 'via'), 'dir');
+          // (one back into /data itself, for a link of the module's own
+          // that would land in its own root through it)
+          fs.symlinkSync(WIN ? '..\\side\\..\\data' : '../side/../data', path.join(dirs.data, 'back'), 'dir');
+        });
+        if (t == null) return null;
+        let seen;
+        try {
+          seen = await through(t, 'via', [['symlink back', 'symlink', ['back/x', '/data/m2']]]);
+        } finally {
+          if (state === 'unsearchable') fs.chmodSync(path.join(t.dirs.base, 'side'), 0o755);
+          await t.done();
+        }
+        if (!WIN) assert.deepStrictEqual(fs.readdirSync(t.dirs.decl), ['x'], 'nothing written in decl');
+        assert.strictEqual(fs.readFileSync(path.join(t.dirs.decl, 'x'), 'utf8'), 'in decl');
+        return seen;
+      };
+      for (const state of Object.keys(sideStates)) {
+        it(`through ../side/../decl, with side ${state}: answered as outside, nothing written, as with nothing there`, async function() {
+          if (WIN) {
+            // (Windows takes the ".." as text before any link: side is
+            // never looked at, and the "\\" form is the system's to resolve;
+            // the answers with side absent, got in this test, are the same)
+            if (state === 'absent') return this.skip();
+            const there = await via(this, state);
+            if (there == null) return this.skip();
+            const absent = await via(this, 'absent');
+            assert.deepStrictEqual(there, absent, 'the same answers whatever side is');
+            // (and the link works, as before)
+            assert.deepStrictEqual([there.got.stat, there.got.readFile, there.got.readdir, there.got.writeFile], ['ok', 'ok', 'ok', 'ok']);
+            return;
+          }
+          const seen = await via(this, state);
+          if (seen == null) return this.skip();
+          // (under enforce one answer whatever is there; under audit a read
+          // through a path outside gets the errno the system gives it, as any
+          // read outside does -- documented -- and a write is refused)
+          const read = mode === 'enforce' ? 'ENOENT' : {file: 'ENOTDIR', unsearchable: 'EACCES'}[state] || 'ENOENT';
+          const write = mode === 'enforce' ? 'ENOENT' : 'EACCES';
+          assert.deepStrictEqual(seen, {got: {'symlink back': 'EPERM', 'stat': read, 'readFile': read, 'readdir': read, 'writeFile': write, 'mkdir -p': write, 'symlink': 'EPERM'},
+            reports: mode === 'enforce' ? ['escape'] : ['denied', 'escape']});
+        });
+      }
+
+      // (the forms with no ".." after a name outside: untouched)
+      it('an absolute link to the declared folder is followed as before', async function() {
+        const t = await setup(this, mode, (dirs) => fs.symlinkSync(dirs.decl, path.join(dirs.data, 'abs'), 'dir'));
+        if (t == null) return this.skip();
+        try {
+          const {got, reports} = await through(t, 'abs');
+          assert.deepStrictEqual(got, {'stat': 'ok', 'readFile': 'ok', 'readdir': 'ok', 'writeFile': 'ok', 'mkdir -p': 'ok', 'symlink': 'EPERM'});
+          assert.deepStrictEqual(reports, []);
+          assert.deepStrictEqual(fs.readdirSync(t.dirs.decl).sort(), ['n', 'w', 'x']);
+        } finally { await t.done(); }
+      });
+
+      // (a ".." that applies to a name in a root, after an absolute link:
+      // the folder the link names, and a link of the module's own landing
+      // in its own root through one)
+      it('an absolute link with a ".." inside a root is followed as before', async function() {
+        if (WIN) return this.skip();
+        const t = await setup(this, mode, (dirs) => {
+          fs.mkdirSync(path.join(dirs.decl, 'sub'));
+          fs.mkdirSync(path.join(dirs.data, 'sub'));
+          fs.symlinkSync(`${dirs.decl}/sub/..`, path.join(dirs.data, 'abs'));
+          fs.symlinkSync(`${dirs.data}/sub/..`, path.join(dirs.data, 'back'));
+        });
+        if (t == null) return this.skip();
+        try {
+          const {got, reports} = await through(t, 'abs', [['symlink back', 'symlink', ['back/y', '/data/m2']]]);
+          assert.deepStrictEqual(got, {'symlink back': 'ok', 'stat': 'ok', 'readFile': 'ok', 'readdir': 'ok', 'writeFile': 'ok', 'mkdir -p': 'ok', 'symlink': 'EPERM'});
+          assert.deepStrictEqual(reports, []);
+          assert.deepStrictEqual(fs.readdirSync(t.dirs.decl).sort(), ['n', 'sub', 'w', 'x']);
+        } finally { await t.done(); }
+      });
+
+      // (base/sys -> private, as /tmp -> private/tmp: the folder declared by
+      // its path through sys, its real path in private; the operator's link
+      // written through sys too, with or without a ".." inside the folder)
+      for (const [form, text] of [
+        ['an absolute', (dirs) => path.join(dirs.base, 'sys', 'decl')],
+        ['an absolute, with a ".." inside the folder,', (dirs) => `${dirs.base}/sys/decl/sub/..`],
+        ['a relative, with a ".." inside the folder,', () => '../sys/decl/sub/..']
+      ]) {
+        it(`${form} link through a system link outside every root (macOS's /tmp, emulated) is followed as before`, async function() {
+          if (WIN) return this.skip();
+          const t = await setup(this, mode, (dirs) => {
+            fs.mkdirSync(path.join(dirs.base, 'private'));
+            fs.mkdirSync(path.join(dirs.decl, 'sub'));
+            fs.renameSync(dirs.decl, path.join(dirs.base, 'private', 'decl'));
+            fs.symlinkSync('private', path.join(dirs.base, 'sys'));
+            fs.symlinkSync(text(dirs), path.join(dirs.data, 'abs'));
+            dirs.decl = path.join(dirs.base, 'private', 'decl');
+          }, (dirs) => path.join(dirs.base, 'sys', 'decl'));
+          if (t == null) return this.skip();
+          try {
+            const {got, reports} = await through(t, 'abs');
+            // (a folder to make past an absolute link whose text isn't a
+            // root's real path is answered as outside, as before: the walk
+            // can't place it without looking outside)
+            const make = mode === 'enforce' ? 'ENOENT' : 'EACCES';
+            assert.deepStrictEqual(got, {'stat': 'ok', 'readFile': 'ok', 'readdir': 'ok', 'writeFile': 'ok', 'mkdir -p': make, 'symlink': 'EPERM'});
+            assert.deepStrictEqual(reports, mode === 'enforce' ? ['escape'] : ['denied', 'escape']);
+            assert.deepStrictEqual(fs.readdirSync(t.dirs.decl).sort(), ['sub', 'w', 'x']);
+          } finally { await t.done(); }
+        });
+      }
+
+      // (a check the walk can't make -- here a link on the way it can't
+      // read, the host's answer stubbed -- is refused, as the path outside
+      // is: one answer, whatever it would have found)
+      describe('a link on the way the walk can\'t read', () => {
+        let readlink;
+        before(() => { readlink = fsp.readlink; });
+        afterEach(() => { fsp.readlink = readlink; });
+        it('is answered as outside', async function() {
+          const t = await setup(this, mode, (dirs) => fs.symlinkSync(WIN ? '..\\decl' : '../decl', path.join(dirs.data, 'rel'), 'dir'));
+          if (t == null) return this.skip();
+          // (lstat, under the hood of readlink, still answers: only the
+          // link's text is refused)
+          fsp.readlink = async(p, ...rest) => {
+            if (String(p) === path.join(t.dirs.data, 'rel')) throw Object.assign(new Error('refused'), {code: 'EIO'});
+            return readlink(p, ...rest);
+          };
+          try {
+            const {got, reports} = await through(t, 'rel');
+            const write = mode === 'enforce' ? 'ENOENT' : 'EACCES';
+            assert.deepStrictEqual(got, {'stat': 'ENOENT', 'readFile': 'ENOENT', 'readdir': 'ENOENT', 'writeFile': write, 'mkdir -p': write, 'symlink': 'EPERM'});
+            // (the module's link: its own walk can't read the link either,
+            // and says so under its own rule, as before)
+            assert.deepStrictEqual(reports, (mode === 'enforce' ? ['escape'] : ['denied', 'escape']).concat('link-unreadable'));
+            assert.deepStrictEqual(fs.readdirSync(t.dirs.decl), ['x']);
+          } finally {
+            fsp.readlink = readlink;
+            await t.done();
+          }
+        });
+      });
+
+      for (const [form, target] of [
+        ['a drive-letter', (dirs) => dirs.decl],
+        ['a "\\"-rooted', (dirs) => dirs.decl.slice(2)],
+        ['a relative "\\"', () => '..\\decl']
+      ]) {
+        it(`on Windows, ${form} link to the declared folder is the system's to resolve, as before`, async function() {
+          if (!WIN) return this.skip();
+          const t = await setup(this, mode, (dirs) => fs.symlinkSync(target(dirs), path.join(dirs.data, 'win'), 'dir'));
+          if (t == null) return this.skip();
+          try {
+            const {got} = await through(t, 'win');
+            assert.deepStrictEqual([got.stat, got.readFile, got.readdir, got.writeFile, got['mkdir -p']], ['ok', 'ok', 'ok', 'ok', 'ok']);
+          } finally { await t.done(); }
+        });
+      }
+    });
+  }
+});
