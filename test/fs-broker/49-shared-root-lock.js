@@ -792,6 +792,55 @@ describe('fs-broker 49: brokers sharing a writable root share its lock', functio
         }
       });
 
+      // (the key cut at holds several declared folders: the nearest is named,
+      // the shortest inside it)
+      it('a walk cut at a folder that holds several it declares names the nearest of them', async function() {
+        const t = await tree(this);
+        if (t == null) return;
+        const [z] = await spawnAll(t.base, mode, [[[{path: declaredAs(t.W), access: 'rw'}], 'outer-z']]);
+        const stuck = stuckAt('rename', path.join(t.W, 'moved'));
+        const logged = [];
+        let c = null;
+        try {
+          const changing = z.call('rename', [path.join(t.W, 'm', 'evil'), path.join(t.W, 'moved')]);
+          await stuck.reached;
+          await closeAll([z]);
+          const near = path.join(t.W, 'q');
+          c = await spawnOne(t.base, mode, [{path: declaredAs(near), access: 'r'}, {path: declaredAs(path.join(near, 'vendor')), access: 'rw'}], 'outer-x', {walkBoundMs: 0, log: (line) => logged.push(line)});
+          assert.deepStrictEqual(logged, [`file broker: outer-x: a call from an ended worker is still running in ${declaredAs(near)}, past the start's 0 s bound; the module starts without waiting longer, and its calls there wait for it`]);
+          stuck.release();
+          assert.strictEqual(await changing, 'ok');
+        } finally {
+          stuck.release();
+          await closeAll(c != null ? [c] : []);
+        }
+      });
+
+      // (a descriptor call, which takes no lock, still queued for the
+      // scheduler when its broker closes: the same answer, EIO, never run)
+      it('a descriptor call still queued for the scheduler when its broker closes answers EIO', async function() {
+        const t = await tree(this);
+        if (t == null) return;
+        const [x] = await spawnAll(t.base, mode, [[[{path: declaredAs(t.W), access: 'rw'}], 'closing-fd-x']]);
+        const fd = await x.fsb.broker.handle('open', [path.join(t.W, 'm', 'evil'), 'r', 0o666]);
+        let open = null;
+        let queuedFor = null;
+        const queued = new Promise((resolve) => { queuedFor = resolve; });
+        const gate = new Promise((resolve) => { open = resolve; });
+        x.fsb.broker.schedule = (fn) => { queuedFor(); return gate.then(fn); };
+        try {
+          const looked = x.call('fstat', [fd]);
+          await queued;
+          const closing = x.fsb.broker.closeAll();
+          open();
+          await closing;
+          assert.strictEqual(await looked, 'EIO');
+        } finally {
+          open();
+          await closeAll([x]);
+        }
+      });
+
       // (a call whose broker closed while it waited, and whose keys then
       // moved, answers EIO without taking them again)
       it('a call whose broker closed while it waited never takes its keys again: EIO', async function() {
