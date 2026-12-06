@@ -16,6 +16,7 @@ const fsp = require('fs/promises');
 const path = require('path');
 const {createNamespace} = require('../../lib/fs-broker/namespace');
 const {FsBroker, identity} = require('../../lib/fs-broker/broker');
+const {createForWorker} = require('../../lib/fs-broker');
 const {DeniedSet} = require('../../lib/fs-broker/denied');
 const tmp = require('../helpers/test-tmp').forFile(['audit-nofollow-']);
 
@@ -31,7 +32,7 @@ function canLink(ctx) {
   }
 }
 
-async function setup(mode, swapAt) {
+async function setup(mode, swapAt, hardened) {
   const base = tmp.mkdtemp('audit-nofollow-');
   const dirs = {app: path.join(base, 'app'), data: path.join(base, 'data'), tmp: path.join(base, 'tmp'),
     rw: path.join(base, 'rw'), out: path.join(base, 'outside')};
@@ -58,7 +59,7 @@ async function setup(mode, swapAt) {
       fs.symlinkSync(dirs.out, path.join(dirs.data, swapAt.parent));
     }
   }};
-  const broker = new FsBroker({name: 'm', mode, namespace, cwd: '/', hooks,
+  const broker = new FsBroker({name: 'm', mode, namespace, cwd: '/', hooks, hardened: hardened === true,
     report: (rule, target) => reports.push(`${rule} ${target}`)});
   return {base, dirs, broker, reports, swapped: () => swapped, done: () => broker.closeAll()};
 }
@@ -101,6 +102,64 @@ describe('fs-broker 43: a write open under audit never follows a link the check 
     assert.strictEqual(u({dev: 7n, ino: 5n}, {dev: 7n, ino: 0n}), false, 'known at the check, unknown opened: a difference');
     assert.strictEqual(u({dev: 7n, ino: 0n}, {dev: 8n, ino: 0n}), false, 'another volume: a difference');
     assert.strictEqual(u(null, {dev: 7n, ino: 0n}), false);
+  });
+
+  // (--hardened: audit refuses a write whose file can't be told, as enforce
+  // does -- the maintainer's decision; a write that can be told still
+  // writes, so the rule can't quietly become a refusal of every write)
+  it('under audit with --hardened, a write where the file\'s identity can\'t be told is refused as enforce refuses it; a told one writes', async() => {
+    const t = await setup('audit', null, true);
+    try {
+      fs.writeFileSync(path.join(t.dirs.data, 'g'), 'abcdef');
+      assert.strictEqual(await answer(t.broker.handle('writeFile', ['/data/g', 'X', 'r+'])), 'ok', 'a told write');
+      assert.strictEqual(fs.readFileSync(path.join(t.dirs.data, 'g'), 'utf8'), 'Xbcdef', 'a told write: written');
+      assert.strictEqual(await answer(t.broker.handle('writeFile', ['/data/told-new', 'Y', 'w'])), 'ok', 'a told create');
+      assert.strictEqual(fs.readFileSync(path.join(t.dirs.data, 'told-new'), 'utf8'), 'Y', 'a told create: written');
+      assert.deepStrictEqual(t.reports, [], 'a told write: nothing reported');
+      stub(identity, 'sameKnownFile', () => false);
+      stub(identity, 'differentKnownFile', () => false);
+      stub(identity, 'untoldFile', () => true);
+      assert.strictEqual(await answer(t.broker.handle('writeFile', ['/data/g', 'Z', 'r+'])), 'ENOENT', 'untold');
+      assert.strictEqual(fs.readFileSync(path.join(t.dirs.data, 'g'), 'utf8'), 'Xbcdef', 'untold: nothing written');
+      assert.strictEqual(await answer(t.broker.handle('writeFile', ['/data/new', 'Z', 'w'])), 'ENOENT', 'untold, a create');
+      // (the create's empty file stays: it is removed only where its
+      // descriptor's /proc/self/fd name is the very file, and a --hardened
+      // server's permission model refuses that look, as under enforce)
+      assert.strictEqual(fs.existsSync(path.join(t.dirs.data, 'new')), true, 'untold, a create: its empty file stays');
+      assert.deepStrictEqual(t.reports, ['escape /data/g', 'escape /data/new'], 'untold: reported as enforce reports it');
+      assert.strictEqual(t.broker.fds.size, 0);
+    } finally {
+      unstub();
+      await t.done();
+    }
+  });
+
+  // (the broker a spawn makes takes --hardened from the server's options,
+  // as every spawn passes them)
+  it('a spawn\'s broker under audit refuses a write it can\'t tell with the server\'s --hardened, and writes it without', async() => {
+    for (const hardened of [true, false]) {
+      const base = tmp.mkdtemp('audit-nofollow-');
+      const mod = path.join(base, 'm');
+      fs.mkdirSync(mod);
+      fs.writeFileSync(path.join(mod, 'package.json'), '{"name": "m"}');
+      fs.mkdirSync(path.join(base, 'store'));
+      const reports = [];
+      const fsb = await createForWorker({name: 'm', mode: 'audit', modulePath: mod, declared: [],
+        options: {moduleDataPath: path.join(base, 'store'), modulePath: base, hardened}, report: (rule, p) => reports.push(`${rule} ${p}`)});
+      try {
+        stub(identity, 'sameKnownFile', () => false);
+        stub(identity, 'differentKnownFile', () => false);
+        stub(identity, 'untoldFile', () => true);
+        assert.strictEqual(await answer(fsb.broker.handle('writeFile', ['/data/new', 'X', 'w'])), hardened ? 'ENOENT' : 'ok', `hardened ${hardened}`);
+        // (the rule that answered: refused as an escape with --hardened,
+        // handed out as unverified without it)
+        assert.deepStrictEqual(reports, [hardened ? 'escape /data/new' : 'unverified /data/new'], `hardened ${hardened}: reported`);
+      } finally {
+        unstub();
+        await fsb.broker.closeAll();
+        await fsb.bridge.close();
+      }
+    }
   });
 
   for (const mode of ['enforce', 'audit']) {
