@@ -1039,9 +1039,18 @@ included. It can also load native addons where the relaunch allows them.
 Under `audit` and `enforce`, with `--hardened`, a module can't start a
 thread the sandbox doesn't hold, and its file calls go through the file
 broker, which makes no link that leads outside the module's own folders.
+Under `audit` with `--hardened`, a module reads outside its own folders
+only countinghouse's installation and the code it depends on, without the
+installation's secrets, and, with the sqlite auth store, the other files
+in that store's folder (by default the folder the server was started
+from). The file broker refuses other modules' folders, the module data
+folder, and the server's stores and configuration, in `audit` as in
+`enforce`. Node's permission model refuses anything else, and that
+refusal may not be logged.
 Under `audit` with `--hardened`, a module gets the reduced `module`, but
 Node's own `Module` stays reachable through its `module` object's
-`constructor`. Its file lookups (`_stat`, `_findPath`, `_readPackage`,
+`constructor`, and the reduced `module`'s `_resolveFilename` is that
+`Module`'s own, not confined. Its file lookups (`_stat`, `_findPath`, `_readPackage`,
 `findPackageJSON`) go past the file broker: they tell whether any path
 exists, and read a `package.json`'s name, type, exports and imports, the
 always-denied files and the protected paths included. They read no other
