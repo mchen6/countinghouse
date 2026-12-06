@@ -336,14 +336,16 @@ describe('fs-broker 50: an operator\'s link that comes back by ".." from a name 
         } finally { await t.done(); }
       });
 
-      for (const [form, target] of [
-        ['a drive-letter', (dirs) => dirs.decl],
-        ['a "\\"-rooted', (dirs) => dirs.decl.slice(2)],
-        ['a relative "\\"', () => '..\\decl']
+      // (the forms Node writes: a drive-letter target as \\?\C:\..., a
+      // relative one with "\"; and a junction, which needs no privilege)
+      for (const [form, target, type] of [
+        ['a drive-letter', (dirs) => dirs.decl, 'dir'],
+        ['a relative "\\"', () => '..\\decl', 'dir'],
+        ['a junction', (dirs) => dirs.decl, 'junction']
       ]) {
         it(`on Windows, ${form} link to the declared folder is followed, a recursive mkdir past it included`, async function() {
           if (!WIN) return this.skip();
-          const t = await setup(this, mode, (dirs) => fs.symlinkSync(target(dirs), path.join(dirs.data, 'win'), 'dir'));
+          const t = await setup(this, mode, (dirs) => fs.symlinkSync(target(dirs), path.join(dirs.data, 'win'), type));
           if (t == null) return this.skip();
           try {
             const {got, reports} = await through(t, 'win');
@@ -357,44 +359,68 @@ describe('fs-broker 50: an operator\'s link that comes back by ".." from a name 
   }
 });
 
-// (a Windows link's target as Windows takes it: text, its ".." included,
-// from the folder holding the link; null for a form it reads by more than
-// its text -- pure, so every platform runs it)
+// (a Windows link's target as Windows takes it, for the forms it takes as
+// text alone; null for any other -- pure, so every platform runs it)
 describe('fs-broker 50: a Windows link target as Windows takes it (winLinkTarget)', () => {
   const at = 'C:\\srv\\m\\data\\l';
-  const cwd = 'C:\\work';
-  it('a drive-letter, a relative and a "\\"-rooted target: the absolute path the text gives', () => {
+  // (every folder on one volume, unless a row says otherwise)
+  const one = async() => 1n;
+  it('a drive-letter and a relative target: the absolute path the text gives', async() => {
     for (const [link, want] of [
       ['C:\\srv\\m\\decl', 'C:\\srv\\m\\decl'],
-      ['c:/srv/m/decl/', 'c:\\srv\\m\\decl'],
+      ['\\\\?\\C:\\srv\\m\\decl', 'C:\\srv\\m\\decl'],
+      ['D:\\x', 'D:\\x'],
       ['..\\decl', 'C:\\srv\\m\\decl'],
+      ['.\\x', 'C:\\srv\\m\\data\\x'],
       ['..\\..\\decl', 'C:\\srv\\decl'],
       ['..\\..\\m\\decl', 'C:\\srv\\m\\decl'],
       ['..\\side\\..\\decl', 'C:\\srv\\m\\decl'],
-      ['../decl', 'C:\\srv\\m\\decl'],
-      ['\\srv\\m\\decl', 'C:\\srv\\m\\decl'],
-      ['\\\\?\\C:\\srv\\m\\decl', 'C:\\srv\\m\\decl'],
-      ['D:\\x', 'D:\\x'],
-      // (a ".." past the drive's root stays at the root, as Windows takes it)
-      ['C:\\..\\..\\x', 'C:\\x'],
-      ['..\\..\\..\\..\\..\\x', 'C:\\x'],
-      ['\\..\\x', 'C:\\x'],
-      // (both separators in one target)
-      ['..\\side/../decl', 'C:\\srv\\m\\decl']
-    ]) assert.strictEqual(winLinkTarget(at, link, cwd), want, link);
+      ['..\\..\\..\\x', 'C:\\x']
+    ]) assert.strictEqual(await winLinkTarget(at, link, one), want, link);
   });
-  it('a form the system reads by more than its text: none', () => {
-    for (const link of ['\\\\server\\share\\decl', '\\\\.\\C:\\decl', '\\\\?\\UNC\\server\\share', '//server/share', 'C:decl',
-      '..\\decl:s', 'C:\\srv\\m\\decl:s', '..\\decl.', '..\\decl ', '..\\con', '..\\NUL.txt']) {
-      assert.strictEqual(winLinkTarget(at, link, cwd), null, link);
-    }
-    assert.strictEqual(winLinkTarget(at, '\\srv\\m\\decl', 'D:\\work'), null, 'a "\\"-rooted target, the process on another drive');
-    assert.strictEqual(winLinkTarget(at, '\\srv\\m\\decl', ''), null, 'a "\\"-rooted target, no current folder');
-    for (const here of ['\\\\srvB\\x', '\\\\srvA\\share\\w']) {
-      assert.strictEqual(winLinkTarget('\\\\srvA\\share\\m\\data\\l', '\\m\\decl', here), null, `a "\\"-rooted target from a link on a share (${here})`);
-    }
-    for (const link of ['\\\\?\\C:\\srv\\m\\data\\..\\decl', '\\\\?\\C:\\srv\\.\\m\\decl', '\\\\?\\C:\\srv\\\\m\\decl']) {
-      assert.strictEqual(winLinkTarget(at, link, cwd), null, `a \\\\?\\ path Windows doesn't normalize: ${link}`);
-    }
+  it('a form the system takes by more than its text, or not at all: none', async() => {
+    for (const link of [
+      // ("\"-rooted: on the link's volume, which the text doesn't name)
+      '\\srv\\m\\decl', '\\..\\x', '\\Device\\HarddiskVolume1\\x', '\\SystemRoot\\x',
+      // (UNC and device paths)
+      '\\\\server\\share\\decl', '\\\\.\\C:\\decl', '\\\\.\\pipe\\x', '\\\\?\\UNC\\server\\share', '//server/share',
+      // (a drive with no "\" after it; a stream; names Windows trims or
+      // reads as a device, at the end or in the middle)
+      'C:decl', '..\\decl:s', 'C:\\srv\\m\\decl:s', '..\\decl.', '..\\decl ', '..\\con', '..\\NUL.txt', '..\\con\\x', '..\\a.\\x',
+      // ("/" anywhere; an empty name)
+      '../decl', 'c:/srv/m/decl', '..\\side/../decl', '..\\\\decl', '..\\decl\\',
+      // (".", ".." or an empty name in an absolute path, either form)
+      'C:\\..\\..\\x', 'C:\\srv\\.\\m\\decl', 'C:\\srv\\\\m\\decl',
+      '\\\\?\\C:\\srv\\m\\data\\..\\decl', '\\\\?\\C:\\srv\\.\\m\\decl', '\\\\?\\C:\\srv\\\\m\\decl',
+      // (a ".." past the drive's root)
+      '..\\..\\..\\..\\x', '..\\..\\..\\..\\..\\x'
+    ]) assert.strictEqual(await winLinkTarget(at, link, one), null, link);
+    // (a link on a share: its folder has no drive letter)
+    assert.strictEqual(await winLinkTarget('\\\\srvA\\share\\m\\data\\l', '..\\decl', one), null, 'a link on a share');
+  });
+  it('a ".." that climbs out of the link\'s volume: none', async() => {
+    // (the link's folder on a volume mounted at C:\srv\m, every folder above
+    // it on another)
+    const mounted = async(p) => (p.toLowerCase().startsWith('c:\\srv\\m') ? 2n : 1n);
+    const asked = [];
+    const noting = async(p) => { asked.push(p); return mounted(p); };
+    assert.strictEqual(await winLinkTarget(at, '..\\decl', noting), 'C:\\srv\\m\\decl', 'climbs to C:\\srv\\m, on the link\'s volume');
+    assert.deepStrictEqual(asked.sort(), ['C:\\srv\\m', 'C:\\srv\\m\\data']);
+    assert.strictEqual(await winLinkTarget(at, '..\\..\\m\\decl', mounted), null, 'climbs to C:\\srv, another volume');
+    assert.strictEqual(await winLinkTarget(at, '..\\..\\..\\x', mounted), null, 'climbs to C:\\, another volume');
+    // (every folder climbed through: C:\srv on the link's volume again, as
+    // a volume mounted at two folders gives, but C:\srv\m between on another)
+    const between = async(p) => (p === 'C:\\srv\\m' ? 3n : 1n);
+    assert.strictEqual(await winLinkTarget(at, '..\\..\\m\\decl', between), null, 'a folder climbed through on another volume');
+    asked.length = 0;
+    assert.strictEqual(await winLinkTarget(at, '..\\..\\m\\decl', async(p) => { asked.push(p); return 1n; }), 'C:\\srv\\m\\decl');
+    assert.deepStrictEqual(asked.sort(), ['C:\\srv', 'C:\\srv\\m', 'C:\\srv\\m\\data'], 'each folder climbed through asked');
+    // (a stat that fails: none)
+    assert.strictEqual(await winLinkTarget(at, '..\\decl', async(p) => (p === 'C:\\srv\\m' ? null : 1n)), null, 'a volume that can\'t be read');
+    // (no climb, or an absolute target: no volume asked)
+    asked.length = 0;
+    assert.strictEqual(await winLinkTarget(at, 'x\\y', noting), 'C:\\srv\\m\\data\\x\\y');
+    assert.strictEqual(await winLinkTarget(at, 'D:\\decl', noting), 'D:\\decl');
+    assert.deepStrictEqual(asked, []);
   });
 });
