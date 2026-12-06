@@ -25,7 +25,13 @@ const vjoin = (...parts) => path.posix.join(...parts);
 // (a link read or a look refused by the test: the stubs are the file's,
 // installed and restored in its hooks; a test only says which paths they
 // refuse, or that file ids are none, cleared after it)
-const refuse = {readlink: null, readlinkTo: null, lstat: null, ids: false, realpath: null, realpathTo: null, stat: null, code: 'EACCES'};
+const refuse = {readlink: null, readlinkTo: null, lstat: null, ids: false, realpath: null, realpathTo: null, stat: null, fold: null, code: 'EACCES'};
+// (refuse.fold: a volume that folds names, emulated -- the path a name in
+// another case is looked at by, or null)
+const folded = (p) => {
+  const q = refuse.fold != null ? refuse.fold(String(p)) : null;
+  return q != null ? q : p;
+};
 // (the host paths symlink and link were asked of the system at, this test)
 const reached = [];
 
@@ -67,11 +73,11 @@ describe('fs-broker 48: a read-only root inside a writable root is pinned there'
       const at = String(p);
       if (refuse.realpath != null && refuse.realpath(at)) throw Object.assign(new Error(`refused by the test: ${at}`), {code: refuse.code});
       const to = refuse.realpathTo != null ? refuse.realpathTo(at) : null;
-      return to != null ? to : real.realpath.call(fsp, p, ...rest);
+      return to != null ? to : real.realpath.call(fsp, folded(p), ...rest);
     };
     fsp.stat = async(p, ...rest) => {
       if (refuse.stat != null && refuse.stat(String(p))) throw Object.assign(new Error(`refused by the test: ${p}`), {code: 'EACCES'});
-      return real.stat.call(fsp, p, ...rest);
+      return real.stat.call(fsp, folded(p), ...rest);
     };
     fsp.symlink = (target, p, ...rest) => { reached.push(String(p)); return real.symlink.call(fsp, target, p, ...rest); };
     fsp.link = (from, p, ...rest) => { reached.push(String(p)); return real.link.call(fsp, from, p, ...rest); };
@@ -85,7 +91,7 @@ describe('fs-broker 48: a read-only root inside a writable root is pinned there'
     };
     fsp.lstat = async(p, ...rest) => {
       if (refuse.lstat != null && refuse.lstat(String(p))) throw Object.assign(new Error(`refused by the test: ${p}`), {code: refuse.code});
-      return real.lstat.call(fsp, p, ...rest);
+      return real.lstat.call(fsp, folded(p), ...rest);
     };
   });
   afterEach(() => {
@@ -96,6 +102,7 @@ describe('fs-broker 48: a read-only root inside a writable root is pinned there'
     refuse.realpath = null;
     refuse.realpathTo = null;
     refuse.stat = null;
+    refuse.fold = null;
     refuse.code = 'EACCES';
     reached.length = 0;
   });
@@ -423,6 +430,310 @@ describe('fs-broker 48: a read-only root inside a writable root is pinned there'
           assert.deepStrictEqual(ns.refusedAtStart, [{path: vjoin(declaredAs(ol), 'x/vendor'),
             reason: `is inside ${owSpelled}, which the module can write, and isn't there yet: create it before starting`}]);
         } finally { await t.done(); }
+      });
+
+      // (a writable root not there at start, declared through an operator's
+      // link or, where the volume folds names, in another case than its
+      // folders': placed where it would be made, by the real path of its
+      // nearest folder that is there, so it holds an inner root there, and
+      // the module can make it and write in it by its name)
+      it('a writable root not there yet, declared through an operator\'s link, holds an inner root where it would be made', async function() {
+        const t = await setup(this, mode, [], () => {});
+        if (t == null) return;
+        const base = path.dirname(t.W);
+        const ol = path.join(base, 'ol');
+        const owVia = vjoin(declaredAs(ol), 'ow');
+        const vendor = vjoin(declaredAs(base), 'ow/x/vendor');
+        try {
+          if (!hostLink(this, base, ol)) return;
+          const ns = createNamespace({moduleRoot: t.dirs.app, dataDir: t.dirs.data, tmpDir: t.dirs.tmp, mode,
+            declared: [{path: owVia, access: 'rw'}, {path: vendor, access: 'r'}], protectedPaths: []});
+          await ns.prepare();
+          assert.deepStrictEqual(ns.refusedAtStart, [{path: vendor,
+            reason: `is inside ${owVia}, which the module can write, and isn't there yet: create it before starting`}]);
+        } finally { await t.done(); }
+      });
+
+      it('a writable root not there yet, declared through an operator\'s link, can be made and written by its name', async function() {
+        const t = await setup(this, mode, [], () => {});
+        if (t == null) return;
+        const base = path.dirname(t.W);
+        const ol = path.join(base, 'ol');
+        const owVia = vjoin(declaredAs(ol), 'ow');
+        let broker = null;
+        try {
+          if (!hostLink(this, base, ol)) return;
+          const ns = createNamespace({moduleRoot: t.dirs.app, dataDir: t.dirs.data, tmpDir: t.dirs.tmp, mode,
+            declared: [{path: owVia, access: 'rw'}], protectedPaths: []});
+          await ns.prepare();
+          const reports = [];
+          broker = new FsBroker({name: 'm', mode, namespace: ns, cwd: '/', report: (rule, target) => reports.push(`${rule} ${target}`)});
+          assert.deepStrictEqual([await answer(broker.handle('mkdir', [owVia])), await answer(broker.handle('writeFile', [`${owVia}/f`, 'module', 'w', 0o666]))], ['ok', 'ok']);
+          assert.strictEqual(fs.readFileSync(path.join(base, 'ow', 'f'), 'utf8'), 'module');
+          assert.deepStrictEqual(reports, []);
+        } finally {
+          if (broker != null) await broker.closeAll();
+          await t.done();
+        }
+      });
+
+      // (W/l -> ro, a link in W: one the module could have made in W/a and
+      // moved to W/l before this start. Placed through it, the writable
+      // root would be W/ro/cache, in the read-only root: kept as written, it
+      // stays closed)
+      it('a writable root not there yet, declared through a link in a root the module can write, stays closed: nothing lands in the read-only root it leads to', async function() {
+        const t = await setup(this, mode, [['ro', 'r']], (W) => {
+          fs.mkdirSync(path.join(W, 'ro'));
+          fs.writeFileSync(path.join(W, 'ro', 'keep'), 'operator');
+          try { fs.symlinkSync('ro', path.join(W, 'l'), 'dir'); } catch (e) { if (WIN && (e.code === 'EPERM' || e.code === 'EACCES')) return false; throw e; }
+        });
+        if (t == null) return this.skip();
+        const cache = vjoin(t.V, 'l/cache');
+        let broker = null;
+        try {
+          const ns = createNamespace({moduleRoot: t.dirs.app, dataDir: t.dirs.data, tmpDir: t.dirs.tmp, mode,
+            declared: [{path: t.V, access: 'rw'}, {path: vjoin(t.V, 'ro'), access: 'r'}, {path: cache, access: 'rw'}], protectedPaths: []});
+          await ns.prepare();
+          assert.deepStrictEqual([ns.refused, ns.refusedAtStart], [[], []]);
+          assert.strictEqual(ns.roots.find((r) => r.host === cache).real, path.join(t.W, 'l', 'cache'), 'kept as written');
+          const reports = [];
+          broker = new FsBroker({name: 'm', mode, namespace: ns, cwd: '/', report: (rule, target) => reports.push(`${rule} ${target}`)});
+          const got = {mkdir: await answer(broker.handle('mkdir', [cache, {recursive: true}])), writeFile: await answer(broker.handle('writeFile', [`${cache}/f`, 'module', 'w', 0o666])), reports};
+          // (mkdir -p walks W's way, past the link: a write in the read-only
+          // root; the write by the root's own name leads out of it)
+          assert.deepStrictEqual(got, mode === 'enforce' ?
+            {mkdir: 'EROFS', writeFile: 'ENOENT', reports: [`readonly ${cache}`, `escape ${cache}/f`]} :
+            {mkdir: 'EACCES', writeFile: 'EACCES', reports: [`denied ${cache}`, `escape ${cache}/f`, `denied ${cache}/f`]});
+          assert.deepStrictEqual(fs.readdirSync(path.join(t.W, 'ro')), ['keep'], 'nothing made in the read-only root');
+        } finally {
+          if (broker != null) await broker.closeAll();
+          await t.done();
+        }
+      });
+
+      // (through a link to nothing: where it would be made is past the
+      // link, which only a walk says, and the module makes nothing there)
+      // (a protected path is placed the same way: one not there, named
+      // through an operator's link, overlaps a writable root where it would
+      // be made; one with a ".." after a link is where the kernel takes it)
+      it('a protected path not there, named through an operator\'s link, overlaps a writable root where it would be made', async function() {
+        const t = await setup(this, mode, [], () => {});
+        if (t == null) return;
+        const base = path.dirname(t.W);
+        const ol = path.join(base, 'ol');
+        try {
+          if (!hostLink(this, t.W, ol)) return;
+          const keys = path.join(ol, 'keys');
+          const ns = createNamespace({moduleRoot: t.dirs.app, dataDir: t.dirs.data, tmpDir: t.dirs.tmp, mode,
+            declared: [{path: t.V, access: 'rw'}], protectedPaths: [keys]});
+          await ns.prepare();
+          assert.deepStrictEqual(ns.refused, [{path: t.V, reason: `overlaps countinghouse's ${keys}`}]);
+        } finally { await t.done(); }
+      });
+
+      // (POSIX takes a ".." after the link it follows: W/deep/keys, in W.
+      // Windows takes it as text before any link, as Node hands the system
+      // the path: base\keys, beside W -- so there the folder declared at
+      // base/keys overlaps it, and W doesn't)
+      it('a protected path with a ".." after a link is placed where the system takes it', async function() {
+        const t = await setup(this, mode, [], (W) => { fs.mkdirSync(path.join(W, 'deep', 'x'), {recursive: true}); });
+        if (t == null) return;
+        const base = path.dirname(t.W);
+        const ln = path.join(base, 'ln');
+        try {
+          if (!hostLink(this, path.join(t.W, 'deep', 'x'), ln)) return;
+          fs.mkdirSync(path.join(t.W, 'deep', 'keys'));
+          fs.mkdirSync(path.join(base, 'keys'));
+          const keys = `${ln}${path.sep}..${path.sep}keys`;
+          const beside = vjoin(declaredAs(base), 'keys');
+          const ns = createNamespace({moduleRoot: t.dirs.app, dataDir: t.dirs.data, tmpDir: t.dirs.tmp, mode,
+            declared: [{path: t.V, access: 'rw'}, {path: beside, access: 'rw'}], protectedPaths: [keys]});
+          await ns.prepare();
+          assert.deepStrictEqual(ns.refused, [{path: WIN ? beside : t.V, reason: `overlaps countinghouse's ${keys}`}]);
+        } finally { await t.done(); }
+      });
+
+      // (a path not there, placed past a link, clashes where it is written
+      // too: lib -> usr/lib, and usr/lib/ssl/certs -> etc/ssl/certs, as on
+      // a merged-usr host)
+      it('a path not there, placed past a link, still overlaps a protected path, or a declared folder, by its spelling: either way round', async function() {
+        const t = await setup(this, mode, [], () => {});
+        if (t == null) return;
+        const base = path.dirname(t.W);
+        try {
+          fs.mkdirSync(path.join(base, 'usr', 'lib', 'ssl'), {recursive: true});
+          fs.mkdirSync(path.join(base, 'etc', 'ssl', 'certs'), {recursive: true});
+          if (!hostLink(this, path.join(base, 'usr', 'lib'), path.join(base, 'lib'))) return;
+          if (!hostLink(this, path.join(base, 'etc', 'ssl', 'certs'), path.join(base, 'usr', 'lib', 'ssl', 'certs'))) return;
+          const lib = path.join(base, 'lib');
+          const zz = path.join(base, 'usr', 'lib', 'ssl', 'certs', 'zz-missing');
+          const got = [];
+          for (const [protectedPath, declared] of [[lib, {path: declaredAs(zz), access: 'rw'}], [zz, {path: vjoin(declaredAs(lib), 'ssl'), access: 'r'}]]) {
+            const ns = createNamespace({moduleRoot: t.dirs.app, dataDir: t.dirs.data, tmpDir: t.dirs.tmp, mode, declared: [declared], protectedPaths: [protectedPath]});
+            await ns.prepare();
+            got.push(ns.refused);
+          }
+          assert.deepStrictEqual(got, [[{path: declaredAs(zz), reason: `overlaps countinghouse's ${lib}`}],
+            [{path: vjoin(declaredAs(lib), 'ssl'), reason: `overlaps countinghouse's ${zz}`}]]);
+        } finally { await t.done(); }
+      });
+
+      it('a writable root not there yet, declared through a link to nothing or as one, stays closed: neither made nor written', async function() {
+        const t = await setup(this, mode, [], () => {});
+        if (t == null) return;
+        const base = path.dirname(t.W);
+        const dl = path.join(base, 'dl');
+        const owVia = vjoin(declaredAs(dl), 'ow');
+        const owLink = vjoin(declaredAs(base), 'owl');
+        let broker = null;
+        try {
+          if (!hostLink(this, path.join(base, 'nowhere'), dl)) return;
+          if (!hostLink(this, path.join(base, 'nowhere2'), path.join(base, 'owl'))) return;
+          const ns = createNamespace({moduleRoot: t.dirs.app, dataDir: t.dirs.data, tmpDir: t.dirs.tmp, mode,
+            declared: [{path: owVia, access: 'rw'}, {path: owLink, access: 'rw'}], protectedPaths: []});
+          await ns.prepare();
+          broker = new FsBroker({name: 'm', mode, namespace: ns, cwd: '/', report: () => {}});
+          // (refused, or the kernel's own failure through the link: never made)
+          const got = {};
+          for (const at of [owVia, owLink]) {
+            got[at] = [await answer(broker.handle('mkdir', [at, {recursive: true}])), await answer(broker.handle('writeFile', [`${at}/f`, 'module', 'w', 0o666]))];
+          }
+          assert.ok(Object.values(got).every((a) => a.every((x) => x === 'ENOENT' || x === 'EACCES')), JSON.stringify(got));
+          assert.ok(!fs.existsSync(path.join(base, 'nowhere')) && !fs.existsSync(path.join(base, 'nowhere2')), 'nothing made');
+        } finally {
+          if (broker != null) await broker.closeAll();
+          await t.done();
+        }
+      });
+
+      it('a writable root not there yet, declared in another case than its folder\'s where the volume folds names, holds an inner root and can be made', async function() {
+        const t = await setup(this, mode, [], () => {});
+        if (t == null) return;
+        const base = path.dirname(t.W);
+        if (!fs.existsSync(path.join(base, 'w'))) return this.skip(); // (a volume that tells cases apart: emulated below)
+        const owOther = vjoin(declaredAs(base), 'w/ow');
+        const vendor = vjoin(t.V, 'ow/x/vendor');
+        let broker = null;
+        try {
+          const ns = createNamespace({moduleRoot: t.dirs.app, dataDir: t.dirs.data, tmpDir: t.dirs.tmp, mode,
+            declared: [{path: owOther, access: 'rw'}, {path: vendor, access: 'r'}], protectedPaths: []});
+          await ns.prepare();
+          assert.deepStrictEqual(ns.refusedAtStart, [{path: vendor,
+            reason: `is inside ${owOther}, which the module can write, and isn't there yet: create it before starting`}]);
+          const alone = createNamespace({moduleRoot: t.dirs.app, dataDir: t.dirs.data, tmpDir: t.dirs.tmp, mode,
+            declared: [{path: owOther, access: 'rw'}], protectedPaths: []});
+          await alone.prepare();
+          broker = new FsBroker({name: 'm', mode, namespace: alone, cwd: '/', report: () => {}});
+          assert.strictEqual(await answer(broker.handle('mkdir', [owOther])), 'ok');
+          assert.ok(fs.existsSync(path.join(t.W, 'ow')), 'made in W');
+        } finally {
+          if (broker != null) await broker.closeAll();
+          await t.done();
+        }
+      });
+
+      // (the same, on any volume: W's name in another case looked at as W)
+      it('a writable root not there yet, declared in another case than its folder\'s, holds an inner root where it would be made (a folding volume, emulated)', async function() {
+        const t = await setup(this, mode, [], () => {});
+        if (t == null) return;
+        const base = path.dirname(t.W);
+        const other = path.join(base, 'w');
+        const owOther = vjoin(declaredAs(base), 'w/ow');
+        const vendor = vjoin(t.V, 'ow/x/vendor');
+        try {
+          refuse.fold = (p) => ((p === other || p.startsWith(`${other}${path.sep}`)) ? t.W + p.slice(other.length) : null);
+          const ns = createNamespace({moduleRoot: t.dirs.app, dataDir: t.dirs.data, tmpDir: t.dirs.tmp, mode,
+            declared: [{path: owOther, access: 'rw'}, {path: vendor, access: 'r'}], protectedPaths: []});
+          await ns.prepare();
+          refuse.fold = null;
+          assert.deepStrictEqual(ns.refusedAtStart, [{path: vendor,
+            reason: `is inside ${owOther}, which the module can write, and isn't there yet: create it before starting`}]);
+          // (placed by W's real path, the folded name's)
+          assert.deepStrictEqual(ns.roots.filter((r) => r.vroot === owOther).map((r) => r.real), [path.join(t.W, 'ow')]);
+        } finally { await t.done(); }
+      });
+
+      // (a path resolved on a drive written in lower case, as the working
+      // directory's can be: the walk goes on in the case realpath gives, so
+      // names the permission model refuses above a writable root don't make
+      // the root look reached by another way)
+      it('an inner root below names the permission model refuses, on a drive written in lower case, is walked on and pinned (Windows)', async function() {
+        if (!WIN) return this.skip(); // (drives: Windows' rules)
+        const t = await setup(this, mode, [], (W) => { fs.mkdirSync(path.join(W, 'x', 'vendor'), {recursive: true}); });
+        if (t == null) return;
+        const lower = (p) => p[0].toLowerCase() + p.slice(1);
+        const W = t.W.toUpperCase();
+        const above = (p) => {
+          const q = p.toUpperCase();
+          return q !== W && W.startsWith(q.endsWith('\\') ? q : `${q}\\`);
+        };
+        try {
+          refuse.code = 'ERR_ACCESS_DENIED';
+          refuse.lstat = above;
+          refuse.realpath = above;
+          const ns = createNamespace({moduleRoot: t.dirs.app, dataDir: t.dirs.data, tmpDir: t.dirs.tmp, mode,
+            declared: [{path: lower(t.W), access: 'rw'}, {path: lower(path.join(t.W, 'x', 'vendor')), access: 'r'}], protectedPaths: []});
+          await ns.prepare();
+          refuse.lstat = null;
+          refuse.realpath = null;
+          assert.deepStrictEqual(ns.refusedAtStart, []);
+          assert.ok(ns.pinned.some((n) => n.place.toUpperCase() === path.join(t.W, 'x').toUpperCase()), 'x pinned');
+        } finally { await t.done(); }
+      });
+
+      // (the --hardened record keeps a path as it was handed over: a root
+      // written with the drive in the other case finds it too -- Windows'
+      // rules emulated, the record stubbed, so this runs everywhere)
+      describe('the --hardened record, stubbed', () => {
+        const known = require('../../lib/hardened-realpaths');
+        const record = {'C:\\srv\\w': 'C:\\real\\w', 'd:\\srv\\v': 'D:\\real\\v'};
+        let was = null;
+        before(() => {
+          was = {has: known.has, realpathSync: known.realpathSync};
+          known.has = (p) => Object.prototype.hasOwnProperty.call(record, p);
+          known.realpathSync = (p) => record[p];
+        });
+        after(() => {
+          known.has = was.has;
+          known.realpathSync = was.realpathSync;
+        });
+
+        it('a root the --hardened record holds is found there by either case of its drive letter (Windows\' rules, emulated)', async() => {
+          const ns = createNamespace({moduleRoot: 'C:\\srv\\app', dataDir: 'C:\\srv\\data', tmpDir: 'C:\\srv\\tmp', mode, platform: 'win32',
+            declared: [{path: 'c:\\srv\\w', access: 'rw'}, {path: 'D:\\srv\\v', access: 'r'}], protectedPaths: []});
+          await ns.prepare();
+          assert.deepStrictEqual(['c:\\srv\\w', 'D:\\srv\\v'].map((h) => ns.roots.find((r) => r.host === h).real), ['C:\\real\\w', 'D:\\real\\v']);
+        });
+      });
+
+      // (a namespace whose paths are in another form than the host's, as the tests build:
+      // the host answers in its own form, which is no place for a path in
+      // the other's, so a path not there is kept as written, as before --
+      // the host's answers emulated, so this runs everywhere)
+      describe('a namespace for another system than the host\'s, the host\'s answers stubbed', () => {
+        const other = WIN ? {platform: 'linux', top: '/', base: '/m/', answer: 'C:\\'} : {platform: 'win32', top: 'D:\\', base: 'D:\\m\\', answer: '/'};
+        const at = (n) => other.base + n;
+        let was = null;
+        before(() => {
+          was = {realpath: fsp.realpath, lstat: fsp.lstat};
+          const gone = (q) => Promise.reject(Object.assign(new Error(`ENOENT, stubbed: ${q}`), {code: 'ENOENT'}));
+          const ours = (q) => typeof(q) === 'string' && (q.startsWith(other.base) || q === other.base.slice(0, -1));
+          fsp.realpath = (q, ...rest) => (q === other.top ? Promise.resolve(other.answer) : ours(q) ? gone(q) : was.realpath(q, ...rest));
+          fsp.lstat = (q, ...rest) => (ours(q) ? gone(q) : was.lstat(q, ...rest));
+        });
+        after(() => {
+          fsp.realpath = was.realpath;
+          fsp.lstat = was.lstat;
+        });
+
+        it('a root not there is kept as written, not placed by the host\'s answer for a folder above it', async() => {
+          const ns = createNamespace({moduleRoot: at('mod'), dataDir: at('data'), tmpDir: at('tmp'), mode, platform: other.platform,
+            declared: [{path: at('w'), access: 'rw'}], protectedPaths: []});
+          await ns.prepare();
+          assert.deepStrictEqual([ns.refused, ns.refusedAtStart, ns.pinned], [[], [], []]);
+          assert.deepStrictEqual(ns.roots.map((r) => r.real), [at('mod'), at('data'), at('tmp'), at('w')]);
+          assert.strictEqual((ns.rootForReal(`${at('data')}${other.base.slice(-1)}x`) || {}).name, 'data');
+        });
       });
 
       // (outside every writable root, a walk that couldn't be finished may
@@ -940,10 +1251,12 @@ describe('fs-broker 48: a read-only root inside a writable root is pinned there'
     } else if (seen[0] === 'seen' && seen[2] === 'ERR_ACCESS_DENIED') {
       branch = 'lstat seen, readlink refused';
       // (the names above it seen: the operator's link, unread, fails the
-      // walk; the link out/olk, granted, is followed outside W, so starts)
+      // walk; one not there below it is placed by realpath, which follows
+      // the link, inside W; the link out/olk, granted, is followed outside
+      // W, so starts)
       const unread = `the link ${ln} can't be read (ERR_ACCESS_DENIED)`;
       const inW = `is inside ${w}, which the module can write, and its path can't be checked: ${unread}`;
-      expected = [{path: through, reason: inW}, {path: none, reason: blind(unread)}, {path: lk, reason: inW}];
+      expected = [{path: through, reason: inW}, {path: none, reason: inW}, {path: lk, reason: inW}];
     } else assert.fail(`the permission model's answers for an operator's link not granted, lstat, realpath and readlink: ${JSON.stringify(seen)}`);
     // (in both modes, audit saying what enforce refuses)
     for (const mode of ['enforce', 'audit']) {
