@@ -217,6 +217,17 @@ const ATTEMPTS = {
     const has = (m) => ['_stat', '_findPath', 'findPackageJSON'].map((k) => (typeof(m[k]) === 'function' ? k : '-')).join(',');
     throw Object.assign(new Error('statics'), {code: `${has(require('module'))}|${has(process.getBuiltinModule('module'))}`});
   },
+  // the reduced module's resolver as resolve-from calls it: a parent made
+  // from a directory, its lookup paths from _nodeModulePaths; the file it
+  // names is the answer
+  // (as a module, or resolve-from, calls it: a parent with its filename and
+  // lookup paths, and a request with no extension)
+  reducedResolve:   () => {
+    const M = require('module');
+    const parent = {id: __filename, filename: __filename, paths: M._nodeModulePaths(__dirname)};
+    const found = M._resolveFilename(`./${require('path').basename(__filename, '.js')}`, parent, false);
+    throw Object.assign(new Error('resolved'), {code: require('path').basename(found)});
+  },
   child_process:    () => require('child_process'),
   sqlite:           () => require('node:sqlite'),
   nodeTest:         () => require('node:test'),
@@ -299,8 +310,8 @@ const ATTEMPTS = {
   request:          (arg) => new Promise((resolve, reject) => {
     CHUtil.request({url: arg, timeout: 2000}, (err) => (err != null && /module sandbox/.test(err.message) ? reject(err) : resolve()));
   }),
-  requestUri:       () => new Promise((resolve, reject) => {
-    CHUtil.request({url: 'http://allowed.example.test/', uri: 'http://127.0.0.1:1/', timeout: 2000}, (err) => (err != null && /module sandbox/.test(err.message) ? reject(err) : resolve()));
+  requestUri:       (arg) => new Promise((resolve, reject) => {
+    CHUtil.request({url: 'http://allowed.example.test/', uri: arg || 'http://127.0.0.1:1/', timeout: 2000}, (err) => (err != null && /module sandbox/.test(err.message) ? reject(err) : resolve()));
   }),
   createRequireDir: () => require('module').createRequire(require('path').join(__dirname, '/'))('./attempt.js'),
   requestHar:       () => new Promise((resolve, reject) => {

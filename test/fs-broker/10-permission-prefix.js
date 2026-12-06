@@ -210,12 +210,14 @@ describe('fs-broker 10: permission grants that share a prefix', function() {
     fs.writeFileSync(path.join(mod, 'package.json'), '{"name": "m"}');
     fs.writeFileSync(path.join(tmpInside, 'keep.js'), 'module.exports = 1;');
     let code = null;
+    let message = null;
     try {
       const fsb = await createForWorker({name: 'm', mode: 'audit', modulePath: mod, declared: [],
         options: {moduleDataPath: path.join(mod, 'store'), modulePath: base, hardened: true}, report: () => {}});
       await fsb.bridge.close();
-    } catch (e) { code = e.code; }
-    assert.strictEqual(code, 'MODULE_SANDBOX_REFUSED');
+    } catch (e) { code = e.code; message = String(e.message); }
+    assert.strictEqual(code, 'MODULE_SANDBOX_REFUSED', message);
+    assert.ok(/^the module's \/(data|tmp) \(.*\) and its own code overlap/.test(message), message);
     assert.ok(fs.existsSync(path.join(tmpInside, 'keep.js')), 'the module\'s own file was emptied before the refusal');
   });
 
@@ -242,11 +244,13 @@ describe('fs-broker 10: permission grants that share a prefix', function() {
     await again.bridge.close();
     assert.ok(said.some(([rule]) => rule === 'links'), JSON.stringify(said));
     let code = null;
+    let message = null;
     try {
       const fsb = await spawn('audit', true, []);
       await fsb.bridge.close();
-    } catch (e) { code = e.code; }
-    assert.strictEqual(code, 'MODULE_SANDBOX_REFUSED');
+    } catch (e) { code = e.code; message = String(e.message); }
+    assert.strictEqual(code, 'MODULE_SANDBOX_REFUSED', message);
+    assert.ok(/^links that could lead outside the module's data .*held\.txt/.test(message), message);
   });
 
   // (under audit the same overlap is said, and the /tmp never emptied: it

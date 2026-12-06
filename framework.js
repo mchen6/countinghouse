@@ -669,8 +669,9 @@ if (options.hardened === true) {
       'such as threads and child processes; native code; process.binding; taking over a descriptor; listening on a Unix socket or named pipe; ' +
       'sending signals; diagnostic reports; ' +
       'compile caches; loader hooks). Writes outside a module\'s own folders are refused under audit as under enforce, except a write on ' +
-      'a volume with no file ids that can\'t be checked, which is allowed and reported; everything else, ' +
-      'apart from the runtime\'s own Redis, is reported and allowed.');
+      'a volume with no file ids that can\'t be checked, which is allowed and reported. The always-denied files, the runtime\'s ' +
+      'own Redis among them, stay refused, and a module whose folders overlap in a way enforce refuses doesn\'t start; ' +
+      'everything else is reported and allowed.');
   }
 }
 

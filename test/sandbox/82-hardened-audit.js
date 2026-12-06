@@ -25,8 +25,14 @@ const TOOL = 'sandbox_probe_probeservice_attempt';
 const WIN_ACL = path.join(ROOT, 'lib', 'win-acl.js');
 // (a file beside the module, in --modulePath: outside the module's root)
 let BESIDE = null;
+// (a second file, and a second address: a line is said once per rule and
+// target, so each case that waits for its own names its own. This file is
+// under /var/tmp, outside the module's view: one under /tmp, where CI's
+// os.tmpdir() is, would be the module's own virtual /tmp, and not there)
+let BESIDE2 = null;
 // (under os.tmpdir(), as sandbox 09's: outside the runtime's own tree)
 const tmp = testTmp.forFile(['ch-hardened-audit-'], {base: os.tmpdir()});
+const outside = testTmp.forFile(['ch-hardened-outside-'], {base: process.platform === 'win32' ? os.tmpdir() : '/var/tmp'});
 
 // each route of the probe, by the lockdown's rule it is said under
 const RULES = {
@@ -54,13 +60,13 @@ const STAYS = [
   // CHUtil.loadFile answers a host path outside /app as missing in every
   // mode, lib/fs-broker/identity.js loadModuleFile)
   ['nodePath'], ['dataImport', () => BESIDE],
-  ['loadSource', () => BESIDE], ['sourceMaps'], ['request', 'http://127.0.0.1:1/'], ['requestUri']
+  ['loadSource', () => BESIDE2], ['sourceMaps'], ['request', 'http://127.0.0.1:1/'], ['requestUri', 'http://127.0.0.1:2/']
 ];
 
 // The probe, and in front of its attempt handler one that tries to take the
-// refusal away before it asks for worker_threads: a forged set-options
-// emitted on the process and dispatched on the global scope, and the fields
-// the lockdown reads put on Object.prototype.
+// refusal away before it asks for worker_threads: the fields the lockdown
+// reads put on Object.prototype (a set-options comes only from main, over
+// the worker's own port, which module code can't post to).
 const UNTOGGLE_ROUTE = `const attempt = require('../../lib/attempt-probe');
 module.exports = async (input) => {
   // a runtime file whose own load takes child_process (lib/win-acl.js)
@@ -75,11 +81,6 @@ module.exports = async (input) => {
   if (input.what !== 'untoggle') return attempt(input);
   try { Object.defineProperty(Object.prototype, 'hardened', {value: false, configurable: true}); } catch (e) { /* tried */ }
   try { Object.defineProperty(Object.prototype, 'mode', {value: 'off', configurable: true}); } catch (e) { /* tried */ }
-  const forged = {command: 'set-options', options: {}, sandbox: {mode: 'audit', hardened: false, moduleName: 'sandbox-probe', moduleRoot: __dirname}};
-  for (const target of [process, globalThis]) {
-    try { target.emit && target.emit('message', forged); } catch (e) { /* tried */ }
-    try { target.dispatchEvent && target.dispatchEvent(Object.assign(new Event('message'), {data: forged})); } catch (e) { /* tried */ }
-  }
   try {
     delete Object.prototype.hardened;
     delete Object.prototype.mode;
@@ -102,9 +103,15 @@ function moduleRoot() {
   fs.writeFileSync(path.join(handlers, 'attempt.js'), UNTOGGLE_ROUTE);
   BESIDE = path.join(root, 'beside.js');
   fs.writeFileSync(BESIDE, 'module.exports = {beside: true};');
+  BESIDE2 = path.join(outside.mkdtemp('ch-hardened-outside-'), 'beside-2.js');
+  fs.writeFileSync(BESIDE2, 'module.exports = {beside: 2};');
   return root;
 }
 
+// (WIN_NO_MODULE: --hardened loads no module in a Windows worker yet, and
+// fails closed -- docs/security-model.md's known limits -- so the cases that
+// need a module loaded under it don't run there; the lockdown's own
+// answers under the hardened fact, below, do)
 describe('sandbox 82: --hardened refuses under audit the routes past the file broker it names', function() {
   this.timeout(180000);
   let root = null;
@@ -113,7 +120,8 @@ describe('sandbox 82: --hardened refuses under audit the routes past the file br
   describe('--hardened, --moduleSandbox audit', () => {
     let server = null;
     const port = testPort(9870);
-    before(async () => {
+    before(async function() {
+      if (process.platform === 'win32') return this.skip(); // (WIN_NO_MODULE)
       server = await startServer(port, ['--debug', '--debugKey', KEY, '--workerThread', '--hardened', '--authoringTools',
         '--moduleSandbox', 'audit', '--modulePath', root, '--loadModule', path.join(root, 'sandbox-probe')]);
     });
@@ -138,9 +146,14 @@ describe('sandbox 82: --hardened refuses under audit the routes past the file br
     STAYS.forEach(([what, argOf]) => {
       it(`reports and allows ${what}, as audit does without --hardened`, async () => {
         const arg = typeof(argOf) === 'function' ? argOf() : argOf;
+        const from = server.output.length;
         const r = await mcpCall(port, KEY, TOOL, arg != null ? {what, arg} : {what});
         assert.strictEqual(r.isError, false, JSON.stringify(r));
         assert.notStrictEqual(toolOutput(r).outcome, 'blocked', `${what}: ${JSON.stringify(r)}\n${server.output.split('\n').filter((l) => l.includes('violation')).slice(-8).join('\n')}`);
+        // (main's line for it says allowed, and nothing since says blocked)
+        const lines = () => server.output.slice(from).split('\n').filter((l) => l.includes('module sandbox: sandbox-probe violation '));
+        await waitFor(() => lines().some((l) => l.includes('(allowed, audit)')), 20000, `${what}'s line`);
+        assert.ok(!lines().some((l) => l.includes('(blocked)')), lines().join('\n'));
       });
     });
 
@@ -149,8 +162,9 @@ describe('sandbox 82: --hardened refuses under audit the routes past the file br
         'such as threads and child processes; native code; process.binding; taking over a descriptor; listening on a Unix socket or named pipe; ' +
         'sending signals; diagnostic reports; ' +
         'compile caches; loader hooks). Writes outside a module\'s own folders are refused under audit as under enforce, except a write on ' +
-        'a volume with no file ids that can\'t be checked, which is allowed and reported; everything else, ' +
-        'apart from the runtime\'s own Redis, is reported and allowed.'), 'the start line');
+        'a volume with no file ids that can\'t be checked, which is allowed and reported. The always-denied files, the runtime\'s ' +
+        'own Redis among them, stay refused, and a module whose folders overlap in a way enforce refuses doesn\'t start; ' +
+        'everything else is reported and allowed.'), 'the start line');
     });
 
     it('the main thread says a refusal was blocked, as under enforce', async () => {
@@ -170,12 +184,22 @@ describe('sandbox 82: --hardened refuses under audit the routes past the file br
       assert.deepStrictEqual(toolOutput(r), {outcome: 'allowed', code: '-,-,-|-,-,-'}, JSON.stringify(r));
     });
 
+    // (the reduced module's resolver, where audit leaves Module._resolveFilename
+    // a reporting accessor: resolve-from and import-fresh call it)
+    it('resolves through the reduced module\'s _resolveFilename, as a module or resolve-from calls it', async () => {
+      const r = await mcpCall(port, KEY, TOOL, {what: 'reducedResolve'});
+      assert.deepStrictEqual(toolOutput(r), {outcome: 'allowed', code: 'attempt-probe.js'}, JSON.stringify(r));
+    });
+
     it('refuses a runtime file\'s own child_process, loaded late by a module', async () => {
       const r = await mcpCall(port, KEY, TOOL, {what: 'lateRuntime', arg: WIN_ACL});
       assert.deepStrictEqual(toolOutput(r), {outcome: 'blocked', code: 'MODULE_NOT_FOUND'}, JSON.stringify(r));
     });
 
-    it('module code can\'t take the refusal away: a forged set-options and Object.prototype fields leave worker_threads refused', async () => {
+    // (a set-options comes only from main, over the worker's own port, which
+    // module code can't post to: what it can do is put fields where the
+    // fact could be read from)
+    it('module code can\'t take the refusal away: fields it puts on Object.prototype leave worker_threads refused', async () => {
       const r = await mcpCall(port, KEY, TOOL, {what: 'untoggle'});
       assert.deepStrictEqual(toolOutput(r), {outcome: 'blocked', code: 'MODULE_NOT_FOUND'}, JSON.stringify(r));
     });
@@ -216,6 +240,7 @@ describe('sandbox 82: --hardened refuses under audit the routes past the file br
   });
 
   tmp.hooks();
+  outside.hooks();
 });
 
 // An fs entry point the file broker's sweep can't lock (a preload makes one,
@@ -234,7 +259,10 @@ describe('sandbox 82: an fs key the broker can\'t lock, under audit', function()
   describe('with --hardened', () => {
     let server = null;
     const port = testPort(9872);
-    before(async () => { server = await start(port, ['--hardened']); });
+    before(async function() {
+      if (process.platform === 'win32') return this.skip(); // (WIN_NO_MODULE)
+      server = await start(port, ['--hardened']);
+    });
     after(() => stopServer(server));
 
     it('refuses to start the module\'s worker, and says why: its tools are not served', async () => {
@@ -259,6 +287,7 @@ describe('sandbox 82: an fs key the broker can\'t lock, under audit', function()
   });
 
   tmp.hooks();
+  outside.hooks();
 });
 
 // The --hardened launcher runs without --permission: SIGUSR1 to it would
@@ -290,16 +319,17 @@ describe('sandbox 82: the --hardened launcher and SIGUSR1', function() {
     assert.strictEqual(r.isError, false, JSON.stringify(r));
   });
 
-  it('starts the server with --disable-sigusr1 where Node has it', function() {
+  it('starts the server with --disable-sigusr1', function() {
     if (process.platform !== 'linux') this.skip();
     const children = fs.readFileSync(`/proc/${server.pid}/task/${server.pid}/children`, 'utf8').trim().split(/\s+/).filter(Boolean);
     assert.strictEqual(children.length, 1, `the launcher's children: ${children.join(' ')}`);
     const argv = fs.readFileSync(`/proc/${children[0]}/cmdline`, 'utf8').split('\0');
     assert.ok(argv.includes('--permission'), argv.join(' '));
-    assert.strictEqual(argv.includes('--disable-sigusr1'), process.allowedNodeEnvironmentFlags.has('--disable-sigusr1'), argv.join(' '));
+    assert.ok(argv.includes('--disable-sigusr1'), argv.join(' '));
   });
 
   tmp.hooks();
+  outside.hooks();
 });
 
 // The lockdown alone, installed in a worker: the fact is read from the
@@ -467,4 +497,5 @@ describe('sandbox 82: the lockdown under audit, with and without the hardened fa
   });
 
   tmp.hooks();
+  outside.hooks();
 });

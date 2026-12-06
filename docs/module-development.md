@@ -1205,8 +1205,9 @@ unavailable:
 `require` of them fails with `MODULE_NOT_FOUND` under `enforce`, and under
 `audit` on a server started with `--hardened`; under `audit` without it, it
 works and is logged. In those same two cases `module` is reduced to
-`builtinModules`, `isBuiltin` and a `createRequire` limited to your
-directory. OpenSSL engines (`crypto.setEngine`, `privateKeyEngine`,
+`builtinModules`, `isBuiltin` and a `createRequire` for your directory:
+under `enforce` one made from anywhere else is refused, and under `audit`
+with `--hardened` it is reported and allowed. OpenSSL engines (`crypto.setEngine`, `privateKeyEngine`,
 `clientCertEngine`) count as native code. `process.dlopen`,
 `process.binding` and `process.kill` throw under `enforce` and under `audit`
 with `--hardened`; under `audit` without it they work and are logged, so
