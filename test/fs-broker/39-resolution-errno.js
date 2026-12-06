@@ -562,17 +562,10 @@ describe('fs-broker 39: a failed resolution tells nothing of what is outside', f
         fs.renameSync(`${dirs.proj}/sub`, `${dirs.proj}/sub-moved`);
         fs.renameSync(`${dirs.proj}/hl`, `${dirs.proj}/sub`);
         const leaves = [`${inner}/file-there/x`, `${inner}/nothing-there/x`];
-        if (mode === 'enforce') {
-          const got = await alike(leaves, (leaf) => broker.handle('stat', [leaf]));
-          assert.strictEqual(got[0], 'ENOENT');
-        } else {
-          // (under audit a read gets the errno its own look gives, reported:
-          // a file out there on the way, ENOTDIR; nothing there, ENOENT)
-          const given = [];
-          for (const leaf of leaves) given.push(await answer(broker.handle('stat', [leaf])));
-          assert.deepStrictEqual(given, ['ENOTDIR', 'ENOENT']);
-          for (const leaf of leaves) assert.strictEqual(await native(leaf), given[leaves.indexOf(leaf)], leaf);
-        }
+        // (the root's held way moved -- its parent displaced: outside, one
+        // answer, under audit too, never a look past the way)
+        const got = await alike(leaves, (leaf) => broker.handle('stat', [leaf]));
+        assert.strictEqual(got[0], 'ENOENT');
         for (const leaf of leaves) assert.ok(reports.includes(`escape ${leaf}`), `${leaf}: ${reports.join(', ')}`);
       } finally {
         fsp.realpath = realpath;

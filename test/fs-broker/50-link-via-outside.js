@@ -15,6 +15,7 @@ const fsp = require('fs/promises');
 const path = require('path');
 const {createNamespace} = require('../../lib/fs-broker/namespace');
 const {FsBroker} = require('../../lib/fs-broker/broker');
+const {PinRegistry} = require('../../lib/fs-broker/pin-registry');
 const tmp = require('../helpers/test-tmp').forFile(['via-outside-']);
 
 const WIN = process.platform === 'win32';
@@ -471,9 +472,10 @@ describe('fs-broker 50: an operator\'s link that comes back by ".." from a name 
         }
       });
 
-      // The layout of the first row above, for the rows below: W/l -> real,
-      // the root W/l/cache, W/via -> ../side/../decl. (lay: the folders and
-      // links, side as asked; prep: a namespace and a broker over them)
+      // The held way across workers and starts. The layout of the first
+      // row above: W/l -> real, the root W/l/cache, W/via -> ../side/../decl.
+      // (lay: the folders and links, side as asked; prep: a namespace and a
+      // broker over them, given the registry of held names it shares)
       const lay = (state) => {
         const base = fs.realpathSync(tmp.mkdtemp('via-outside-'));
         const d = {base, app: path.join(base, 'app'), data: path.join(base, 'data'), tmp: path.join(base, 'tmp'), W: path.join(base, 'W'), decl: path.join(base, 'decl')};
@@ -486,12 +488,188 @@ describe('fs-broker 50: an operator\'s link that comes back by ".." from a name 
         d.cache = path.join(d.W, 'l', 'cache');
         return d;
       };
-      const prep = async(d) => {
+      const prep = async(d, pinRegistry) => {
         const declared = [{path: d.W, access: 'rw'}, {path: d.decl, access: 'rw'}, {path: d.cache, access: 'rw'}];
         const namespace = createNamespace({moduleRoot: d.app, dataDir: d.data, tmpDir: d.tmp, mode, declared, protectedPaths: []});
         await namespace.prepare();
-        return new FsBroker({name: 'm', mode, namespace, cwd: '/', report: () => {}});
+        return new FsBroker({name: 'm', mode, namespace, cwd: '/', report: () => {}, pinRegistry});
       };
+      // (a worker whose own start held nothing: the root not there then --
+      // removed by the host and made again after -- or, as a second form,
+      // its folder unreadable then)
+      const pinless = async(d, how, pinRegistry) => {
+        if (how === 'removed') {
+          fs.rmSync(path.join(d.W, 'real', 'cache'), {recursive: true});
+          try { return await prep(d, pinRegistry); } finally { fs.mkdirSync(path.join(d.W, 'real', 'cache')); }
+        }
+        fs.chmodSync(d.W, 0);
+        try { return await prep(d, pinRegistry); } finally { fs.chmodSync(d.W, 0o755); }
+      };
+      const unreadableSkips = () => WIN || (typeof(process.getuid) === 'function' && process.getuid() === 0);
+
+      for (const how of ['removed', 'unreadable']) {
+        it(`two workers in one process: a name on the way the first holds is busy to the second, whose own start held nothing (${how}), while the first lives`, async function() {
+          if (WIN || (how === 'unreadable' && unreadableSkips())) return this.skip();
+          const d = lay('absent');
+          const shared = new PinRegistry();
+          const a = await prep(d, shared);
+          const b = await pinless(d, how, shared);
+          try {
+            assert.deepStrictEqual(b.ns.pinned, [], 'the second worker holds nothing of its own');
+            const row = {};
+            row.renameOnto = await answer(b.handle('rename', [path.join(d.W, 'via'), path.join(d.W, 'l')]));
+            row.unlinkWay = await answer(b.handle('unlink', [path.join(d.W, 'l')]));
+            row.renameWay = await answer(b.handle('rename', [path.join(d.W, 'real'), path.join(d.W, 'moved')]));
+            await a.closeAll();
+            row.afterRename = await answer(b.handle('rename', [path.join(d.W, 'real'), path.join(d.W, 'moved')]));
+            assert.deepStrictEqual(row, {renameOnto: 'EBUSY', unlinkWay: 'EBUSY', renameWay: 'EBUSY', afterRename: 'ok'});
+          } finally {
+            await a.closeAll();
+            await b.closeAll();
+          }
+        });
+      }
+
+      // (a worker that ends with a call still in flight, stuck in the host:
+      // its bridge closes it at once, and its holds go with it. The host's
+      // lstat stubbed in the test, restored in the hooks)
+      describe('a worker closed with a call still in flight', () => {
+        let lstat;
+        before(() => { lstat = fsp.lstat; });
+        afterEach(() => { fsp.lstat = lstat; });
+        it('drops its holds', async function() {
+          if (WIN) return this.skip();
+          const d = lay('absent');
+          const shared = new PinRegistry();
+          const a = await prep(d, shared);
+          const b = await pinless(d, 'removed', shared);
+          let release;
+          const stuck = new Promise((resolve) => { release = resolve; });
+          let entered;
+          const inHost = new Promise((resolve) => { entered = resolve; });
+          let once = false;
+          fsp.lstat = async(p, ...rest) => {
+            if (!once && String(p) === path.join(d.W, 'l')) { once = true; entered(); await stuck; }
+            return lstat(p, ...rest);
+          };
+          try {
+            const call = answer(a.handle('stat', [path.join(d.cache, 'x')]));
+            // (the call stuck on the held way's look, or this fails here)
+            await Promise.race([inHost, call.then(() => { throw new Error('the call ended before it looked at the held way'); })]);
+            const before = await answer(b.handle('rename', [path.join(d.W, 'real'), path.join(d.W, 'moved')]));
+            await a.closeAll();
+            const after = await answer(b.handle('rename', [path.join(d.W, 'real'), path.join(d.W, 'moved')]));
+            release();
+            await call;
+            assert.deepStrictEqual({before, after}, {before: 'EBUSY', after: 'ok'});
+          } finally {
+            fsp.lstat = lstat;
+            release();
+            await a.closeAll();
+            await b.closeAll();
+          }
+        });
+      });
+
+      // (a read-only folder declared through the same link: its held way is
+      // shared too, with a worker of another module that can write W and
+      // declared nothing inside it; and, shared with none -- another runtime
+      // process -- a way moved onto it and left answers as outside, whatever
+      // is out there)
+      const roLay = (state) => {
+        const d = lay(state);
+        fs.mkdirSync(path.join(d.W, 'real', 'ro'));
+        fs.writeFileSync(path.join(d.W, 'real', 'ro', 'x'), 'read-only');
+        d.ro = path.join(d.W, 'l', 'ro');
+        return d;
+      };
+      const roPrep = async(d, decls, pinRegistry) => {
+        const namespace = createNamespace({moduleRoot: d.app, dataDir: d.data, tmpDir: d.tmp, mode, declared: decls, protectedPaths: []});
+        await namespace.prepare();
+        return new FsBroker({name: 'm', mode, namespace, cwd: '/', report: () => {}, pinRegistry});
+      };
+      const withRo = (d) => [{path: d.W, access: 'rw'}, {path: d.decl, access: 'rw'}, {path: d.ro, access: 'r'}];
+      const writerOnly = (d) => [{path: d.W, access: 'rw'}, {path: d.decl, access: 'rw'}];
+
+      it('a read-only folder declared through a link in a writable root: its way is busy to another worker that holds nothing of it, while the first lives', async function() {
+        if (WIN) return this.skip();
+        const d = roLay('absent');
+        const shared = new PinRegistry();
+        const a = await roPrep(d, withRo(d), shared);
+        const b = await roPrep(d, writerOnly(d), shared);
+        try {
+          assert.deepStrictEqual(b.ns.pinned, [], 'the second worker holds nothing of its own');
+          const row = {};
+          row.renameOnto = await answer(b.handle('rename', [path.join(d.W, 'via'), path.join(d.W, 'l')]));
+          row.read = await answer(a.handle('readFile', [path.join(d.ro, 'x')]));
+          await a.closeAll();
+          row.afterRename = await answer(b.handle('rename', [path.join(d.W, 'real'), path.join(d.W, 'moved')]));
+          assert.deepStrictEqual(row, {renameOnto: 'EBUSY', read: 'ok', afterRename: 'ok'});
+        } finally {
+          await a.closeAll();
+          await b.closeAll();
+        }
+      });
+
+      it('a read-only folder whose held way is moved by what this process holds nothing of, and left, answers as outside, whatever is out there', async function() {
+        if (WIN) return this.skip();
+        const got = {};
+        for (const state of ['absent', 'folder', 'file']) {
+          const d = roLay(state);
+          fs.mkdirSync(path.join(d.decl, 'ro'));
+          fs.writeFileSync(path.join(d.decl, 'ro', 'x'), 'in decl');
+          const a = await roPrep(d, withRo(d), new PinRegistry());
+          const b = await roPrep(d, writerOnly(d), new PinRegistry());
+          try {
+            const row = {};
+            row.moved = await answer(b.handle('rename', [path.join(d.W, 'via'), path.join(d.W, 'l')]));
+            row.stat = await answer(a.handle('stat', [path.join(d.ro, 'x')]));
+            row.statRoot = await answer(a.handle('stat', [d.ro]));
+            row.read = await answer(a.handle('readFile', [path.join(d.ro, 'x')]));
+            row.readdir = await answer(a.handle('readdir', [d.ro]));
+            got[state] = row;
+          } finally {
+            await a.closeAll();
+            await b.closeAll();
+          }
+        }
+        assert.deepStrictEqual(got.absent, {moved: 'ok', stat: 'ENOENT', statRoot: 'ENOENT', read: 'ENOENT', readdir: 'ENOENT'}, JSON.stringify(got));
+        for (const state of ['folder', 'file']) assert.deepStrictEqual(got[state], got.absent, `${state}: ${JSON.stringify(got)}`);
+      });
+
+      // (another runtime process on the same folders shares no held names:
+      // a worker there moves a link with a ".." onto the way and leaves it.
+      // The first worker's calls into the root answer one way, whatever is
+      // out there, and write nothing)
+      it('a held way moved by what this process holds nothing of, and left, answers as outside, whatever is out there', async function() {
+        if (WIN) return this.skip();
+        const got = {};
+        for (const state of ['absent', 'folder', 'file']) {
+          const d = lay(state);
+          const a = await prep(d, new PinRegistry());
+          const b = await pinless(d, 'removed', new PinRegistry());
+          try {
+            const row = {};
+            row.mkdir = await answer(b.handle('mkdir', [path.join(d.decl, 'cache')]));
+            row.write = await answer(b.handle('writeFile', [path.join(d.decl, 'cache', 'f'), 'module', 'w', 0o666]));
+            row.moved = await answer(b.handle('rename', [path.join(d.W, 'via'), path.join(d.W, 'l')]));
+            row.stat = await answer(a.handle('stat', [path.join(d.cache, 'f')]));
+            row.statRoot = await answer(a.handle('stat', [d.cache]));
+            row.readdir = await answer(a.handle('readdir', [d.cache]));
+            row.writeIn = await answer(a.handle('writeFile', [path.join(d.cache, 'w'), 'module', 'w', 0o666]));
+            row.mkdirIn = await answer(a.handle('mkdir', [path.join(d.cache, 'n')]));
+            row.decl = fs.readdirSync(path.join(d.decl, 'cache')).sort();
+            got[state] = row;
+          } finally {
+            await a.closeAll();
+            await b.closeAll();
+          }
+        }
+        const refused = mode === 'enforce' ? 'ENOENT' : 'EACCES';
+        assert.deepStrictEqual(got.absent, {mkdir: 'ok', write: 'ok', moved: 'ok', stat: 'ENOENT', statRoot: 'ENOENT', readdir: 'ENOENT', writeIn: refused, mkdirIn: refused, decl: ['f']}, JSON.stringify(got));
+        for (const state of ['folder', 'file']) assert.deepStrictEqual(got[state], got.absent, `${state}: ${JSON.stringify(got)}`);
+      });
+
       // (a start after such a move: the root's way, past a link in a
       // writable root, applies a ".." to a name outside every root. It is
       // kept as written, and answers one way whatever is out there)
@@ -615,6 +793,26 @@ describe('fs-broker 50: an operator\'s link that comes back by ".." from a name 
           fs.rmSync(path.join(d.decl, 'cache', 'w'), {force: true});
         }
         assert.deepStrictEqual(got, want);
+      });
+
+      // (the other calls that remove or make a name at a held one)
+      it('a writable root there, declared through a link in a writable root: rm -r, symlink and link at a name on its way are refused', async function() {
+        if (WIN) return this.skip();
+        const d = lay('absent');
+        fs.writeFileSync(path.join(d.W, 'f'), 'a file');
+        const a = await prep(d, new PinRegistry());
+        try {
+          const row = {};
+          row.rmWay = await answer(a.handle('rm', [path.join(d.W, 'real'), {recursive: true, force: true}]));
+          row.rmLink = await answer(a.handle('rm', [path.join(d.W, 'l'), {force: true}]));
+          row.symlink = await answer(a.handle('symlink', ['real', path.join(d.W, 'l')]));
+          row.link = await answer(a.handle('link', [path.join(d.W, 'f'), path.join(d.W, 'l')]));
+          row.real = fs.readdirSync(path.join(d.W, 'real'));
+          row.l = fs.readlinkSync(path.join(d.W, 'l'));
+          assert.deepStrictEqual(row, {rmWay: 'EBUSY', rmLink: 'EBUSY', symlink: 'EEXIST', link: 'EEXIST', real: ['cache'], l: 'real'});
+        } finally {
+          await a.closeAll();
+        }
       });
 
       // (a check the walk can't make -- here a link on the way it can't
