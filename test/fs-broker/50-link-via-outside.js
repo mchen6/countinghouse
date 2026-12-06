@@ -240,12 +240,12 @@ describe('fs-broker 50: an operator\'s link that comes back by ".." from a name 
       }
 
       // (a target that climbs past the folder holding the roots and comes
-      // back by its name, ../../<base>/decl: where the whole path is there,
-      // the names out there are taken as text and it leads back in; where a
-      // name on the way isn't there yet, only a target whose very next name
-      // out there is a folder's own path leads back in, so this one is
-      // refused -- failsWhere)
-      it('a link back by a name past the folder holding the roots leads back in only where the path is there', async function() {
+      // back by its name, ../../<base>/decl: where the folder that holds the
+      // path's last name is there, the names out there are taken as text and
+      // it leads back in; where a folder on the way isn't there yet, only a
+      // target whose very next name out there is a folder's own path leads
+      // back in, so this one is refused -- failsWhere)
+      it('a link back by a name past the folder holding the roots leads back in only where the folder holding its last name is there', async function() {
         if (WIN) return this.skip();
         const t = await setup(this, mode, (dirs) => fs.symlinkSync(`../../${path.basename(dirs.base)}/decl`, path.join(dirs.data, 'up')));
         if (t == null) return this.skip();

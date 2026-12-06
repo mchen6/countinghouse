@@ -307,27 +307,28 @@ path than the check did. If that look succeeds, the folder can't be looked
 at, or Node's permission model refuses the check, the check's own answer
 stands. A write is refused `EACCES`. So under `enforce`, whatever lies out there (a file, a folder, a
 loop or nothing), the module gets the same answer. The broker follows links
-on the way as the kernel does (as many as the system allows: 40 on Linux,
-32 on macOS) while they stay in the module's folders. A link whose
-target leaves them by `..` counts as outside where it then applies a `..` to
-a name it entered out there, whatever is at that name (nothing, a folder, a
-file or a link). Otherwise, where the whole path is there, the names out
-there are taken as text, so a target that reaches one of them by that
-folder's own path leads back in (an operator's link `/data/x` → `../decl` or
-`../../m/decl`, where `/data` is backed by the host folder `/srv/m/data` and
-the operator declared `/srv/m/decl`). Where a name on the way isn't there
-yet, only a target whose very next name out there leads straight back, as
-`../decl` does, leads back in; `../../m/decl` is then refused. A link whose
-absolute target reaches them only through a link above them counts as
-outside even if it would lead back in. So does, on Windows, a link target
-with `\`, `:` or a leading `/`, which is the system's to resolve. The
-absolute-target rule holds only where a name on the way isn't there yet.
-Where the whole path is there, the system resolves the names out there as it
-finds them, and the broker doesn't read a link outside the module's folders.
-So through an operator's link, absolute or relative, that passes such a link
-(`/data/x` → `../side/decl`, with `side` a link to `.`), or a link whose own
-target has a `..`, what that link leads to can decide the answer, and the
-module can tell whether it leads back in.
+on the way as the kernel does (as many as the system allows: 40 on Linux, 32
+on macOS) while they stay in the module's folders. A link whose target
+leaves them by `..` counts as outside where it then applies a `..` to a name
+it entered out there, whatever is at that name (nothing, a folder, a file or
+a link). Otherwise, where the folder that holds the path's last name is
+there, the names out there are taken as text, so a target that reaches one
+of them by that folder's own path leads back in (an operator's link
+`/data/x` → `../decl` or `../../m/decl`, where `/data` is backed by the host
+folder `/srv/m/data` and the operator declared `/srv/m/decl`). Where a
+folder on the way isn't there yet, only a target whose very next name out
+there leads straight back, as `../decl` does, leads back in; `../../m/decl`
+is then refused. A link whose absolute target reaches them only through a
+link above them counts as outside even if it would lead back in. So does, on
+Windows, a link target with `\`, `:` or a leading `/`, which is the system's
+to resolve. The absolute-target rule holds only where a folder on the way
+isn't there yet. Where the folder that holds the path's last name is there,
+the system resolves the names out there as it finds them, and the broker
+doesn't read a link outside the module's folders. So through an operator's
+link, absolute or relative, that passes such a link (`/data/x` →
+`../side/decl`, with `side` a link to `.`), or a link whose own target has a
+`..`, what that link leads to can decide the answer, and the module can tell
+whether it leads back in.
 
 **A write at a link in a read-only folder** (`/app`, or a path declared
 `r`) without `O_NOFOLLOW` (above) answers `ENOENT` under `enforce`,
