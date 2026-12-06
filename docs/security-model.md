@@ -364,7 +364,8 @@ and then allows: `child_process` and the other blocked built-ins,
 `worker_threads`, `process.dlopen` and native addons, and `process.binding`.
 Under `--hardened`, `audit` refuses those too, as `enforce` does, along with
 Node's diagnostic reports, taking over a descriptor, compile caches, loader
-hooks and sending signals, since each gets past the file broker. What `audit`
+hooks, sending signals and listening on a Unix socket or named pipe, since
+each gets past the file broker. What `audit`
 still reports and allows: a load from outside the module's root and source
 maps, which go through the broker; the network, a connection to a local
 socket included; and Node's own `Module`'s file lookups (below). Without `--hardened`, a module can
