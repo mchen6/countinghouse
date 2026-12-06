@@ -319,16 +319,21 @@ folder `/srv/m/data` and the operator declared `/srv/m/decl`). Where a
 folder on the way isn't there yet, only a target whose very next name out
 there leads straight back, as `../decl` does, leads back in; `../../m/decl`
 is then refused. A link whose absolute target reaches them only through a
-link above them counts as outside even if it would lead back in. So does, on
-Windows, a link target with `\`, `:` or a leading `/`, which is the system's
-to resolve. The absolute-target rule holds only where a folder on the way
-isn't there yet. Where the folder that holds the path's last name is there,
-the system resolves the names out there as it finds them, and the broker
-doesn't read a link outside the module's folders. So through an operator's
-link, absolute or relative, that passes such a link (`/data/x` →
-`../side/decl`, with `side` a link to `.`), or a link whose own target has a
-`..`, what that link leads to can decide the answer, and the module can tell
-whether it leads back in.
+link above them counts as outside even if it would lead back in. On Windows,
+which takes a link's target as text, its `..` included, a target (relative,
+drive-letter or `\`-rooted) leads back in wherever that text lands in one of
+the module's folders, `..\..\m\decl` included, and counts as outside
+anywhere else. A target the system reads by more than its text counts as
+outside too: a UNC or device path, a drive with no `\` after it, a name with
+a `:` or one Windows trims or reads as a device, and a `\`-rooted one where
+the link's drive isn't the process's current drive. The absolute-target rule
+holds only where a folder on the way isn't there yet. Where the folder that
+holds the path's last name is there, the system resolves the names out there
+as it finds them, and the broker doesn't read a link outside the module's
+folders. So through an operator's link, absolute or relative, that passes
+such a link (`/data/x` → `../side/decl`, with `side` a link to `.`), or a
+link whose own target has a `..`, what that link leads to can decide the
+answer, and the module can tell whether it leads back in.
 
 **A write at a link in a read-only folder** (`/app`, or a path declared
 `r`) without `O_NOFOLLOW` (above) answers `ENOENT` under `enforce`,
