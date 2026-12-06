@@ -405,7 +405,9 @@ describe('fs-broker 38: links never take a module past its roots', function() {
         // (where the system has an O_NOFOLLOW the open refuses the link,
         // reported link-appeared; Windows has none, so the open follows it
         // and the checks after the open refuse what it reached, reported
-        // escape -- openNoting)
+        // escape -- openNoting. That assumes the temp folder's volume gives
+        // file ids, as NTFS does: on one that doesn't, audit's look at the
+        // name reports link-appeared instead -- test 43)
         assert.ok(t.reports.includes(fs.constants.O_NOFOLLOW !== undefined ? 'link-appeared /data/g' : 'escape /data/g'), t.reports.join(', '));
       } finally { await t.done(); }
     });
