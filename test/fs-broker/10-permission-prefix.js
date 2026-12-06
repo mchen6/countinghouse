@@ -12,6 +12,9 @@ const path = require('path');
 const {execFileSync, spawn, spawnSync} = require('child_process');
 
 const ROOT = fs.realpathSync(path.join(__dirname, '..', '..'));
+// (this file's trees under os.tmpdir(): a module's place outside the
+// runtime's own tree matters to the spawn's judgements)
+const tmp = require('../helpers/test-tmp').forFile(['ch-fsb10-'], {base: os.tmpdir()});
 
 describe('fs-broker 10: permission grants that share a prefix', function() {
   this.timeout(30000);
@@ -200,7 +203,7 @@ describe('fs-broker 10: permission grants that share a prefix', function() {
   // writes to its /data or /tmp would change its own code)
   it('under audit with --hardened, a /tmp inside the module\'s own code refuses the spawn first, as under enforce', async () => {
     const {createForWorker} = require('../../lib/fs-broker');
-    base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-fsb10-own-h-')));
+    base = tmp.mkdtemp('ch-fsb10-own-h-');
     const mod = path.join(base, 'mod');
     const tmpInside = path.join(mod, 'store', 'm', 'tmp');
     fs.mkdirSync(tmpInside, {recursive: true});
@@ -223,7 +226,7 @@ describe('fs-broker 10: permission grants that share a prefix', function() {
   it('under audit with --hardened, a hard link in /data to a file outside refuses the spawn, as under enforce', async function() {
     if (process.platform === 'win32') return this.skip();
     const {createForWorker} = require('../../lib/fs-broker');
-    base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-fsb10-hard-')));
+    base = tmp.mkdtemp('ch-fsb10-hard-');
     const mod = path.join(base, 'modules', 'm');
     const store = path.join(base, 'store');
     fs.mkdirSync(mod, {recursive: true});
@@ -519,7 +522,7 @@ describe('fs-broker 10: permission grants that share a prefix', function() {
   it('under audit with --hardened, a data directory that can\'t be resolved refuses the spawn, as under enforce', async function() {
     if (process.platform === 'win32' || process.getuid() === 0) return this.skip();
     const {createForWorker} = require('../../lib/fs-broker');
-    base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-fsb10-unres-h-')));
+    base = tmp.mkdtemp('ch-fsb10-unres-h-');
     const mod = path.join(base, 'mod');
     const store = path.join(base, 'store');
     fs.mkdirSync(mod, {recursive: true});
@@ -535,4 +538,6 @@ describe('fs-broker 10: permission grants that share a prefix', function() {
     assert.strictEqual(err && err.code, 'MODULE_SANDBOX_REFUSED', String(err && err.message));
     assert.match(err.message, /cannot resolve the module's data directory/);
   });
+
+  tmp.hooks();
 });
