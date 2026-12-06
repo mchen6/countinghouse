@@ -353,9 +353,10 @@ and then allows: `child_process` and the other blocked built-ins,
 `worker_threads`, `process.dlopen` and native addons, and `process.binding`.
 Under `--hardened`, `audit` refuses those too, as `enforce` does, along with
 Node's diagnostic reports, taking over a descriptor, compile caches, loader
-hooks and sending signals, since each gets past the file broker. What `audit` still reports and allows either goes
-through the broker or reaches no file: a load from outside the module's
-root, the network and source maps. Without `--hardened`, a module can
+hooks and sending signals, since each gets past the file broker. What `audit`
+still reports and allows: a load from outside the module's root and source
+maps, which go through the broker; the network, a connection to a local
+socket included; and Node's own `Module`'s file lookups (below). Without `--hardened`, a module can
 start a process or a thread the sandbox does not hold through those
 built-ins, run native code, or send signals to any process the system user
 owns, its own runtime and the ch-local daemon included. SIGUSR1 opens Node's
@@ -475,7 +476,7 @@ any module code). Stops:
   | `resolve-from`, from `__dirname` | works | works | works | works |
   | `import-fresh`, a relative name | works | works | works | works |
   | `import-fresh` or `resolve-from`, an absolute path from `__dirname` | works | works below Node 24.15 (Linux, macOS) | works below Node 24.15 (Linux, macOS) | works below Node 24.15 (Linux, macOS) |
-  | `module.findPackageJSON` from `__filename` | works | works | works | not in the reduced `module` |
+  | `module.findPackageJSON` from `__filename` | works | works | works; not in the reduced `module` under `--hardened` | not in the reduced `module` |
   | `module-alias`, `addAlias` | works | no alias | no alias | throws |
   | `process.emitWarning = fn` | works | works | works | works |
   | `process.emitWarning = null` | throws on the next call | throws on the next call | throws on the next call | warnings off |
@@ -1010,6 +1011,14 @@ included. It can also load native addons where the relaunch allows them.
 Under `audit` and `enforce`, with `--hardened`, a module can't start a
 thread the sandbox doesn't hold, and its file calls go through the file
 broker, which makes no link that leads outside the module's own folders.
+Under `audit` with `--hardened`, a module gets the reduced `module`, but
+Node's own `Module` stays reachable through its `module` object's
+`constructor`. Its file lookups (`_stat`, `_findPath`, `_readPackage`,
+`findPackageJSON`) go past the file broker: they tell whether any path
+exists, and read a `package.json`'s name, type, exports and imports, the
+always-denied files and the protected paths included. They read no other
+file contents and write nothing. Under `enforce` the same lookups answer
+"missing" outside the module's own folders and countinghouse's code.
 
 ### The local store (`--store local`)
 
@@ -2378,12 +2387,12 @@ and the short list of what the in-process sandbox cannot give.
   past a value the operator's ceiling fixes, turn a module on or off (its
   `enabled.*` row), and rewrite the history the confirm rule reads. Under
   `enforce` no module can write them. Under `audit` without `--hardened` a
-  module can, in two ways. It can start a thread the sandbox doesn't hold
-  (`worker_threads`), which writes with the server's rights. And Node's
-  diagnostic report (`process.report.writeReport`) writes a file of Node's
-  own content past the sandbox, which is reported, not stopped. With
-  `--hardened`, `audit` refuses both, as it refuses everything that gets
-  past the file broker.
+  module can write them, in several ways, among them: a thread or a process
+  the sandbox doesn't hold (`worker_threads`, `child_process`), which writes
+  with the server's rights; native code and `process.binding`; and Node's
+  diagnostic report (`process.report.writeReport`), which writes a file of
+  Node's own content past the sandbox and is reported, not stopped. With
+  `--hardened`, `audit` refuses all of these.
   Under `--hardened`, a settings file's folder that also holds the
   `--remoteCredentials` file, a module-settings or module-policy file, the
   device config, the held-back list (`--heldBackFile`), or the records of

@@ -1,10 +1,12 @@
-// Under --hardened, --moduleSandbox audit refuses what would get past the
-// file broker: a thread or process the sandbox doesn't hold (the off-list
-// built-ins: worker_threads, child_process, node:sqlite, v8, ...; a loader
-// hook thread), native code, process.binding, a descriptor adopted, a
-// diagnostic report written or set up, a compile cache. What audit is for
-// (a load outside the module's root, the network, signals, source maps)
-// stays reported and allowed. A module can't turn the refusal off: main
+// Under --hardened, --moduleSandbox audit refuses the routes past the file
+// broker it names: a thread or process the sandbox doesn't hold (the
+// off-list built-ins: worker_threads, child_process, node:sqlite, v8, ...;
+// a loader hook thread), native code, process.binding, a descriptor
+// adopted, a diagnostic report written or set up, a compile cache, a
+// signal. What audit is for (a load outside the module's root, the
+// network, source maps) stays reported and allowed; so do Node's own
+// Module's file lookups, reached through module.constructor (a known
+// limit, docs/security-model.md). A module can't turn the refusal off: main
 // hands the fact to the worker at spawn, and the lockdown takes it before
 // any module code runs.
 const assert = require('assert');
@@ -103,7 +105,7 @@ function moduleRoot() {
   return root;
 }
 
-describe('sandbox 82: --hardened refuses under audit what gets past the file broker', function() {
+describe('sandbox 82: --hardened refuses under audit the routes past the file broker it names', function() {
   this.timeout(180000);
   let root = null;
   before(() => { root = moduleRoot(); });
@@ -143,7 +145,7 @@ describe('sandbox 82: --hardened refuses under audit what gets past the file bro
     });
 
     it('says at start what audit refuses under --hardened, in the cleared words', () => {
-      assert.ok(server.output.includes('module sandbox: audit under --hardened refuses what would get past the file broker (built-ins the sandbox leaves out, ' +
+      assert.ok(server.output.includes('module sandbox: audit under --hardened refuses these routes past the file broker (built-ins the sandbox leaves out, ' +
         'such as threads and child processes; native code; process.binding; taking over a descriptor; sending signals; diagnostic reports; ' +
         'compile caches; loader hooks). Writes outside a module\'s own folders are refused under audit as under enforce; everything else, ' +
         'apart from the runtime\'s own Redis, is reported and allowed.'), 'the start line');

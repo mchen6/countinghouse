@@ -1202,14 +1202,18 @@ environment; a name with neither is absent. Read them with
 `inspector` (and `inspector/promises`), `wasi`, `v8`, `repl`,
 `trace_events`, `node:sqlite`, `node:test` and `node:sea`, and any built-in newer than Node 24.21 (Node 26's `node:ffi` among them), are
 unavailable:
-`require` of them fails with `MODULE_NOT_FOUND` under `enforce` (under
-`audit` it works and is logged). `module` is reduced to `builtinModules`,
-`isBuiltin` and a `createRequire` limited to your directory.
-OpenSSL engines (`crypto.setEngine`, `privateKeyEngine`, `clientCertEngine`)
-count as native code. `process.dlopen`, `process.binding`, `process.kill`, `process.abort`,
-`process.chdir` and the `process.set*id` family throw under `enforce`; under
-`audit` they work and are logged, so `process.kill` can still signal the
-server. `process.exit` works in both and ends only your module. `net`,
+`require` of them fails with `MODULE_NOT_FOUND` under `enforce`, and under
+`audit` on a server started with `--hardened`; under `audit` without it, it
+works and is logged. In those same two cases `module` is reduced to
+`builtinModules`, `isBuiltin` and a `createRequire` limited to your
+directory. OpenSSL engines (`crypto.setEngine`, `privateKeyEngine`,
+`clientCertEngine`) count as native code. `process.dlopen`,
+`process.binding` and `process.kill` throw under `enforce` and under `audit`
+with `--hardened`; under `audit` without it they work and are logged, so
+`process.kill` can still signal the server. `process.abort`,
+`process.chdir` and the `process.set*id` family throw in a module's worker
+under every `--moduleSandbox` mode: Node doesn't offer them in a worker.
+`process.exit` works in both and ends only your module. `net`,
 `http` and similar still work in this release, and the first use of each is
 logged; `fs` goes through the file broker ([Files and paths](#files-and-paths)).
 
