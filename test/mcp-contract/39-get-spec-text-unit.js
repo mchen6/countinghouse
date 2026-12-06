@@ -189,7 +189,11 @@ describe('mcp-contract 39: one table of declared text fields', () => {
       'line(declaredText(failedText))', 'line(declaredText(codeMatch != null '],
     'lib/mcp/result-content.js': ['message(e.description)} : {})'],   // a call result's resource link (the module's output)
     'lib/mcp/tool-registry.js': ['line(action.description).trim() === '],   // a description of hidden characters alone is none
-    'lib/module-settings.js': ['message(cutAt(d.description, MAX_DESCRIPTION))']   // a module setting's description (B-bythemodule: ownWords)
+    'lib/module-settings.js': ['message(cutAt(d.description, MAX_DESCRIPTION))'],   // a module setting's description (B-bythemodule: ownWords)
+    // (a file broker's report, logged: what the module chose -- its folder's
+    // name, the path -- and the rule, cleaned for the runtime's log, as the
+    // load's warnings are; fileReported, a log, not a list)
+    'lib/module-manager.js': ['line(spelled);', 'line(target)} (it gives no file ids)', 'line(rule)} ${cleanLine(target)}', 'line(target)}`));']
   };
   const MOD = String.raw`require\(\s*['"][^'"]*(?:client-text|module-text)['"]\s*\)`;
   // -> each use, as `line(...` or `message(...` and what follows it
