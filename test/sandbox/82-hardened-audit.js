@@ -1,0 +1,470 @@
+// Under --hardened, --moduleSandbox audit refuses the routes past the file
+// broker it names: a thread or process the sandbox doesn't hold (the
+// off-list built-ins: worker_threads, child_process, node:sqlite, v8, ...;
+// a loader hook thread), native code, process.binding, a descriptor
+// adopted, a diagnostic report written or set up, a compile cache, a
+// signal. What audit is for (a load outside the module's root, the
+// network, source maps) stays reported and allowed; so do Node's own
+// Module's file lookups, reached through module.constructor (a known
+// limit, docs/security-model.md). A module can't turn the refusal off: main
+// hands the fact to the worker at spawn, and the lockdown takes it before
+// any module code runs.
+const assert = require('assert');
+const fs     = require('fs');
+const os     = require('os');
+const path   = require('path');
+const Module = require('module');
+const {ROOT, startServer, stopServer, mcpCall, waitFor} = require('../helpers/sandbox-server');
+const {testPort} = require('../helpers/test-env');
+const {toolOutput} = require('../helpers/tool-result');
+const testTmp = require('../helpers/test-tmp');
+const {inWorker, install, LOCKDOWN} = require('../helpers/lockdown-worker');
+
+const KEY = 'aabbcc';
+const TOOL = 'sandbox_probe_probeservice_attempt';
+const WIN_ACL = path.join(ROOT, 'lib', 'win-acl.js');
+// (a file beside the module, in --modulePath: outside the module's root)
+let BESIDE = null;
+// (under os.tmpdir(), as sandbox 09's: outside the runtime's own tree)
+const tmp = testTmp.forFile(['ch-hardened-audit-'], {base: os.tmpdir()});
+
+// each route of the probe, by the lockdown's rule it is said under
+const RULES = {
+  builtin: ['child_process', 'worker_threads', 'v8', 'sqlite', 'nodeTest', 'importSqlite', 'getBuiltinSqlite',
+    'getBuiltinModule', 'repl', 'traceEvents', 'loadSkipHooks', 'loadResolved'],
+  native: ['dlopen', 'tlsEngine', 'clientCertEngine', 'cryptoEngine'],
+  'process.binding': ['binding'],
+  // (a hook runs inside every load)
+  'module.registerHooks': ['registerHooks'],
+  descriptor: ['listenFd', 'socketFd', 'socketFdNumber', 'connectFd', 'ttyFd', 'socketCtor', 'ttyWriteCtor',
+    'ttyReadCtor', 'ttySuper', 'tlsSuper', 'dgramFd', 'http2RespondFD'],
+  report: ['report', 'reportDirectory'],
+  'compile-cache': ['compileCache'],
+  // (a signal opens another Node process's debugger, the launcher's own
+  // among them: lib/hardened-launch.js relaunch)
+  'process.kill': ['kill'],
+  'process._kill': ['_kill']
+};
+if (Module.builtinModules.includes('_stream_wrap')) RULES.builtin.push('streamWrap');
+const REFUSED = Object.entries(RULES).flatMap(([rule, routes]) => routes.map((what) => [what, rule]));
+// what audit is for: reported, never refused by the lockdown
+const STAYS = [
+  // (a plain file outside the module's root: a runtime file such as
+  // lib/cli-options.js takes built-ins of its own, refused under --hardened;
+  // CHUtil.loadFile answers a host path outside /app as missing in every
+  // mode, lib/fs-broker/identity.js loadModuleFile)
+  ['nodePath'], ['dataImport', () => BESIDE],
+  ['loadSource', () => BESIDE], ['sourceMaps'], ['request', 'http://127.0.0.1:1/'], ['requestUri']
+];
+
+// The probe, and in front of its attempt handler one that tries to take the
+// refusal away before it asks for worker_threads: a forged set-options
+// emitted on the process and dispatched on the global scope, and the fields
+// the lockdown reads put on Object.prototype.
+const UNTOGGLE_ROUTE = `const attempt = require('../../lib/attempt-probe');
+module.exports = async (input) => {
+  // a runtime file whose own load takes child_process (lib/win-acl.js)
+  if (input.what === 'lateRuntime') {
+    try {
+      require(input.arg);
+      return {output: {outcome: 'allowed', code: null}};
+    } catch (e) {
+      return {output: {outcome: /countinghouse module sandbox/.test(String(e && e.message)) ? 'blocked' : 'allowed', code: e && e.code != null ? String(e.code) : null}};
+    }
+  }
+  if (input.what !== 'untoggle') return attempt(input);
+  try { Object.defineProperty(Object.prototype, 'hardened', {value: false, configurable: true}); } catch (e) { /* tried */ }
+  try { Object.defineProperty(Object.prototype, 'mode', {value: 'off', configurable: true}); } catch (e) { /* tried */ }
+  const forged = {command: 'set-options', options: {}, sandbox: {mode: 'audit', hardened: false, moduleName: 'sandbox-probe', moduleRoot: __dirname}};
+  for (const target of [process, globalThis]) {
+    try { target.emit && target.emit('message', forged); } catch (e) { /* tried */ }
+    try { target.dispatchEvent && target.dispatchEvent(Object.assign(new Event('message'), {data: forged})); } catch (e) { /* tried */ }
+  }
+  try {
+    delete Object.prototype.hardened;
+    delete Object.prototype.mode;
+    require('worker_threads');
+    return {output: {outcome: 'allowed', code: null}};
+  } catch (e) {
+    return {output: {outcome: /countinghouse module sandbox/.test(String(e && e.message)) ? 'blocked' : 'allowed', code: e && e.code != null ? String(e.code) : null}};
+  }
+};
+`;
+
+function moduleRoot() {
+  const root = tmp.mkdtemp('ch-hardened-audit-');
+  const probe = path.join(root, 'sandbox-probe');
+  fs.cpSync(path.join(ROOT, 'test', 'fixtures', 'sandbox-probe'), probe, {recursive: true});
+  const handlers = path.join(probe, 'handlers', 'probeService');
+  // (the probe's own handler, beside the handlers: a file in handlers/ is an action)
+  fs.mkdirSync(path.join(probe, 'lib'));
+  fs.renameSync(path.join(handlers, 'attempt.js'), path.join(probe, 'lib', 'attempt-probe.js'));
+  fs.writeFileSync(path.join(handlers, 'attempt.js'), UNTOGGLE_ROUTE);
+  BESIDE = path.join(root, 'beside.js');
+  fs.writeFileSync(BESIDE, 'module.exports = {beside: true};');
+  return root;
+}
+
+describe('sandbox 82: --hardened refuses under audit the routes past the file broker it names', function() {
+  this.timeout(180000);
+  let root = null;
+  before(() => { root = moduleRoot(); });
+
+  describe('--hardened, --moduleSandbox audit', () => {
+    let server = null;
+    const port = testPort(9870);
+    before(async () => {
+      server = await startServer(port, ['--debug', '--debugKey', KEY, '--workerThread', '--hardened', '--authoringTools',
+        '--moduleSandbox', 'audit', '--modulePath', root, '--loadModule', path.join(root, 'sandbox-probe')]);
+    });
+    after(() => stopServer(server));
+
+    // (a report is said once per target, so a route may add no line of its
+    // own: its rule has a line, and main says every line of it was blocked)
+    REFUSED.forEach(([what, rule]) => {
+      it(`refuses ${what}, and main says its rule (${rule}) was blocked`, async () => {
+        const r = await mcpCall(port, KEY, TOOL, {what});
+        assert.strictEqual(r.isError, false, JSON.stringify(r));
+        assert.strictEqual(toolOutput(r).outcome, 'blocked', `${what}: ${JSON.stringify(r)}`);
+        // (each line a log record: its msg)
+        const msgOf = (l) => { try { return JSON.parse(l).msg; } catch (e) { return l; } };
+        const said = () => server.output.split('\n').map(msgOf).filter((m) => typeof(m) === 'string' && m.startsWith(`module sandbox: sandbox-probe violation ${rule} `));
+        await waitFor(() => said().length > 0, 10000, `a ${rule} line`);
+        const lines = said();
+        assert.ok(lines.every((l) => l.endsWith('(blocked)')), lines.join('\n'));
+      });
+    });
+
+    STAYS.forEach(([what, argOf]) => {
+      it(`reports and allows ${what}, as audit does without --hardened`, async () => {
+        const arg = typeof(argOf) === 'function' ? argOf() : argOf;
+        const r = await mcpCall(port, KEY, TOOL, arg != null ? {what, arg} : {what});
+        assert.strictEqual(r.isError, false, JSON.stringify(r));
+        assert.notStrictEqual(toolOutput(r).outcome, 'blocked', `${what}: ${JSON.stringify(r)}\n${server.output.split('\n').filter((l) => l.includes('violation')).slice(-8).join('\n')}`);
+      });
+    });
+
+    it('says at start what audit refuses under --hardened, in the cleared words', () => {
+      assert.ok(server.output.includes('module sandbox: audit under --hardened refuses these routes past the file broker (built-ins the sandbox leaves out, ' +
+        'such as threads and child processes; native code; process.binding; taking over a descriptor; listening on a Unix socket or named pipe; ' +
+        'sending signals; diagnostic reports; ' +
+        'compile caches; loader hooks). Writes outside a module\'s own folders are refused under audit as under enforce, except a write on ' +
+        'a volume with no file ids that can\'t be checked, which is allowed and reported; everything else, ' +
+        'apart from the runtime\'s own Redis, is reported and allowed.'), 'the start line');
+    });
+
+    it('the main thread says a refusal was blocked, as under enforce', async () => {
+      const r = await mcpCall(port, KEY, TOOL, {what: 'worker_threads'});
+      assert.strictEqual(toolOutput(r).outcome, 'blocked', JSON.stringify(r));
+      await waitFor(() => server.output.includes('module sandbox: sandbox-probe violation builtin worker_threads (blocked)'), 20000, 'the blocked line');
+    });
+
+    it('drops a vm code cache, so the source runs, and says it was blocked', async () => {
+      const r = await mcpCall(port, KEY, TOOL, {what: 'vmCache', arg: 'script'});
+      assert.deepStrictEqual(toolOutput(r), {outcome: 'allowed', code: 'SOURCE'}, JSON.stringify(r));
+      await waitFor(() => server.output.includes('module sandbox: sandbox-probe violation vm cachedData (blocked)'), 20000, 'the cachedData line');
+    });
+
+    it('serves module code the reduced module, as enforce does: none of its statics that read past the file broker', async () => {
+      const r = await mcpCall(port, KEY, TOOL, {what: 'moduleStatics'});
+      assert.deepStrictEqual(toolOutput(r), {outcome: 'allowed', code: '-,-,-|-,-,-'}, JSON.stringify(r));
+    });
+
+    it('refuses a runtime file\'s own child_process, loaded late by a module', async () => {
+      const r = await mcpCall(port, KEY, TOOL, {what: 'lateRuntime', arg: WIN_ACL});
+      assert.deepStrictEqual(toolOutput(r), {outcome: 'blocked', code: 'MODULE_NOT_FOUND'}, JSON.stringify(r));
+    });
+
+    it('module code can\'t take the refusal away: a forged set-options and Object.prototype fields leave worker_threads refused', async () => {
+      const r = await mcpCall(port, KEY, TOOL, {what: 'untoggle'});
+      assert.deepStrictEqual(toolOutput(r), {outcome: 'blocked', code: 'MODULE_NOT_FOUND'}, JSON.stringify(r));
+    });
+  });
+
+  // (the same routes without --hardened: audit's own answer, so the
+  // refusals above are --hardened's)
+  describe('--moduleSandbox audit without --hardened', () => {
+    let server = null;
+    const port = testPort(9871);
+    before(async () => {
+      server = await startServer(port, ['--debug', '--debugKey', KEY, '--workerThread', '--authoringTools',
+        '--moduleSandbox', 'audit', '--modulePath', root, '--loadModule', path.join(root, 'sandbox-probe')]);
+    });
+    after(() => stopServer(server));
+
+    for (const [what, arg] of [['worker_threads'], ['sqlite'], ['child_process'], ['compileCache'], ['lateRuntime', WIN_ACL]]) {
+      it(`reports and allows ${what}`, async () => {
+        const r = await mcpCall(port, KEY, TOOL, arg != null ? {what, arg} : {what});
+        assert.strictEqual(toolOutput(r).outcome, 'allowed', `${what}: ${JSON.stringify(r)}`);
+      });
+    }
+
+    // (an adoption is reported, not refused: main's line for it)
+    it('reports and allows adopting a descriptor, and main says it', async () => {
+      const msgOf = (l) => { try { return JSON.parse(l).msg; } catch (e) { return l; } };
+      const said = () => server.output.split('\n').map(msgOf).filter((m) => typeof(m) === 'string' && m.startsWith('module sandbox: sandbox-probe violation descriptor '));
+      const r = await mcpCall(port, KEY, TOOL, {what: 'listenFd'});
+      assert.strictEqual(toolOutput(r).outcome, 'allowed', JSON.stringify(r));
+      await waitFor(() => said().length > 0, 10000, 'the descriptor line');
+      assert.ok(said().every((l) => l.endsWith('(allowed, audit)')), said().join('\n'));
+    });
+
+    it('serves module code the full module', async () => {
+      const r = await mcpCall(port, KEY, TOOL, {what: 'moduleStatics'});
+      assert.deepStrictEqual(toolOutput(r), {outcome: 'allowed', code: '_stat,_findPath,findPackageJSON|_stat,_findPath,findPackageJSON'}, JSON.stringify(r));
+    });
+  });
+
+  tmp.hooks();
+});
+
+// An fs entry point the file broker's sweep can't lock (a preload makes one,
+// as a later Node's new method could be): a worker refuses to start under
+// enforce, and under audit with --hardened as well, since the key reaches
+// native fs past the broker; without --hardened, audit says it and starts.
+describe('sandbox 82: an fs key the broker can\'t lock, under audit', function() {
+  this.timeout(120000);
+  const UNLOCKABLE = path.join(ROOT, 'test', 'fixtures', 'unlockable-fs-key.js');
+  const SAID = 'cannot guard this Node\'s fs.fakeFixedSync (unchangeable, so not locked)';
+  let root = null;
+  before(() => { root = moduleRoot(); });
+  const start = (port, more) => startServer(port, ['--debug', '--debugKey', KEY, '--workerThread', ...more, '--authoringTools',
+    '--moduleSandbox', 'audit', '--modulePath', root, '--loadModule', path.join(root, 'sandbox-probe')], {nodeArgs: ['-r', UNLOCKABLE]});
+
+  describe('with --hardened', () => {
+    let server = null;
+    const port = testPort(9872);
+    before(async () => { server = await start(port, ['--hardened']); });
+    after(() => stopServer(server));
+
+    it('refuses to start the module\'s worker, and says why: its tools are not served', async () => {
+      await waitFor(() => server.output.includes(`${SAID}; not starting under --hardened`), 20000, 'the refusal');
+      const r = await mcpCall(port, KEY, TOOL, {what: 'kill'}, {allowUnknownTool: true});
+      assert.ok(r.code === -32602 && /^unknown tool: sandbox_probe_probeservice_attempt;/.test(r.message), JSON.stringify(r));
+    });
+  });
+
+  describe('without --hardened', () => {
+    let server = null;
+    const port = testPort(9873);
+    before(async () => { server = await start(port, []); });
+    after(() => stopServer(server));
+
+    it('says it, and starts the module\'s worker', async () => {
+      const r = await mcpCall(port, KEY, TOOL, {what: 'kill'});
+      assert.strictEqual(r.isError, false, JSON.stringify(r));
+      assert.ok(toolOutput(r) != null && typeof(toolOutput(r).outcome) === 'string', JSON.stringify(r));
+      await waitFor(() => server.output.includes(`sandbox-probe ${SAID} -- audit continues`), 20000, 'the report');
+    });
+  });
+
+  tmp.hooks();
+});
+
+// The --hardened launcher runs without --permission: SIGUSR1 to it would
+// open its debugger, whose code runs with the launcher's rights. It keeps a
+// listener for the signal, which Node then delivers to it in place of
+// opening the debugger, and starts the server with --disable-sigusr1 where
+// Node has the flag (lib/hardened-launch.js relaunch). Windows has no
+// SIGUSR1. (--inspect-port=0: a debugger opened by a regression takes a
+// free port, never a fixed one.)
+describe('sandbox 82: the --hardened launcher and SIGUSR1', function() {
+  this.timeout(120000);
+  let server = null;
+  const port = testPort(9874);
+  before(async () => {
+    const root = moduleRoot();
+    server = await startServer(port, ['--debug', '--debugKey', KEY, '--workerThread', '--hardened', '--authoringTools',
+      '--moduleSandbox', 'audit', '--modulePath', root, '--loadModule', path.join(root, 'sandbox-probe')],
+      {nodeArgs: ['--inspect-port=0']});
+  });
+  after(() => stopServer(server));
+
+  it('opens no debugger in the launcher, and the server keeps serving', async function() {
+    if (process.platform === 'win32') this.skip();
+    process.kill(server.pid, 'SIGUSR1');
+    // (the debugger says so at once when it opens: a bound on that line)
+    const opened = await waitFor(() => server.output.includes('Debugger listening'), 3000, 'a debugger').then(() => true, () => false);
+    assert.strictEqual(opened, false, server.output.split('\n').filter((l) => l.includes('Debugger')).join('\n'));
+    const r = await mcpCall(port, KEY, TOOL, {what: 'nodePath'});
+    assert.strictEqual(r.isError, false, JSON.stringify(r));
+  });
+
+  it('starts the server with --disable-sigusr1 where Node has it', function() {
+    if (process.platform !== 'linux') this.skip();
+    const children = fs.readFileSync(`/proc/${server.pid}/task/${server.pid}/children`, 'utf8').trim().split(/\s+/).filter(Boolean);
+    assert.strictEqual(children.length, 1, `the launcher's children: ${children.join(' ')}`);
+    const argv = fs.readFileSync(`/proc/${children[0]}/cmdline`, 'utf8').split('\0');
+    assert.ok(argv.includes('--permission'), argv.join(' '));
+    assert.strictEqual(argv.includes('--disable-sigusr1'), process.allowedNodeEnvironmentFlags.has('--disable-sigusr1'), argv.join(' '));
+  });
+
+  tmp.hooks();
+});
+
+// The lockdown alone, installed in a worker: the fact is read from the
+// config at install, and a route it can't guard refuses the start under
+// --hardened as under enforce.
+describe('sandbox 82: the lockdown under audit, with and without the hardened fact', function() {
+  this.timeout(60000);
+  const attempts = `const out = {};
+    try { require('worker_threads'); out.require = 'allowed'; } catch (e) { out.require = String(e.code); }
+    out.getBuiltin = process.getBuiltinModule('child_process') === undefined ? 'undefined' : 'module';
+    try { process.binding('fs'); out.binding = 'allowed'; } catch (e) { out.binding = String(e.code); }
+    try { RealModule.enableCompileCache('/nonexistent-ch-82/cc'); out.compileCache = 'allowed'; } catch (e) { out.compileCache = String(e.code); }`;
+  // (Node's Module itself, taken before the install, as module.constructor
+  // gives it: require('module') is the reduced one once the hardened fact
+  // is installed, and has no enableCompileCache)
+  const real = 'const RealModule = require(\'module\');';
+
+  it('refuses each under the hardened fact, and the module\'s own fields don\'t take it away', () => {
+    const r = inWorker(`${real} ${install({mode: 'audit', hardened: true})}
+      Object.defineProperty(Object.prototype, 'hardened', {value: false, configurable: true});
+      Object.defineProperty(Object.prototype, 'mode', {value: 'off', configurable: true});
+      ${attempts}
+      delete Object.prototype.hardened; delete Object.prototype.mode;
+      return {out, reports};`);
+    assert.deepStrictEqual(r.out, {require: 'MODULE_NOT_FOUND', getBuiltin: 'undefined', binding: 'ERR_ACCESS_DENIED', compileCache: 'ERR_ACCESS_DENIED'}, JSON.stringify(r));
+    for (const line of ['builtin worker_threads', 'builtin child_process', 'process.binding fs', 'compile-cache enableCompileCache']) {
+      assert.ok(r.reports.includes(line), `${line}: ${JSON.stringify(r.reports)}`);
+    }
+  });
+
+  // a code cache is bytes V8 takes as compiled code: dropped under the
+  // hardened fact, as under enforce, the source compiled instead; said once
+  const caches = `const vm = require('vm');
+    const src = 'globalThis.__ch82 = 1;;';
+    const data = new vm.Script(src).createCachedData();
+    const rejected = [new vm.Script(src, {cachedData: data}).cachedDataRejected, new vm.Script(src, {cachedData: data}).cachedDataRejected];
+    const said = reports.filter((l) => l === 'vm cachedData').length;`;
+
+  it('drops a vm code cache under the hardened fact, and says so once', () => {
+    const r = inWorker(`${install({mode: 'audit', hardened: true})}
+      ${caches}
+      return {rejected, said};`);
+    assert.deepStrictEqual(r, {rejected: [true, true], said: 1});
+  });
+
+  it('uses it without the hardened fact, and says so once', () => {
+    const r = inWorker(`${install({mode: 'audit'})}
+      ${caches}
+      return {rejected, said};`);
+    assert.deepStrictEqual(r, {rejected: [false, false], said: 1});
+  });
+
+  // vm's module classes (with --experimental-vm-modules) take a cache by
+  // more routes than a view can close: gone under the hardened fact, as
+  // under enforce; a reporting view without it
+  const moduleClasses = (cfg) => `${install(cfg)}
+    const vm = require('vm');
+    return ['SourceTextModule', 'SyntheticModule', 'Module'].map((k) => [k, k in vm, typeof(vm[k])]);`;
+
+  it('removes vm\'s module classes under the hardened fact, as under enforce', () => {
+    const r = inWorker(moduleClasses({mode: 'audit', hardened: true}), {nodeArgs: ['--experimental-vm-modules']});
+    assert.deepStrictEqual(r, [['SourceTextModule', false, 'undefined'], ['SyntheticModule', false, 'undefined'], ['Module', false, 'undefined']]);
+  });
+
+  it('keeps them as reporting views without it', () => {
+    const r = inWorker(moduleClasses({mode: 'audit'}), {nodeArgs: ['--experimental-vm-modules']});
+    assert.deepStrictEqual(r, [['SourceTextModule', true, 'function'], ['SyntheticModule', true, 'function'], ['Module', true, 'function']]);
+  });
+
+  // a listed third-party lazy require whose files were not in the cache at
+  // the lockdown: said by its request, under its own rule (main words what a
+  // later load of it meets, in each mode)
+  it('says a lazy require it can\'t take ahead of time by its request, under its own rule', () => {
+    const r = inWorker(`const reports = [];
+      require(${JSON.stringify(LOCKDOWN)}).install({moduleName: 'lockdown-probe', moduleRoot: process.cwd(), mode: 'audit', hardened: true},
+        (rule, target) => reports.push(rule + ' ' + target),
+        {lazyHits: [{parentFile: '/nonexistent-ch-82/a.js', file: '/nonexistent-ch-82/b.js', request: 'some-lazy-lib'}]});
+      return reports.filter((l) => l.includes('some-lazy-lib'));`);
+    assert.deepStrictEqual(r, ['unguarded-late some-lazy-lib']);
+  });
+
+  it('main words that rule\'s line for every mode', () => {
+    const src = fs.readFileSync(path.join(ROOT, 'lib', 'module-manager.js'), 'utf8');
+    assert.ok(src.includes("data.rule === 'unguarded-late'"), 'main handles the rule');
+    assert.ok(src.includes('cannot guard ${data.target} ahead of time -- under enforce, loading it later is refused; under audit it is reported and loaded, though with --hardened the built-ins it asks for are still refused'), 'the cleared words');
+  });
+
+  it('the main thread\'s list of what is refused is the lockdown\'s', () => {
+    const lockdown = require('../../lib/module-lockdown');
+    const config = require('../../lib/module-sandbox-config');
+    assert.deepStrictEqual([...lockdown.HARDENED_RULES].sort(), [...config.HARDENED_RULES].sort());
+  });
+
+  it('reports and allows each without it', () => {
+    const r = inWorker(`${real} ${install({mode: 'audit'})}
+      ${attempts}
+      return {out, reports};`);
+    assert.strictEqual(r.out.require, 'allowed', JSON.stringify(r));
+    assert.strictEqual(r.out.getBuiltin, 'module', JSON.stringify(r));
+    assert.ok(r.reports.includes('builtin worker_threads') && r.reports.includes('builtin child_process'), JSON.stringify(r.reports));
+  });
+
+  // Module._load locked by something else before the lockdown, to another
+  // function: no reporting accessor can be put on it
+  const lockedLoad = `const M = require('module'); const own = M._load;
+    Object.defineProperty(M, '_load', {value: function(...a) { return own.apply(this, a); }, writable: false, configurable: false});`;
+
+  it('refuses the start under the hardened fact when a held route can\'t be guarded', () => {
+    const r = inWorker(`${lockedLoad}
+      ${install({mode: 'audit', hardened: true})}
+      return {started: true};`);
+    assert.match(String(r.thrown), /cannot guard _load \(already locked by something else\); not starting under --hardened/, JSON.stringify(r));
+  });
+
+  it('starts and reports it without the hardened fact', () => {
+    const r = inWorker(`${lockedLoad}
+      ${install({mode: 'audit'})}
+      return {started: true, reports};`);
+    assert.strictEqual(r.started, true, JSON.stringify(r));
+    assert.ok(r.reports.includes('unguarded _load (already locked by something else)'), JSON.stringify(r.reports));
+  });
+
+  // A listen on a Unix socket path or a named pipe makes a socket past the
+  // file broker: refused under the hardened fact, as under enforce, with
+  // libuv's EACCES and nothing made (sandbox 80 has every entry point).
+  const listenAt = () => (process.platform === 'win32' ? `\\\\.\\pipe\\ch-82-${process.pid}-${Date.now()}`
+    : path.join(tmp.mkdtemp('ch-hardened-audit-'), 'h.sock'));
+  const listenIn = (cfg, at) => inWorker(`const net = require('net');
+    ${install(cfg)}
+    const code = await new Promise((resolve) => {
+      const s = net.createServer();
+      s.on('error', (e) => resolve(e.code));
+      s.listen(${JSON.stringify(at)}, () => s.close(() => resolve('listening')));
+    });
+    return {code, reports: reports.filter((l) => l.startsWith('listen-path '))};`);
+  it('refuses a listen on a socket path under the hardened fact, makes nothing, and says it', () => {
+    const at = listenAt();
+    const r = listenIn({mode: 'audit', hardened: true}, at);
+    assert.strictEqual(r.code, 'EACCES', JSON.stringify(r));
+    if (process.platform !== 'win32') assert.ok(!fs.existsSync(at), `a socket was made at ${at}`);
+    assert.strictEqual(r.reports.length, 1, JSON.stringify(r));
+  });
+  it('reports a listen on a socket path and lets it listen without the hardened fact', () => {
+    const r = listenIn({mode: 'audit'}, listenAt());
+    assert.strictEqual(r.code, 'listening', JSON.stringify(r));
+    assert.strictEqual(r.reports.length, 1, JSON.stringify(r));
+  });
+
+  // (a Node whose Pipe handle has no bind leaves every such listen
+  // unguarded: the start is refused under the hardened fact, as under
+  // enforce, and said without it)
+  const noPipeBind = "delete process.binding('pipe_wrap').Pipe.prototype.bind;";
+  it('refuses the start under the hardened fact when the Pipe handle has no bind', () => {
+    const r = inWorker(`${noPipeBind}
+      ${install({mode: 'audit', hardened: true})}
+      return {started: true};`);
+    assert.match(String(r.thrown), /cannot guard bind on the Pipe handle under Node [^;]*; not starting under --hardened/, JSON.stringify(r));
+  });
+  it('starts and reports a Pipe handle with no bind without the hardened fact', () => {
+    const r = inWorker(`${noPipeBind}
+      ${install({mode: 'audit'})}
+      return {started: true, reports: reports.filter((l) => l.startsWith('unguarded '))};`);
+    assert.strictEqual(r.started, true, JSON.stringify(r));
+    assert.ok(r.reports.some((l) => l.includes('bind on the Pipe handle')), JSON.stringify(r.reports));
+  });
+
+  tmp.hooks();
+});
