@@ -733,7 +733,7 @@ secrets in it.
 For each call the broker translates the virtual path, decides by mode, then
 checks the host: the real location must lie inside its root, compared with
 roots resolved at spawn. Under `enforce` every opened descriptor is then
-verified (its device and inode, and on Linux `/proc/self/fd`) against that location,
+verified (its device and inode, and on Linux, except under `--hardened`, `/proc/self/fd`) against that location,
 and under `audit` every one opened for writing on a volume that gives file
 ids, so a path swapped for a symlink between the check and the open is
 closed and answered `ENOENT`. Mutating calls take a per-module lock exclusively and
