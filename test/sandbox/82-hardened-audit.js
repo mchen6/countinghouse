@@ -63,11 +63,11 @@ const STAYS = [
   // CHUtil.loadFile answers a host path outside /app as missing in every
   // mode, lib/fs-broker/identity.js loadModuleFile)
   ['nodePath'], ['dataImport', () => BESIDE],
-  ['loadSource', () => BESIDE2], ['sourceMaps'], ['request', 'http://127.0.0.1:1/'], ['requestUri', 'http://127.0.0.1:2/']
+  ['sourceMaps'], ['request', 'http://127.0.0.1:1/'], ['requestUri', 'http://127.0.0.1:2/']
 ];
 // (what each one's own line names, so a late line of the case before can't
 // stand in for it)
-const STAYS_NAMES = {nodePath: () => 'cli-options', dataImport: () => path.basename(BESIDE), loadSource: () => BESIDE2,
+const STAYS_NAMES = {nodePath: () => 'cli-options', dataImport: () => path.basename(BESIDE),
   sourceMaps: () => 'setSourceMapsEnabled', request: () => '127.0.0.1:1', requestUri: () => '127.0.0.1:2'};
 
 // The probe, and in front of its attempt handler one that tries to take the
@@ -98,6 +98,29 @@ module.exports = async (input) => {
   }
 };
 `;
+
+// (a load of the file beside the module, in --modulePath: the file broker
+// refuses it as it is resolved, EACCES, in every mode with a sandbox, since
+// every module's folder is denied to the others. -> main's lines that name
+// it, a request's line after the load bounding them)
+async function loadBeside(server, port, bound) {
+  const from = server.output.length;
+  const r = await mcpCall(port, KEY, TOOL, {what: 'loadSource', arg: BESIDE2});
+  await mcpCall(port, KEY, TOOL, {what: 'request', arg: `http://127.0.0.1:${bound}/`});
+  await waitFor(() => server.output.slice(from).includes(`violation net 127.0.0.1:${bound}`), 20000, 'the request\'s line');
+  const msgOf = (l) => { try { return JSON.parse(l).msg; } catch (e) { return l; } };
+  const lines = server.output.slice(from).split('\n').map(msgOf).filter((m) => typeof(m) === 'string' && m.includes(BESIDE2));
+  return {answer: toolOutput(r), lines};
+}
+
+// (under audit, with --hardened or without: EACCES to the module, the
+// broker's line for the refusal, and no line of the lockdown's for the path)
+async function besideRefusedByTheBroker(server, port) {
+  const {answer, lines} = await loadBeside(server, port, 3);
+  assert.deepStrictEqual(answer, {outcome: 'allowed', code: 'EACCES'}, `${JSON.stringify(answer)}\n${lines.join('\n')}`);
+  assert.ok(lines.includes(`module sandbox: sandbox-probe file denied ${BESIDE2}`), lines.join('\n'));
+  assert.ok(!lines.some((l) => l.startsWith(`module sandbox: sandbox-probe violation require ${BESIDE2}`)), lines.join('\n'));
+}
 
 function moduleRoot() {
   const root = tmp.mkdtemp('ch-hardened-audit-');
@@ -151,6 +174,8 @@ describe('sandbox 82: --hardened refuses under audit the routes past the file br
         assert.ok(lines.every((l) => l.endsWith('(blocked)')), lines.join('\n'));
       });
     });
+
+    it('refuses loading a file beside the module as it is resolved, and the file broker\'s line alone says it', () => besideRefusedByTheBroker(server, port));
 
     STAYS.forEach(([what, argOf]) => {
       it(`reports and allows ${what}, as audit does without --hardened`, async () => {
@@ -253,9 +278,30 @@ describe('sandbox 82: --hardened refuses under audit the routes past the file br
       assert.ok(said().every((l) => l.endsWith('(allowed, audit)')), said().join('\n'));
     });
 
+    // (the same refusal, said the same way, without --hardened)
+    it('refuses loading a file beside the module as it is resolved, and the file broker\'s line alone says it', () => besideRefusedByTheBroker(server, port));
+
     it('serves module code the full module', async () => {
       const r = await mcpCall(port, KEY, TOOL, {what: 'moduleStatics'});
       assert.deepStrictEqual(toolOutput(r), {outcome: 'allowed', code: '_stat,_findPath,findPackageJSON|_stat,_findPath,findPackageJSON'}, JSON.stringify(r));
+    });
+  });
+
+  // (under enforce, the lockdown says nothing of a load refused as it
+  // resolved: its own refusals are enforce's)
+  describe('--moduleSandbox enforce', () => {
+    let server = null;
+    const port = testPort(9875);
+    before(async () => {
+      server = await startServer(port, ['--debug', '--debugKey', KEY, '--workerThread', '--authoringTools',
+        '--moduleSandbox', 'enforce', '--modulePath', root, '--loadModule', path.join(root, 'sandbox-probe')]);
+    });
+    after(() => stopServer(server));
+
+    it('refuses loading a file beside the module before the file broker sees it, with no line for it', async () => {
+      const {answer, lines} = await loadBeside(server, port, 3);
+      assert.deepStrictEqual(answer, {outcome: 'blocked', code: 'MODULE_NOT_FOUND'}, `${JSON.stringify(answer)}\n${lines.join('\n')}`);
+      assert.deepStrictEqual(lines, [], lines.join('\n'));
     });
   });
 

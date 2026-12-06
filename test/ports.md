@@ -32,7 +32,7 @@ new port adds its row here in the same PR, so the next allocation is a diff.
 | 9840–9849 | B (2026-11-27): questions 09; metering 07 (9843, 9844); usage 30 (9845, 9846) |
 | 9860–9869 | B (2026-12-04): fs-broker 46 (9860), fs-broker 47 (9861–9862), sandbox 79 (9864) |
 | 9860–9869 | B (2026-12-04): fs-broker 46 (9860), fs-broker 47 (9861–9862), sandbox 78 (9863) |
-| 9870–9879 | A (2026-12-05): sandbox 82 (9870–9874) |
+| 9870–9879 | A (2026-12-05): sandbox 82 (9870–9875) |
 | 10840–10849 | C: run-local with CH_TEST_PORT_BASE=10840, its servers and its private Redis (10849) (2026-11-16) |
 
 ## By file
@@ -229,7 +229,7 @@ one) as well as the ports it binds.
 | `test/sandbox/68-runtime-isolation.js` | 9759 |
 | `test/sandbox/69-compatibility-table.js` | 9777 |
 | `test/sandbox/73-uninstall-store-down.js` | 9834, 9835 (its Redis proxy) |
-| `test/sandbox/82-hardened-audit.js` | 9870, 9871, 9872, 9873, 9874 |
+| `test/sandbox/82-hardened-audit.js` | 9870, 9871, 9872, 9873, 9874, 9875 |
 | `test/sandbox/79-hardened-node-options.js` | 9864 |
 | `test/sandbox/78-hardened-star-grants.js` | 9863 |
 | `test/single-thread/01-facade.js` | 9636 |
