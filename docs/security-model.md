@@ -338,15 +338,22 @@ when checked but opens as one without, if the file opened reports another
 device id than the one checked, or if a link was swapped in at its name (on
 Windows, apart from the race under the accepted limits below).
 Under `audit`, a `copyFile` onto a file that is there, where the two can't
-be told apart, first copies the source into a new file in the
-destination's folder, named `.countinghouse-copy-` and 16 hex characters,
-then copies from it, so a copy onto the same file by another name loses
-nothing. That file counts against the module's disk limit while it's there
-(a copy without room for it, or onto a file in a folder the module can't
-make a file in, fails before anything changes) and is removed when the copy
-ends (where it can't be removed, it is kept and still counts against the
-disk limit); if the copy fails partway, that file is kept, holding the
-source. One left by a broker that stopped mid-copy can be deleted.
+be told apart, first copies the source into a new file named
+`.countinghouse-copy-` and 16 hex characters, in the destination's folder
+(for a declared file, in the module's temporary folder), then copies from
+it, so a copy onto the same file by another name no longer empties it. That
+file counts toward the module's disk limit while it's there, as any write
+under `audit` does, without being refused. Before the destination is cut,
+that file is written to the disk and the destination's volume is asked
+whether it has room for the copy back: a copy with no room, onto a volume
+that can't say, or needing a file in a folder the module can't make one in,
+fails before anything changes. That file is removed once the destination is
+written to the disk and closed, and only while a file is still at its
+place, never a link or a folder put there since (where it can't be removed,
+it is kept and still counts toward the disk limit); if the copy fails once
+the destination may have been cut, it is kept, holding the source. One left
+by a broker that stopped mid-copy may hold the only whole copy of the
+source: check it before deleting it.
 
 **Under `audit` a module changes nothing outside its own area through
 `fs`** (maintainer's decision, 2026-11-15). Its own area for writes is its `/data`, its `/tmp` and what it
