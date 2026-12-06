@@ -262,9 +262,11 @@ describe('fs-broker 50: an operator\'s link that comes back by ".." from a name 
       });
 
       // (the walk starts from the root the virtual path names, only where
-      // it is in place: out of place, the path answers as outside; not there
-      // yet, nothing on the way to learn, as the walk for a path that fails
-      // to resolve places it -- rootPlace, stubbed for /data alone)
+      // it is in place: out of place, the path answers as outside -- the
+      // root itself and, for a call on a link, a name in it too, while the
+      // root is there; not there yet, nothing on the way to learn, as the
+      // walk for a path that fails to resolve places it -- rootPlace, stubbed
+      // for /data alone)
       it('the walk answers as outside from a root out of place, and leaves a root not there yet to the resolution', async function() {
         if (WIN) return this.skip();
         const t = await setup(this, mode, (dirs) => {
@@ -276,12 +278,15 @@ describe('fs-broker 50: an operator\'s link that comes back by ".." from a name 
         const rootPlace = t.broker.rootPlace;
         const at = (v) => ({res: t.namespace.resolve(v, '/')});
         try {
-          const as = async(place, v) => {
+          const as = async(place, v, parentOnly = false) => {
             t.broker.rootPlace = async(r) => (r.name === 'data' ? place : rootPlace.call(t.broker, r));
-            try { return await t.broker.dotDotOutside(at(v), false); } finally { t.broker.rootPlace = rootPlace; }
+            try { return await t.broker.dotDotOutside(at(v), parentOnly); } finally { t.broker.rootPlace = rootPlace; }
           };
           assert.strictEqual(await as('in', '/data/abs/x'), false, 'an absolute link, its root in place');
           assert.strictEqual(await as('out', '/data/abs/x'), true, 'the same, its root out of place');
+          assert.strictEqual(await as('out', '/data'), true, 'the root itself, there, out of place');
+          assert.strictEqual(await as('out', '/data/f', true), true, 'a name in it, for a call on a link, its root there out of place');
+          assert.strictEqual(await as('in', '/data/f', true), false, 'the same, its root in place');
           assert.strictEqual(await as('in', '/data/via/x'), true, 'a ".." past a name outside, its root in place');
           assert.strictEqual(await as('missing', '/data/via/x'), false, 'the same, its root not there yet');
         } finally { await t.done(); }
