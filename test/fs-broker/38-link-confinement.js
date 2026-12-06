@@ -389,10 +389,9 @@ describe('fs-broker 38: links never take a module past its roots', function() {
         assert.ok(t.reports.includes(mode === 'enforce' ? 'escape /data/out-link' : 'denied /data/out-link'), t.reports.join(', '));
         assert.strictEqual(fs.readFileSync(path.join(t.dirs.out, 'there'), 'utf8'), 'outside the roots');
         // (a hook between the check and the cut swaps the name for a link out:
-        // under enforce the open refuses it -- with O_NOFOLLOW where the
-        // system has one, by the checks after the open on Windows; audit's
-        // open is not watched for a host process's swap)
-        if (mode !== 'enforce') return;
+        // the open passes O_NOFOLLOW and refuses it, as any open that writes,
+        // under audit as under enforce -- test 43; Windows has none, and the
+        // checks after the open refuse what it reached)
         let swapped = false;
         t.broker.hooks.afterCheck = async (syscall, host) => {
           if (swapped || !String(host).endsWith(`${path.sep}g`)) return;
@@ -406,7 +405,9 @@ describe('fs-broker 38: links never take a module past its roots', function() {
         // (where the system has an O_NOFOLLOW the open refuses the link,
         // reported link-appeared; Windows has none, so the open follows it
         // and the checks after the open refuse what it reached, reported
-        // escape -- openNoting)
+        // escape -- openNoting. That assumes the temp folder's volume gives
+        // file ids, as NTFS does: on one that doesn't, audit's look at the
+        // name reports link-appeared instead -- test 43)
         assert.ok(t.reports.includes(fs.constants.O_NOFOLLOW !== undefined ? 'link-appeared /data/g' : 'escape /data/g'), t.reports.join(', '));
       } finally { await t.done(); }
     });
@@ -495,6 +496,24 @@ describe('fs-broker 38: links never take a module past its roots', function() {
     } finally {
       Object.assign(identity, saved);
       await t.done();
+    }
+    // (audit's open for writing whose file can't be told: an existing file
+    // and a create, each asking the stub)
+    const u = await setup('audit');
+    try {
+      fs.writeFileSync(path.join(u.dirs.data, 'a'), 'aaaa');
+      identity.sameKnownFile = () => false;
+      identity.differentKnownFile = () => false;
+      for (const [told, want] of [[false, 'ENOENT'], [true, 'ok']]) {
+        identity.untoldFile = () => told;
+        for (const n of ['a', `new-${told}`]) {
+          const got = await u.broker.handle('writeFile', [`/data/${n}`, 'x', 'w']).then(() => 'ok', (e) => e.code);
+          assert.strictEqual(got, want, `${n}: the untold check asked the stub`);
+        }
+      }
+    } finally {
+      Object.assign(identity, saved);
+      await u.done();
     }
   });
 

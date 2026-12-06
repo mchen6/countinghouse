@@ -328,7 +328,15 @@ and file id. On a volume that reports no file id (0), as some network
 shares do, it can't, so under `enforce` an open there is refused
 (`ENOENT`, reported as `escape`) rather than guessed at. That covers an
 existing file, and a create too, which is refused after the file is made:
-the new, empty file stays.
+the new, empty file stays. Under `audit` such an open for writing goes
+through. The first one on each volume is logged as a write that couldn't
+be checked, not one found to escape. Later ones on that volume that can't
+be checked aren't logged again until the module's worker starts again;
+each session's worker logs its own. It is still refused if the file is
+known to have been replaced, if the name held a file with a known file id
+when checked but opens as one without, if the file opened reports another
+device id than the one checked, or if a link was swapped in at its name (on
+Windows, apart from the race under the accepted limits below).
 
 **Under `audit` a module changes nothing outside its own area through
 `fs`** (maintainer's decision, 2026-11-15). Its own area for writes is its `/data`, its `/tmp` and what it
@@ -340,12 +348,15 @@ refused, above), a symlink made
 outside, `chmod`, `chown`, `utimes`, `truncate`, and `copyFile` or `cp`
 to an outside destination; writes to `/app` and to a path declared `r` too.
 A symlink made inside the namespace that points outside it is refused
-`EPERM`, in every mode, as before. One limit: under `audit`, a host process
-that can write in one of a module's writable folders can put a symbolic
-link at a name between the broker's check and its open, and the open then
-follows the link. A module can't stage this itself, and the host process
-could already write the file the link points to. `enforce` refuses such an
-open and reports it as `link-appeared`.
+`EPERM`, in every mode, as before. A symbolic link that a host process puts
+at a file's name between the broker's check and an open for writing is not
+followed, under `audit` as under `enforce`: the open is refused (`ENOENT`,
+or `ELOOP` to a module's own `O_NOFOLLOW`) and reported as `link-appeared`
+(on Windows, which has no `O_NOFOLLOW`, as `escape` when the broker's
+check had seen a file at that name with a known file id, or without one
+and the file opened reports another device id).
+Under `audit`, an open for reading can still follow such a link,
+unreported.
 
 **`audit` does not confine a module.** It holds a module's `fs` and loader
 traffic only. What `enforce` refuses beyond them, the lockdown reports under `audit`
@@ -711,8 +722,9 @@ For each call the broker translates the virtual path, decides by mode, then
 checks the host: the real location must lie inside its root, compared with
 roots resolved at spawn. Under `enforce` every opened descriptor is then
 verified (its device and inode, and on Linux `/proc/self/fd`) against that location,
-so a path swapped for a symlink between the check and the open is closed and
-answered `ENOENT`. Mutating calls take a per-module lock exclusively and
+and under `audit` every one opened for writing on a volume that gives file
+ids, so a path swapped for a symlink between the check and the open is
+closed and answered `ENOENT`. Mutating calls take a per-module lock exclusively and
 every other call shares it, so a module cannot race its own checks. The
 broker caches directory real paths for up to 1 s; every mutating call
 clears the cache first, and opened descriptors are still verified without
@@ -2248,19 +2260,20 @@ and the short list of what the in-process sandbox cannot give.
   open; a `stat` or other non-opening call can see the swapped target. The
   broker caches directory real paths for up to 1 s, so a host process's
   change can go unseen for that long; under `enforce` every open is still
-  verified. A module cannot make a link that leads outside the root (the
-  link rules: no `..`, so a link leads only into its own directory, however
-  that directory is later renamed), so a stale entry cannot either. Where a
-  path failed to resolve, the broker likewise remembers that answer for up to
-  1 s, but only when the path leads outside or finds a folder missing (never
+  verified, and under `audit` every open for writing. A module cannot make a
+  link that leads outside the root (the link rules: no `..`, so a link leads
+  only into its own directory, however that directory is later renamed), so
+  a stale entry cannot either. Where a path failed to resolve, the broker
+  likewise remembers that answer for up to 1 s, but only when the path leads outside or finds a folder missing (never
   for another errno), so a change there can also go unseen for up to 1 s.
   A link a host process made, or one made before 8.0.0, is not covered by
   that.
   An open whose parent directory did not exist when the broker checked it,
-  and appeared before the open, is decided on where it really landed; under
-  `enforce` a name there that is a link is refused outright, wherever it
-  leads, and reported as `link-appeared` (not as an escape): such a link
-  appeared in the race itself, and nothing legitimate needs one there.
+  and appeared before the open, is decided on where it really landed, under
+  `enforce`, and under `audit` for an open for writing; a name there that is
+  a link is refused outright, wherever it leads, and reported as
+  `link-appeared` (not as an escape): such a link appeared in the race
+  itself, and nothing legitimate needs one there.
   A name that is a link to nothing when the broker checks it is refused
   under `enforce` before the open (reported as `link-dangling`): opening it
   would follow it wherever it leads, outside the namespace, or to a file a
@@ -2269,8 +2282,9 @@ and the short list of what the in-process sandbox cannot give.
   alike (reported as `link-dangling`; `audit` previews `enforce`, and no
   write under it leaves the module's own area); a read finds nothing, as
   before. A module that wants a file there writes the target, or makes
-  its link again. Where the broker saw no link at a name -- nothing there,
-  or a plain file -- the open passes `O_NOFOLLOW`, so a link a host process
+  its link again. Under `enforce`, and under `audit` for an open for
+  writing, where the broker saw no link at a name -- nothing there, or a
+  plain file -- the open passes `O_NOFOLLOW`, so a link a host process
   puts there in between is never followed: the open fails, nothing is
   created, and it is reported as `link-appeared`. Where it reached a file
   through a link, the open goes to that file's real path, never through
@@ -2278,6 +2292,19 @@ and the short list of what the in-process sandbox cannot give.
   a parent or a link changed in between makes nothing anywhere. Windows has no
   `O_NOFOLLOW`: there the checks after the open stand alone, refusing the
   descriptor, and a file such an open created where the link led can stay.
+  On a volume that gives no file ids, the checks under `audit` can't compare
+  the file, so they look at its name instead. Off Linux, a host process that
+  swaps a folder on the way for a link for the open, and back again before
+  that look, goes unseen; on Windows the same holds for a link at the file's
+  name. Either way the write can land where the link led.
+- **Volumes that report the same device id.** A volume is told from
+  another by the device id the system reports. On Windows that is the
+  volume's serial number: two volumes that both report 0 (where the serial
+  is unavailable), or the same serial, are taken for one. Under `audit`, a
+  write checked on a volume that gives no file ids, whose file then opens
+  on the other volume, isn't refused as a write to another volume, whether
+  or not that other volume gives file ids, and the other volume gets no log
+  line of its own.
 - **Workers over the same folder take turns.** Two workers whose declared
   folders overlap (the same folder, or one inside the other), where at least
   one of them may write there, never act between each other's check and
