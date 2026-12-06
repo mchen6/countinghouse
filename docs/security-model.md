@@ -557,6 +557,19 @@ any module code). Stops:
   the kinds whose `open(fd)` is guarded; Node's `listen` takes a TCP handle
   as one and reads another's descriptor): a module has no need to listen
   on one;
+- listening on a path (a Unix socket, an abstract name, a Windows named
+  pipe), whatever the entry point (`net`, `http`, `https`, `http2` and
+  `tls` servers, or a pipe handle a module builds): refused with `EACCES`
+  under `enforce`, whether or not anything is at the path, so a module
+  neither makes a socket nor learns what is there; logged under `audit`,
+  with the name as the bind takes it (on Linux and macOS a relative one
+  resolved from the process's directory; on Windows a name that isn't a
+  pipe path, as given), cut to 200 characters. The bind on the Pipe handle
+  prototype, where every such listen ends, is locked under `audit` and
+  `enforce`, so a module can't replace it. If the Node in use has no bind
+  on its Pipe handle, the module does not start under `enforce`. The main
+  thread, where the runtime's own session socket listens, is not affected.
+  Listening on a TCP port is unchanged;
 - the Redis endpoint (R2-1, part 2: `--redisUrl`'s host and port, or its
   socket): refused with `EACCES` in `audit` and `enforce`, under its
   configured host in every
@@ -2322,6 +2335,7 @@ and the short list of what the in-process sandbox cannot give.
   - Workers of one countinghouse process take turns over a shared folder (see "Workers over the same folder take turns"), so none can change the read-only part between another's check and operation. Two countinghouse processes over the same folder, or a host process, still can. To keep a file safe from those, don't grant write on a folder around it.
   - A read-only folder declared through a path of the operator's that the system can resolve but the runtime can't look at (under Node's permission model or `--hardened`), and that the operator routed through a link the module made, isn't checked.
   - A per-session module's start isn't refused this way under `enforce`: it fails at its first call, and the reason is only in the log.
+- **A writable folder declared inside another folder a module may write.** Under `enforce` and `audit`, from the next start after the folder exists, the module can't rename, remove or replace the folder itself (`EBUSY`, not reported), by any name that reaches it: the one it was declared by, the same name in another letter case, its real path through the folder holding it, or a link (except another letter case on a volume without file ids: see the "Without file ids" item). The folders between it and the folder holding it aren't held: the module can rename or remove one of them, and the declared folder goes with it, as anything else in the folder holding it does. If the name it was declared by is itself a link, only that name is held: by another name, the module can rename or remove the link itself, though not the folder it leads to. The module can still write what is in the declared folder. A read-only declared folder answers by its read-only rule instead (`EROFS` under `enforce`, `EACCES` under `audit`, reported).
 - **A stuck host operation delays a restart by at most 35 s.** After that
   the next start goes ahead and logs what was still running, a hold on a
   folder the module shares with another worker included. A late write can
