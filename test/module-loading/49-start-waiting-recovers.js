@@ -15,7 +15,7 @@ const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
-const {remove} = require('../helpers/test-tmp');
+const {forFile} = require('../helpers/test-tmp');
 const {testPort} = require('../helpers/test-env');
 const {toolOutput} = require('../helpers/tool-result');
 const PORT = testPort(9866);
@@ -47,13 +47,14 @@ describe('module-loading 49: a first load refused while a shared folder is held 
   this.timeout(180000);
   const {startServer, stopServer, mcpCall, post, waitFor} = require('../helpers/sandbox-server');
   const KEY = ['module', 'loading', '49'].join('-');
-  let home = null;
+  // (outside the runtime's own tree, whose folders no module may declare,
+  // and outside /tmp, a module's virtual one: as fs-broker 09's outside path;
+  // removed when the describe ends, failed or not)
+  const tmp = forFile(['.ch-ml49-'], {base: os.homedir()});
   let server = null;
   afterEach(() => {
     stopServer(server);
     server = null;
-    if (home != null) remove(home);
-    home = null;
   });
 
   it('the walk bound hook is ignored without the test suite\'s own variable, and takes only a whole number of ms', () => {
@@ -67,9 +68,7 @@ describe('module-loading 49: a first load refused while a shared folder is held 
 
   it('refused with MODULE_START_WAITING first; then, with no operator action, its tool answers', async function() {
     if (process.platform === 'win32') return this.skip();
-    // (outside the runtime's own tree, whose folders no module may declare,
-    // and outside /tmp, a module's virtual one: as fs-broker 09's outside path)
-    home = fs.realpathSync(fs.mkdtempSync(path.join(os.homedir(), '.ch-ml49-')));
+    const home = tmp.mkdtemp('.ch-ml49-');
     const shared = path.join(home, 'shared');
     fs.mkdirSync(shared);
     const z = writeModule(path.join(home, 'modules', 'hold-z'), 'hold-z', shared);
@@ -81,14 +80,14 @@ describe('module-loading 49: a first load refused while a shared folder is held 
       '--moduleDataPath', path.join(home, 'store'), '--loadModule', z],
     {env: {COUNTINGHOUSE_TEST_BROKER_DELAY_MS: String(HOLD_MS), COUNTINGHOUSE_TEST_WALK_BOUND_MS: String(WALK_MS)}});
     // hold-z's call holds the folder: its file is made at once, its write held
-    const holding = mcpCall(PORT, KEY, 'hold_z_holdservice_hold', {}).catch((e) => e);
+    let heldAnswered = false;
+    const holding = mcpCall(PORT, KEY, 'hold_z_holdservice_hold', {}).catch((e) => e).then((a) => { heldAnswered = true; return a; });
     // (on a timeout: hold-z's answer, if any, and the server's last lines)
     const state = async () => `${JSON.stringify(await Promise.race([holding, new Promise((r) => setTimeout(() => r('no answer yet'), 10))]))}\n${server.output.split('\n').filter((l) => /"level":(40|50)|hold-/.test(l)).slice(-30).join('\n')}`;
     await waitFor(async () => fs.existsSync(path.join(shared, 'held')), 20000, 'hold-z\'s write under way', state);
-    const loadedAt = Date.now();
     const r = await post(PORT, KEY, '/load-module', {path: x});
-    // the refusal happened (the path under test ran), inside the hold
-    assert.ok(Date.now() - loadedAt < HOLD_MS / 2, `the load answered after ${Date.now() - loadedAt} ms`);
+    // the refusal happened (the path under test ran), inside the hold: hold-z's call still running
+    assert.ok(!heldAnswered, 'the load answered only after hold-z\'s call returned');
     assert.ok(JSON.stringify(r.body).includes('MODULE_START_WAITING'), `${r.status} ${JSON.stringify(r.body)}`);
     assert.ok(/module sandbox: hold-x could not start yet; trying again in [0-9]+ ms/.test(server.output), 'the supervisor took the retry');
     // no operator action: once hold-z's call returns, the retry starts it and its tool answers
@@ -100,4 +99,5 @@ describe('module-loading 49: a first load refused while a shared folder is held 
     const held = await holding;
     assert.ok(held != null && held.isError === false && toolOutput(held).text === 'written', JSON.stringify(held));
   });
+  tmp.hooks();
 });

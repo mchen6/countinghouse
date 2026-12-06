@@ -148,7 +148,7 @@ describe('sandbox 84: a load refused for a walk still waiting is tried again by 
     try {
       const call = (mm, name) => new Promise((resolve) => gateway.handle({jsonrpc: '2.0', id: 7, method: 'tools/call', params: {name, arguments: {}}},
         {deviceManager: new DeviceManager(mm)}, null, (err, r) => resolve(err != null ? {err: err.message} : r)));
-      const refused = runtime(['wait'], {pins: true});
+      const refused = runtime(['wait', 'wait'], {pins: true});
       await quiet(async () => {
         const err = await load(refused.mm);
         assert.ok(err != null && err.code === 'MODULE_START_WAITING');
@@ -157,6 +157,11 @@ describe('sandbox 84: a load refused for a walk still waiting is tried again by 
       // its pinned device ID resolves to no module while it waits (every reader of moduleOfDevice)
       assert.ok(refused.mm.pinnedDeviceIDs[NAME].has(deviceIDForName(NAME)), 'the spawn pinned it');
       assert.strictEqual(new DeviceManager(refused.mm).moduleOfDevice(deviceIDForName(NAME)), null);
+      // nor after the supervisor's retry is refused in turn (its spawn pinned it again)
+      await quiet(async () => { refused.fire(); });
+      assert.strictEqual(refused.starts.length, 2, 'the retry ran');
+      assert.strictEqual(refused.mm.supervisor.status(NAME).state, 'restarting');
+      assert.strictEqual(new DeviceManager(refused.mm).moduleOfDevice(deviceIDForName(NAME)), null, 'after a refused retry');
       const never = runtime([]);
       for (const tool of ['ch_wait_x_svc_run', 'ch-wait-x', NAME]) {
         const a = await call(refused.mm, tool);
