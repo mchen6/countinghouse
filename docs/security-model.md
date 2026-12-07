@@ -636,7 +636,28 @@ any module code). Stops:
   `localhost6.localdomain6`, `ip6-localhost`, `ip6-loopback`). A
   Unix-socket Redis, given to `--redisUrl` as the socket's path itself, is
   refused under every spelling of that path (`..`, `//`, relative), and
-  under the path it resolves to when each module's worker starts. The
+  under the path it resolves to when each module's worker starts. Outside
+  Windows, any other
+  path to the same socket is refused too: a link to it or to a folder on
+  its way (one the system has, such as `/var/run` → `/run`, or one the
+  module makes), a hard link, or a `/proc/self/root/…` spelling. Before a
+  module connects to a Unix socket path, the main thread opens that path as
+  the connect would resolve it and compares the file with the Redis socket;
+  the connect is refused when it is the socket, or when the check can't be
+  made. On Linux the connect is then made to the very file checked, so a
+  link or file the module changes after the check changes nothing. On other
+  systems the connect goes by its path, and a module that changes a link or
+  file of its own between the check and the connect can still reach the
+  socket. On Windows there is no such check: another path to the socket
+  reaches it. A connect refused as the socket is logged under the rule
+  `redis`, and one refused because the check couldn't be made under
+  `connect-check`; both are refused under `audit` too, and logged as
+  blocked. Under `--hardened` the main thread may look only at what it is
+  granted (see `--hardened`): a module's connect to a socket outside the
+  granted folders can't be checked, and is refused. A socket inside them,
+  such as one in the module's own data folder (under `--moduleDataPath`),
+  is checked as above. Declaring a folder for a module grants the main thread
+  nothing. The
   start refuses a `--redisUrl` that is a `unix:` or `redis+unix:` URL, or
   that carries a database number or a query: the store's client would read
   each as a different Redis from the one denied here. A host given by a
@@ -656,10 +677,9 @@ any module code). Stops:
   machine (a LAN IP), an address of the Redis host name that no resolution
   has returned yet (a round-robin name with more addresses than an answer
   lists, a name that moved, or one that did not resolve at start until the
-  next refresh reaches the worker), and a different path to the socket: a
-  symlink or hard link (one the system already has, or one the module
-  makes), or a `/proc/self/root/…` spelling of it, are not denied until the
-  network broker (parts 3 and 4);
+  next refresh reaches the worker), and, outside Linux, a link or file of
+  the module's own that it changes between that check and the connect, are
+  not denied until the network broker (parts 3 and 4);
 - `CHUtil.loadFile` outside the module's own directory.
 
 Each override is non-writable and non-configurable. `net`, `http` and the
@@ -1027,7 +1047,9 @@ files with the runtime stopped.
 
 **7. `--hardened`.** Re-launches the server under Node's permission model
 (`--permission`) with read access to the install directory, `--modulePath`,
-`--moduleDataPath` and the configured config files, and write access to
+`--moduleDataPath` and the configured config files (and, while `--redisUrl`
+is a Unix socket, that socket's file, by the path given and the path it
+resolves to), and write access to
 `--modulePath`, `--moduleDataPath`, `--storePath` under `--store local` (read
 too), and the SQLite auth directory. With `--settingsFile`, the settings
 file's folder is granted read and write too, where the settings tool writes
@@ -1051,7 +1073,9 @@ read. Every module must live under `--modulePath`. Node 24 has no network
 permission; Node 26 has one, and `--hardened` passes `--allow-net` there
 (experimental in Node 26), so on every supported Node the network is
 unrestricted under `--hardened` until the network broker, and outbound
-network is left to the OS. A systemd unit example is in
+network is left to the OS. One exception: while Redis is on a Unix socket,
+a module's connect to a socket outside the granted folders is refused (see
+the Redis endpoint). A systemd unit example is in
 [the example below](#hardening-with-systemd).
 
 What `--hardened` doesn't hold: on Node 22.23, 24.14 and later, Node's
@@ -2302,8 +2326,8 @@ and the short list of what the in-process sandbox cannot give.
   Under `audit` and `enforce`, the runtime's own Redis socket is the
   exception: a connection to it by the path `--redisUrl` gives, or by the
   path that one resolves to when each module's worker starts, is refused
-  and reported; a different path to the same socket still reaches it (see
-  the Redis endpoint). Examples: the Docker daemon's socket, which it can
+  and reported, and outside Windows so is any other path to the same
+  socket (see the Redis endpoint). Examples: the Docker daemon's socket, which it can
   connect to if the system user can
   ([Docker documents](https://docs.docker.com/engine/install/linux-postinstall/)
   that its `docker` group, which gives a user access to that socket, grants
@@ -2314,7 +2338,9 @@ and the short list of what the in-process sandbox cannot give.
   folder exists there, under `enforce` too. Apart from that exception, a
   connection made with `fetch` or `WebSocket` isn't reported at all; the
   others show at most the "uses" notice for the network module it loads
-  (`net`, `http`, …). `--hardened` doesn't change this.
+  (`net`, `http`, …). `--hardened` doesn't change this, except that while
+  Redis is on a Unix socket, a connect to a socket outside the folders it
+  grants is refused (see the Redis endpoint).
 - **The `CHUtil.request` host check is not the network boundary.** The check
   on `CHUtil.request` governs only that
   convenience route. Code running in the module's worker can also interfere
