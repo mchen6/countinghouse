@@ -2373,9 +2373,11 @@ and the short list of what the in-process sandbox cannot give.
   file can't be told from the one the check saw, is allowed and reported
   once for that volume; `enforce`, and `audit` with `--hardened`, refuse it.
   Where the runtime can't read a file descriptor's path (off Linux, or on
-  Linux without /proc), on a volume that gives no file ids, a file that
-  another process (another countinghouse process included) puts at a staged
-  file's name while the copy runs can be removed in its place.
+  Linux without /proc), on a volume that gives no file ids, a file put at a
+  staged file's name while the copy runs can be removed in its place, where
+  another process puts it there (another countinghouse process included), or
+  the module's next worker does, if the copy is still running when that
+  worker starts.
 - **Volumes that report the same device id.** A volume is told from
   another by the device id the system reports. On Windows that is the
   volume's serial number: two volumes that both report 0 (where the serial
