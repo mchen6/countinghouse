@@ -107,8 +107,10 @@ async function startServer(port, args, opts) {
     }
     server.output = '';
     server.exitCode = null;
-    server.stdout.on('data', (chunk) => { server.output += chunk.toString(); });
-    server.stderr.on('data', (chunk) => { server.output += chunk.toString(); });
+    // (opts.onOutput(server): told after each piece of output, the start's included: a test that acts on a line before ready)
+    const told = () => { if (typeof(opts.onOutput) === 'function') opts.onOutput(server); };
+    server.stdout.on('data', (chunk) => { server.output += chunk.toString(); told(); });
+    server.stderr.on('data', (chunk) => { server.output += chunk.toString(); told(); });
     if (opts.expectExit === true) {
       const timer = setTimeout(() => {
         stopServer(server);
