@@ -6,14 +6,16 @@
 // or the folder alone, is fine). So a grant inside another of its kind is
 // dropped: the outer grant covers it. Pinned here: the drop, by name and by
 // real path both (a grant whose name is inside but that is a link leading
-// out stays; one whose real path can't be read stays); read and write each
-// on its own (a write inside a read stays); the layouts that gave a grant
-// inside another one before it -- the sqlite auth database's folder as the
-// working folder, --modulePath inside --moduleDataPath, and module folders
-// inside --storePath -- whose flags now pass the launcher's probe on this
-// Node; and the grants kept that a name nests (a link leading out, a real
-// path that can't be read, a name differing only by case on Windows) given
-// after the folder holding them, the deepest last.
+// out stays; one whose real path can't be read stays), and only under a
+// folder that is there; read and write each on its own (a write inside a
+// read stays); the layouts that gave a grant inside another one before it
+// -- the device config folder inside the sqlite auth database's folder,
+// --modulePath inside --moduleDataPath, and module folders inside
+// --storePath -- whose flags now pass the launcher's probe on this Node;
+// the grants kept that a name nests (a link leading out, a real path that
+// can't be read, a name differing only by case on Windows) given after the
+// folder holding them, the deepest last; and the key database's folder,
+// which is granted write, held to the settings file's folder's refusals.
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
@@ -28,6 +30,8 @@ const HOME = require('os').homedir();
 const reads = (flags) => flags.filter((f) => f.startsWith('--allow-fs-read=')).map((f) => f.slice('--allow-fs-read='.length));
 const writes = (flags) => flags.filter((f) => f.startsWith('--allow-fs-write=')).map((f) => f.slice('--allow-fs-write='.length));
 const notFound = (p) => Object.assign(new Error(`ENOENT: ${p}`), {code: 'ENOENT'});
+// (the paths the rows name are folders that are there)
+const folders = () => true;
 
 describe('sandbox 88: --hardened drops a grant inside another of its kind', function() {
   this.timeout(60000);
@@ -75,11 +79,24 @@ describe('sandbox 88: --hardened drops a grant inside another of its kind', func
         if (p === '/srv/x/a' || p === '/srv/y') throw denied(p);
         return p;
       };
-      assert.deepStrictEqual(hardened.outermostGrants(['/srv/x/a', '/srv/x'], realpath, 'linux'), ['/srv/x', '/srv/x/a']);
-      assert.deepStrictEqual(hardened.outermostGrants(['/srv/y/a', '/srv/y'], realpath, 'linux'), ['/srv/y', '/srv/y/a']);
+      assert.deepStrictEqual(hardened.outermostGrants(['/srv/x/a', '/srv/x'], realpath, 'linux', folders), ['/srv/x', '/srv/x/a']);
+      assert.deepStrictEqual(hardened.outermostGrants(['/srv/y/a', '/srv/y'], realpath, 'linux', folders), ['/srv/y', '/srv/y/a']);
       // (kept ones nested by name, deepest last, whatever order they came in)
-      assert.deepStrictEqual(hardened.outermostGrants(['/srv/x/a/b', '/srv/q', '/srv/x/a', '/srv/x'], (p) => { throw denied(p); }, 'linux'),
+      assert.deepStrictEqual(hardened.outermostGrants(['/srv/x/a/b', '/srv/q', '/srv/x/a', '/srv/x'], (p) => { throw denied(p); }, 'linux', folders),
         ['/srv/q', '/srv/x', '/srv/x/a', '/srv/x/a/b']);
+    });
+
+    it('only a folder that is there covers a grant inside it: one under a path not there stays, after it', () => {
+      const x = tmp.mkdtemp('ch-nested88-');
+      // (Node grants a path that isn't there alone: the inner grant is its own)
+      assert.deepStrictEqual(hardened.outermostGrants([path.join(x, 'later', 'a'), path.join(x, 'later')]), [path.join(x, 'later'), path.join(x, 'later', 'a')]);
+      // (a file is no folder either)
+      fs.writeFileSync(path.join(x, 'f'), '');
+      assert.deepStrictEqual(hardened.outermostGrants([path.join(x, 'f', 'a'), path.join(x, 'f')]), [path.join(x, 'f'), path.join(x, 'f', 'a')]);
+      assert.deepStrictEqual(hardened.outermostGrants(['/srv/x/a', '/srv/x'], (p) => p, 'linux', () => false), ['/srv/x', '/srv/x/a']);
+      // (once it is there, it covers)
+      fs.mkdirSync(path.join(x, 'later'));
+      assert.deepStrictEqual(hardened.outermostGrants([path.join(x, 'later', 'a'), path.join(x, 'later')]), [path.join(x, 'later')]);
     });
 
     it('each list on its own: a write inside a folder granted only read stays', () => {
@@ -95,14 +112,14 @@ describe('sandbox 88: --hardened drops a grant inside another of its kind', func
 
     it('on Windows: dropped only inside by name as spelled, by the host\'s separator; one inside by name without case kept after the outer', () => {
       const realpath = (p) => p;
-      assert.deepStrictEqual(hardened.outermostGrants(['C:\\srv\\x\\a', 'C:\\srv\\x'], realpath, 'win32'), ['C:\\srv\\x']);
+      assert.deepStrictEqual(hardened.outermostGrants(['C:\\srv\\x\\a', 'C:\\srv\\x'], realpath, 'win32', folders), ['C:\\srv\\x']);
       // (a grant names a path as the permission model reads it: one whose
       // name differs only by case may not be covered, so it stays, after)
-      assert.deepStrictEqual(hardened.outermostGrants(['C:\\Srv\\X\\a', 'c:\\srv\\x'], realpath, 'win32'), ['c:\\srv\\x', 'C:\\Srv\\X\\a']);
-      assert.deepStrictEqual(hardened.outermostGrants(['C:\\srv\\x_data', 'C:\\srv\\x'], realpath, 'win32'), ['C:\\srv\\x_data', 'C:\\srv\\x']);
+      assert.deepStrictEqual(hardened.outermostGrants(['C:\\Srv\\X\\a', 'c:\\srv\\x'], realpath, 'win32', folders), ['c:\\srv\\x', 'C:\\Srv\\X\\a']);
+      assert.deepStrictEqual(hardened.outermostGrants(['C:\\srv\\x_data', 'C:\\srv\\x'], realpath, 'win32', folders), ['C:\\srv\\x_data', 'C:\\srv\\x']);
       // (a path that is not there, up to the drive's root: kept when nothing is)
       const none = (p) => { throw notFound(p); };
-      assert.deepStrictEqual(hardened.outermostGrants(['C:\\srv\\x\\a', 'C:\\srv\\x'], none, 'win32'), ['C:\\srv\\x', 'C:\\srv\\x\\a']);
+      assert.deepStrictEqual(hardened.outermostGrants(['C:\\srv\\x\\a', 'C:\\srv\\x'], none, 'win32', folders), ['C:\\srv\\x', 'C:\\srv\\x\\a']);
     });
   });
 
@@ -113,12 +130,18 @@ describe('sandbox 88: --hardened drops a grant inside another of its kind', func
     };
     const nestedFirst = (list) => list.some((a, i) => list.some((b, j) => j > i && a.startsWith(b + path.sep)));
 
-    it('the sqlite auth database in the working folder: its folder granted, the device config folder inside it not', () => {
-      const {x, base} = layout();
-      const flags = hardened.permissionFlags(Object.assign({}, base, {authProvider: 'sqlite'}), INSTALL, x);
-      assert.ok(reads(flags).includes(x), flags.join(' '));
-      assert.ok(!reads(flags).includes(path.join(x, 'config', 'devices')), flags.join(' '));
-      assert.ok(writes(flags).includes(x), flags.join(' '));
+    it('the sqlite auth database in a folder of its own: its folder granted, the device config folder inside it not', () => {
+      const {x} = layout();
+      const keys = path.join(x, 'keys');
+      fs.mkdirSync(path.join(keys, 'devices'), {recursive: true});
+      // (module folders that are there, as the start makes them before the
+      // check: prepareGrants)
+      for (const d of ['modules', 'data']) fs.mkdirSync(path.join(x, d));
+      const flags = hardened.permissionFlags({modulePath: path.join(x, 'modules'), moduleDataPath: path.join(x, 'data'), authProvider: 'sqlite', authConfigPath: path.join(keys, 'auth.sqlite3'),
+        deviceConfigPath: path.join(keys, 'devices')}, INSTALL, x);
+      assert.ok(reads(flags).includes(keys), flags.join(' '));
+      assert.ok(!reads(flags).includes(path.join(keys, 'devices')), flags.join(' '));
+      assert.ok(writes(flags).includes(keys), flags.join(' '));
       assert.ok(!nestedFirst(reads(flags)) && !nestedFirst(writes(flags)), flags.join(' '));
       const probe = hardened.probeGrants(flags);
       assert.strictEqual(probe.ok, true, JSON.stringify(probe));
@@ -175,6 +198,99 @@ describe('sandbox 88: --hardened drops a grant inside another of its kind', func
       const flags2 = hardened.permissionFlags({modulePath: inInstall, moduleDataPath: data}, INSTALL, x);
       assert.ok(writes(flags2).includes(inInstall), flags2.join(' '));
       assert.ok(!reads(flags2).includes(inInstall), flags2.join(' '));
+    });
+  });
+
+  // The key database's folder, granted write for SQLite's journals, is held
+  // to the settings file's folder's refusals (sandbox 18), but its own row:
+  // a start is refused when it is the home folder, the installation or
+  // inside its code, a module folder, holds one of them or the store, or
+  // holds a link; inside a module folder it is granted, as the settings
+  // folder is (the database's files are refused to modules by the broker).
+  describe('the key database\'s folder', () => {
+    const fix = 'move the database (--authConfigPath) into a folder of its own, one that doesn\'t hold countinghouse\'s installation, module folders or store';
+    let base;
+    // base/{install, modules, data, store, keys}: a layout with a folder of
+    // the database's own
+    const layout = () => {
+      base = tmp.mkdtemp('ch-nested88-');
+      for (const d of ['install', 'modules', 'data', 'store', 'keys']) fs.mkdirSync(path.join(base, d));
+      fs.writeFileSync(path.join(base, 'install', 'package.json'), JSON.stringify({name: 'countinghouse', files: ['framework.js', 'lib/']}));
+      const options = {modulePath: path.join(base, 'modules'), moduleDataPath: path.join(base, 'data'), store: 'local', storePath: path.join(base, 'store'),
+        authProvider: 'sqlite', authConfigPath: path.join(base, 'keys', 'auth.sqlite3')};
+      return {options, install: path.join(base, 'install')};
+    };
+    const folder = (options, install, db, home = path.join(base, 'no-home')) =>
+      hardened.keyDatabaseFolder(Object.assign({}, options, db === undefined ? {} : {authConfigPath: db}), install, base, fs.realpathSync.native, {homedirs: () => [home]});
+    const refusedAs = (r, said) => {
+      assert.strictEqual(r.dir, null, JSON.stringify(r));
+      assert.ok(typeof(r.refusal) === 'string' && r.refusal.startsWith('--hardened: the key database\'s folder, '), JSON.stringify(r));
+      assert.ok(r.refusal.includes(said) && r.refusal.endsWith(fix), JSON.stringify(r));
+    };
+    const dirLink = (target, p) => fs.symlinkSync(target, p, WIN ? 'junction' : 'dir');
+
+    it('a folder of its own is granted, by its real path; none with another provider', () => {
+      const {options, install} = layout();
+      assert.deepStrictEqual(folder(options, install), {dir: fs.realpathSync.native(path.join(base, 'keys')), refusal: null});
+      assert.deepStrictEqual(folder(Object.assign({}, options, {authProvider: 'file'}), install), {dir: null, refusal: null});
+    });
+
+    it('a first start: the module folder the start makes inside it refuses it; one that isn\'t there refuses, as it can\'t be checked', () => {
+      const {options, install} = layout();
+      // (prepareGrants makes the module folders before permissionFlags checks)
+      const fresh = Object.assign({}, options, {modulePath: path.join(base, 'keys', 'modules')});
+      hardened.prepareGrants(fresh, base);
+      refusedAs(folder(fresh, install), 'holds the module folder (--modulePath)');
+      const r = folder(Object.assign({}, options, {modulePath: path.join(base, 'later', 'modules')}), install);
+      assert.ok(r.dir === null && typeof(r.refusal) === 'string' && r.refusal.startsWith('--hardened: the real path of the module folder (--modulePath) ('), JSON.stringify(r));
+    });
+
+    it('is refused as the home folder, the installation, inside its code, or a module folder', () => {
+      const {options, install} = layout();
+      refusedAs(folder(options, install, undefined, path.join(base, 'keys')), 'is your home folder');
+      refusedAs(folder(options, install, path.join(install, 'auth.sqlite3')), 'is the countinghouse installation');
+      fs.mkdirSync(path.join(install, 'lib', 'keys'), {recursive: true});
+      refusedAs(folder(options, install, path.join(install, 'lib', 'keys', 'auth.sqlite3')), 'is inside the countinghouse installation\'s code');
+      refusedAs(folder(options, install, path.join(base, 'data', 'auth.sqlite3')), 'is the module data folder (--moduleDataPath)');
+      refusedAs(folder(options, install, path.join(base, 'modules', 'auth.sqlite3')), 'is the module folder (--modulePath)');
+    });
+
+    it('is refused when it holds the installation, a module folder, the store, or a link', () => {
+      const {options, install} = layout();
+      // (base holds them all: the installation is said first)
+      refusedAs(folder(options, install, path.join(base, 'auth.sqlite3')), 'holds the countinghouse installation');
+      fs.mkdirSync(path.join(base, 'keys', 'store'));
+      refusedAs(folder(Object.assign({}, options, {storePath: path.join(base, 'keys', 'store')}), install), 'holds the store (--storePath)');
+      fs.rmdirSync(path.join(base, 'keys', 'store'));
+      dirLink(path.join(base, 'data'), path.join(base, 'keys', 'l'));
+      refusedAs(folder(options, install), 'holds a link');
+    });
+
+    it('inside a module folder it is granted, as the settings file\'s folder is', () => {
+      const {options, install} = layout();
+      fs.mkdirSync(path.join(base, 'data', 'own'));
+      assert.deepStrictEqual(folder(options, install, path.join(base, 'data', 'own', 'auth.sqlite3')),
+        {dir: fs.realpathSync.native(path.join(base, 'data', 'own')), refusal: null});
+    });
+
+    it('a folder that isn\'t there refuses the start: it can\'t be checked', () => {
+      const {options, install} = layout();
+      const r = folder(options, install, path.join(base, 'none', 'auth.sqlite3'));
+      assert.strictEqual(r.dir, null, JSON.stringify(r));
+      assert.ok(typeof(r.refusal) === 'string' && r.refusal.startsWith('--hardened: the real path of the key database\'s folder (') &&
+        r.refusal.endsWith('so the key database\'s folder can\'t be checked before it is granted write: the start is refused'), JSON.stringify(r));
+    });
+
+    (WIN ? it.skip : it)('the default database, started from the installation or the home folder: the start is refused, never granted write there', () => {
+      layout();
+      // (the home folder only when it is there to start from)
+      for (const cwd of [INSTALL].concat(fs.existsSync(HOME) ? [HOME] : [])) {
+        let thrown = null;
+        try { hardened.permissionFlags({modulePath: path.join(base, 'modules'), moduleDataPath: path.join(base, 'data'),
+          authProvider: 'sqlite'}, INSTALL, cwd); } catch (e) { thrown = e; }
+        assert.ok(thrown != null && typeof(thrown.refusal) === 'string' && thrown.refusal.startsWith('--hardened: the key database\'s folder, ') &&
+          thrown.refusal.endsWith(fix), `${cwd}: ${thrown == null ? 'granted' : thrown.message}`);
+      }
     });
   });
 

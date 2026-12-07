@@ -172,6 +172,7 @@ keep the database out of a shared directory such as `/tmp` itself. On Windows
 the directory is not checked: keep the database in a folder only you can
 create files in. Under `--hardened` on Windows the sqlite store is refused at
 every start (its ACL can't be checked there); use the file provider there.
+Under `--hardened` the database's directory must also be a folder of its own (the server is granted write on it): a start is refused when it is or holds your home folder, countinghouse's installation, its module folders or store, is inside countinghouse's code, or holds a link. The default, `./auth.sqlite3`, is refused when the working folder is one of those; give `--authConfigPath` a folder of its own.
 
 A command about a user reads that user's API key from **stdin**, never
 from an argument (an argument would sit in your shell history and in the
