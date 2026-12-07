@@ -1129,6 +1129,7 @@ identity, so one folder reached by two paths is still that folder, and a
 protected folder, or a folder above one, mounted anywhere inside the
 settings file's folder refuses the start as well. The server then writes the file through that real path,
 and a file in the store through the store's own `--storePath` spelling.
+With `--authProvider sqlite`, the database's folder is granted read and write, where SQLite writes its journals, and is held to the settings file's folder's refusals: a start is refused when it is or holds your home folder, countinghouse's installation, a module folder or the store, is inside countinghouse's code, or holds a link. A folder inside a module folder is granted, as the settings file's is: in every mode but off, the broker refuses the database's files to modules.
 This applies to the whole process, **main thread included**, so it limits what
 any module can reach on the host even under `audit`, but cannot separate a
 module from countinghouse's own data in the directories the process may
@@ -2650,6 +2651,13 @@ and the short list of what the in-process sandbox cannot give.
   too, so the server could rewrite what it holds (module code given with
   `--modulesRoot`, and the session directory, can't be used with
   `--hardened`). Keep the settings file in a folder apart from them.
+  Likewise, under `--hardened` with `--authProvider sqlite`, a key
+  database's folder that also holds the `--remoteCredentials` file, a
+  module-settings or module-policy file, or the device config is granted
+  write too, so the server can rewrite what it holds. The defaults put
+  the database (`auth.sqlite3`) in the working folder and the device
+  config (`config/devices`) inside it: keep the database in a folder apart
+  from them (`--authConfigPath`).
 - **Resource limits can misfire.** When the main thread's own check runs
   late (a long synchronous task, or a paused VM), it restarts the clock
   instead of blaming the worker. A main thread that is busy without

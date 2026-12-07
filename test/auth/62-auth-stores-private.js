@@ -15,6 +15,9 @@ const path = require('path');
 const {spawnSync} = require('child_process');
 const FileAuthProvider = require('../../lib/auth/file-provider');
 const tmp = require('../helpers/test-tmp').forFile(['ch-auth-62-']);
+// (outside the installation, which --hardened grants read: a grant inside it
+// is dropped, so a row reading the flags for a file needs it outside)
+const outTmp = require('../helpers/test-tmp').forFile(['ch-auth-62-out-'], {base: require('os').tmpdir()});
 
 const ROOT = path.join(__dirname, '..', '..');
 const POSIX = process.platform !== 'win32';
@@ -226,6 +229,7 @@ describe('auth 62: the auth file is the operator\'s own, owner-only (B-meter-key
   // to read only when the file provider reads it, and never to write: the
   // parent makes the demo file before the relaunch, on every platform
   it('the --hardened grant on auth.json: read when the file provider reads it, never write', () => {
+    const dir = outTmp.mkdtemp('ch-auth-62-out-');
     const grant = ({platform = process.platform, options = {}, envKey = null, cwd = dir}) => {
       const file = options.authConfigPath != null ? options.authConfigPath : path.join(cwd, 'auth.json');
       const env = Object.assign({}, process.env);
@@ -485,6 +489,7 @@ describe('auth 62: the auth file is the operator\'s own, owner-only (B-meter-key
     }
   });
 
+  outTmp.hooks();
   tmp.hooks();
 });
 

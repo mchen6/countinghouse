@@ -349,6 +349,15 @@ if (process.permission != null) {
       require('path').basename(handedSettingsFile) === require('path').basename(options.settingsFile)) {
     options.settingsFile = handedSettingsFile;
   }
+  // The sqlite key database likewise, by the real path of the folder its
+  // parent checked and granted (lib/hardened-launch.js permissionFlags):
+  // before the provider opens it. Only a path given (the default is in the
+  // working folder, a real path already: no --authConfigPath is made up)
+  var handedSqliteStore = require('./lib/hardened-realpaths').sqliteStore();
+  if (options.hardened === true && options.authProvider === 'sqlite' && options.authConfigPath != null && handedSqliteStore != null && typeof(handedSqliteStore.path) === 'string' &&
+      require('path').basename(handedSqliteStore.path) === require('path').basename(require('./lib/auth/auth-file-defaults').authConfigPathOf(options, process.cwd()))) {
+    options.authConfigPath = handedSqliteStore.path;
+  }
 }
 // Under the permission model without that hand-over (node --permission by
 // hand, not --hardened): the links the install is reached through cannot be
@@ -556,6 +565,16 @@ if (options.hardened === true && process.permission == null) {
     console.error(e.refusal);
     process.exit(2);
   }
+  // The sqlite key database by the real path of the folder granted, from
+  // here on: what is resolved, walked for links, checked and handed over
+  // below (the child takes it from the hand-over, above); only a path given.
+  // The path as given is kept: the folders on it are checked as a plain
+  // start checks them (parentChecked, below)
+  var keyDatabaseGiven = null;
+  if (hardenedGranted.keyDatabase != null && options.authConfigPath != null) {
+    keyDatabaseGiven = require('./lib/auth/auth-file-defaults').authConfigPathOf(options, process.cwd());
+    options.authConfigPath = hardenedGranted.keyDatabase;
+  }
   hardenedLaunch.precompute(options, __dirname, realpathRecorder);
   // Skipped: what the parent resolved, and what those resolved to (the child
   // receives a real path as an answer; it never resolves one again).
@@ -584,6 +603,27 @@ if (options.hardened === true && process.permission == null) {
       console.error(e.message);
       process.exit(2);
     }
+  }
+  // The sqlite auth store (POSIX): the server can't walk the folders above
+  // it under the permission model, so they are checked here, the database
+  // made when it is not there, and what was checked handed on
+  // (lib/auth/private-store.js parentChecked); a database made here has its
+  // real path recorded, as the auth file's is. Not in the single-identity
+  // profile, whose provider is always the memory one (lib/auth/index.js).
+  // Every --debug start is checked too, an auth file named or not: --debug
+  // builds the provider at a composition check or a reload, and at the
+  // start's grant check when an auth file is named.
+  var sqliteChecked = null;
+  if (options.authProvider === 'sqlite' && options.singleIdentity !== true && process.platform !== 'win32') {
+    var sqliteDb = require('./lib/auth/auth-file-defaults').authConfigPathOf(options, process.cwd());
+    var sqliteThere = require('fs').existsSync(sqliteDb);
+    var sqliteParent = require('./lib/auth/private-store').parentChecked(sqliteDb, 'the sqlite auth database', {}, keyDatabaseGiven);
+    if (sqliteParent.refusal != null) {
+      console.error(sqliteParent.refusal);
+      process.exit(2);
+    }
+    sqliteChecked = sqliteParent.checked;
+    if (!sqliteThere) realpathRecorder.realpath(sqliteDb);
   }
   // enforce on Windows: the virtual drive is picked here, where looking at
   // drive letters is allowed, and handed to the child (#195;
@@ -618,7 +658,7 @@ if (options.hardened === true && process.permission == null) {
   // the settings file by the spelling of the folder granted: the link walk
   // handed over (relaunch, fs-broker serverLinkPlaces) and the server use it
   if (hardenedGranted.settingsFile != null) options.settingsFile = hardenedGranted.settingsFile;
-  hardenedLaunch.relaunch(hardenedFlags, realpathRecorder.known(), handedCeiling, hardenedGranted.settingsFile);
+  hardenedLaunch.relaunch(hardenedFlags, realpathRecorder.known(), handedCeiling, hardenedGranted.settingsFile, sqliteChecked);
   // (a refusal only the child can make comes after it: the parent can't know it)
   if (startNotice != null) console.error(startNotice);
   // (this process's top level ends here: it waits for the server it started,
