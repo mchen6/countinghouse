@@ -13,9 +13,13 @@ const fs = require('fs');
 const path = require('path');
 const {inWorker, LOCKDOWN} = require('../helpers/lockdown-worker');
 
+const ROOT = path.join(__dirname, '..', '..');
+
 describe('sandbox 81: the Redis socket a --redisUrl names is denied, in every form', function() {
   this.timeout(60000);
   const trees = require('../helpers/test-tmp').forFile(['ch-sandbox-81-']);
+  // (outside the checkout, which the hardened launch grants read on as countinghouse's installation)
+  const outsideTrees = require('../helpers/test-tmp').forFile(['ch-sandbox-81h-'], {base: require('os').tmpdir()});
   const config = require('../../lib/module-sandbox-config');
 
   // (a folder with a space, which a URL percent-encodes)
@@ -187,6 +191,8 @@ describe('sandbox 81: the Redis socket a --redisUrl names is denied, in every fo
           fs.linkSync(sock, path.join(top, 'hard.sock'));
           yes['a hard link'] = path.join(top, 'hard.sock');
         } catch (e) { /* a system that refuses a hard link to the socket (protected_hardlinks): nothing to test */ }
+        // (a process with no permission model -- process.permission undefined -- looks at every path)
+        assert.strictEqual(process.permission, undefined, 'this row runs without the permission model');
         const b = await brokerFor(top, config.deniedEndpoints(sock, null).socketPaths);
         for (const [way, p] of Object.entries(yes)) assert.strictEqual(await ask(b, p), true, way);
         await goesOn(b, other, 'another socket');
@@ -249,6 +255,37 @@ describe('sandbox 81: the Redis socket a --redisUrl names is denied, in every fo
       };
       assert.strictEqual(await FsBrokerMod.socketIsDenied(target, [sock], failing(sock)), 'unchecked', 'the denied socket');
       assert.strictEqual(await FsBrokerMod.socketIsDenied(target, [sock], failing(target)), 'unchecked', 'the target');
+    });
+
+    // (the path check, which every system but Linux runs, run here directly on every system that has it: another
+    // path to the socket is it, another socket or a missing path isn't, and before the socket exists a path that
+    // leads to where it will be made is it)
+    it('the path check: another path to the socket is it; another socket, nothing there, are not', async function() {
+      if (process.platform === 'win32') return this.skip();
+      const top = trees.mkdtemp('ch-sandbox-81-');
+      const real = path.join(top, 'run');
+      fs.mkdirSync(real);
+      const sock = path.join(fs.realpathSync.native(real), 'r.sock');
+      const other = path.join(top, 'other.sock');
+      fs.symlinkSync(real, path.join(top, 'var-run'));
+      fs.symlinkSync(sock, path.join(top, 'to-sock'));
+      const denied = config.deniedEndpoints(sock, null).socketPaths;
+      // (not there yet: matched by where the path leads)
+      assert.strictEqual(await FsBrokerMod.socketIsDenied(path.join(top, 'var-run', 'r.sock'), denied), true, 'a link to its folder, before it exists');
+      assert.strictEqual(await FsBrokerMod.socketIsDenied(path.join(top, 'var-run', 'x.sock'), denied), false, 'another name in its folder');
+      const servers = [await listenOn(sock), await listenOn(other)];
+      try {
+        const yes = {itself: sock, 'a link to its folder': path.join(top, 'var-run', 'r.sock'), 'a link to it': path.join(top, 'to-sock')};
+        try {
+          fs.linkSync(sock, path.join(top, 'hard.sock'));
+          yes['a hard link'] = path.join(top, 'hard.sock');
+        } catch (e) { /* a system that refuses a hard link to the socket (protected_hardlinks): nothing to test */ }
+        for (const [way, p] of Object.entries(yes)) assert.strictEqual(await FsBrokerMod.socketIsDenied(p, denied), true, way);
+        assert.strictEqual(await FsBrokerMod.socketIsDenied(other, denied), false, 'another socket');
+        assert.strictEqual(await FsBrokerMod.socketIsDenied(path.join(top, 'none.sock'), denied), false, 'nothing there');
+      } finally {
+        await closeAllOf(servers);
+      }
     });
 
     // (Linux: the pin is what the connect lands on, whatever the path becomes after the check)
@@ -392,6 +429,128 @@ describe('sandbox 81: the Redis socket a --redisUrl names is denied, in every fo
       }
     });
 
+    // Under --hardened the whole process runs under Node's permission model, granted by the hardened launch's own
+    // flags (permissionFlags): read on the module folders and, while Redis is on a Unix socket, on that socket's
+    // file by the path given and the path it resolves to. So a module's socket in its data folder is checked and
+    // connects; a socket outside the grants can't be looked at, and the answer is a check not made ('unchecked':
+    // refused EACCES, reported connect-check, as the worker row asserts); the Redis socket, by any path, is
+    // refused. A path outside the grants is never tried: on Node 22.16 a refused fs promise call also raises an
+    // uncaught ERR_ACCESS_DENIED, which would reach the operator's log at each connect.
+    const hardened = require('../../lib/hardened-launch');
+    for (const mode of ['audit', 'enforce']) {
+      it(`${mode}, under the hardened launch's grants: the module's own socket connects; one outside them, and the Redis socket by any path, are refused`, async function() {
+        if (!LINUX) return this.skip();
+        const top = outsideTrees.mkdtemp('ch-sandbox-81h-');
+        const dirs = {m: path.join(top, 'modules'), d: path.join(top, 'data'), run: path.join(top, 'run'), out: path.join(top, 'outside'),
+          decl: path.join(top, 'declared')};
+        Object.values(dirs).forEach((d) => fs.mkdirSync(d));
+        const ns = {app: path.join(dirs.m, 'probe'), data: path.join(dirs.d, 'probe'), tmp: path.join(dirs.d, 'probe-tmp')};
+        Object.values(ns).forEach((d) => fs.mkdirSync(d));
+        const sock = path.join(dirs.run, 'r.sock');
+        const own = path.join(ns.data, 'own.sock');
+        const other = path.join(dirs.out, 'other.sock');
+        const db = path.join(dirs.decl, 'db.sock');
+        const servers = [await listenOn(sock), await listenOn(own), await listenOn(other), await listenOn(db)];
+        fs.symlinkSync(sock, path.join(dirs.out, 'to-redis'));
+        fs.symlinkSync(sock, path.join(ns.data, 'to-redis'));
+        const flags = hardened.permissionFlags({modulePath: dirs.m, moduleDataPath: dirs.d, debug: true, redisUrl: sock}, ROOT, top);
+        const ROOT_LIB = path.join(ROOT, 'lib');
+        const script = `
+          const out = {uncaught: [], answers: {}};
+          process.on('uncaughtException', (e) => { out.uncaught.push(e && e.code); });
+          const path = require('path');
+          const {Worker} = require('worker_threads');
+          const {createNamespace} = require(${JSON.stringify(path.join(ROOT_LIB, 'fs-broker', 'namespace'))});
+          const {FsBroker} = require(${JSON.stringify(path.join(ROOT_LIB, 'fs-broker', 'broker'))});
+          const config = require(${JSON.stringify(path.join(ROOT_LIB, 'module-sandbox-config'))});
+          const connectIn = (p) => new Promise((resolve) => {
+            const w = new Worker("const c = require('net').connect(require('worker_threads').workerData);" +
+              "c.on('connect', () => { c.destroy(); require('worker_threads').parentPort.postMessage('connected'); });" +
+              "c.on('error', (e) => require('worker_threads').parentPort.postMessage('refused ' + e.code));", {eval: true, workerData: p});
+            w.once('message', (m) => { resolve(m); w.terminate(); });
+            w.once('error', (e) => resolve('worker ' + (e.code || e.message)));
+          });
+          (async() => {
+            const denied = config.deniedEndpoints(${JSON.stringify(sock)}, null).socketPaths;
+            const n = createNamespace({moduleRoot: ${JSON.stringify(ns.app)}, dataDir: ${JSON.stringify(ns.data)}, tmpDir: ${JSON.stringify(ns.tmp)}, declared: [], protectedPaths: []});
+            await n.prepare();
+            const b = new FsBroker({name: 'probe', mode: ${JSON.stringify(mode)}, namespace: n, cwd: '/app', report: () => {}, schedule: async(fn) => fn(), deniedSockets: () => denied});
+            const targets = ${JSON.stringify({own, outside: other, redis: sock, 'redis by a link outside': path.join(dirs.out, 'to-redis'),
+              'redis by a link in the data folder': path.join(ns.data, 'to-redis'), 'redis by /proc/self/root': `/proc/self/root${sock}`})};
+            for (const [name, p] of Object.entries(targets)) {
+              const a = await b.handle('connectTarget', [p]).then((v) => v, (e) => 'throws ' + (e && e.code));
+              out.answers[name] = a;
+              if (typeof(a) === 'string' && a.startsWith('/proc/self/fd/')) {
+                out.answers[name + ': the connect by its pin'] = await connectIn(a);
+                await b.handle('connectDone', [a]);
+              }
+            }
+            await b.closeAll();
+            // (a denied socket the main thread may not look at -- the Redis socket's link repointed after the start, so
+            // the path it now resolves to isn't granted: no check is made, and none is tried)
+            const moved = new FsBroker({name: 'probe', mode: ${JSON.stringify(mode)}, namespace: n, cwd: '/app', report: () => {}, schedule: async(fn) => fn(),
+              deniedSockets: () => denied.concat([${JSON.stringify(other)}])});
+            out.answers['own, a denied socket not granted'] = await moved.handle('connectTarget', [${JSON.stringify(own)}]).then((v) => v, (e) => 'throws ' + (e && e.code));
+            await moved.closeAll();
+            // (22.16's uncaught error comes a turn or more after the refused call: give it time to arrive)
+            await new Promise((res) => setTimeout(res, 300));
+            out.uncaughtByTheChecks = out.uncaught.slice();
+            // (a folder the module declares, read-only, outside the grants: a module's declaration grants the main
+            // thread nothing, so a socket in it can't be checked either)
+            const d = createNamespace({moduleRoot: ${JSON.stringify(ns.app)}, dataDir: ${JSON.stringify(ns.data)}, tmpDir: ${JSON.stringify(ns.tmp)},
+              declared: [{path: ${JSON.stringify(dirs.decl)}, access: 'r'}], protectedPaths: []});
+            out.declaredPrepare = await d.prepare().then(() => 'ok', (e) => 'refused ' + (e && (e.code || e.message)));
+            const bd = new FsBroker({name: 'probe', mode: ${JSON.stringify(mode)}, namespace: d, cwd: '/app', report: () => {}, schedule: async(fn) => fn(), deniedSockets: () => denied});
+            out.answers['in a declared folder'] = await bd.handle('connectTarget', [${JSON.stringify(db)}]).then((v) => v, (e) => 'throws ' + (e && e.code));
+            await bd.closeAll();
+            process.stdout.write(JSON.stringify(out));
+          })().catch((e) => { process.stdout.write(JSON.stringify({failed: String(e && e.stack)})); });`;
+        try {
+          const got = await new Promise((resolve) => {
+            require('child_process').execFile(process.execPath, flags.concat(['-e', script]), {timeout: 30000, killSignal: 'SIGKILL'},
+              (err, stdout, stderr) => resolve({err, stdout, stderr}));
+          });
+          let r;
+          try { r = JSON.parse(got.stdout); } catch (e) { assert.fail(`no answer: ${got.err} ${got.stdout} ${got.stderr}`); }
+          const all = JSON.stringify(r);
+          assert.strictEqual(r.failed, undefined, all);
+          // (the checks raise none; the walk of a declared folder outside the grants, at its namespace's start, is
+          // not the checks' and raises one on Node 22.16)
+          assert.deepStrictEqual(r.uncaughtByTheChecks, [], `no uncaught error: ${all}`);
+          assert.ok(PIN.test(r.answers.own), `the module's own socket is checked: ${all}`);
+          assert.strictEqual(r.answers['own: the connect by its pin'], 'connected', all);
+          assert.strictEqual(r.answers.outside, 'unchecked', `outside the grants: ${all}`);
+          assert.strictEqual(r.answers['own, a denied socket not granted'], 'unchecked', all);
+          for (const way of ['redis', 'redis by a link in the data folder']) assert.strictEqual(r.answers[way], true, `${way}: ${all}`);
+          for (const way of ['redis by a link outside', 'redis by /proc/self/root']) assert.strictEqual(r.answers[way], 'unchecked', `${way}: ${all}`);
+          assert.strictEqual(r.answers['in a declared folder'], 'unchecked', `declaring the folder grants nothing: ${all}`);
+        } finally {
+          await closeAllOf(servers);
+        }
+      });
+    }
+
+    // (the hardened launch grants read on the Redis socket's file, by the path given and the path it resolves to,
+    // only while Redis is on a Unix socket; write never; over TCP nothing)
+    it('the hardened launch grants read on the Redis socket\'s file, and only while Redis is on one', function() {
+      if (process.platform === 'win32') return this.skip();
+      const top = trees.mkdtemp('ch-sandbox-81-');
+      const real = path.join(top, 'run');
+      fs.mkdirSync(real);
+      fs.symlinkSync(real, path.join(top, 'var-run'));
+      const given = path.join(top, 'var-run', 'r.sock');
+      const resolved = path.join(fs.realpathSync.native(real), 'r.sock');
+      const base = {modulePath: path.join(top, 'm'), moduleDataPath: path.join(top, 'd'), debug: true};
+      const onSocket = hardened.permissionFlags(Object.assign({}, base, {redisUrl: given}), ROOT, top);
+      for (const p of [given, resolved]) {
+        assert.ok(onSocket.includes(`--allow-fs-read=${p}`), `read on ${p}: ${onSocket.join(' ')}`);
+        assert.ok(!onSocket.includes(`--allow-fs-write=${p}`), `no write on ${p}`);
+      }
+      const tcp = hardened.permissionFlags(Object.assign({}, base, {redisUrl: 'redis://127.0.0.1:6379'}), ROOT, top);
+      assert.deepStrictEqual(tcp.filter((f) => !onSocket.includes(f)), [], 'over TCP, no grant of its own');
+      assert.deepStrictEqual(onSocket.filter((f) => !tcp.includes(f)).sort(), [`--allow-fs-read=${given}`, `--allow-fs-read=${resolved}`].sort());
+    });
+
     // (a module can't close the descriptor the main thread holds: a number its fs didn't hand out goes to the broker,
     // which doesn't know it)
     it('a module\'s close of the main thread\'s descriptor is EBADF, and the descriptor stays open', async function() {
@@ -468,7 +627,8 @@ describe('sandbox 81: the Redis socket a --redisUrl names is denied, in every fo
           s.on('connect', () => { s.destroy(); resolve('connected'); });
         });
         const out = {};
-        for (const a of ['no', 'yes', 'throws', 'maybe', 'unchecked', 'ENOENT', '/proc/self/fd/', 'pin']) {
+        // (a pin only on Linux: elsewhere 0o10000000 is another flag, O_SYMLINK on macOS, and there is no /proc)
+        for (const a of ['no', 'yes', 'throws', 'maybe', 'unchecked', 'ENOENT', '/proc/self/fd/'].concat(${LINUX} ? ['pin'] : [])) {
           answer = a;
           out[a] = await connect(a === 'pin' ? ${JSON.stringify(flip)} : ${JSON.stringify(other)});
         }
@@ -486,29 +646,35 @@ describe('sandbox 81: the Redis socket a --redisUrl names is denied, in every fo
         assert.strictEqual(r.no, 'connected', all);
         for (const a of ['yes', 'throws', 'maybe', 'unchecked', '/proc/self/fd/']) assert.strictEqual(r[a], 'refused EACCES', `${a}: ${all}`);
         assert.strictEqual(r.ENOENT, 'refused ENOENT', all);
-        assert.strictEqual(r.pin, 'connected', all);
-        assert.strictEqual(r.asked, 8, `one question a connect, the abstract name not asked: ${all}`);
-        assert.strictEqual(r.released.length, 1, all);
-        assert.ok(PIN.test(r.released[0]), all);
+        assert.strictEqual(r.asked, LINUX ? 8 : 7, `one question a connect, the abstract name not asked: ${all}`);
+        if (LINUX) {
+          assert.strictEqual(r.pin, 'connected', all);
+          assert.strictEqual(r.released.length, 1, all);
+          assert.ok(PIN.test(r.released[0]), all);
+        }
         // (each refusal reported, one line for one rule and path, as every report is: the socket as 'redis', a check
         // not made as 'connect-check')
         assert.strictEqual(r.reports, 1, all);
         assert.strictEqual(r.checks, 1, all);
-        for (let i = 0; i < 200 && hits.other < 2; i++) await new Promise((res) => setImmediate(res));
-        assert.deepStrictEqual(hits, {sock: 0, other: 2}, 'the pin\'s connect landed on the file checked');
-        // (a connect that throws inside the guard still lets its pin go)
-        fs.unlinkSync(flip);
-        fs.symlinkSync(other, flip);
-        const thrown = run(denied, true, `const {Pipe} = process.binding('pipe_wrap');
-          Pipe.prototype.connect = function() { throw Object.assign(new Error('the connect threw'), {code: 'TEST_THROW'}); };`);
-        assert.strictEqual(thrown.pin, 'threw TEST_THROW', JSON.stringify(thrown));
-        assert.strictEqual(thrown.released.length, 1, `the pin was let go: ${JSON.stringify(thrown)}`);
+        for (let i = 0; i < 200 && hits.other < (LINUX ? 2 : 1); i++) await new Promise((res) => setImmediate(res));
+        assert.deepStrictEqual(hits, {sock: 0, other: LINUX ? 2 : 1}, 'the pin\'s connect landed on the file checked');
+        if (LINUX) {
+          // (a connect that throws inside the guard still lets its pin go)
+          fs.unlinkSync(flip);
+          fs.symlinkSync(other, flip);
+          const thrown = run(denied, true, `const {Pipe} = process.binding('pipe_wrap');
+            Pipe.prototype.connect = function() { throw Object.assign(new Error('the connect threw'), {code: 'TEST_THROW'}); };`);
+          assert.strictEqual(thrown.pin, 'threw TEST_THROW', JSON.stringify(thrown));
+          assert.strictEqual(thrown.released.length, 1, `the pin was let go: ${JSON.stringify(thrown)}`);
+        }
         const none = run(denied, false);
-        for (const a of ['no', 'pin']) assert.strictEqual(none[a], 'refused EACCES', `no one to ask, ${a}: ${JSON.stringify(none)}`);
+        for (const a of LINUX ? ['no', 'pin'] : ['no']) assert.strictEqual(none[a], 'refused EACCES', `no one to ask, ${a}: ${JSON.stringify(none)}`);
         assert.strictEqual(none.reports, 0, JSON.stringify(none));
-        assert.strictEqual(none.checks, 2, `no one to ask: a check not made, one line for each of its two paths: ${JSON.stringify(none)}`);
-        fs.unlinkSync(flip);
-        fs.symlinkSync(other, flip);
+        assert.strictEqual(none.checks, LINUX ? 2 : 1, `no one to ask: a check not made, one line for each of its paths: ${JSON.stringify(none)}`);
+        if (LINUX) {
+          fs.unlinkSync(flip);
+          fs.symlinkSync(other, flip);
+        }
         const nothing = run(config.deniedEndpoints(null, null), true);
         assert.strictEqual(nothing.asked, 0, `no socket denied, nothing asked: ${JSON.stringify(nothing)}`);
         for (const a of ['no', 'yes', 'throws', 'maybe', 'unchecked', 'ENOENT']) assert.strictEqual(nothing[a], 'connected', `no socket denied, ${a}: ${JSON.stringify(nothing)}`);
@@ -696,4 +862,5 @@ describe('sandbox 81: the Redis socket a --redisUrl names is denied, in every fo
     assert.ok(loop.includes(path.join(top, 'loop-a')), JSON.stringify(loop));
   });
   trees.hooks();
+  outsideTrees.hooks();
 });
