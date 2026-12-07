@@ -342,28 +342,28 @@ apart, first copies the source into a new file named `.countinghouse-copy-`
 and 16 hex characters, in the destination's folder (for a declared file, in
 the module's data folder, which a start doesn't empty), then copies from it,
 so a copy onto the same file by another name no longer empties it. With
-`--hardened`, such a copy is refused at the destination's open, and nothing is
-staged. In a worker started for one session, or to validate the module, whose
-data folder ends with it, such a copy onto a declared file is refused with
-`ENOENT` instead, and the file is left as it was. The staged file counts
-toward the module's disk limit while it's there, as any write under `audit`
-does, without being refused, unless it is in a declared folder, which the
-limit doesn't cover. Before the destination is cut, that file is written to
-the disk and the destination's volume is asked whether it has room for the
-copy back: a copy with no room, onto a volume that can't say, or needing a
-file in a folder the module can't make one in, fails before anything changes.
-The room is the volume's answer as given then, counted in the block size it
-reports: another
-writer can fill the volume afterwards, and a sparse or compressed
-destination, or a volume that counts its free space in other units, can need
-more. The copy back then fails after the cut, and that file is kept, holding
-the source. That file is removed once the destination is written to the disk
-and closed, and only while a file is still at its place, never a link or a
-folder put there since (where it can't be removed, it is kept and still
-counts toward the disk limit); if the copy fails once the destination's cut
-has been tried, a truncate that fails included, it is kept, holding the
-source. One left by a broker that stopped mid-copy may hold the only whole
-copy of the source: check it before deleting it.
+`--hardened`, such a copy is refused at the destination's open with `ENOENT`,
+reported as `escape`, and nothing is staged. Under plain `audit`, in a worker
+started for one session, or to validate the module, whose data folder ends
+with it, such a copy onto a declared file is refused with `ENOENT` instead,
+and the file is left as it was. The staged file counts toward the module's
+disk limit while it's there, as any write under `audit` does, without being
+refused, unless it is in a declared folder, which the limit doesn't cover.
+Before the destination is cut, that file is written to the disk and the
+destination's volume is asked whether it has room for the copy back: a copy
+with no room, onto a volume that can't say, or needing a file in a folder the
+module can't make one in, fails before anything changes. The room is the
+volume's answer as given then, counted in the block size it reports: another
+writer can fill the volume afterwards, and a sparse or compressed destination,
+or a volume that counts its free space in other units, can need more. The copy
+back then fails after the cut, and that file is kept, holding the source. That
+file is removed once the destination is written to the disk and closed, and
+only while a file is still at its place, never a link or a folder put there
+since (where it can't be removed, it is kept and still counts toward the disk
+limit); if the copy fails once the destination's cut has been tried, a
+truncate that fails included, it is kept, holding the source. One left by a
+broker that stopped mid-copy may hold the only whole copy of the source: check
+it before deleting it.
 
 **Under `audit` a module changes nothing outside its own area through
 `fs`** (maintainer's decision, 2026-11-15). Its own area for writes is its `/data`, its `/tmp` and what it
