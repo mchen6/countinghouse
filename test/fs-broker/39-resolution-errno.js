@@ -556,21 +556,18 @@ describe('fs-broker 39: a failed resolution tells nothing of what is outside', f
         await assert.rejects(broker.handle('rename', [inner, `${dirs.proj}/inner-moved`]), (e) => e.code === out);
         await assert.rejects(broker.handle('rename', [`${dirs.proj}/hl`, inner]), (e) => e.code === out);
         assert.ok(fs.statSync(inner).isDirectory() && !fs.lstatSync(inner).isSymbolicLink(), 'the root as it was');
-        // (its parent displaced by the operator's link: outside)
-        await broker.handle('rename', [`${dirs.proj}/sub`, `${dirs.proj}/sub-moved`]);
-        await broker.handle('rename', [`${dirs.proj}/hl`, `${dirs.proj}/sub`]);
+        // (its parent, on its way, busy to the module; displaced by a host
+        // process, for the operator's link: outside)
+        await assert.rejects(broker.handle('rename', [`${dirs.proj}/sub`, `${dirs.proj}/sub-moved`]), (e) => e.code === 'EBUSY');
+        fs.renameSync(`${dirs.proj}/sub`, `${dirs.proj}/sub-moved`);
+        fs.renameSync(`${dirs.proj}/hl`, `${dirs.proj}/sub`);
         const leaves = [`${inner}/file-there/x`, `${inner}/nothing-there/x`];
-        if (mode === 'enforce') {
-          const got = await alike(leaves, (leaf) => broker.handle('stat', [leaf]));
-          assert.strictEqual(got[0], 'ENOENT');
-        } else {
-          // (under audit a read gets the errno its own look gives, reported:
-          // a file out there on the way, ENOTDIR; nothing there, ENOENT)
-          const given = [];
-          for (const leaf of leaves) given.push(await answer(broker.handle('stat', [leaf])));
-          assert.deepStrictEqual(given, ['ENOTDIR', 'ENOENT']);
-          for (const leaf of leaves) assert.strictEqual(await native(leaf), given[leaves.indexOf(leaf)], leaf);
-        }
+        // (the root's held way moved -- its parent displaced: outside, one
+        // answer, under audit too, never a look past the way. Under enforce
+        // any path outside answers ENOENT: that half pins the one answer;
+        // the audit half is the one that shows the way held)
+        const got = await alike(leaves, (leaf) => broker.handle('stat', [leaf]));
+        assert.strictEqual(got[0], 'ENOENT');
         for (const leaf of leaves) assert.ok(reports.includes(`escape ${leaf}`), `${leaf}: ${reports.join(', ')}`);
       } finally {
         fsp.realpath = realpath;
