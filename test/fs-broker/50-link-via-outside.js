@@ -1386,10 +1386,11 @@ describe('fs-broker 50: an operator\'s link that comes back by ".." from a name 
       // its system drive, \\localhost\C$ -- a target in a form the walk
       // doesn't follow: the system follows it, the walk stops there, so a
       // writable root past it is kept as written, nothing written where it
-      // leads. Declared by the share's own path instead, with no link on its
-      // way, it is placed and written; and one declared in another case
-      // than its folders', which the system's look gives in theirs, is
-      // placed and written too: the case alone keeps nothing)
+      // leads. (A share's own path can't be declared: a declared folder is a
+      // normalized POSIX path, module-permissions parseFs, and "//" before a
+      // server's name normalizes away.) One declared in another case than
+      // its folders', which the system's look gives in theirs, is placed
+      // and written: the case alone keeps nothing)
       it('on Windows, a writable root past a link to a share is kept as written at start; one in another case is written', async function() {
         if (!WIN) return this.skip();
         const no = mode === 'enforce' ? 'ENOENT' : 'EACCES';
@@ -1531,12 +1532,12 @@ describe('fs-broker 50: an operator\'s link that comes back by ".." from a name 
         const c = new FsBroker({name: 'm', mode, namespace, cwd: '/', report: () => {}});
         try {
           const root = namespace.roots.find((r) => r.host === plain);
-          const got = {closed: root.closed === true, before: await answer(c.handle('stat', [plain]))};
+          const got = {found: root != null, closed: root != null && root.closed === true, before: await answer(c.handle('stat', [plain]))};
           fs.mkdirSync(host);
           got.writeIn = await answer(c.handle('writeFile', [`${plain}/w`, 'module', 'w', 0o666]));
           got.read = await c.handle('readFile', [`${plain}/w`, 'r']).then((x) => String(x), (e) => e.code);
           got.onDisk = fs.readFileSync(path.join(host, 'w'), 'utf8');
-          assert.deepStrictEqual(got, {closed: false, before: 'ENOENT', writeIn: 'ok', read: 'module', onDisk: 'module'});
+          assert.deepStrictEqual(got, {found: true, closed: false, before: 'ENOENT', writeIn: 'ok', read: 'module', onDisk: 'module'});
         } finally {
           await c.closeAll();
         }
@@ -1560,11 +1561,11 @@ describe('fs-broker 50: an operator\'s link that comes back by ".." from a name 
         const c = new FsBroker({name: 'm', mode, namespace, cwd: '/', report: () => {}});
         try {
           const r = namespace.roots.find((x) => x.host === root);
-          const got = {closed: r.closed === true, placed: r.real === path.join(d.W, 'sub'), before: await answer(c.handle('stat', [root]))};
+          const got = {found: r != null, closed: r != null && r.closed === true, placed: r != null && r.real === path.join(d.W, 'sub'), before: await answer(c.handle('stat', [root]))};
           got.mkdir = await answer(c.handle('mkdir', [root]));
           got.writeIn = await answer(c.handle('writeFile', [`${root}/w`, 'module', 'w', 0o666]));
           got.onDisk = fs.readFileSync(path.join(d.W, 'sub', 'w'), 'utf8');
-          assert.deepStrictEqual(got, {closed: false, placed: true, before: 'ENOENT', mkdir: 'ok', writeIn: 'ok', onDisk: 'module'});
+          assert.deepStrictEqual(got, {found: true, closed: false, placed: true, before: 'ENOENT', mkdir: 'ok', writeIn: 'ok', onDisk: 'module'});
         } finally {
           await c.closeAll();
         }
