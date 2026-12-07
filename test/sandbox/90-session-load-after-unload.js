@@ -108,6 +108,8 @@ describe('sandbox 90: a session\'s worker whose module is unloaded while it star
           const unloadErr = await within(unloaded, 15000);
           assert.ok(unloadErr !== NOT_YET, 'the unload was not answered');
           assert.ok(unloadErr == null, `the unload answered an error: ${unloadErr && (unloadErr.code || unloadErr.message)}`);
+          // (an unload answers once what it ended has ended)
+          assert.ok(tracked[0].hasExited === true, 'the unload answered while the session\'s worker it gave up on still ran');
           const r = await within(got, 10000);
           assert.ok(r !== NOT_YET && r.e != null, `the session's worker was not refused: ${r === NOT_YET ? 'no answer' : 'a worker'}`);
           await tracked[0].settled;
@@ -125,6 +127,57 @@ describe('sandbox 90: a session\'s worker whose module is unloaded while it star
         assert.strictEqual(markers(home).length, 1, 'the control\'s load did not write the marker');
       } finally {
         await new Promise((resolve) => mm.sessionWorkers.stopModule('load-marker').then(resolve, resolve));
+        for (const entry of tracked) await entry.terminate();
+      }
+    });
+  }
+
+  for (const mode of ['audit', 'enforce']) {
+    it(`${mode}: a module's own worker whose load bound passes while its device config is read is never sent the load`, async() => {
+      const home = tmp.mkdtemp('ch-session-90-');
+      const dir = path.join(home, 'modules', 'load-marker');
+      fs.cpSync(MARKER, dir, {recursive: true});
+      options.setOptions({workerThread: true, moduleSandbox: mode, moduleDataPath: path.join(home, 'store')});
+      options.moduleLoadTimeoutMs = 1500;
+      const mm = new (require('../../lib/module-manager'))();
+      const tracked = [];
+      const track = mm.lifecycle.track;
+      mm.lifecycle.track = function(key, entry) {
+        tracked.push(entry);
+        return track.apply(this, arguments);
+      };
+      const WorkerMessage = require('../../lib/worker-message');
+      const send = WorkerMessage.prototype.sendLoadModuleMessage;
+      let sent = 0;
+      let open = null;
+      const gate = new Promise((resolve) => { open = resolve; });
+      let entered = null;
+      const atConfig = new Promise((resolve) => { entered = resolve; });
+      let resumed = null;
+      const readDone = new Promise((resolve) => { resumed = resolve; });
+      deviceConfig.readDeviceConfig = function(opts, moduleName, callback) {
+        entered();
+        gate.then(() => readDeviceConfig.call(this, opts, moduleName, function() {
+          try { return callback.apply(this, arguments); } finally { resumed(); }
+        }));
+      };
+      try {
+        const loaded = new Promise((resolve) => mm.loadModuleByWorker(dir, 'load-marker', '1.0.0', (e) => resolve(e)));
+        assert.ok(await within(atConfig, 15000) !== NOT_YET, 'the start never reached its device config\'s read');
+        const loadErr = await within(loaded, 15000);
+        assert.ok(loadErr !== NOT_YET && loadErr != null && loadErr.code === 'MODULE_LOAD_TIMEOUT',
+          `the load was not answered by its bound: ${loadErr === NOT_YET ? 'no answer' : loadErr && (loadErr.code || loadErr.message)}`);
+        assert.ok(await within(tracked[0].exited, 10000) !== NOT_YET, 'its worker did not end');
+        WorkerMessage.prototype.sendLoadModuleMessage = function() {
+          sent++;
+          return send.apply(this, arguments);
+        };
+        open();
+        assert.ok(await within(readDone, 10000) !== NOT_YET, 'the start, let go, did not finish its device config\'s read');
+        assert.strictEqual(sent, 0, 'the load was sent to the worker its bound had ended');
+      } finally {
+        WorkerMessage.prototype.sendLoadModuleMessage = send;
+        open();
         for (const entry of tracked) await entry.terminate();
       }
     });
