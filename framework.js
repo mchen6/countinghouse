@@ -556,6 +556,9 @@ if (options.hardened === true && process.permission == null) {
   var realpathRecorder = require('./lib/hardened-realpaths').recorder(require('fs').realpathSync.native);
   var hardenedFlags;
   var hardenedGranted = {};
+  // (the operator's ceiling read before the grants are checked: on Windows
+  // that asks where ProgramData is, so the check compares the real one)
+  if (startCeiling === undefined) startCeiling = readStartCeiling();
   try {
     hardenedFlags = hardenedLaunch.permissionFlags(options, __dirname, process.cwd(), realpathRecorder.realpath, hardenedGranted);
   } catch (e) {
@@ -654,7 +657,7 @@ if (options.hardened === true && process.permission == null) {
   // (the server can't look at the operator's ceiling under --permission: it
   // is handed this process's read, the start's own when it made one, and
   // reads none itself; lib/settings-ceiling.js readCeiling)
-  var handedCeiling = require('./lib/settings-ceiling').handOver(startCeiling !== undefined ? startCeiling : readStartCeiling());
+  var handedCeiling = require('./lib/settings-ceiling').handOver(startCeiling);
   // the settings file by the spelling of the folder granted: the link walk
   // handed over (relaunch, fs-broker serverLinkPlaces) and the server use it
   if (hardenedGranted.settingsFile != null) options.settingsFile = hardenedGranted.settingsFile;
@@ -691,11 +694,17 @@ if (options.moduleSandbox !== 'off' && options.workerThread !== true) {
   process.exit(2);
 }
 // A file the runtime only reads may not be in a folder modules write in
-// (lib/hardened-launch.js readOnlyInWriteFolders), in every mode but off;
-// under --hardened its first process asked (permissionFlags), and its
-// relaunched server, which can't look outside its grants, doesn't ask again
-if (options.moduleSandbox !== 'off' && options.hardened !== true) {
-  var placedRefusal = require('./lib/hardened-launch').readOnlyInWriteFolders(options, process.cwd());
+// (lib/hardened-launch.js readOnlyInWriteFolders), in every mode but off,
+// and under --hardened in every mode: its first process asked
+// (permissionFlags), and its relaunched server, which can't look outside its
+// grants, doesn't ask again; a --hardened start by hand under the
+// permission model asks here
+var relaunchedServer = (options.hardened === true && process.permission != null && require('./lib/hardened-realpaths').received());
+if ((options.moduleSandbox !== 'off' || options.hardened === true) && !relaunchedServer) {
+  // (on Windows the ceiling read first, which asks where ProgramData is;
+  // a start reads it anyway before it serves)
+  if (process.platform === 'win32' && process.permission == null && startCeiling === undefined) startCeiling = readStartCeiling();
+  var placedRefusal = require('./lib/hardened-launch').readOnlyInWriteFolders(options, process.cwd(), {hardened: options.hardened === true});
   if (placedRefusal != null) {
     console.error(placedRefusal);
     process.exit(2);

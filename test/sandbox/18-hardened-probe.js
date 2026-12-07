@@ -772,7 +772,7 @@ describe('sandbox 18: --hardened grant probe', function() {
           // a folder modules write in that holds it, by name: refused
           const said = hardened.readOnlyInWriteFolders(Object.assign({}, options, {modulePath: path.join(base, 'conf')}), base, {hardened: h, ceiling});
           assert.ok(said != null && said.includes(`holds the operator's ceiling, ${ceiling};`), said);
-          assert.ok(said.endsWith('; move the operator\'s ceiling out of the module folder'), said);
+          assert.ok(said.endsWith('; move the module folder elsewhere'), said);
         }
       } finally { fs.chmodSync(locked, 0o700); }
     });
@@ -845,6 +845,231 @@ describe('sandbox 18: --hardened grant probe', function() {
         const said = refusal(() => hardened.permissionFlags(Object.assign({}, options, {redisUrl: sock}), install, base));
         assert.ok(said != null && said.includes('the Redis socket (--redisUrl)') && said.includes(sock), `${sock}: ${said}`);
       }
+    });
+
+    // a read-only config whose real path is elsewhere, reached through a link
+    // that sits in a folder modules write in
+    it('a read-only config reached through a link in a folder modules write in is refused, its real path elsewhere: the link last, or a folder on the way', function() {
+      if (process.platform === 'win32') this.skip();
+      const {options, install} = layout();
+      const conf = path.join(base, 'conf');
+      const data = options.moduleDataPath;
+      fs.writeFileSync(path.join(conf, 'policy.json'), '{}');
+      fs.mkdirSync(path.join(conf, 'devices'));
+      fs.mkdirSync(path.join(conf, 'sub'));
+      fs.writeFileSync(path.join(conf, 'sub', 'policy.json'), '{}');
+      fs.symlinkSync(path.join(conf, 'policy.json'), path.join(data, 'policy.json'));
+      fs.symlinkSync(path.join(conf, 'devices'), path.join(data, 'devices'));
+      fs.symlinkSync(path.join(conf, 'sub'), path.join(data, 'sub'));
+      // (a link into the folder, then a link out of it: the folder on the way is reached by its real path)
+      fs.symlinkSync(data, path.join(base, 'to-data'));
+      const rows = [['modulePolicy', '--modulePolicy', path.join(data, 'policy.json'), path.join(data, 'policy.json')],
+        ['deviceConfigPath', '--deviceConfigPath', path.join(data, 'devices'), path.join(data, 'devices')],
+        ['modulePolicy', '--modulePolicy', path.join(data, 'sub', 'policy.json'), path.join(data, 'sub')],
+        ['modulePolicy', '--modulePolicy', path.join(base, 'to-data', 'sub', 'policy.json'), path.join(data, 'sub')]];
+      for (const [ro, roWhat, p, link] of rows) {
+        const o = Object.assign({}, options, {[ro]: p});
+        for (const said of [hardened.readOnlyInWriteFolders(o, base, {ceiling: null}), refusal(() => hardened.permissionFlags(o, install, base))]) {
+          assert.ok(said != null && said.includes('the module data folder (--moduleDataPath)') && said.includes(roWhat) && said.includes(link), `${roWhat} ${p}: ${said}`);
+        }
+      }
+    });
+
+    // a folder modules write in, by the kernel's reading of its ".." (after a
+    // link, the link's target's parent), as a read-only config is
+    it('a folder modules write in is compared by its real path, a ".." after a link read as the kernel reads it', function() {
+      if (process.platform === 'win32') this.skip();
+      const {options} = layout();
+      const conf = path.join(base, 'conf');
+      fs.mkdirSync(path.join(conf, 'deep'));
+      fs.mkdirSync(path.join(conf, 'mods'));
+      fs.mkdirSync(path.join(base, 'mods'));
+      fs.writeFileSync(path.join(conf, 'mods', 'policy.json'), '{}');
+      fs.symlinkSync(path.join(conf, 'deep'), path.join(base, 'lnk'));
+      // (by name base/mods; the kernel reads conf/mods, which holds the policy)
+      const o = Object.assign({}, options, {modulePath: 'lnk/../mods', modulePolicy: path.join(conf, 'mods', 'policy.json')});
+      const said = hardened.readOnlyInWriteFolders(o, base, {ceiling: null});
+      assert.ok(said != null && said.includes('the module folder (--modulePath)') && said.includes(path.join(conf, 'mods')) && said.includes('--modulePolicy'), said);
+      fs.writeFileSync(path.join(base, 'mods', 'policy.json'), '{}');
+      const byName = hardened.readOnlyInWriteFolders(Object.assign({}, o, {modulePolicy: path.join(base, 'mods', 'policy.json')}), base, {ceiling: null});
+      assert.ok(byName != null && byName.includes('the module folder (--modulePath)') && byName.includes(path.join(base, 'mods', 'policy.json')), byName);
+    });
+
+    it('compares by identity too: a read-only config that is inside a folder modules write in under another path (a bind mount)', () => {
+      const {options} = layout();
+      const conf = fs.realpathSync.native(path.join(base, 'conf'));
+      fs.writeFileSync(path.join(conf, 'policy.json'), '{}');
+      // (conf seen as the module data folder itself, as a bind mount of it there is)
+      const data = options.moduleDataPath;
+      const asData = Object.assign({}, fs, {
+        statSync: (p, o) => fs.statSync(path.resolve(p) === conf ? data : p, o),
+        lstatSync: (p, o) => fs.lstatSync(path.resolve(p) === conf ? data : p, o)
+      });
+      const said = hardened.readOnlyInWriteFolders(Object.assign({}, options, {modulePolicy: path.join(conf, 'policy.json')}), base, {ceiling: null, fsOps: asData});
+      assert.ok(said != null && said.includes(`the module data folder (--moduleDataPath), ${data}, holds --modulePolicy, ${path.join(conf, 'policy.json')}`), said);
+    });
+
+    // (a start by hand under the permission model, refused for a path the
+    // model won't let it examine, is told the two ways out)
+    it('a path Node\'s permission model won\'t let a --hardened start by hand examine refuses it, naming the ways out', () => {
+      const {options} = layout();
+      const conf = fs.realpathSync.native(path.join(base, 'conf'));
+      fs.writeFileSync(path.join(conf, 'policy.json'), '{}');
+      const denied = Object.assign({}, fs, {
+        lstatSync: (p, o) => {
+          if (path.resolve(p) === conf) throw Object.assign(new Error('denied'), {code: 'ERR_ACCESS_DENIED'});
+          return fs.lstatSync(p, o);
+        }
+      });
+      const policy = path.join(conf, 'policy.json');
+      const o = Object.assign({}, options, {modulePolicy: policy});
+      const WAY_OUT = '; start without Node\'s permission flags (--hardened sets them), or grant read on ';
+      const REFUSED = 'so it can\'t be checked against the folders modules write in: the start is refused';
+      const byHand = hardened.readOnlyInWriteFolders(o, base, {hardened: true, ceiling: null, fsOps: denied, underModel: true});
+      assert.strictEqual(byHand, `--hardened: the real path of --modulePolicy (${policy}) cannot be read (ERR_ACCESS_DENIED on ${conf}), ${REFUSED}${WAY_OUT}${conf}`);
+      // (the path denied the one given: named once)
+      const deniedFile = Object.assign({}, fs, {
+        lstatSync: (p, opts) => {
+          if (path.resolve(p) === policy) throw Object.assign(new Error('denied'), {code: 'ERR_ACCESS_DENIED'});
+          return fs.lstatSync(p, opts);
+        }
+      });
+      const once = hardened.readOnlyInWriteFolders(o, base, {hardened: true, ceiling: null, fsOps: deniedFile, underModel: true});
+      assert.strictEqual(once, `--hardened: the real path of --modulePolicy (${policy}) cannot be read (ERR_ACCESS_DENIED), ${REFUSED}${WAY_OUT}${policy}`);
+      // (not without --hardened, nor outside the model)
+      for (const [h, m] of [[false, true], [true, false]]) {
+        const said = hardened.readOnlyInWriteFolders(o, base, {hardened: h, ceiling: null, fsOps: denied, underModel: m});
+        assert.ok(said != null && said.includes(`the real path of --modulePolicy (${conf}) cannot be read (ERR_ACCESS_DENIED), ${REFUSED}`) && !said.includes(WAY_OUT), said);
+      }
+    });
+
+    it('a name on the way to a read-only config that can\'t be examined refuses the start, naming the config', () => {
+      const {options} = layout();
+      const missing = path.join(base, 'conf', 'gone', 'policy.json');
+      const denied = Object.assign({}, fs, {
+        lstatSync: (p, o) => {
+          if (path.resolve(p) === path.dirname(missing)) throw Object.assign(new Error('denied'), {code: 'EACCES'});
+          return fs.lstatSync(p, o);
+        }
+      });
+      const said = hardened.readOnlyInWriteFolders(Object.assign({}, options, {modulePolicy: missing}), base, {ceiling: null, fsOps: denied});
+      assert.ok(said != null && said.includes('--modulePolicy') && said.includes('cannot be read (EACCES)'), said);
+    });
+
+    // --debug with --authConfigPath still reads the auth file (lib/device-manager.js)
+    it('under --debug, an auth file given by --authConfigPath counts; none in the single-identity profile or another provider', () => {
+      const {options, install} = layout();
+      const auth = path.join(options.moduleDataPath, 'auth.json');
+      const said = hardened.readOnlyInWriteFolders(Object.assign({}, options, {debug: true, authConfigPath: auth}), base, {ceiling: null});
+      assert.strictEqual(said, `the module data folder (--moduleDataPath), ${options.moduleDataPath}, holds the auth file (--authConfigPath), ${auth}; move the auth file out of the module data folder`);
+      const flagged = refusal(() => hardened.permissionFlags(Object.assign({}, options, {debug: true, authConfigPath: auth}), install, base));
+      assert.strictEqual(flagged, `--hardened: ${said}`);
+      assert.strictEqual(hardened.readOnlyInWriteFolders(Object.assign({}, options, {debug: true, singleIdentity: true, authConfigPath: auth}), base, {ceiling: null}), null);
+      assert.strictEqual(hardened.readOnlyInWriteFolders(Object.assign({}, options, {debug: true, authProvider: 'sqlite', authConfigPath: auth}), base, {ceiling: null}), null);
+    });
+
+    // (elsewhere the key file's folder is refused first; under --debug that
+    // row doesn't count, and the auth file --authConfigPath names does)
+    it('refuses the auth file in the settings file\'s folder under --debug: naming it', () => {
+      const {options, install} = layout();
+      const conf = fs.realpathSync.native(path.join(base, 'conf'));
+      const auth = path.join(conf, 'auth.json');
+      fs.writeFileSync(auth, '{}');
+      const r = hardened.settingsFolder(Object.assign({}, options, {settingsFile: path.join(conf, 's.json'), debug: true, authConfigPath: auth}), install, base,
+        fs.realpathSync.native, {homedirs: () => [path.join(base, 'no-home')], ceiling: null});
+      assert.ok(r.dir == null && typeof(r.refusal) === 'string' && r.refusal.startsWith(`--hardened: the settings file's folder, ${conf}, holds the auth file (--authConfigPath), ${auth}; `), JSON.stringify(r));
+    });
+
+    // A start, detached and its group killed on every path (a start past the
+    // check would serve). -> {status, out}: status the exit code; 'past the
+    // check' once `past` shows in its output; a string past 20 s.
+    const startOf = (args, {cwd = base, nodeFlags = [], past = null, port = 9653} = {}) => new Promise((resolve) => {
+      const child = require('child_process').spawn(process.execPath, nodeFlags.concat([path.join(__dirname, '..', '..', 'framework.js'),
+        '--port', String(testPort(port))], args), {cwd, detached: true, stdio: ['ignore', 'pipe', 'pipe']});
+      track(child, testPort(port));
+      const r = {out: ''};
+      let timer = null;
+      const done = (status) => { if (r.status !== undefined) return; r.status = status; clearTimeout(timer); stopServer(child); resolve(r); };
+      const seen = (d) => { r.out += d; if (past != null && r.out.includes(past)) done('past the check'); };
+      child.stdout.on('data', seen);
+      child.stderr.on('data', seen);
+      timer = setTimeout(() => done('still running after 20 s'), 20000);
+      child.on('exit', (code) => done(code));
+    });
+    const BY_HAND = ['--permission', '--allow-fs-read=*', '--allow-fs-write=*', '--allow-worker', '--allow-child-process'];
+    const placed = (options, policy) => ['--workerThread', '--debug', '--debugKey', 'k', '--store', 'local', '--storePath', options.storePath,
+      '--modulePath', options.modulePath, '--moduleDataPath', options.moduleDataPath, '--deviceConfigPath', options.deviceConfigPath, '--modulePolicy', policy];
+
+    it('--moduleSandbox off: a start without --hardened goes past the check; with --hardened, or by hand under the permission model, it exits 2 naming the file', async function() {
+      this.timeout(90000);
+      const {options} = layout();
+      const policy = path.join(options.modulePath, 'policy.json');
+      const off = placed(options, policy).concat(['--moduleSandbox', 'off']);
+      const plain = await startOf(off, {past: 'module sandbox: off (--moduleSandbox off)'});
+      assert.strictEqual(plain.status, 'past the check', plain.out);
+      const line = `--hardened: the module folder (--modulePath), ${options.modulePath}, holds --modulePolicy, ${policy}; move --modulePolicy out of the module folder`;
+      for (const nodeFlags of [[], BY_HAND]) {
+        const r = await startOf(off.concat(['--hardened']), {nodeFlags});
+        assert.strictEqual(r.status, 2, `${nodeFlags.join(' ')}: ${r.out}`);
+        assert.ok(r.out.includes(line), `${nodeFlags.join(' ')}: ${r.out}`);
+      }
+    });
+
+    it('a --hardened start, and one by hand under the permission model, enforce and audit, exits 2 naming the file', async function() {
+      this.timeout(120000);
+      const {options} = layout();
+      const policy = path.join(options.moduleDataPath, 'policy.json');
+      const line = `--hardened: the module data folder (--moduleDataPath), ${options.moduleDataPath}, holds --modulePolicy, ${policy}; move --modulePolicy out of the module data folder`;
+      for (const mode of ['enforce', 'audit']) {
+        for (const nodeFlags of [[], BY_HAND]) {
+          const r = await startOf(placed(options, policy).concat(['--moduleSandbox', mode, '--hardened']), {nodeFlags});
+          assert.strictEqual(r.status, 2, `${mode} ${nodeFlags.join(' ')}: ${r.out}`);
+          assert.ok(r.out.includes(line), `${mode} ${nodeFlags.join(' ')}: ${r.out}`);
+        }
+      }
+    });
+
+    it('the default auth.json, in the working folder inside a folder modules write in, without --debug: the start exits 2 naming it', async function() {
+      this.timeout(45000);
+      const {options} = layout();
+      const data = options.moduleDataPath;
+      const r = await startOf(['--workerThread', '--moduleSandbox', 'enforce', '--store', 'local', '--storePath', options.storePath,
+        '--modulePath', options.modulePath, '--moduleDataPath', data, '--deviceConfigPath', options.deviceConfigPath], {cwd: data});
+      assert.strictEqual(r.status, 2, r.out);
+      assert.ok(r.out.includes(`the module data folder (--moduleDataPath), ${data}, holds the auth file (auth.json in the working folder; --authConfigPath moves it), ${path.join(data, 'auth.json')}; move the auth file out of the module data folder`), r.out);
+    });
+
+    // (by hand under the permission model with the operator's own narrow
+    // grants: read on the folders it uses, nothing on /)
+    const narrow = (reads, writes) => ['--permission', '--allow-worker', '--allow-child-process']
+      .concat(reads.map((p) => `--allow-fs-read=${p}`), writes.map((p) => `--allow-fs-write=${p}`));
+    it('by hand under the permission model with narrow grants, a --hardened start that can\'t examine a path exits 2 naming the ways out', async function() {
+      this.timeout(45000);
+      const {options} = layout();
+      const install = path.join(__dirname, '..', '..');
+      const r = await startOf(placed(options, path.join(base, 'conf', 'policy.json')).concat(['--moduleSandbox', 'enforce', '--hardened']),
+        {nodeFlags: narrow([base, install], [options.modulePath, options.moduleDataPath, options.storePath])});
+      assert.strictEqual(r.status, 2, r.out);
+      assert.ok(/cannot be read \(ERR_ACCESS_DENIED( on [^)]+)?\), so it can't be checked against the folders modules write in: the start is refused; start without Node's permission flags \(--hardened sets them\), or grant read on \//.test(r.out), r.out);
+    });
+
+    it('by hand under the permission model with narrow grants, a config spelled through a link in a folder it can\'t examine, into a folder modules write in: exits 2 naming its real path', async function() {
+      if (process.platform === 'win32') this.skip();
+      this.timeout(45000);
+      const {options} = layout();
+      const install = path.join(__dirname, '..', '..');
+      const outside = fs.realpathSync.native(mkdtemp('ro-outside-'));
+      try {
+        fs.mkdirSync(path.join(options.moduleDataPath, 'sub'));
+        const policy = path.join(options.moduleDataPath, 'sub', 'policy.json');
+        fs.writeFileSync(policy, '{}');
+        fs.symlinkSync(path.join(options.moduleDataPath, 'sub'), path.join(outside, 'lnk'));
+        const spelled = path.join(outside, 'lnk', 'policy.json');
+        const r = await startOf(placed(options, spelled).concat(['--moduleSandbox', 'enforce', '--hardened']),
+          {nodeFlags: narrow([base, install, spelled], [options.modulePath, options.moduleDataPath, options.storePath])});
+        assert.strictEqual(r.status, 2, r.out);
+        assert.ok(r.out.includes(`--hardened: the module data folder (--moduleDataPath), ${options.moduleDataPath}, holds --modulePolicy, ${policy}; move --modulePolicy out of the module data folder`), r.out);
+      } finally { fs.rmSync(outside, {recursive: true, force: true}); }
     });
   });
 });
