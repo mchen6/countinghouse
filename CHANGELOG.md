@@ -129,6 +129,7 @@ the auth config.
 - A remote's answer nested more than 256 levels deep now fails the call as `REMOTE_PROTOCOL` whether or not the remote is sent a credential; without one, it used to be passed on as it was.
 - A tool a remote lists with an input schema nested more than 256 levels deep now fails the listing as `REMOTE_PROTOCOL` whether or not the remote is sent a credential (before, only with one).
 - A remote's credential now has the whitespace at its ends removed, as a request sends it. A variable holding only whitespace counts as not set (`REMOTE_CREDENTIAL_MISSING`), where before it was sent and the remote refused it. Whitespace at the start of a value given after its declared scheme is no longer sent (`Bearer` with a variable of `  <token>` was sent as `Bearer   <token>`); spaces inside a value are sent as they are.
+- A declared folder or file is now held to where its declared path led when the module started, and to the folder holding it there; a folder not there yet, to the folders above it. Where that path now leads elsewhere, every call into it answers as outside, under `enforce` and `audit`; one deleted and made again in its place keeps working. A `mkdir`, `symlink` or `link` in a declared folder whose new name isn't inside it answers as outside, and the operator is told what may be left there.
 
 ## 8.0.0
 
