@@ -10,6 +10,7 @@ const os = require('os');
 const path = require('path');
 const hardened = require('../../lib/hardened-launch');
 const {mkdtemp} = require('../helpers/test-tmp');
+const {whenHardened} = require('../helpers/hardened-node');
 const {testPort} = require('../helpers/test-env');
 const NO_HOME = '--hardened: no home folder could be found (the account names none, and the environment names none that is there), so the settings file\'s folder can\'t be checked before it is granted write: the start is refused';
 
@@ -86,7 +87,7 @@ describe('sandbox 18: --hardened grant probe', function() {
     if (!probe.ok) assert.ok(probe.refused.some((r) => r.path === x && r.op === 'mkdir/access'), JSON.stringify(probe));
   });
 
-  it('the X / X_data layout exits 2 before relaunching, naming both paths and saying to rename one', () => {
+  whenHardened(it)('the X / X_data layout exits 2 before relaunching, naming both paths and saying to rename one', () => {
     base = mkdtemp('probe-');
     const x = path.join(base, 'X');
     const r = require('child_process').spawnSync(process.execPath, [path.join(__dirname, '..', '..', 'framework.js'),

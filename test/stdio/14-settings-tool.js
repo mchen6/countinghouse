@@ -22,6 +22,7 @@ const core = (a) => ({name: a.name, old: a.old, new: a.new, applies: a.applies})
 // this file's temporary trees, under test/.tmp and removed
 // (test/helpers/test-tmp.js forFile); nothing left in os.tmpdir()
 const tmpDirs = require('../helpers/test-tmp').forFile(['ch-settings-']);
+const {whenHardened} = require('../helpers/hardened-node');
 
 describe('stdio 14: countinghouse_settings', () => {
   let home;
@@ -1032,7 +1033,7 @@ describe('stdio 14: countinghouse_settings', () => {
       assert.ok(got.threw === '--hardened: the hand-over from the relaunching process did not come within 1 s; the server does not start', JSON.stringify(got));
     });
 
-    it('a start not under --permission never reads fd 3, whatever the variable', async function() {
+    whenHardened(it)('a start not under --permission never reads fd 3, whatever the variable', async function() {
       // (framework.js reads it only under the permission model: the first
       // process of a --hardened start, which relaunches with its own pipe)
       this.timeout(60000);

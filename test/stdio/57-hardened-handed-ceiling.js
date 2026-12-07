@@ -21,6 +21,7 @@ const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 const {startStdio, withoutRedisNoise, INITIALIZE} = require('../helpers/stdio-client');
+const {whenHardened} = require('../helpers/hardened-node');
 const {toolOutput} = require('../helpers/tool-result');
 const tmp = require('../helpers/test-tmp');
 
@@ -49,7 +50,7 @@ function writeModule(dir) {
   return dir;
 }
 
-describe('stdio 57: under --hardened, the server asks the ceiling its parent read', function() {
+whenHardened(describe)('stdio 57: under --hardened, the server asks the ceiling its parent read', function() {
   this.timeout(180000);
   let home = null;
   let io = null;

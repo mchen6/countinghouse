@@ -17,6 +17,7 @@ const path = require('path');
 const http = require('http');
 const crypto = require('crypto');
 const {ROOT, startServer, stopServer} = require('../helpers/sandbox-server');
+const {whenHardened} = require('../helpers/hardened-node');
 const {testPort, redisUrlFor} = require('../helpers/test-env');
 const tmp = require('../helpers/test-tmp').forFile(['ch-metering-07-']);
 
@@ -657,7 +658,7 @@ const posix = process.platform === 'win32' ? describe.skip : describe;
     // its child, in the same process group, so a group's SIGTERM -- a
     // terminal's Ctrl-C, systemd's control-group stop -- reaches the runtime
     // twice, milliseconds apart: the second joins the drain, never exits at once)
-    it('--hardened, its process group signalled: the call still running is answered and charged, then the exit (143)', async function() {
+    whenHardened(it)('--hardened, its process group signalled: the call still running is answered and charged, then the exit (143)', async function() {
       // (both stores: under --hardened's real grants the local store's
       // ledger is written -- its probe, its lock, its synced writes --
       // where the permission model refuses fsync; POSIX only: Windows has no

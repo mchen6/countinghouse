@@ -6,6 +6,7 @@ const fs     = require('fs');
 const os     = require('os');
 const path   = require('path');
 const {ROOT, startServer, stopServer, mcpCall, post, waitFor} = require('../helpers/sandbox-server');
+const {whenHardened} = require('../helpers/hardened-node');
 const {testPort} = require('../helpers/test-env');
 const {toolOutput, toolErrorCode} = require('../helpers/tool-result');
 const {CAPTURE_SOURCE} = require('../helpers/lockdown-worker');
@@ -155,7 +156,7 @@ describe('sandbox 09: --hardened', function() {
   // (under audit, whose broker lets a read through: the permission model's
   // own block, beneath it; under enforce the broker answers the file as
   // missing first -- the next case)
-  it('runs under the permission model and blocks /proc/self/environ and /proc/self/mem', async () => {
+  whenHardened(it)('runs under the permission model and blocks /proc/self/environ and /proc/self/mem', async () => {
     server = await startServer(testPort(9614), ['--debug', '--debugKey', KEY, '--workerThread', '--hardened', '--moduleSandbox', 'audit',
       '--modulePath', root, '--loadModule', path.join(root, 'sandbox-probe')]);
     assert.ok(server.output.includes('module sandbox: hardened -- running under --permission'), server.output.slice(-2000));
@@ -168,7 +169,7 @@ describe('sandbox 09: --hardened', function() {
   // (a first spawn, its data directory not made yet under a --moduleDataPath
   // not made yet either: the overlap check never resolves above the grant
   // root; the high review of #452)
-  it('a first spawn under a --moduleDataPath not made yet', async () => {
+  whenHardened(it)('a first spawn under a --moduleDataPath not made yet', async () => {
     // (in --modulePath, beside the modules: in no module's code)
     const store = path.join(root, 'fresh', 'nested', 'store');
     server = await startServer(testPort(9614), ['--debug', '--debugKey', KEY, '--workerThread', '--hardened', '--moduleSandbox', 'enforce',
@@ -180,7 +181,7 @@ describe('sandbox 09: --hardened', function() {
     assert.ok(fs.existsSync(path.join(store, 'sandbox-probe')), server.output.slice(-2000));
   });
 
-  it('refuses a module outside --modulePath', async () => {
+  whenHardened(it)('refuses a module outside --modulePath', async () => {
     server = await startServer(testPort(9614), ['--debug', '--debugKey', KEY, '--workerThread', '--hardened', '--authoringTools',
       '--modulePath', root]);
     const r = await mcpCall(testPort(9614), KEY, 'countinghouse_load_module',
@@ -188,7 +189,7 @@ describe('sandbox 09: --hardened', function() {
     assert.strictEqual(toolErrorCode(r), 'MODULE_PATH_OUTSIDE_ROOT', JSON.stringify(r));
   });
 
-  it('refuses a module outside --modulePath on restart, reload, and through a symlink', async () => {
+  whenHardened(it)('refuses a module outside --modulePath on restart, reload, and through a symlink', async () => {
     server = await startServer(testPort(9614), ['--debug', '--debugKey', KEY, '--workerThread', '--hardened', '--authoringTools',
       '--modulePath', root, '--loadModule', path.join(root, 'sandbox-probe')]);
     const outside = path.join(ROOT, 'test', 'fixtures', 'sandbox-probe');
@@ -206,7 +207,7 @@ describe('sandbox 09: --hardened', function() {
   });
 
   // Review Focus 5.
-  it('accepts a relative --loadModule path that resolves inside --modulePath', async () => {
+  whenHardened(it)('accepts a relative --loadModule path that resolves inside --modulePath', async () => {
     server = await startServer(testPort(9614), ['--debug', '--debugKey', KEY, '--workerThread', '--hardened',
       '--modulePath', root, '--loadModule', path.relative(ROOT, path.join(root, 'sandbox-probe'))]);
     const r = await mcpCall(testPort(9614), KEY, 'sandbox_probe_probeservice_env', {});
@@ -215,7 +216,7 @@ describe('sandbox 09: --hardened', function() {
 
   // The default file auth provider reads ./auth.json, and writes it with a
   // demo key on first run; neither may be blocked by the permission model.
-  it('starts with the default file auth, first run and after', async () => {
+  whenHardened(it)('starts with the default file auth, first run and after', async () => {
     const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-hardened-cwd-'));
     try {
       for (const run of ['first', 'second']) {
@@ -234,7 +235,7 @@ describe('sandbox 09: --hardened', function() {
   // test/sandbox/40): its files are read under the permission model too. The
   // fixture declares 127.0.0.1 and a policy approves it; the stand-in is an
   // ephemeral loopback server.
-  it('CHUtil.request works under --hardened, its library loaded before module code', async () => {
+  whenHardened(it)('CHUtil.request works under --hardened, its library loaded before module code', async () => {
     fs.cpSync(path.join(ROOT, 'test', 'fixtures', 'lazy-net-probe'), path.join(root, 'lazy-net-probe'), {recursive: true});
     const policy = path.join(root, 'policy.json');
     fs.writeFileSync(policy, JSON.stringify({modules: {'lazy-net-probe': {approve: 'as-declared'}}}));
@@ -259,7 +260,7 @@ describe('sandbox 09: --hardened', function() {
   // --moduleDataPath is a sibling of the install dir whose name extends it
   // (<repo>_data-…), the grant layout that tripped Node 24's prefix bug
   // (test/fs-broker/10-permission-prefix.js) with the default under $HOME.
-  it('a module writes and reads /data under --hardened', async () => {
+  whenHardened(it)('a module writes and reads /data under --hardened', async () => {
     fs.cpSync(path.join(ROOT, 'test', 'fixtures', 'fs-probe'), path.join(root, 'fs-probe'), {recursive: true});
     const data = `${fs.realpathSync(ROOT)}_data-${process.pid}`;
     try {
@@ -278,7 +279,7 @@ describe('sandbox 09: --hardened', function() {
   // Load, restart and file I/O under --hardened with enforce live: every
   // main-thread and worker path, with the loader's grants acting on files
   // inside the grant roots, never on a root itself (plan 3, Task 4).
-  it('a module restarts and still reads /data under --hardened (enforce)', async () => {
+  whenHardened(it)('a module restarts and still reads /data under --hardened (enforce)', async () => {
     fs.cpSync(path.join(ROOT, 'test', 'fixtures', 'fs-probe'), path.join(root, 'fs-probe'), {recursive: true});
     const data = `${fs.realpathSync(ROOT)}_data-${process.pid}`;
     try {
@@ -298,7 +299,7 @@ describe('sandbox 09: --hardened', function() {
     }
   });
 
-  it('needs --workerThread', async () => {
+  whenHardened(it)('needs --workerThread', async () => {
     server = await startServer(testPort(9614), ['--no-workerThread', '--debug', '--hardened', '--modulePath', root], {expectExit: true});
     assert.strictEqual(server.exitCode, 2);
     assert.ok(server.output.includes('--hardened needs --workerThread'), server.output);
@@ -306,7 +307,7 @@ describe('sandbox 09: --hardened', function() {
 });
 
 // L1: the descriptor routes under --hardened, one server for all of them.
-describe('sandbox 09: --hardened descriptor routes', function() {
+whenHardened(describe)('sandbox 09: --hardened descriptor routes', function() {
   this.timeout(90000);
   let server = null;
   let root = null;
