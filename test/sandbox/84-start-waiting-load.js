@@ -116,6 +116,20 @@ describe('sandbox 84: a load refused for a walk still waiting is tried again by 
     assert.strictEqual(lines.filter((l) => /^module sandbox: ch-wait-x could not start yet; trying again in [0-9]+ ms$/.test(l)).length, 3, JSON.stringify(lines));
   });
 
+  it('a load refused for its walk hands its caller the supervisor\'s record of it, the current one, as a third argument (a reload\'s rollback tells it from a later action\'s)', async () => {
+    const {mm} = runtime(['wait']);
+    await quiet(async () => {
+      const [err, data, waiting] = await new Promise((resolve) => mm.loadModuleByWorker('/m/v2', NAME, '2.0.0', (...a) => resolve(a)));
+      assert.ok(err != null && err.code === 'MODULE_START_WAITING', String(err && err.code));
+      assert.strictEqual(data, undefined);
+      assert.ok(waiting != null && mm.supervisor.isCurrent(NAME, waiting), 'the supervisor\'s current record');
+      assert.strictEqual(waiting.modulePath, '/m/v2');
+      // a later action's clear makes it stale
+      mm.supervisor.clear(NAME);
+      assert.ok(!mm.supervisor.isCurrent(NAME, waiting));
+    });
+  });
+
   it('a module of the startup list refused comes back the same way; nothing is listed for it meanwhile', async () => {
     const {mm, starts, fire} = runtime(['wait', 'ok']);
     await quiet(async () => {
