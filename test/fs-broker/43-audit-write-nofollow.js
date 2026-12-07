@@ -122,15 +122,46 @@ describe('fs-broker 43: a write open under audit never follows a link the check 
       assert.strictEqual(await answer(t.broker.handle('writeFile', ['/data/g', 'Z', 'r+'])), 'ENOENT', 'untold');
       assert.strictEqual(fs.readFileSync(path.join(t.dirs.data, 'g'), 'utf8'), 'Xbcdef', 'untold: nothing written');
       assert.strictEqual(await answer(t.broker.handle('writeFile', ['/data/new', 'Z', 'w'])), 'ENOENT', 'untold, a create');
-      // (the create's empty file stays: it is removed only where its
-      // descriptor's /proc/self/fd name is the very file, and a --hardened
-      // server's permission model refuses that look, as under enforce)
+      // (the create's empty file stays: it is removed only where the file
+      // at its name is told to be the very one opened, and here sameKnownFile
+      // is stubbed false; on a real volume that gives no file ids that compare
+      // can't pass either, so it stays there too, as under enforce)
       assert.strictEqual(fs.existsSync(path.join(t.dirs.data, 'new')), true, 'untold, a create: its empty file stays');
       assert.deepStrictEqual(t.reports, ['escape /data/g', 'escape /data/new'], 'untold: reported as enforce reports it');
       assert.strictEqual(t.broker.fds.size, 0);
     } finally {
       unstub();
       await t.done();
+    }
+  });
+
+  // (every write above, under audit with --hardened, where the file can't
+  // be told: each refused as enforce refuses it, nothing written, reported
+  // once each -- truncate and copyFile's destination as well as writeFile)
+  it('under audit with --hardened, every write where the file\'s identity can\'t be told is refused, nothing written', async() => {
+    for (const [name, there, op] of WRITES) {
+      const t = await setup('audit', null, true);
+      try {
+        if (there) fs.writeFileSync(path.join(t.dirs.data, 'g'), 'abcdef');
+        fs.writeFileSync(path.join(t.dirs.data, 'src'), 'copied');
+        stub(identity, 'sameKnownFile', () => false);
+        stub(identity, 'differentKnownFile', () => false);
+        stub(identity, 'untoldFile', () => true);
+        const got = await answer(op(t.broker).then(async(fd) => {
+          if (typeof(fd) === 'number') await t.broker.handle('close', [fd]);
+        }));
+        unstub();
+        assert.strictEqual(got, 'ENOENT', name);
+        // (a file there keeps what it held; one made by the refused create
+        // stays empty)
+        const g = path.join(t.dirs.data, 'g');
+        assert.strictEqual(fs.existsSync(g) ? fs.readFileSync(g, 'utf8') : null, there ? 'abcdef' : '', `${name}: nothing written`);
+        assert.deepStrictEqual(t.reports, ['escape /data/g'], `${name}: reported as enforce reports it`);
+        assert.strictEqual(t.broker.fds.size, 0, `${name}: no descriptor handed out`);
+      } finally {
+        unstub();
+        await t.done();
+      }
     }
   });
 
