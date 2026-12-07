@@ -104,7 +104,7 @@ describe('auth 71: under --hardened the sqlite store\'s folders are checked befo
     it('starts under --hardened with the database in the default folder, and gives the database the parent made its schema', async () => {
       const dir = privateDir();
       const db = path.join(dir, 'auth.sqlite3');
-      server = await startServer(testPort(9880), ['--workerThread', '--hardened', '--authProvider', 'sqlite'], {cwd: dir});
+      server = await startServer(testPort(9880), ['--workerThread', '--moduleSandbox', 'enforce', '--hardened', '--authProvider', 'sqlite'], {cwd: dir});
       const st = fs.lstatSync(db);
       assert.ok(st.isFile() && (st.mode & 0o777) === 0o600, `a private file: ${(st.mode & 0o777).toString(8)}`);
       assert.deepStrictEqual(await tables(sqlite3, db), ['module_identities', 'user_devices', 'users'], 'the server\'s schema');
@@ -120,7 +120,7 @@ describe('auth 71: under --hardened the sqlite store\'s folders are checked befo
       assert.strictEqual(failed.status, 2, failed.stdout);
       assert.match(failed.stderr, NOT_CHECKED);
       assert.strictEqual(fs.lstatSync(db).size, 0, 'left empty');
-      server = await startServer(testPort(9883), ['--workerThread', '--hardened', '--authProvider', 'sqlite'], {cwd: dir});
+      server = await startServer(testPort(9883), ['--workerThread', '--moduleSandbox', 'enforce', '--hardened', '--authProvider', 'sqlite'], {cwd: dir});
       assert.strictEqual(fs.lstatSync(db).mode & 0o777, 0o600);
       assert.deepStrictEqual(await tables(sqlite3, db), ['module_identities', 'user_devices', 'users'], 'the server\'s schema');
     });
@@ -128,7 +128,7 @@ describe('auth 71: under --hardened the sqlite store\'s folders are checked befo
     it('starts under --hardened --debug with an auth file named, whose server builds its provider: the parent checks the database there too', async () => {
       const dir = privateDir();
       const db = path.join(dir, 'auth.sqlite3');
-      server = await startServer(testPort(9884), ['--workerThread', '--hardened', '--debug', '--authProvider', 'sqlite', '--authConfigPath', db], {cwd: dir});
+      server = await startServer(testPort(9884), ['--workerThread', '--moduleSandbox', 'enforce', '--hardened', '--debug', '--authProvider', 'sqlite', '--authConfigPath', db], {cwd: dir});
       // (the start's grant check builds the provider, which makes its schema
       // after the ready line: waited for, with a bound; without the parent's
       // check the provider is refused and no schema ever comes)
@@ -144,7 +144,7 @@ describe('auth 71: under --hardened the sqlite store\'s folders are checked befo
       const dir = privateDir();
       const link = path.join(path.dirname(dir), 'keys-link');
       fs.symlinkSync(dir, link);
-      server = await startServer(testPort(9885), ['--workerThread', '--hardened', '--authProvider', 'sqlite', '--authConfigPath', path.join(link, 'auth.sqlite3')], {cwd: dir});
+      server = await startServer(testPort(9885), ['--workerThread', '--moduleSandbox', 'enforce', '--hardened', '--authProvider', 'sqlite', '--authConfigPath', path.join(link, 'auth.sqlite3')], {cwd: dir});
       assert.deepStrictEqual(await tables(sqlite3, path.join(dir, 'auth.sqlite3')), ['module_identities', 'user_devices', 'users'], 'the server\'s schema');
     });
 
@@ -159,7 +159,7 @@ describe('auth 71: under --hardened the sqlite store\'s folders are checked befo
       const given = path.join(shared, 'keys', 'auth.sqlite3');
       const plain = require(path.join(ROOT, 'lib', 'auth', 'private-store.js')).storeProblem(given, WHAT);
       assert.ok(typeof(plain) === 'string' && plain.includes(`is under ${shared}, and group or others can write in it`), String(plain));
-      server = await startServer(testPort(9886), ['--workerThread', '--hardened', '--authProvider', 'sqlite', '--authConfigPath', given], {cwd: dir, expectExit: true});
+      server = await startServer(testPort(9886), ['--workerThread', '--moduleSandbox', 'enforce', '--hardened', '--authProvider', 'sqlite', '--authConfigPath', given], {cwd: dir, expectExit: true});
       assert.strictEqual(server.exitCode, 2, server.output.slice(-2000));
       assert.ok(server.output.includes(plain), server.output.slice(-2000));
       assert.ok(!fs.existsSync(path.join(dir, 'auth.sqlite3')), 'no database made');
@@ -167,7 +167,7 @@ describe('auth 71: under --hardened the sqlite store\'s folders are checked befo
 
     it('under the permission model without the parent\'s word refuses to start, naming the fix', async () => {
       const dir = privateDir();
-      server = await startServer(testPort(9881), ['--workerThread', '--authProvider', 'sqlite'],
+      server = await startServer(testPort(9881), ['--workerThread', '--moduleSandbox', 'enforce', '--authProvider', 'sqlite'],
         {cwd: dir, expectExit: true, nodeArgs: ['--permission', '--allow-fs-read=*', '--allow-fs-write=*', '--allow-worker', '--allow-child-process', '--allow-addons']});
       assert.strictEqual(server.exitCode, 2, server.output.slice(-2000));
       assert.match(server.output, NOT_CHECKED);
@@ -179,7 +179,7 @@ describe('auth 71: under --hardened the sqlite store\'s folders are checked befo
       const p = parent(db);
       assert.strictEqual(p.status, 0, p.stderr);
       assert.ok(p.stdout !== '', 'a word to set');
-      server = await startServer(testPort(9882), ['--workerThread', '--authProvider', 'sqlite'],
+      server = await startServer(testPort(9882), ['--workerThread', '--moduleSandbox', 'enforce', '--authProvider', 'sqlite'],
         {cwd: dir, expectExit: true, env: {[VARIABLE]: p.stdout}, nodeArgs: ['--permission', '--allow-fs-read=*', '--allow-fs-write=*', '--allow-worker', '--allow-child-process', '--allow-addons']});
       assert.strictEqual(server.exitCode, 2, server.output.slice(-2000));
       assert.match(server.output, NOT_CHECKED);
