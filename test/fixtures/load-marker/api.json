@@ -1,0 +1,23 @@
+{
+  "device": {
+    "friendlyName": "load-marker",
+    "manufacturer": "countinghouse-test",
+    "modelDescription": "a module whose handler file, when its worker loads it, writes /data/loaded in its data directory: a test can tell whether the module's load ran",
+    "serviceList": {
+      "urn:countinghouse-test:serviceID:markService": {
+        "actionList": [
+          {
+            "name": "ping",
+            "description": "Answers {ok: true}.",
+            "input": {
+              "schema": "/markService/ping/input"
+            },
+            "output": {
+              "schema": "/markService/ping/output"
+            }
+          }
+        ]
+      }
+    }
+  }
+}

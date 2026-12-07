@@ -190,6 +190,73 @@ describe('sandbox 58: ch-local\'s home is no module\'s', function() {
         assert.deepStrictEqual(other, {content: null, code: 'EACCES'}, 'another module\'s data, through the declared root');
       });
 
+      // (under a declared root swapped for a link into the home, one answer
+      // for every path, whatever is below it: a file that is there, a
+      // missing name, a missing folder on the way, a file on the way
+      // (ENOTDIR) and a folder that can't be searched -- each road that
+      // answered ENOENT before)
+      it('a declared root swapped for a link into the home answers EACCES for every path under it, whatever is there (F1)', async () => {
+        if (fs.lstatSync(w.work).isSymbolicLink()) fs.unlinkSync(w.work);
+        else { fs.renameSync(w.proj, `${w.proj}.below`); fs.mkdirSync(w.proj); }
+        fs.symlinkSync(w.home, w.work);
+        await new Promise((r) => setTimeout(r, 1500));   // past any once-a-second re-read of a root
+        // (a folder that can't be searched, where the process isn't root)
+        const locked = path.join(w.home, 'locked');
+        fs.mkdirSync(locked);
+        const searchable = process.platform === 'win32' || (process.getuid && process.getuid() === 0);
+        if (!searchable) fs.chmodSync(locked, 0o000);
+        try {
+          for (const rel of [['run', 'daemon', 'secret'], ['run', 'no-such-file'], ['no-such-dir', 'f'], ['run', 'daemon', 'secret', 'x'],
+            ['locked', 'f']]) {
+            assert.deepStrictEqual(await call('read', {path: path.join(w.work, ...rel)}), {content: null, code: 'EACCES'}, rel.join('/'));
+          }
+          // (the root itself, a listing, and writes and a mkdir there and below)
+          assert.deepStrictEqual(await call('read', {path: w.work}), {content: null, code: 'EACCES'}, 'the root itself');
+          assert.deepStrictEqual(await call('list', {path: path.join(w.work, 'run')}), {names: null, code: 'EACCES'}, 'list run');
+          for (const rel of [['run', 'new'], ['no-such-dir', 'f'], ['run', 'daemon', 'secret']]) {
+            assert.deepStrictEqual(await call('write', {path: path.join(w.work, ...rel), content: 'planted'}), {ok: false, code: 'EACCES'}, `write ${rel.join('/')}`);
+          }
+          assert.deepStrictEqual(await call('mkdir', {path: path.join(w.work, 'no-such-dir', 'n')}), {ok: false, code: 'EACCES'}, 'mkdir');
+          assert.ok(!fs.existsSync(path.join(w.home, 'run', 'new')) && !fs.existsSync(path.join(w.home, 'no-such-dir')), 'nothing made in the home');
+        } finally {
+          fs.chmodSync(locked, 0o755);
+          fs.rmdirSync(locked);
+        }
+        assert.strictEqual(fs.readFileSync(w.secret, 'utf8'), 'x', 'the secret is untouched');
+      });
+
+      // (a declared root swapped for a link that applies a ".." to a name
+      // outside: where it lands is never judged, so the answer can't tell
+      // what is at that name -- one answer with it absent and a folder)
+      it('a declared root swapped for a link with a ".." past a name outside answers the same whatever is at that name (F1)', async () => {
+        if (fs.lstatSync(w.work).isSymbolicLink()) fs.unlinkSync(w.work);
+        else { fs.renameSync(w.proj, `${w.proj}.dotdot`); fs.mkdirSync(w.proj); }
+        fs.symlinkSync(`x/../${path.relative(w.proj, w.home)}`, w.work);
+        await new Promise((r) => setTimeout(r, 1500));   // past any once-a-second re-read of a root
+        const through = path.join(w.work, 'run', 'daemon', 'secret');
+        const absent = await call('read', {path: through});
+        fs.mkdirSync(path.join(w.proj, 'x'));
+        await new Promise((r) => setTimeout(r, 1500));
+        const present = await call('read', {path: through});
+        assert.deepStrictEqual(present, absent, `x a folder, as x absent: ${JSON.stringify(present)}`);
+        assert.deepStrictEqual(absent, {content: null, code: 'ENOENT'});
+        assert.strictEqual(fs.readFileSync(w.secret, 'utf8'), 'x', 'the secret is untouched');
+      });
+
+      // (a declared root swapped for the operator's absolute link to a
+      // name in the home that isn't there: outside, ENOENT -- where F1's
+      // name that is there answers EACCES. The split is the operator's
+      // link's, never a module's: a module can't make a link that leaves
+      // its roots)
+      it('a declared root swapped for a link to a name in the home that isn\'t there answers as outside (F1)', async () => {
+        if (fs.lstatSync(w.work).isSymbolicLink()) fs.unlinkSync(w.work);
+        else { fs.renameSync(w.proj, `${w.proj}.nosuch`); fs.mkdirSync(w.proj); }
+        fs.symlinkSync(path.join(w.home, 'no-such'), w.work);
+        await new Promise((r) => setTimeout(r, 1500));   // past any once-a-second re-read of a root
+        assert.deepStrictEqual(await call('read', {path: path.join(w.work, 'run', 'daemon', 'secret')}), {content: null, code: 'ENOENT'});
+        assert.ok(!fs.existsSync(path.join(w.home, 'no-such')), 'nothing made in the home');
+      });
+
       it('a recursive listing from above the home shows nothing in it (F2)', async () => {
         const r = await call('list', {path: w.base});
         const names = r.names || [];
