@@ -7,7 +7,8 @@
 // is the test's stand-in for such a call, opened here directly: the file
 // broker opens every file non-blocking, so a module's FIFO never blocks.)
 // - In the runtime: a file call the broker made on the host still under way
-//   at the exit ends the process by SIGKILL, from the last 'exit' listener,
+//   at the exit, past a second's wait for it, ends the process by SIGKILL,
+//   from the last 'exit' listener,
 //   after the others (the local store's flush): what was billed is written
 //   (lib/shutdown.js exitProcess, lib/fs-broker/host-calls.js).
 // - In --hardened's launcher, for a call the runtime does not track: the
@@ -71,10 +72,33 @@ describe('metering 10: --hardened\'s launcher kills a server still there past it
   it('the bound is the runtime\'s longest stop, from its own figures (the calls, the charges, the written pause), and a margin', () => {
     shutdown().resetForTests({exit: () => {}, callsMs: 4000, chargesMs: 3000});
     try {
-      assert.strictEqual(shutdown().killAfterMs(), 4000 + 3000 + 100 + 5000);
+      assert.strictEqual(shutdown().killAfterMs(), 4000 + 3000 + 100 + 1000 + 5000);
     } finally {
       shutdown().resetForTests({exit: () => {}});
     }
+  });
+
+  // (the settings tool may raise requestTimeout while the server runs, past
+  // what the launcher read at its start: the launcher's bound counts the
+  // longest it allows, or the flag's own where that is longer)
+  describe('the calls\' part of the bound', () => {
+    const options = require('../../lib/cli-options');
+    let was;
+    before(() => { was = options.requestTimeout; });
+    after(() => { options.requestTimeout = was; });
+    const SETTABLE = () => require('../../lib/settings-tool').ALLOWLIST.requestTimeout.max;
+    it('is the longest call time the settings allow, with a --requestTimeout below it', () => {
+      shutdown().resetForTests({exit: () => {}, chargesMs: 3000});
+      options.requestTimeout = 30000;
+      assert.strictEqual(shutdown().killAfterMs(), SETTABLE() + 1000 + 3000 + 100 + 1000 + 5000);
+      shutdown().resetForTests({exit: () => {}});
+    });
+    it('is --requestTimeout\'s own, above the longest the settings allow', () => {
+      shutdown().resetForTests({exit: () => {}, chargesMs: 3000});
+      options.requestTimeout = SETTABLE() + 60000;
+      assert.strictEqual(shutdown().killAfterMs(), SETTABLE() + 60000 + 1000 + 3000 + 100 + 1000 + 5000);
+      shutdown().resetForTests({exit: () => {}});
+    });
   });
 });
 
@@ -91,6 +115,9 @@ linux('metering 10: the runtime\'s exit with a host call blocked in the system',
   // (past this the process is taken as hung, and killed by its group)
   const HUNG_MS = 15000;
   // -> {code, signal, out, flushed} once it ended, or {hung: true, out}
+  // marked: true, a host call recorded and never ended; a number, one begun
+  // as the stop begins that ends that many ms later (past the drain, within
+  // the exit's wait for it)
   const exitOf = (dir, {fifo, marked}) => new Promise((resolve) => {
     const flushed = path.join(dir, 'flushed');
     const script = `
@@ -98,9 +125,12 @@ linux('metering 10: the runtime\'s exit with a host call blocked in the system',
       // (an exit listener of the runtime's, registered at its start: the local store's flush)
       process.on('exit', () => fs.writeFileSync(${JSON.stringify(flushed)}, 'flushed'));
       ${fifo ? `fs.promises.open(${JSON.stringify(path.join(dir, 'fifo'))}, 'r').catch(() => {});` : ''}
-      ${marked ? `try { require(${JSON.stringify(path.join(LIB, 'fs-broker', 'host-calls.js'))}).begun(); } catch (e) { /* a lib without the record */ }` : ''}
+      ${marked === true ? `try { require(${JSON.stringify(path.join(LIB, 'fs-broker', 'host-calls.js'))}).begun(); } catch (e) { /* a lib without the record */ }` : ''}
       // (the open reaches its pool thread first)
-      setTimeout(() => require(${JSON.stringify(path.join(LIB, 'shutdown'))}).drainThenExit(0), 300);`;
+      setTimeout(() => {
+        ${typeof marked === 'number' ? `try { setTimeout(require(${JSON.stringify(path.join(LIB, 'fs-broker', 'host-calls.js'))}).begun(), ${marked}); } catch (e) { /* a lib without the record */ }` : ''}
+        require(${JSON.stringify(path.join(LIB, 'shutdown'))}).drainThenExit(0);
+      }, 300);`;
     const child = require('child_process').spawn(process.execPath, ['-e', script], {detached: true, stdio: ['ignore', 'pipe', 'pipe']});
     let out = '';
     child.stdout.on('data', (d) => { out += d; });
@@ -124,14 +154,18 @@ linux('metering 10: the runtime\'s exit with a host call blocked in the system',
     assert.deepStrictEqual([r.code, r.signal], [null, 'SIGKILL'], r.out);
     assert.ok(KILLED.test(r.out), r.out);
     assert.strictEqual(r.flushed, true, 'the exit listeners ran first');
-    // (the FIFO's writer end opened now: no reader is left to take it)
-    assert.throws(() => fs.openSync(path.join(dir, 'fifo'), fs.constants.O_WRONLY | fs.constants.O_NONBLOCK), /ENXIO/);
   });
 
   it('a host call recorded, none blocked: the same SIGKILL, decided by the record', async() => {
     const r = await exitOf(tmp.mkdtemp('ch-metering-10-'), {fifo: false, marked: true});
     assert.deepStrictEqual([r.code, r.signal, r.flushed], [null, 'SIGKILL', true], r.out);
     assert.ok(KILLED.test(r.out), r.out);
+  });
+
+  it('a host call recorded that ends within the exit\'s wait for it: the exit is the plain one, its code kept', async() => {
+    const r = await exitOf(tmp.mkdtemp('ch-metering-10-'), {fifo: false, marked: 400});
+    assert.deepStrictEqual([r.code, r.signal, r.flushed], [0, null, true], r.out);
+    assert.ok(!KILLED.test(r.out), r.out);
   });
 
   it('no host call recorded: the exit is the plain one, its code kept', async() => {

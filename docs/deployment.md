@@ -315,15 +315,17 @@ to the local store's ten-second wait for its lock and a second. Then the
 process exits. A file call a module made through the runtime that is still
 blocked in the system at the exit (on a network volume that never
 answers) would hold the exit for as long as it stays blocked,
-so the process ends by SIGKILL instead, after its charges are written, and
-says so on stderr. A call the system itself can't interrupt (on some hard
+so the process waits up to a second for it, then ends by SIGKILL instead,
+after its charges are written, and says so on stderr. A call the system itself can't interrupt (on some hard
 network mounts) can hold even a `SIGKILL`; then only the volume answering
 ends it. A call blocked in the system that the runtime does not track (a
 module's DNS lookup, or its compression or crypto on Node's shared thread
-pool) still holds the exit. Under `--hardened` the launcher kills the
-runtime once the stop's bounds and five seconds have passed, and says so;
-otherwise the service manager's stop timeout ends it (systemd's
-`TimeoutStopSec`). What is still running or pending at a bound is logged (a
+pool) still holds the exit. Under `--hardened`, after a SIGTERM or SIGINT
+it passes on, the launcher kills the runtime once the stop's bounds and
+five seconds have passed, counting the longer of `--requestTimeout` and
+the longest call time the settings allow (two minutes), and says so;
+otherwise, and for a stop by `/shutdown` or by the end of stdin, the
+service manager's stop timeout ends it (systemd's `TimeoutStopSec`). What is still running or pending at a bound is logged (a
 charge by its key's fingerprint, never the key). A call still running is
 cut there: a task's pass longer than that bound (a `--jobTimeout` longer
 than `--requestTimeout`) is cut, and under Redis BullMQ runs it again
