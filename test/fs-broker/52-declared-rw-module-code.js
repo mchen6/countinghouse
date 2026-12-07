@@ -26,8 +26,8 @@ const SID = 'b'.repeat(32);
 // The layout: --modulePath <base>/mods, the store <base>/store, y's code
 // in mods/y; W, a folder outside both, holding x's code at W/x, which
 // mods/x leads to (an operator's link) unless `x` says otherwise.
-function layout(ctx, x) {
-  const base = fs.realpathSync(outTmp.mkdtemp('declcode-'));
+function layout(ctx, x, made = () => outTmp.mkdtemp('declcode-')) {
+  const base = fs.realpathSync(made());
   if (!sameDrive(base)) { ctx.skip(); return null; }
   const mods = path.join(base, 'mods');
   const W = path.join(base, 'W');
@@ -408,6 +408,12 @@ describe('fs-broker 52: a declared writable path and another module\'s code', fu
     const options = require('../../lib/cli-options');
     const fsBroker = require('../../lib/fs-broker');
     const PROBE = path.join(__dirname, '..', 'fixtures', 'validate-probe');
+    // (the probe declares W in its package.json, where a path under /tmp is
+    // reserved -- lib/module-permissions.js: these folders under the home
+    // folder, as sandbox 60's are)
+    const homeTmp = require('../helpers/test-tmp').forFile(['.ch-declcode-'], {base: require('os').homedir()});
+    homeTmp.hooks();
+    const inHome = () => homeTmp.mkdtemp('.ch-declcode-');
     let was = null;
     before(() => {
       require('../../lib/logger').createLogger();
@@ -419,7 +425,7 @@ describe('fs-broker 52: a declared writable path and another module\'s code', fu
     for (const mode of ['enforce', 'audit']) {
       it(`(${mode}) while a validation runs, a module whose code is inside a folder it declares writable doesn't start`, async function() {
         if (WIN) return this.skip(); // (a declared folder by its drive-letter path: the namespace's Windows cases)
-        const l = layout(this, 'loadModule');
+        const l = layout(this, 'loadModule', inHome);
         if (l == null) return;
         // (the probe, declaring W writable; approved as declared)
         const v = path.join(l.base, 'v');
@@ -436,23 +442,25 @@ describe('fs-broker 52: a declared writable path and another module\'s code', fu
         // x, started before the validation's file broker is made, and once it is made
         let before = null;
         let made = null;
+        let notedW = null;
         fsBroker.createForWorker = async function(cfg) {
           const probe = cfg.name === 'validate-probe' && before == null;
+          if (probe) notedW = mm.knownModuleRoots().some((k) => k.name === 'validate-probe' && Array.isArray(k.writable) && k.writable.includes(l.W));
           if (probe) before = await xStart();
           const fsb = await createForWorker.apply(this, arguments);
           if (probe) setImmediate(() => { made = xStart(); });
           return fsb;
         };
-        await new Promise((resolve, reject) => mm.validateModuleSandboxed(v, 20000, (err) => (err != null ? reject(err) : resolve())));
+        const answer = await new Promise((resolve, reject) => mm.validateModuleSandboxed(v, 20000, (err, r) => (err != null ? reject(err) : resolve(r))));
         const refused = (x) => x != null && x.start === 'MODULE_SANDBOX_REFUSED' && x.message.includes('which validate-probe can write');
         const left = mm.knownModuleRoots().filter((k) => k.writable != null);
-        assert.deepStrictEqual({before: refused(before), made: refused(await made), code: codeOf(l), left},
-          {before: true, made: true, code: CODE, left: []});
+        assert.deepStrictEqual({reserved: JSON.stringify(answer.problems).includes('reserved'), notedW, before: refused(before), made: refused(await made), code: codeOf(l), left},
+          {reserved: false, notedW: true, before: true, made: true, code: CODE, left: []});
       });
 
       it(`(${mode}) a validation that declares nothing writable leaves nothing counted while it runs`, async function() {
         if (WIN) return this.skip(); // (a declared folder by its drive-letter path: the namespace's Windows cases)
-        const l = layout(this, 'loadModule');
+        const l = layout(this, 'loadModule', inHome);
         if (l == null) return;
         // (the probe, declaring W read-only; approved as declared)
         const v = path.join(l.base, 'v');
@@ -475,8 +483,8 @@ describe('fs-broker 52: a declared writable path and another module\'s code', fu
           return fsb;
         };
         const answer = await new Promise((resolve, reject) => mm.validateModuleSandboxed(v, 20000, (err, r) => (err != null ? reject(err) : resolve(r))));
-        assert.deepStrictEqual({ran: JSON.stringify(answer.problems).includes('VALIDATE-PROBE'), before, made, after: mm.knownModuleRoots()},
-          {ran: true, before: [], made: [], after: []});
+        assert.deepStrictEqual({reserved: JSON.stringify(answer.problems).includes('reserved'), ran: JSON.stringify(answer.problems).includes('VALIDATE-PROBE'), before, made, after: mm.knownModuleRoots()},
+          {reserved: false, ran: true, before: [], made: [], after: []});
       });
     }
   });
