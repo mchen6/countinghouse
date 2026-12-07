@@ -1976,6 +1976,15 @@ describe('composition 18: the token store and the peer path\'s checks (unit)', f
       const savedE = LOG.E;
       const until = async (f) => { for (let i = 0; i < 400 && !f(); i++) await sleep(5); return f(); };
       try {
+        // An earlier row's refill still queued behind its throttle (the
+        // broker's channel re-checks queue one on the real clock, through
+        // this same provider): held here, its timer never fired
+        saved.setClock({now: () => Date.now(), setTimeout: () => null});
+        identity.freshRefill(provider).catch(() => {});
+        await new Promise((r) => setImmediate(r));
+        // the state put back as it was taken, its refill queue emptied: no
+        // refill an earlier row left waiting is this row's
+        saved.restore();
         identity.initSync({moduleDataPath: dir});
         // (the refill throttle's waits taken at once; its 10 s deadline kept)
         saved.setClock({now: () => Date.now(), setTimeout: (fn, ms) => setTimeout(fn, ms >= 10000 ? ms : 0)});
@@ -3112,13 +3121,17 @@ describe('composition 18: the token store and the peer path\'s checks (unit)', f
       const dev = proxy('d-h17', sent);
       const dm = manager({'d-h17': dev}, bound, [], {n: 0});
       let gaveUp = false;
-      const before = tokens().size();
+      // another row's token, dropped while this run is held (as the store's
+      // sweep drops expired ones, on the real clock)
+      const other = tokens().issue(ENTRY(17));
       DeviceManager.prototype.invokeJobs.call(dm, dev, 'd-h17', 'svc', 'act', {}, 'job-h17', (err) => answered.push(err && err.code), {ownerKey: `owner-${hex()}`}, () => gaveUp);
       gaveUp = true;
+      tokens().drop(other);
       dm.verificationPass(null);
       await turns();
       await turns();
-      assert.deepStrictEqual([sent.length, tokens().size(), answered, DeviceManager.verdictHeldOn(dev)], [0, before, [], 0]);
+      // (this run's own tokens, by its worker: the store's size moves with other rows')
+      assert.deepStrictEqual([sent.length, tokens().liveFor(dev.workerId), answered, DeviceManager.verdictHeldOn(dev)], [0, 0, [], 0]);
     });
 
     // a caller that ended while its call was held (answered at its deadline, cancelled) ends the hold then: no longer a call in flight
