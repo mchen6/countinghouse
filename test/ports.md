@@ -33,6 +33,7 @@ new port adds its row here in the same PR, so the next allocation is a diff.
 | 9860–9869 | B (2026-12-04): fs-broker 46 (9860), fs-broker 47 (9861–9862), sandbox 79 (9864), module-loading 49 (9866) |
 | 9860–9869 | B (2026-12-04): fs-broker 46 (9860), fs-broker 47 (9861–9862), sandbox 78 (9863) |
 | 9870–9879 | A (2026-12-05): sandbox 82 (9870–9875) |
+| 9880–9889 | A (2026-12-06): auth 71 (9880–9883) |
 | 10840–10849 | C: run-local with CH_TEST_PORT_BASE=10840, its servers and its private Redis (10849) (2026-11-16) |
 
 ## By file
@@ -172,6 +173,7 @@ one) as well as the ports it binds.
 | `test/remote/18-shared-session-said.js` | 9776 (declared in a remote's url only; nothing binds it) |
 | `test/remote/19-declared-tools.js` | 9803 |
 | `test/auth/67-couchdb-no-default.js` | 9772 (a start refused before it listens) |
+| `test/auth/71-hardened-sqlite-start.js` | 9880, 9881, 9882, 9883 |
 | `test/remote/15-pinned-remote.js` | 9766–9768 |
 | `test/module-loading/21-module-layout.js` | 9740–9741 |
 | `test/module-loading/33-registry-opt-in.js` | 9594 |

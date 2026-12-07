@@ -585,6 +585,21 @@ if (options.hardened === true && process.permission == null) {
       process.exit(2);
     }
   }
+  // The sqlite auth store (POSIX): the server can't walk the folders above
+  // it under the permission model, so they are checked here, the database
+  // made when it is not there, and what was checked handed on
+  // (lib/auth/private-store.js parentChecked); a database made here has its
+  // real path recorded, as the auth file's is.
+  if (options.authProvider === 'sqlite' && process.platform !== 'win32') {
+    var sqliteDb = require('./lib/auth/auth-file-defaults').authConfigPathOf(options, process.cwd());
+    var sqliteThere = require('fs').existsSync(sqliteDb);
+    var sqliteProblem = require('./lib/auth/private-store').parentChecked(sqliteDb, 'the sqlite auth database');
+    if (sqliteProblem != null) {
+      console.error(sqliteProblem);
+      process.exit(2);
+    }
+    if (!sqliteThere) realpathRecorder.realpath(sqliteDb);
+  }
   // enforce on Windows: the virtual drive is picked here, where looking at
   // drive letters is allowed, and handed to the child (#195;
   // lib/fs-broker/virtual-drive.js)
