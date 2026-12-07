@@ -970,7 +970,7 @@ describe('fs-broker 50: an operator\'s link that comes back by ".." from a name 
       // spelling -- W is kept as written too)
       it('a writable root whose walk stops at, or is led into, a writable root by a name it can\'t look at, the way changed before the walk: kept as written at start', async function() {
         if (WIN) return this.skip();
-        const identity = require('../../lib/file-identity');
+        const checked = require('../../lib/fs-broker/checked-fs');
         const no = mode === 'enforce' ? 'ENOENT' : 'EACCES';
         const inWalk = () => /\bnamesOf\b/.test(new Error().stack);
         const refuse = (code) => Promise.reject(Object.assign(new Error('refused'), {code}));
@@ -998,7 +998,7 @@ describe('fs-broker 50: an operator\'s link that comes back by ".." from a name 
           const declared = [{path: wHost, access: 'rw'}, {path: R2, access: 'r'}, {path: root, access: 'rw'}];
           const namespace = createNamespace({moduleRoot: d.app, dataDir: d.data, tmpDir: d.tmp, mode, declared, protectedPaths: []});
           const {realpath} = fsp;
-          const {identStat} = identity;
+          const {identStat} = checked;
           // (what the walk is refused: {path: code} for its lstat, and for
           // its realpath)
           const look = {};
@@ -1024,7 +1024,7 @@ describe('fs-broker 50: an operator\'s link that comes back by ".." from a name 
           let asked = 0;
           let moved = false;
           try {
-            identity.identStat = (q, ...a) => {
+            checked.identStat = (q, ...a) => {
               if (inWalk()) {
                 seen.push(String(q));
                 fired.add(`seen ${q}`);
@@ -1051,7 +1051,7 @@ describe('fs-broker 50: an operator\'s link that comes back by ".." from a name 
             await namespace.prepare();
           } finally {
             Object.assign(fsp, {realpath});
-            identity.identStat = identStat;
+            checked.identStat = identStat;
             if (moved) {
               fs.rmdirSync(at);
               fs.renameSync(away, at);
@@ -1083,7 +1083,7 @@ describe('fs-broker 50: an operator\'s link that comes back by ".." from a name 
       // Kept as written: neither made nor written, nothing in R2)
       it('a writable root not there yet whose way applies ".." past a name the walk can\'t look at: kept as written at start', async function() {
         if (WIN) return this.skip();
-        const identity = require('../../lib/file-identity');
+        const checked = require('../../lib/fs-broker/checked-fs');
         const no = mode === 'enforce' ? 'ENOENT' : 'EACCES';
         const d = lay('absent');
         const R2 = path.join(d.base, 'R2');
@@ -1100,17 +1100,17 @@ describe('fs-broker 50: an operator\'s link that comes back by ".." from a name 
         const declared = [{path: d.W, access: 'rw'}, {path: R2, access: 'r'}, {path: root, access: 'rw'}];
         const namespace = createNamespace({moduleRoot: d.app, dataDir: d.data, tmpDir: d.tmp, mode, declared, protectedPaths: []});
         const {realpath} = fsp;
-        const {identStat} = identity;
+        const {identStat} = checked;
         const inWalk = () => /\bnamesOf\b/.test(new Error().stack);
         let stubbed = 0;
         const refuse = () => { stubbed++; return Promise.reject(Object.assign(new Error('refused'), {code: 'ERR_ACCESS_DENIED'})); };
         try {
-          identity.identStat = (q, ...a) => (String(q) === A && inWalk() ? refuse() : identStat(q, ...a));
+          checked.identStat = (q, ...a) => (String(q) === A && inWalk() ? refuse() : identStat(q, ...a));
           fsp.realpath = (q, ...a) => (String(q) === A && inWalk() ? refuse() : realpath(q, ...a));
           await namespace.prepare();
         } finally {
           fsp.realpath = realpath;
-          identity.identStat = identStat;
+          checked.identStat = identStat;
         }
         const c = new FsBroker({name: 'm', mode, namespace, cwd: '/', report: () => {}});
         try {
@@ -1134,7 +1134,7 @@ describe('fs-broker 50: an operator\'s link that comes back by ".." from a name 
       // saying why; under audit it starts and says it)
       it('a read-only folder whose way applies ".." past a name the walk can\'t look at: the spawn refused under enforce, said under audit', async function() {
         if (WIN) return this.skip();
-        const identity = require('../../lib/file-identity');
+        const checked = require('../../lib/fs-broker/checked-fs');
         const {createForWorker} = require('../../lib/fs-broker');
         const base = fs.realpathSync(outTmp.mkdtemp('link-via-ro-'));
         const mod = path.join(base, 'modules', 'mod');
@@ -1151,7 +1151,7 @@ describe('fs-broker 50: an operator\'s link that comes back by ".." from a name 
         const ro = path.join(base, 'op', 'c');
         const reason = `can't be checked, and its path may pass through a folder the module can write`;
         const {realpath} = fsp;
-        const {identStat} = identity;
+        const {identStat} = checked;
         const inWalk = () => /\bnamesOf\b/.test(new Error().stack);
         let stubbed = 0;
         const refuse = () => { stubbed++; return Promise.reject(Object.assign(new Error('refused'), {code: 'ERR_ACCESS_DENIED'})); };
@@ -1159,14 +1159,14 @@ describe('fs-broker 50: an operator\'s link that comes back by ".." from a name 
         let fsb = null;
         let threw = null;
         try {
-          identity.identStat = (q, ...a) => (String(q) === A && inWalk() ? refuse() : identStat(q, ...a));
+          checked.identStat = (q, ...a) => (String(q) === A && inWalk() ? refuse() : identStat(q, ...a));
           fsp.realpath = (q, ...a) => (String(q) === A && inWalk() ? refuse() : realpath(q, ...a));
           fsb = await createForWorker({name: 'm', mode, modulePath: mod, declared: [{path: W, access: 'rw'}, {path: ro, access: 'r'}],
             options: {moduleDataPath: path.join(base, 'store'), modulePath: path.join(base, 'modules')}, report: (rule, text) => said.push([rule, text])})
             .catch((e) => { threw = e; return null; });
         } finally {
           fsp.realpath = realpath;
-          identity.identStat = identStat;
+          checked.identStat = identStat;
         }
         try {
           const got = {stubbed: stubbed > 0, refused: threw == null ? null : [threw.code, threw.message],
@@ -1343,7 +1343,7 @@ describe('fs-broker 50: an operator\'s link that comes back by ".." from a name 
         if (WIN) return this.skip();
         const got = {};
         const no = mode === 'enforce' ? 'ENOENT' : 'EACCES';
-        const identity = require('../../lib/file-identity');
+        const checked = require('../../lib/fs-broker/checked-fs');
         const hows = ['operator link not followed', 'operator name unlooked', 'stat refused'];
         for (const how of hows) {
           const d = lay('absent');
@@ -1354,20 +1354,20 @@ describe('fs-broker 50: an operator\'s link that comes back by ".." from a name 
           const declared = [{path: d.W, access: 'rw'}, {path: root, access: 'rw'}];
           const namespace = createNamespace({moduleRoot: d.app, dataDir: d.data, tmpDir: d.tmp, mode, declared, protectedPaths: []});
           const {readlink, stat, realpath} = fsp;
-          const {identStat} = identity;
+          const {identStat} = checked;
           const inWalk = () => /\bnamesOf\b/.test(new Error().stack);
           let stubbed = 0;
           const refuse = () => { stubbed++; return Promise.reject(Object.assign(new Error('refused'), {code: 'EACCES'})); };
           try {
             if (how === 'operator link not followed') fsp.readlink = (q, ...a) => (String(q) === op ? refuse() : readlink(q, ...a));
             else if (how === 'operator name unlooked') {
-              identity.identStat = (q, ...a) => (String(q) === op && inWalk() ? refuse() : identStat(q, ...a));
+              checked.identStat = (q, ...a) => (String(q) === op && inWalk() ? refuse() : identStat(q, ...a));
               fsp.realpath = (q, ...a) => (String(q) === op && inWalk() ? refuse() : realpath(q, ...a));
             } else fsp.stat = (q, ...a) => (String(q) === root ? refuse() : stat(q, ...a));
             await namespace.prepare();
           } finally {
             Object.assign(fsp, {readlink, stat, realpath});
-            identity.identStat = identStat;
+            checked.identStat = identStat;
           }
           const c = new FsBroker({name: 'm', mode, namespace, cwd: '/', report: () => {}});
           try {
@@ -1438,7 +1438,7 @@ describe('fs-broker 50: an operator\'s link that comes back by ".." from a name 
         if (WIN) return this.skip();
         const got = {};
         const no = mode === 'enforce' ? 'ENOENT' : 'EACCES';
-        const identity = require('../../lib/file-identity');
+        const checked = require('../../lib/fs-broker/checked-fs');
         const hows = ['missing to the walk', 'realpath refused'];
         for (const how of hows) {
           const d = lay('absent');
@@ -1447,12 +1447,12 @@ describe('fs-broker 50: an operator\'s link that comes back by ".." from a name 
           const declared = [{path: d.W, access: 'rw'}, {path: root, access: 'rw'}];
           const namespace = createNamespace({moduleRoot: d.app, dataDir: d.data, tmpDir: d.tmp, mode, declared, protectedPaths: []});
           const {realpath} = fsp;
-          const {identStat} = identity;
+          const {identStat} = checked;
           const inWalk = () => /\bnamesOf\b/.test(new Error().stack);
           const fired = new Set();
           const refuse = (q, code) => { fired.add(`${code} ${q}`); return Promise.reject(Object.assign(new Error('refused'), {code})); };
           try {
-            identity.identStat = (q, ...a) => {
+            checked.identStat = (q, ...a) => {
               if (inWalk() && String(q) === d.base) return refuse(q, 'ERR_ACCESS_DENIED');
               if (inWalk() && String(q) === d.W && how === 'missing to the walk') return refuse(q, 'ENOENT');
               return identStat(q, ...a);
@@ -1465,7 +1465,7 @@ describe('fs-broker 50: an operator\'s link that comes back by ".." from a name 
             await namespace.prepare();
           } finally {
             fsp.realpath = realpath;
-            identity.identStat = identStat;
+            checked.identStat = identStat;
           }
           const c = new FsBroker({name: 'm', mode, namespace, cwd: '/', report: () => {}});
           try {
@@ -1488,7 +1488,7 @@ describe('fs-broker 50: an operator\'s link that comes back by ".." from a name 
       it('a writable root whose walk stops at a name it can\'t look at, or whose stat fails otherwise than not there, found by the system as written: not kept', async function() {
         if (WIN) return this.skip();
         const got = {};
-        const identity = require('../../lib/file-identity');
+        const checked = require('../../lib/fs-broker/checked-fs');
         const hows = ['name unlooked', 'stat refused'];
         for (const how of hows) {
           const d = lay('absent');
@@ -1497,19 +1497,19 @@ describe('fs-broker 50: an operator\'s link that comes back by ".." from a name 
           const declared = [{path: d.W, access: 'rw'}, {path: root, access: 'rw'}];
           const namespace = createNamespace({moduleRoot: d.app, dataDir: d.data, tmpDir: d.tmp, mode, declared, protectedPaths: []});
           const {stat, realpath} = fsp;
-          const {identStat} = identity;
+          const {identStat} = checked;
           const inWalk = () => /\bnamesOf\b/.test(new Error().stack);
           let stubbed = 0;
           const refuse = () => { stubbed++; return Promise.reject(Object.assign(new Error('refused'), {code: 'EACCES'})); };
           try {
             if (how === 'name unlooked') {
-              identity.identStat = (q, ...a) => (String(q) === d.decl && inWalk() ? refuse() : identStat(q, ...a));
+              checked.identStat = (q, ...a) => (String(q) === d.decl && inWalk() ? refuse() : identStat(q, ...a));
               fsp.realpath = (q, ...a) => (String(q) === d.decl && inWalk() ? refuse() : realpath(q, ...a));
             } else fsp.stat = (q, ...a) => (String(q) === root ? refuse() : stat(q, ...a));
             await namespace.prepare();
           } finally {
             Object.assign(fsp, {stat, realpath});
-            identity.identStat = identStat;
+            checked.identStat = identStat;
           }
           const r = namespace.roots.find((x) => x.host === root);
           got[how] = {stubbed: stubbed > 0, closed: r.closed === true, real: r.real === root};
