@@ -61,14 +61,23 @@ describe('sandbox 17: POST /uninstall-module', function() {
   // A-overlap-rm: the uninstall removes only what the runtime made
   // (lib/data-ownership.js). A data directory from before ownership marks,
   // holding another module's code (one the runtime knows: it is loaded from
-  // there), is never adopted, so it survives, and the answer names it.
-  it('another module\'s code under a data directory the runtime did not make survives the uninstall, named in kept', async () => {
+  // there), is never adopted, so it survives, and the answer names it. Under
+  // off, where the module still starts there; in every other mode its start
+  // is refused (a data folder holding a --loadModule directory), and the
+  // uninstall keeps that folder all the same.
+  const peerUnderData = () => {
     base = mkdtemp('uninstall-');
     const data = path.join(store(), 'fs-probe', 'data');
     const peer = path.join(data, 'peer');
     fs.cpSync(path.join(ROOT, 'test', 'fixtures', 'isolation-peer'), peer, {recursive: true});
-    server = await startServer(PORT, ['--workerThread', '--debug', '--debugKey', KEY, '--moduleSandbox', 'audit',
-      '--moduleDataPath', store(), '--loadModule', PROBE, '--loadModule', peer]);
+    return {data, peer};
+  };
+  const startWithPeer = (mode, peer) => startServer(PORT, ['--workerThread', '--debug', '--debugKey', KEY, '--moduleSandbox', mode,
+    '--moduleDataPath', store(), '--loadModule', PROBE, '--loadModule', peer]);
+
+  it('(off) another module\'s code under a data directory the runtime did not make survives the uninstall, named in kept', async () => {
+    const {data, peer} = peerUnderData();
+    server = await startWithPeer('off', peer);
     assert.strictEqual((await post(PORT, KEY, '/unload-module', {name: 'fs-probe'})).status, 200);
     const r = await uninstall({name: 'fs-probe'});
     assert.strictEqual(r.status, 200, JSON.stringify(r.body));
@@ -77,6 +86,22 @@ describe('sandbox 17: POST /uninstall-module', function() {
     assert.strictEqual(fs.existsSync(path.join(store(), 'fs-probe', 'tmp')), false, 'its tmp, which the runtime made, is removed');
     assert.match(server.output, /fs-probe.*data was not made by this runtime \(no ownership mark for it\), so it is not removed/);
   });
+
+  for (const mode of ['enforce', 'audit']) {
+    it(`(${mode}) the same layout: the module's start is refused, saying why, and the uninstall keeps that data directory, named in kept, with the other module's code`, async () => {
+      const {data, peer} = peerUnderData();
+      server = await startWithPeer(mode, peer);
+      // (under enforce the namespace's own check refuses it first)
+      const refusal = mode === 'enforce' ? /the module's \/data \([^)]*\) and its own code overlap/
+        : /the module's data folder \([^)]*\) and [^,]*, where modules are installed, overlap/;
+      await waitFor(async () => refusal.test(server.output), 15000, 'the refusal line');
+      assert.match(server.output, refusal);
+      const r = await uninstall({name: 'fs-probe'});
+      assert.strictEqual(r.status, 200, JSON.stringify(r.body));
+      assert.deepStrictEqual({deleted: r.body.dataDeleted, kept: r.body.kept}, {deleted: false, kept: [data]});
+      assert.ok(fs.existsSync(path.join(peer, 'package.json')), 'the other module\'s code survives');
+    });
+  }
 
   // the reviewer's high on #467, round 3, 1: an @scope that is a link is
   // refused before anything under it is touched -- its target's partitions

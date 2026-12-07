@@ -336,7 +336,8 @@ describe('fs-broker 30: the runtime deletes only directories it made', () => {
       const d = moduleData.dirsFor(path.join(base, 'store'), 'm');
       fs.mkdirSync(d.data, {recursive: true});
       writeB(path.join(d.tmp, 'b'));
-      await spawn('audit', {knownModules: [{name: 'b', root: path.join(d.tmp, 'b')}]});
+      // (under off: in every other mode a data folder holding another module's code doesn't start -- test 53)
+      await spawn('off', {knownModules: [{name: 'b', root: path.join(d.tmp, 'b')}]});
       assert.ok(survived(path.join(d.tmp, 'b')));
       const marks = await ownership.readMarker(d.root, path.join(base, 'store'));
       assert.strictEqual(marks.tmp, undefined, 'not adopted');

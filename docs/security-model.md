@@ -762,6 +762,31 @@ can never cover countinghouse's own directories (the install directory,
 policy file, the `--remoteCredentials` file) or an ancestor of one: such a declaration is refused in every
 mode and logged at spawn.
 
+A writable declared path can't overlap the code of another module the
+runtime knows (one loaded, being started, or named with `--loadModule`), by
+its real path or as declared, either way round: such a declaration is
+refused in every mode but `off` (a module started in a worker) and logged at
+spawn. The other way round, a module whose own code is inside, or holds, a
+path another module declares writable doesn't start
+(`MODULE_SANDBOX_REFUSED`). A module installed but not loaded isn't compared
+until it starts: whichever of the two starts second is the one refused, the
+writable path where it is the declaring module's start, the start itself
+where it is the other's; two starting at the same time can both be refused.
+Which code is a module's own is decided by the folder it starts from, never
+by its name.
+
+A module's data folder, and a session's folder under it, can't be, hold, or
+be inside the folder of a module installed in a `--modulePath` folder (one
+that holds a `package.json`, loaded or not), a `--loadModule` directory, or
+the code of another module the runtime knows, nor be or hold a
+`--modulePath` folder, by its real path or as given: such a
+module doesn't start, in every mode but `off` (a module started in a worker;
+`MODULE_SANDBOX_REFUSED`), before anything is made in its data folder; nor
+does one whose real path can't be read, nor any while a folder in
+`--modulePath`, or the folder of a module the runtime knows, can't be read.
+A `--moduleDataPath` beside the modules in a `--modulePath` folder is
+unchanged.
+
 Nor can a writable declared path hold a name on a path countinghouse runs
 through:
 
@@ -773,9 +798,7 @@ through:
 - every configured path: `--modulePath`, `--moduleDataPath`, the settings
   home, the local store, the auth and device configuration, the policy file;
 - every module root (`--modulePath`, each `--loadModule`): its links and the
-  directories a link's target leaves with `..` only. A module may still be
-  given a writable path above another module's code; the broker refuses
-  writes in that code and renames of it and of the directories above it.
+  directories a link's target leaves with `..` only.
 
 Whoever can replace a link on such a path, or a directory one of their
 targets passes through, chooses what the next start runs, or where it keeps

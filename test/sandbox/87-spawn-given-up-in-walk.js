@@ -56,56 +56,72 @@ describe('sandbox 87: a spawn given up on during its walk starts no worker', fun
     validators.closeShared();
   });
 
+  // A supervisor's retry, its walk held until it is no longer wanted, then
+  // let go: what it answered, and what it left
+  async function givenUpInWalk(mode, check) {
+    options.setOptions({workerThread: true, moduleSandbox: mode, moduleDataPath: path.join(tmp.mkdtemp('ch-spawn-87-'), 'store')});
+    options.moduleLoadTimeoutMs = 20000;
+    // the walk, held until the test opens it; the broker it made, and whether it was closed
+    let open = null;
+    const gate = new Promise((resolve) => { open = resolve; });
+    let entered = null;
+    const inWalk = new Promise((resolve) => { entered = resolve; });
+    const made = [];
+    const closed = [];
+    fsBroker.createForWorker = async function() {
+      entered();
+      await gate;
+      const fsb = await createForWorker.apply(this, arguments);
+      made.push(fsb);
+      const close = fsb.bridge.close;
+      fsb.bridge.close = function() {
+        closed.push(fsb);
+        return close.apply(this, arguments);
+      };
+      return fsb;
+    };
+    const mm = new (require('../../lib/module-manager'))();
+    const tracked = [];
+    const track = mm.lifecycle.track;
+    mm.lifecycle.track = function(key, entry) {
+      tracked.push(entry);
+      return track.apply(this, arguments);
+    };
+    // a supervisor's retry (not the operator's): wanted until the unload
+    let wanted = true;
+    const answered = new Promise((resolve) => {
+      mm.spawnModuleWorker(PROBE, 'validate-probe', '1.0.0', (err) => resolve(err), () => wanted, false);
+    });
+    try {
+      // (a spawn refused before its walk answers first: failed with its answer, not left to the timeout)
+      const early = await Promise.race([inWalk.then(() => null), answered.then((e) => ({e}))]);
+      assert.ok(early == null, `the spawn answered before its walk: ${early && early.e && (early.e.code || early.e.message)}`);
+      wanted = false;
+      open();
+      const err = await answered;
+      await check({mm, err, tracked, made, closed});
+    } finally {
+      open();
+      for (const entry of tracked) await entry.terminate();
+    }
+  }
+
   for (const mode of ['audit', 'enforce']) {
     it(`${mode}: no worker, the broker it made closed, and the spawn answered superseded`, async() => {
-      options.setOptions({workerThread: true, moduleSandbox: mode, moduleDataPath: path.join(tmp.mkdtemp('ch-spawn-87-'), 'store')});
-      options.moduleLoadTimeoutMs = 20000;
-      // the walk, held until the test opens it; the broker it made, and whether it was closed
-      let open = null;
-      const gate = new Promise((resolve) => { open = resolve; });
-      let entered = null;
-      const inWalk = new Promise((resolve) => { entered = resolve; });
-      const made = [];
-      const closed = [];
-      fsBroker.createForWorker = async function() {
-        entered();
-        await gate;
-        const fsb = await createForWorker.apply(this, arguments);
-        made.push(fsb);
-        const close = fsb.bridge.close;
-        fsb.bridge.close = function() {
-          closed.push(fsb);
-          return close.apply(this, arguments);
-        };
-        return fsb;
-      };
-      const mm = new (require('../../lib/module-manager'))();
-      const tracked = [];
-      const track = mm.lifecycle.track;
-      mm.lifecycle.track = function(key, entry) {
-        tracked.push(entry);
-        return track.apply(this, arguments);
-      };
-      // a supervisor's retry (not the operator's): wanted until the unload
-      let wanted = true;
-      const answered = new Promise((resolve) => {
-        mm.spawnModuleWorker(PROBE, 'validate-probe', '1.0.0', (err) => resolve(err), () => wanted, false);
-      });
-      try {
-        // (a spawn refused before its walk answers first: failed with its answer, not left to the timeout)
-        const early = await Promise.race([inWalk.then(() => null), answered.then((e) => ({e}))]);
-        assert.ok(early == null, `the spawn answered before its walk: ${early && early.e && (early.e.code || early.e.message)}`);
-        wanted = false;
-        open();
-        const err = await answered;
+      await givenUpInWalk(mode, ({err, tracked, made, closed}) => {
         assert.strictEqual(tracked.length, 0, 'no worker was made for a spawn no longer wanted');
         assert.ok(err != null && err.superseded === true, `answered superseded: ${err && (err.code || err.message)}`);
         assert.strictEqual(made.length, 1, 'the walk made its broker');
         assert.ok(closed.length === 1 && closed[0] === made[0], 'the broker it made is closed');
-      } finally {
-        open();
-        for (const entry of tracked) await entry.terminate();
-      }
+      });
+    });
+
+    it(`${mode}: and nothing of it is left counted as writable for the starts after it`, async() => {
+      await givenUpInWalk(mode, ({mm, err}) => {
+        assert.ok(err != null && err.superseded === true, `answered superseded: ${err && (err.code || err.message)}`);
+        const left = mm.declaredWritable instanceof Map ? mm.declaredWritable.get('validate-probe') : undefined;
+        assert.deepStrictEqual({left: left == null ? 0 : left.size, known: mm.knownModuleRoots().filter((k) => k.name === 'validate-probe')}, {left: 0, known: []});
+      });
     });
 
     it(`${mode}: an operator's reload whose place a later unload took during its walk starts no worker, and answers superseded`, async() => {
