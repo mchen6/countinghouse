@@ -590,9 +590,10 @@ if (options.hardened === true && process.permission == null) {
   // made when it is not there, and what was checked handed on
   // (lib/auth/private-store.js parentChecked); a database made here has its
   // real path recorded, as the auth file's is. Not in the single-identity
-  // profile, whose provider is always the memory one (lib/auth/index.js);
-  // --debug is checked too, as it builds the provider (the start's grant
-  // check with an auth file named, composition, a reload).
+  // profile, whose provider is always the memory one (lib/auth/index.js).
+  // Every --debug start is checked too, an auth file named or not: --debug
+  // builds the provider at a composition check or a reload, and at the
+  // start's grant check when an auth file is named.
   var sqliteChecked = null;
   if (options.authProvider === 'sqlite' && options.singleIdentity !== true && process.platform !== 'win32') {
     var sqliteDb = require('./lib/auth/auth-file-defaults').authConfigPathOf(options, process.cwd());
