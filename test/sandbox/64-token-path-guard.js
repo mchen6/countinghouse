@@ -27,6 +27,7 @@ const FILES = ['lean-worker', 'peer-worker', 'peer-channel', 'port-scope', 'call
 // [file, rule, the line's text (a regex), why]
 const REVIEWED = [
   ['lean-worker', 'require in a function body', /^require\('\.\/fs-broker\/identity'\);$/, 'boot: before module code'],
+  ['lean-worker', 'require in a function body', /^const fsClient = require\('\.\/fs-broker\/client'\)/, 'boot: before module code'],
   ['lean-worker', 'require in a function body', /^fsGrant = require\('\.\/fs-broker\/patch'\)/, 'boot: before module code'],
   ['lean-worker', 'for...of', /^for \(const name of PEER_METHODS\)/, 'boot: a literal list'],
   ['lean-worker', 'for...of', /^for \(const lib of \[callLimits/, 'boot: a literal list'],
