@@ -109,6 +109,11 @@ describe('fs-broker 02: namespace', () => {
     const a = await prepared(Object.assign({}, CFG, {mode: 'audit', declared, protectedPaths: []}));
     assert.deepStrictEqual(a.refused.filter((r) => /module's own code/.test(r.reason)), []);
     assert.deepStrictEqual(a.ownCodeWritable, ['/srv/modules/weather/lib', '/srv/modules']);
+    // (audit under --hardened refuses them, as enforce does: a write there
+    // would change what the load-time tree check read)
+    const h = await prepared(Object.assign({}, CFG, {mode: 'audit', hardened: true, declared, protectedPaths: []}));
+    assert.deepStrictEqual(h.refused.filter((r) => /module's own code/.test(r.reason)).map((r) => r.path), ['/srv/modules/weather/lib', '/srv/modules']);
+    assert.deepStrictEqual(h.ownCodeWritable, []);
     // (off decides nothing: kept, unsaid)
     const o = await prepared(Object.assign({}, CFG, {mode: 'off', declared, protectedPaths: []}));
     assert.deepStrictEqual(o.refused.filter((r) => /module's own code/.test(r.reason)), []);
