@@ -30,7 +30,7 @@ new port adds its row here in the same PR, so the next allocation is a diff.
 | 9840–9849 | B (2026-11-27): questions 09; metering 07 (9843, 9844); usage 30 (9845, 9846); usage 31 (9847, 9848, 9849) |
 | 9853–9859 | B (2026-12-05): store 12 (9853, 9854), store 13 (9855, 9856) |
 | 9840–9849 | B (2026-11-27): questions 09; metering 07 (9843, 9844); usage 30 (9845, 9846) |
-| 9860–9869 | B (2026-12-04): fs-broker 46 (9860), fs-broker 47 (9861–9862), sandbox 79 (9864), module-loading 49 (9866) |
+| 9860–9869 | B (2026-12-04): fs-broker 46 (9860), fs-broker 47 (9861–9862), sandbox 79 (9864), module-loading 49 (9866), module-loading 50 (9867) |
 | 9860–9869 | B (2026-12-04): fs-broker 46 (9860), fs-broker 47 (9861–9862), sandbox 78 (9863) |
 | 9870–9879 | A (2026-12-05): sandbox 82 (9870–9875) |
 | 9880–9889 | A (2026-12-06): auth 71 (9880–9886) |
@@ -180,6 +180,7 @@ one) as well as the ports it binds.
 | `test/module-loading/34-icon-reload-single-thread.js` | 9600 |
 | `test/module-loading/36-per-session-declaration.js` | 9729 |
 | `test/module-loading/49-start-waiting-recovers.js` | 9866 |
+| `test/module-loading/50-startup-scenario-waits-for-part.js` | 9867 |
 | `test/remote/08-origin-map.js` | 9744–9745, 9748 |
 | `test/remote/09-sandboxed-call.js` | 9746–9747 |
 | `test/remote/10-hardened-install.js` | 9699, 9726 |
