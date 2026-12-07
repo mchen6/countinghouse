@@ -20,7 +20,7 @@ function moduleRoot() {
   // A handler that reads a file it names, so the test can aim it at /proc.
   fs.writeFileSync(path.join(root, 'sandbox-probe', 'handlers', 'probeService', 'attempt.js'),
     'module.exports = async (input) => { try { require("fs").readFileSync(input.arg); return {output: {outcome: "allowed", code: null}}; }' +
-    ' catch (e) { return {output: {outcome: e.code === "ERR_ACCESS_DENIED" ? "blocked" : "allowed", code: String(e.code)}}; } };');
+    ' catch (e) { return {output: {outcome: "failed", code: String(e.code)}}; } };');
   return root;
 }
 
@@ -154,15 +154,16 @@ describe('sandbox 09: --hardened', function() {
   }
 
   // (under audit, whose broker lets a read through: the permission model's
-  // own block, beneath it; under enforce the broker answers the file as
-  // missing first -- the next case)
+  // own block, beneath it, which the module gets as the broker's answer,
+  // ENOENT; under enforce the broker answers the file as missing first --
+  // the next case)
   whenHardened(it)('runs under the permission model and blocks /proc/self/environ and /proc/self/mem', async () => {
     server = await startServer(testPort(9614), ['--debug', '--debugKey', KEY, '--workerThread', '--hardened', '--moduleSandbox', 'audit',
       '--modulePath', root, '--loadModule', path.join(root, 'sandbox-probe')]);
     assert.ok(server.output.includes('module sandbox: hardened -- running under --permission'), server.output.slice(-2000));
     for (const file of ['/proc/self/environ', '/proc/self/mem']) {
       const r = await mcpCall(testPort(9614), KEY, 'sandbox_probe_probeservice_attempt', {what: 'read', arg: file});
-      assert.strictEqual(toolOutput(r).outcome, 'blocked', `${file}: ${JSON.stringify(r)}`);
+      assert.deepStrictEqual(toolOutput(r), {outcome: 'failed', code: 'ENOENT'}, `${file}: ${JSON.stringify(r)}`);
     }
   });
 

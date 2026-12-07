@@ -245,12 +245,11 @@ describe('sandbox 82: --hardened refuses under audit the routes past the file br
     // a reporting accessor: resolve-from and import-fresh call it)
     // (the known limit's other half: a load refused by Node's permission
     // model, for a file outside every grant, is refused all the same, whether
-    // or not a line says it: one Node refuses it as it is resolved, before
-    // the hook could say it (24.21), another only as it is read, after the
-    // hook's line (22.16))
+    // or not a line says it; its read through the broker answers the
+    // broker's own answer, ENOENT, not Node's refusal)
     it('refuses a load of a file outside every grant, and loads nothing of it', async () => {
       const r = toolOutput(await mcpCall(port, KEY, TOOL, {what: 'loadSource', arg: FAR}));
-      assert.deepStrictEqual(r, {outcome: 'allowed', code: 'ERR_ACCESS_DENIED'}, JSON.stringify(r));
+      assert.deepStrictEqual(r, {outcome: 'allowed', code: 'ENOENT'}, JSON.stringify(r));
       assert.deepStrictEqual(toolOutput(await mcpCall(port, KEY, TOOL, {what: 'compiledInCache', arg: FAR})), {outcome: 'allowed', code: null}, 'it loaded');
     });
 
