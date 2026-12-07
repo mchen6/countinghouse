@@ -1124,14 +1124,24 @@ beside the file, but only when it is a folder of the file's own (a file in
 the store needs nothing more): a start is refused when that folder is a file
 system root, has a `*` in its path, is or holds your home folder (the
 environment's and the account's), is or holds countinghouse's installation,
-the module folder or the module data folder, holds the store, is inside
-countinghouse's own code (the folders its package installs) or the code of
-its dependencies, or holds a link anywhere inside it (a symbolic link, a
-junction, or a hard link to a file outside it), or more than 10,000
-entries, too many to check. Each is compared by its real path and by the folder's
+the module folder or the module data folder, holds the store, holds the
+device config folder (`--deviceConfigPath`; by default `config/devices` in
+the working folder), the `--remoteCredentials`, `--moduleSettings` or
+`--modulePolicy` file, each by its path, whether it is there yet or not, is
+inside the device config folder, is inside countinghouse's own code (the
+folders its package installs) or the code of its dependencies, or holds a
+link anywhere inside it (a symbolic link, a junction, or a hard link to a
+file outside it), or more than 10,000
+entries, too many to check. Each is compared by its real path and by
 identity, so one folder reached by two paths is still that folder, and a
-protected folder, or a folder above one, mounted anywhere inside the
-settings file's folder refuses the start as well. The server then writes the file through that real path,
+protected folder or file, or a folder above one, mounted anywhere inside a
+settings folder of its own refuses the start as well. Each path is taken as
+the server reads it, and one through a link to nothing can't be checked and
+refuses the start. A settings file in the store is granted nothing more, but
+the start is refused when the store is or holds the device config folder or
+one of those files, or is inside the device config folder, compared by real
+path and by the identity of each folder on the way to it.
+The server then writes the file through that real path,
 and a file in the store through the store's own `--storePath` spelling.
 With `--authProvider sqlite`, the database's folder is granted read and write, where SQLite writes its journals, and is held to the settings file's folder's refusals: a start is refused when it is or holds your home folder, countinghouse's installation, a module folder or the store, is inside countinghouse's code, or holds a link. A folder inside a module folder is granted, as the settings file's is: in every mode but off, the broker refuses the database's files to modules.
 This applies to the whole process, **main thread included**, so it limits what
@@ -2647,14 +2657,14 @@ and the short list of what the in-process sandbox cannot give.
   diagnostic report (`process.report.writeReport`), which writes a file of
   Node's own content past the sandbox and is reported, not stopped. With
   `--hardened`, `audit` refuses all of these.
-  Under `--hardened`, a settings file's folder that also holds the
-  `--remoteCredentials` file, a module-settings or module-policy file, the
-  device config, the held-back list (`--heldBackFile`), or the records of
+  Under `--hardened`, a settings file's folder may hold the records of
   ch-local's that the settings tool reads beside the settings file
-  (`modules.json`, `own.json`, `upgrade-available.json`) is granted write
-  too, so the server could rewrite what it holds (module code given with
-  `--modulesRoot`, and the session directory, can't be used with
-  `--hardened`). Keep the settings file in a folder apart from them.
+  (`modules.json`, `own.json`, `upgrade-available.json`) and the
+  held-back list (`--heldBackFile`), and it is granted write, so the server
+  could rewrite them. A start is refused when that folder holds the device
+  config folder or the `--remoteCredentials`, `--moduleSettings` or
+  `--modulePolicy` file, and module code given with `--modulesRoot`, and
+  the session directory, can't be used with `--hardened`.
   Likewise, under `--hardened` with `--authProvider sqlite`, a key
   database's folder that also holds the `--remoteCredentials` file, a
   module-settings or module-policy file, or the device config is granted

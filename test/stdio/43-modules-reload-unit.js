@@ -69,8 +69,12 @@ describe('stdio 43: the module form\'s reload on the unit machinery (M4a items 3
   // off the map) in that window of the module's switch
   // supervised: a stand-in supervisor (records by name: state, modulePath,
   // version), as the real one's recorded/status read them (#397)
-  function runtime({failVersion = null, staleDuringDrain = null, failName = '@t/ch-pack-s', unloadDuring = null, supervised = false} = {}) {
+  // waits: 'name@version' starts that wait for a folder (MODULE_START_WAITING),
+  // filled by a row once its modules are loaded; onWait(name, record, mm): called
+  // as the supervisor takes such a start's record, before its caller hears
+  function runtime({failVersion = null, staleDuringDrain = null, failName = '@t/ch-pack-s', unloadDuring = null, supervised = false, onWait = null} = {}) {
     const log = [];
+    const waits = new Set();
     const supervisor = !supervised ? null : {records: {},
       recorded(n) { const r = this.records[n]; return r == null ? null : {modulePath: r.modulePath, version: r.version}; },
       status(n) { const r = this.records[n]; return r == null ? null : {state: r.state, lastReason: null, exits: [], nextRestartAt: null}; },
@@ -103,6 +107,16 @@ describe('stdio 43: the module form\'s reload on the unit machinery (M4a items 3
         // (as loadModuleByWorker: the record cleared before the spawn that failed)
         if (supervisor != null) supervisor.clear(name);
         return setImmediate(() => cb(Object.assign(new Error('no spawn'), {code: 'LOAD_MODULE_FAIL'})));
+      }
+      if (supervisor != null && waits.has(`${name}@${version}`)) {
+        // (as the real settle: the supervisor's record of the start that
+        // waits, its own from then on, handed to the caller as a third
+        // argument -- lib/module-manager.js startWaiting)
+        const record = {state: 'restarting', modulePath: p, version};
+        supervisor.records[name] = record;
+        log.push(`waiting ${name}@${version}`);
+        if (onWait != null) onWait(name, record, mm);
+        return setImmediate(() => cb(Object.assign(new Error(`${name} could not start yet`), {code: 'MODULE_START_WAITING'}), undefined, record));
       }
       log.push(`held ${name}: ${mm.isHeld(name)}`);
       // (the branch's load: the operator's unload lands before this load puts
@@ -138,7 +152,7 @@ describe('stdio 43: the module form\'s reload on the unit machinery (M4a items 3
     mm.loadModuleByWorker = (p, name, version, cb, {generation = null} = {}) => {
       if (generation != null && mm.generations[name] !== generation) return cb(SUPERSEDED(name));
       delete mm.modules[name];
-      spawn(p, name, version, (err) => cb(err == null && generation != null && mm.generations[name] !== generation ? SUPERSEDED(name) : err), true);
+      spawn(p, name, version, (err, d, waiting) => cb(err == null && generation != null && mm.generations[name] !== generation ? SUPERSEDED(name) : err, undefined, waiting), true);
     };
     mm.unloadModuleExternal = (name, cb, why) => {
       log.push(`unloaded ${name}`);
@@ -160,7 +174,7 @@ describe('stdio 43: the module form\'s reload on the unit machinery (M4a items 3
         return 0;
       }}
     };
-    return {mm, dm, log, givenUps};
+    return {mm, dm, log, givenUps, waits};
   }
   const loadBoth = async (mm, dm, v) => {
     const r = await mip.loadPack(mm, {type: 'load', name: '@t/ch-pack-s', dirs: {'@t/ch-pack-s': at('@t/ch-pack-s', v), '@t/ch-step-p': at('@t/ch-step-p', v), '@t/ch-step-k': at('@t/ch-step-k', '1.0.0')}}, dm);
@@ -960,6 +974,152 @@ describe('stdio 43: the module form\'s reload on the unit machinery (M4a items 3
       mm.packsInPlace.get('@t/ch-pack-y').modules.get(K).path = at(K, '1.0.0');
       const r = await reloadTo(mm, dm, '2.0.0');
       assert.deepStrictEqual(r.kept, [{name: K, dir: at(K, '1.0.0'), heldBy: '@t/ch-pack-y'}]);
+    });
+  });
+
+  // A failed reload's switch-back whose start waits for a folder another
+  // start holds (MODULE_START_WAITING): the supervisor starts the module
+  // again from the record that start made, so it is on its way back, never
+  // uncertain -- while that record and the switch-back's generation are
+  // still the ones. A forward switch's own waiting record is never left to
+  // start the version the reload is rolling back.
+  describe('a switch-back whose start waits for a folder', () => {
+    const P = '@t/ch-step-p';
+    const S = '@t/ch-pack-s';
+    const K = '@t/ch-step-k';
+    const real = (p) => fs.realpathSync.native(p);
+    const recordOf = (mm) => mm.packsInPlace.get(S);
+    // the scenario's switch to 2.0.0 fails, after the part's to partVersion
+    const reloadFailing = (mm, dm, partVersion) => mip.reloadPack(mm, {type: 'reload', names: [S],
+      dirs: {[S]: at(S, '2.0.0'), [P]: at(P, partVersion), [K]: at(K, '1.0.0')}}, dm);
+    // a part out of the map, as the supervisor keeps it while it restarts
+    const crash = (mm, name) => {
+      const wm = mm.modules[name];
+      delete mm.modules[name];
+      mm.supervisor.records[name] = {state: 'restarting', modulePath: wm.modulePath, version: wm.packageInfo.version};
+    };
+    // the part at 3.0.0, the scenario's switch fails, the part's switch-back waits
+    const putBackWaits = async ({restarting = false, onWait = null} = {}) => {
+      const rt = runtime({supervised: true, failVersion: '2.0.0', failName: S, onWait});
+      await loadBoth(rt.mm, rt.dm, '1.0.0');
+      if (restarting) crash(rt.mm, P);
+      rt.waits.add(`${P}@1.0.0`);
+      rt.log.length = 0;
+      rt.err = await reloadFailing(rt.mm, rt.dm, '3.0.0').then(() => null, (e) => e);
+      return rt;
+    };
+
+    for (const restarting of [false, true]) {
+      it(`a part ${restarting ? 'restarting' : 'running'}, switched, whose switch-back waits: the reload's own refusal, the part the supervisor's at its old version, nothing uncertain`, async () => {
+        const {mm, log, err} = await putBackWaits({restarting});
+        assert.ok(err != null && err.code === 'LOAD_MODULE_FAIL', `the reload's own refusal: ${err && err.code}`);
+        assert.ok(log.includes(`loaded ${P}@3.0.0`) && log.includes(`waiting ${P}@1.0.0`), log.join('; '));
+        const r = mm.supervisor.records[P];
+        assert.ok(r != null && r.state === 'restarting' && r.version === '1.0.0', JSON.stringify(r));
+        assert.strictEqual(real(r.modulePath), real(at(P, '1.0.0')));
+        assert.ok(mm.modules[P] == null, 'no 3.0.0 left serving');
+        assert.ok(recordOf(mm).uncertain !== true, recordOf(mm).uncertainWhy);
+        assert.strictEqual(recordOf(mm).modules.get(P).version, '1.0.0');
+        assert.strictEqual(mm.modules[S].packageInfo.version, '1.0.0');
+      });
+    }
+
+    it('a later reload while the put-back waits: at its old version from the same directory, kept on that record; to another version, switched, that record gone', async () => {
+      const {mm, dm, log} = await putBackWaits();
+      const r = mm.supervisor.records[P];
+      log.length = 0;
+      await reloadTo(mm, dm, '1.0.0');
+      assert.ok(!log.some((l) => l.startsWith(`held ${P}`) || l === `unloaded ${P}`), `kept: ${log.join('; ')}`);
+      assert.ok(mm.supervisor.records[P] === r, 'the put-back\'s record is still the one');
+      log.length = 0;
+      await reloadTo3(mm, dm);
+      assert.ok(log.includes(`loaded ${P}@3.0.0`), log.join('; '));
+      assert.ok(mm.supervisor.records[P] !== r, 'the put-back\'s record is gone');
+      assert.strictEqual(mm.modules[P].packageInfo.version, '3.0.0');
+    });
+
+    it('the supervisor gives up on the put-back: the part is suspended, nothing uncertain, and a later reload is not refused for it', async () => {
+      const {mm, dm, log} = await putBackWaits();
+      // (as the real suspend: the record's state, in place)
+      mm.supervisor.records[P].state = 'suspended';
+      assert.strictEqual(mm.supervisor.status(P).state, 'suspended');
+      assert.ok(recordOf(mm).uncertain !== true, recordOf(mm).uncertainWhy);
+      log.length = 0;
+      await reloadTo3(mm, dm);
+      assert.strictEqual(mm.modules[P].packageInfo.version, '3.0.0');
+    });
+
+    it('the put-back\'s record replaced before the rollback reads it (an operator\'s own): uncertain, that record left alone', async () => {
+      let operators = null;
+      const {mm, err} = await putBackWaits({onWait: (name, record, m) => {
+        operators = {state: 'restarting', modulePath: record.modulePath, version: '1.0.0'};
+        m.supervisor.records[name] = operators;
+      }});
+      assert.ok(err != null && err.code === 'CONTROL_MODULE_UNCERTAIN', String(err && err.code));
+      assert.ok(mm.supervisor.records[P] === operators);
+    });
+
+    it('the put-back\'s generation moved before the rollback reads it (a later action): uncertain', async () => {
+      const {err} = await putBackWaits({onWait: (name, record, m) => m.nextGeneration(name)});
+      assert.ok(err != null && err.code === 'CONTROL_MODULE_UNCERTAIN', String(err && err.code));
+    });
+
+    // the part with nothing to go back to (as high 3), its forward switch waiting
+    const forwardWaits = async (onWait = null) => {
+      const rt = runtime({supervised: true, failVersion: '2.0.0', failName: S, onWait});
+      await loadBoth(rt.mm, rt.dm, '1.0.0');
+      recordOf(rt.mm).modules.delete(P);
+      delete rt.mm.modules[P].modulePath;
+      rt.waits.add(`${P}@3.0.0`);
+      rt.log.length = 0;
+      rt.err = await reloadFailing(rt.mm, rt.dm, '3.0.0').then(() => null, (e) => e);
+      return rt;
+    };
+
+    it('a forward switch that waits, with nothing to go back to: uncertain, and its own waiting record cleared, so the supervisor never starts the version rolled back', async () => {
+      const {mm, log, err} = await forwardWaits();
+      assert.ok(err != null && err.code === 'CONTROL_MODULE_UNCERTAIN', String(err && err.code));
+      assert.ok(log.includes(`waiting ${P}@3.0.0`), log.join('; '));
+      assert.ok(mm.supervisor.records[P] == null, JSON.stringify(mm.supervisor.records[P]));
+    });
+
+    it('a forward switch that waits, its record replaced before the rollback (an operator\'s own): that record is never cleared', async () => {
+      let operators = null;
+      const {mm, err} = await forwardWaits((name, record, m) => {
+        operators = {state: 'restarting', modulePath: record.modulePath, version: '3.0.0'};
+        m.supervisor.records[name] = operators;
+      });
+      assert.ok(err != null && err.code === 'CONTROL_MODULE_UNCERTAIN', String(err && err.code));
+      assert.ok(mm.supervisor.records[P] === operators);
+    });
+
+    it('a forward switch that waits, its record\'s retry started before the rollback (updated in place, running): that record is never cleared', async () => {
+      let own = null;
+      const {mm, err} = await forwardWaits((name, record) => {
+        own = record;
+        // (as the supervisor's track() once its retry starts the module: the same record)
+        record.state = 'running';
+      });
+      assert.ok(err != null && err.code === 'CONTROL_MODULE_UNCERTAIN', String(err && err.code));
+      assert.ok(own != null && mm.supervisor.records[P] === own, 'the running module\'s record was cleared');
+    });
+
+    it('a forward switch that waits, its own record cleared: it ends as an unload ends it (its pinned device IDs, its last settings, a scenario waiting on it as a part)', async () => {
+      const ID = 'device-of-p';
+      const ended = [];
+      const {mm, err} = await forwardWaits((name, record, m) => {
+        // (what its spawn pinned and its settings, as the real runtime holds them while it waits)
+        m.pinnedDevicePackages = new Map([[ID, name], ['device-of-another', 'another']]);
+        m.pinnedDeviceIDs = {[name]: new Set([ID]), another: new Set(['device-of-another'])};
+        m.lastSettings = new Map([[name, {}], ['another', {}]]);
+        m.on('partended', (n) => ended.push(n));
+      });
+      assert.ok(err != null && err.code === 'CONTROL_MODULE_UNCERTAIN', String(err && err.code));
+      assert.ok(mm.supervisor.records[P] == null);
+      assert.ok(!mm.pinnedDevicePackages.has(ID), 'its device ID is still pinned to it');
+      assert.strictEqual(mm.pinnedDevicePackages.get('device-of-another'), 'another');
+      assert.ok(!mm.lastSettings.has(P) && mm.lastSettings.has('another'));
+      assert.ok(ended.includes(P), `partended: ${ended.join(', ')}`);
     });
   });
 });
