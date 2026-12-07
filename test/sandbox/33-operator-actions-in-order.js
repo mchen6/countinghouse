@@ -46,11 +46,15 @@ function slowCopy(base) {
 }
 
 // Workers of the module alive now. No route lists a module's workers, so
-// the server's log is the oracle: every worker started logs "spawn walk"
-// (module-manager.js, under the lifecycle lock) and every worker gone logs
+// the server's log is the oracle: every spawn logs "spawn walk"
+// (module-manager.js, under the lifecycle lock); every worker gone logs
 // "settled" once its broker is idle (lib/module-lifecycle.js
-// settleAfterExit; bounded at 35 s after its exit), whatever ended it.
-const alive = (server) => (server.output.match(/spawn walk/g) || []).length - (server.output.match(/file broker: stray-output-module settled/g) || []).length;
+// settleAfterExit; bounded at 35 s after its exit), whatever ended it; and
+// a spawn that a later load, reload or unload took the place of during its
+// walk logs "worker not started after its set-up" and starts none.
+const count = (server, re) => (server.output.match(re) || []).length;
+const alive = (server) => count(server, /spawn walk/g) - count(server, /file broker: stray-output-module settled/g)
+  - count(server, /stray-output-module worker not started after its set-up/g);
 const aliveIs = (server, n) => waitFor(() => alive(server) === n, 15000, `${n} worker(s) alive (now ${alive(server)})`);
 
 function helpers(port) {
