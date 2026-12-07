@@ -499,11 +499,11 @@ describe('fs-broker 48: a read-only root inside a writable root is pinned there'
           const reports = [];
           broker = new FsBroker({name: 'm', mode, namespace: ns, cwd: '/', report: (rule, target) => reports.push(`${rule} ${target}`)});
           const got = {mkdir: await answer(broker.handle('mkdir', [cache, {recursive: true}])), writeFile: await answer(broker.handle('writeFile', [`${cache}/f`, 'module', 'w', 0o666])), reports};
-          // (mkdir -p walks W's way, past the link: a write in the read-only
-          // root; the write by the root's own name leads out of it)
+          // (the root kept as written holds nothing: by its own name, outside
+          // -- ENOENT, and under audit EACCES for the write)
           assert.deepStrictEqual(got, mode === 'enforce' ?
-            {mkdir: 'EROFS', writeFile: 'ENOENT', reports: [`readonly ${cache}`, `escape ${cache}/f`]} :
-            {mkdir: 'EACCES', writeFile: 'EACCES', reports: [`denied ${cache}`, `escape ${cache}/f`, `denied ${cache}/f`]});
+            {mkdir: 'ENOENT', writeFile: 'ENOENT', reports: [`escape ${cache}`, `escape ${cache}/f`]} :
+            {mkdir: 'EACCES', writeFile: 'EACCES', reports: [`escape ${cache}`, `denied ${cache}`, `escape ${cache}/f`, `denied ${cache}/f`]});
           assert.deepStrictEqual(fs.readdirSync(path.join(t.W, 'ro')), ['keep'], 'nothing made in the read-only root');
         } finally {
           if (broker != null) await broker.closeAll();

@@ -563,7 +563,9 @@ describe('fs-broker 39: a failed resolution tells nothing of what is outside', f
         fs.renameSync(`${dirs.proj}/hl`, `${dirs.proj}/sub`);
         const leaves = [`${inner}/file-there/x`, `${inner}/nothing-there/x`];
         // (the root's held way moved -- its parent displaced: outside, one
-        // answer, under audit too, never a look past the way)
+        // answer, under audit too, never a look past the way. Under enforce
+        // any path outside answers ENOENT: that half pins the one answer;
+        // the audit half is the one that shows the way held)
         const got = await alike(leaves, (leaf) => broker.handle('stat', [leaf]));
         assert.strictEqual(got[0], 'ENOENT');
         for (const leaf of leaves) assert.ok(reports.includes(`escape ${leaf}`), `${leaf}: ${reports.join(', ')}`);

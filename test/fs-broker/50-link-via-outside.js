@@ -17,6 +17,8 @@ const {createNamespace} = require('../../lib/fs-broker/namespace');
 const {FsBroker} = require('../../lib/fs-broker/broker');
 const {PinRegistry} = require('../../lib/fs-broker/pin-registry');
 const tmp = require('../helpers/test-tmp').forFile(['via-outside-']);
+// (a spawn's declared folders, outside countinghouse's own)
+const outTmp = require('../helpers/test-tmp').forFile(['link-via-ro-'], {base: require('os').tmpdir()});
 
 const WIN = process.platform === 'win32';
 // (a declared folder as a module declares it: on Windows without its drive
@@ -87,6 +89,7 @@ const sideStates = {
 describe('fs-broker 50: an operator\'s link that comes back by ".." from a name outside every root', function() {
   this.timeout(20000);
   tmp.hooks();
+  outTmp.hooks();
 
   for (const mode of ['enforce', 'audit']) {
     describe(mode, () => {
@@ -695,13 +698,11 @@ describe('fs-broker 50: an operator\'s link that comes back by ".." from a name 
             await c.closeAll();
           }
         }
-        // (under audit a read outside gets the errno the system gives it, as
-        // any read outside does: only the writes, refused, and what is in
-        // decl are one answer there)
+        // (one answer in both modes, whatever is out there: a read ENOENT,
+        // a write refused)
         const refused = mode === 'enforce' ? 'ENOENT' : 'EACCES';
-        const shown = (row) => (mode === 'enforce' ? row : {writeIn: row.writeIn, decl: row.decl});
-        assert.deepStrictEqual(shown(got.absent), shown({stat: 'ENOENT', statRoot: 'ENOENT', readdir: 'ENOENT', writeIn: refused, decl: ['f']}), JSON.stringify(got));
-        for (const state of ['folder', 'file']) assert.deepStrictEqual(shown(got[state]), shown(got.absent), `${state}: ${JSON.stringify(got)}`);
+        assert.deepStrictEqual(got.absent, {stat: 'ENOENT', statRoot: 'ENOENT', readdir: 'ENOENT', writeIn: refused, decl: ['f']}, JSON.stringify(got));
+        for (const state of ['folder', 'file']) assert.deepStrictEqual(got[state], got.absent, `${state}: ${JSON.stringify(got)}`);
       });
 
       // (a start whose walk, past a link in a writable root, finds a name
@@ -784,13 +785,831 @@ describe('fs-broker 50: an operator\'s link that comes back by ".." from a name 
           try {
             got[k.target] = {kept: namespace.roots.find((r) => r.host === cache).real === cache,
               writeIn: await answer(c.handle('writeFile', [path.join(cache, 'w'), 'module', 'w', 0o666])),
-              stat: mode === 'enforce' ? await answer(c.handle('stat', [cache])) : null,
+              stat: await answer(c.handle('stat', [cache])),
               decl: fs.readdirSync(path.join(d.decl, 'cache'))};
-            want[k.target] = {kept: true, writeIn: refused, stat: mode === 'enforce' ? 'ENOENT' : null, decl: []};
+            want[k.target] = {kept: true, writeIn: refused, stat: 'ENOENT', decl: []};
           } finally {
             await c.closeAll();
           }
           fs.rmSync(path.join(d.decl, 'cache', 'w'), {force: true});
+        }
+        assert.deepStrictEqual(got, want);
+      });
+
+      // (the system's look at start and the walk's are two: a way changed
+      // between them, by what this process holds nothing of, is emulated --
+      // fsp.realpath, or fsp.stat, answers for the root, then the link W/l
+      // is moved away and in its place: nothing, a folder (W/l/cache), a
+      // loop of links (W/l -> m, W/m -> l), a link to a folder in W that
+      // can't be read (W/l -> q, q mode 000), a folder that can't be read
+      // (W/l mode 000, W/l/cache in it), or a file; or the root's stat is
+      // refused, the link left, or with a folder put in its place. W/l ->
+      // <base>/R2/side, R2 a read-only root, the root W/l/cache. After the
+      // start the link is put back, as it was: a root followed would now
+      // write into R2. Whichever look the change follows, kept as written,
+      // and answered as every kept folder is)
+      it('a writable root there to the system, whose way is changed before the walk: kept as written at start', async function() {
+        if (WIN) return this.skip();
+        const refused = mode === 'enforce' ? 'ENOENT' : 'EACCES';
+        const got = {};
+        const want = {};
+        const shapes = [['realpath', 'nothing'], ['stat', 'nothing'], ['stat', 'folder'], ['realpath', 'loop'], ['realpath', 'file'],
+          ['stat', 'refused'], ['stat', 'refused folder']];
+        // (a folder that can't be read: as root it can be)
+        if (!unreadableSkips()) shapes.push(['realpath', 'link to unreadable'], ['realpath', 'unreadable folder']);
+        for (const [after, put] of shapes) {
+          const d = lay('absent');
+          const R2 = path.join(d.base, 'R2');
+          const side = path.join(R2, 'side');
+          const l = path.join(d.W, 'l');
+          const away = path.join(d.W, 'l-moved');
+          fs.mkdirSync(path.join(side, 'cache'), {recursive: true});
+          fs.unlinkSync(l);
+          fs.symlinkSync(side, l);
+          const declared = [{path: d.W, access: 'rw'}, {path: R2, access: 'r'}, {path: d.cache, access: 'rw'}];
+          const namespace = createNamespace({moduleRoot: d.app, dataDir: d.data, tmpDir: d.tmp, mode, declared, protectedPaths: []});
+          let moved = false;
+          const move = () => {
+            if (moved) return;
+            moved = true;
+            if (put === 'refused') return;
+            fs.renameSync(l, away);
+            if (put === 'folder' || put === 'refused folder' || put === 'unreadable folder') fs.mkdirSync(d.cache, {recursive: true});
+            if (put === 'unreadable folder') fs.chmodSync(l, 0);
+            if (put === 'file') fs.writeFileSync(l, 'a file');
+            if (put === 'loop') {
+              fs.symlinkSync('m', l);
+              fs.symlinkSync('l', path.join(d.W, 'm'));
+            }
+            if (put === 'link to unreadable') {
+              fs.mkdirSync(path.join(d.W, 'q', 'cache'), {recursive: true});
+              fs.symlinkSync('q', l);
+              fs.chmodSync(path.join(d.W, 'q'), 0);
+            }
+          };
+          // (the link put back, as it was before the start)
+          const putBack = () => {
+            for (const x of [l, path.join(d.W, 'q')]) {
+              const st = fs.lstatSync(x, {throwIfNoEntry: false});
+              if (st != null && st.isDirectory()) fs.chmodSync(x, 0o755);
+            }
+            if (fs.lstatSync(away, {throwIfNoEntry: false}) == null) return;
+            fs.rmSync(l, {recursive: true, force: true});
+            fs.rmSync(path.join(d.W, 'm'), {force: true});
+            fs.renameSync(away, l);
+          };
+          const {realpath, stat} = fsp;
+          // (the root's own realpath is asked twice, for the clash check and
+          // then for its place: the change follows the second, or its stat)
+          const asked = {realpath: 0, stat: 0};
+          const then = (look, name) => async(q, ...a) => {
+            const hit = String(q) === d.cache && ++asked[name] === (name === 'realpath' ? 2 : 1) && after === name;
+            if (hit && put.startsWith('refused')) {
+              move();
+              throw Object.assign(new Error('refused'), {code: 'EACCES'});
+            }
+            const r = await look(q, ...a);
+            if (hit) move();
+            return r;
+          };
+          try {
+            fsp.realpath = then(realpath, 'realpath');
+            fsp.stat = then(stat, 'stat');
+            await namespace.prepare();
+          } finally {
+            Object.assign(fsp, {realpath, stat});
+            putBack();
+          }
+          const c = new FsBroker({name: 'm', mode, namespace, cwd: '/', report: () => {}});
+          const k = `${after} ${put}`;
+          try {
+            const root = namespace.roots.find((r) => r.host === d.cache);
+            got[k] = {moved, kept: root.real === d.cache, closed: root.closed === true,
+              stat: await answer(c.handle('stat', [d.cache])),
+              writeIn: await answer(c.handle('writeFile', [path.join(d.cache, 'w'), 'module', 'w', 0o666])),
+              written: fs.readdirSync(path.join(side, 'cache'))};
+            want[k] = {moved: true, kept: true, closed: true, stat: 'ENOENT', writeIn: refused, written: []};
+          } finally {
+            await c.closeAll();
+          }
+        }
+        assert.deepStrictEqual(got, want);
+      });
+
+      // (the same for a root not there at start, placed past the link: the
+      // link moved before the walk and a folder put in its place -- the
+      // walk finds W/l/cache missing in W, not where the place was chosen.
+      // After the start the link is put back: a root placed in R2 would be
+      // made and written there)
+      it('a writable root not there to the system, placed past a link whose way is changed before the walk: kept as written at start', async function() {
+        if (WIN) return this.skip();
+        const refused = mode === 'enforce' ? 'ENOENT' : 'EACCES';
+        const d = lay('absent');
+        const R2 = path.join(d.base, 'R2');
+        const side = path.join(R2, 'side');
+        const l = path.join(d.W, 'l');
+        const away = path.join(d.W, 'l-moved');
+        fs.mkdirSync(side, {recursive: true});
+        fs.unlinkSync(l);
+        fs.symlinkSync(side, l);
+        const declared = [{path: d.W, access: 'rw'}, {path: R2, access: 'r'}, {path: d.cache, access: 'rw'}];
+        const namespace = createNamespace({moduleRoot: d.app, dataDir: d.data, tmpDir: d.tmp, mode, declared, protectedPaths: []});
+        const realpath = fsp.realpath;
+        let asked = 0;
+        let moved = false;
+        try {
+          // (W/l's realpath, asked for the root's place: twice, as above)
+          fsp.realpath = async(q, ...a) => {
+            const r = await realpath(q, ...a);
+            if (String(q) === l && ++asked === 2) {
+              moved = true;
+              fs.renameSync(l, away);
+              fs.mkdirSync(l);
+            }
+            return r;
+          };
+          await namespace.prepare();
+        } finally {
+          fsp.realpath = realpath;
+          if (moved) {
+            fs.rmSync(l, {recursive: true, force: true});
+            fs.renameSync(away, l);
+          }
+        }
+        const c = new FsBroker({name: 'm', mode, namespace, cwd: '/', report: () => {}});
+        try {
+          const root = namespace.roots.find((r) => r.host === d.cache);
+          const got = {moved, kept: root.real === d.cache, closed: root.closed === true,
+            mkdir: await answer(c.handle('mkdir', [d.cache, {recursive: true}])),
+            writeIn: await answer(c.handle('writeFile', [path.join(d.cache, 'w'), 'module', 'w', 0o666])),
+            inR2: fs.readdirSync(side)};
+          assert.deepStrictEqual(got, {moved: true, kept: true, closed: true, mkdir: refused, writeIn: refused, inR2: []});
+        } finally {
+          await c.closeAll();
+        }
+      });
+
+      // (a name the walk can't look at is taken where realpath puts it --
+      // as one Node's permission model refuses under --hardened -- or, where
+      // realpath can't say, as written; the walk stops at, or is led into, a
+      // name in a writable root that it didn't take as one of its names:
+      // kept too. Emulated, the looks refused only to the walk: W/d/cache a
+      // link to <base>/R2/side/cache at the system's look, a folder by the
+      // walk, put back after the start. With "realpath answers" the root
+      // X/cache, X -> W/d, X's lstat refused (ERR_ACCESS_DENIED) and its
+      // realpath giving W/d; with "taken as written" its realpath refused
+      // too, X/cache then found in W; with "in it" the root W/d/cache, W's
+      // own lstat refused. Past <base> taken as written (its lstat and
+      // realpath refused), the root W/d/cache, and W: with "missing" not
+      // there, with "not a folder" a file on its way (ENOTDIR), with
+      // "realpath refused" its realpath refused; with "a link" W declared
+      // by an operator's link <base>/Wl -> W, the root Wl/d/cache. W
+      // itself is not kept, but with "a link": declared through Wl past
+      // <base>, a name the walk can't look at, which the system followed --
+      // a folder granted by hand under node --permission by its link's
+      // spelling -- W is kept as written too)
+      it('a writable root whose walk stops at, or is led into, a writable root by a name it can\'t look at, the way changed before the walk: kept as written at start', async function() {
+        if (WIN) return this.skip();
+        const identity = require('../../lib/file-identity');
+        const no = mode === 'enforce' ? 'ENOENT' : 'EACCES';
+        const inWalk = () => /\bnamesOf\b/.test(new Error().stack);
+        const refuse = (code) => Promise.reject(Object.assign(new Error('refused'), {code}));
+        const got = {};
+        const want = {};
+        const shapes = ['realpath answers', 'taken as written', 'in it', 'past base: missing', 'past base: not a folder', 'past base: realpath refused',
+          'past base: a link'];
+        for (const how of shapes) {
+          const d = lay('absent');
+          const R2 = path.join(d.base, 'R2');
+          const side = path.join(R2, 'side');
+          const dd = path.join(d.W, 'd');
+          const at = path.join(dd, 'cache');
+          const away = path.join(dd, 'cache-moved');
+          fs.mkdirSync(path.join(side, 'cache'), {recursive: true});
+          fs.mkdirSync(dd);
+          fs.symlinkSync(path.join(side, 'cache'), at);
+          const X = path.join(d.base, 'X');
+          fs.symlinkSync(dd, X);
+          const viaX = how === 'realpath answers' || how === 'taken as written';
+          const Wl = path.join(d.base, 'Wl');
+          if (how === 'past base: a link') fs.symlinkSync(d.W, Wl);
+          const wHost = how === 'past base: a link' ? Wl : d.W;
+          const root = viaX ? path.join(X, 'cache') : path.join(wHost, 'd', 'cache');
+          const declared = [{path: wHost, access: 'rw'}, {path: R2, access: 'r'}, {path: root, access: 'rw'}];
+          const namespace = createNamespace({moduleRoot: d.app, dataDir: d.data, tmpDir: d.tmp, mode, declared, protectedPaths: []});
+          const {realpath} = fsp;
+          const {identStat} = identity;
+          // (what the walk is refused: {path: code} for its lstat, and for
+          // its realpath)
+          const look = {};
+          const real = {};
+          if (viaX) look[X] = 'ERR_ACCESS_DENIED';
+          if (how === 'taken as written') real[X] = 'ERR_ACCESS_DENIED';
+          if (how === 'in it') look[d.W] = 'EACCES';
+          if (how.startsWith('past base')) {
+            look[d.base] = 'ERR_ACCESS_DENIED';
+            real[d.base] = 'ERR_ACCESS_DENIED';
+          }
+          if (how === 'past base: missing') look[d.W] = 'ENOENT';
+          if (how === 'past base: not a folder') look[d.W] = 'ENOTDIR';
+          if (how === 'past base: realpath refused') real[d.W] = 'EACCES';
+          // (the shape's own stop: the look refused there, or with "a link"
+          // the link looked at; and every name a walk looked at, none of
+          // which may be past it, in W/d -- a walk that went on past its
+          // stop would look there)
+          const own = {'realpath answers': `look ${X}`, 'taken as written': `real ${X}`, 'in it': `look ${d.W}`, 'past base: missing': `look ${d.W}`,
+            'past base: not a folder': `look ${d.W}`, 'past base: realpath refused': `real ${d.W}`, 'past base: a link': `seen ${Wl}`}[how];
+          const fired = new Set();
+          const seen = [];
+          let asked = 0;
+          let moved = false;
+          try {
+            identity.identStat = (q, ...a) => {
+              if (inWalk()) {
+                seen.push(String(q));
+                fired.add(`seen ${q}`);
+              }
+              if (look[String(q)] == null || !inWalk()) return identStat(q, ...a);
+              fired.add(`look ${q}`);
+              return refuse(look[String(q)]);
+            };
+            // (the root's realpath, asked twice as above: the change follows
+            // the second)
+            fsp.realpath = async(q, ...a) => {
+              if (real[String(q)] != null && inWalk()) {
+                fired.add(`real ${q}`);
+                return refuse(real[String(q)]);
+              }
+              const r = await realpath(q, ...a);
+              if (String(q) === root && ++asked === 2) {
+                moved = true;
+                fs.renameSync(at, away);
+                fs.mkdirSync(at);
+              }
+              return r;
+            };
+            await namespace.prepare();
+          } finally {
+            Object.assign(fsp, {realpath});
+            identity.identStat = identStat;
+            if (moved) {
+              fs.rmdirSync(at);
+              fs.renameSync(away, at);
+            }
+          }
+          const c = new FsBroker({name: 'm', mode, namespace, cwd: '/', report: () => {}});
+          try {
+            const r = namespace.roots.find((x) => x.host === root);
+            const w = namespace.roots.find((x) => x.host === wHost);
+            const past = seen.filter((q) => [dd, path.join(Wl, 'd')].some((f) => q === f || q.startsWith(f + path.sep)));
+            got[how] = {stopped: fired.has(own), past, moved, kept: r.real === root, closed: r.closed === true, wClosed: w.closed === true,
+              writeIn: await answer(c.handle('writeFile', [path.join(root, 'w'), 'module', 'w', 0o666])),
+              inR2: fs.readdirSync(path.join(side, 'cache'))};
+            want[how] = {stopped: true, past: [], moved: true, kept: true, closed: true, wClosed: how === 'past base: a link', writeIn: no, inR2: []};
+          } finally {
+            await c.closeAll();
+          }
+        }
+        assert.deepStrictEqual(got, want);
+      });
+
+      // (a ".." past a name taken as written -- one the permission model
+      // refuses (--hardened), emulated: its lstat and realpath refused to
+      // the walk -- applies to wherever that name leads, which the walk
+      // can't know: an operator's link <base>/op -> A/../Bx, A an operator's
+      // link to W/d, and W/d the module's link to <base>/R2/side, R2
+      // read-only. The system places the root op/c, not there yet, in
+      // R2/Bx; a <base>/Bx there too, which A/.. read as text would reach.
+      // Kept as written: neither made nor written, nothing in R2)
+      it('a writable root not there yet whose way applies ".." past a name the walk can\'t look at: kept as written at start', async function() {
+        if (WIN) return this.skip();
+        const identity = require('../../lib/file-identity');
+        const no = mode === 'enforce' ? 'ENOENT' : 'EACCES';
+        const d = lay('absent');
+        const R2 = path.join(d.base, 'R2');
+        fs.mkdirSync(path.join(R2, 'side'), {recursive: true});
+        fs.mkdirSync(path.join(R2, 'Bx'));
+        fs.mkdirSync(path.join(d.base, 'Bx'));
+        const dd = path.join(d.W, 'd');
+        fs.symlinkSync(path.join(R2, 'side'), dd);
+        const A = path.join(d.base, 'A');
+        fs.symlinkSync(dd, A);
+        const op = path.join(d.base, 'op');
+        fs.symlinkSync('A/../Bx', op);
+        const root = path.join(op, 'c');
+        const declared = [{path: d.W, access: 'rw'}, {path: R2, access: 'r'}, {path: root, access: 'rw'}];
+        const namespace = createNamespace({moduleRoot: d.app, dataDir: d.data, tmpDir: d.tmp, mode, declared, protectedPaths: []});
+        const {realpath} = fsp;
+        const {identStat} = identity;
+        const inWalk = () => /\bnamesOf\b/.test(new Error().stack);
+        let stubbed = 0;
+        const refuse = () => { stubbed++; return Promise.reject(Object.assign(new Error('refused'), {code: 'ERR_ACCESS_DENIED'})); };
+        try {
+          identity.identStat = (q, ...a) => (String(q) === A && inWalk() ? refuse() : identStat(q, ...a));
+          fsp.realpath = (q, ...a) => (String(q) === A && inWalk() ? refuse() : realpath(q, ...a));
+          await namespace.prepare();
+        } finally {
+          fsp.realpath = realpath;
+          identity.identStat = identStat;
+        }
+        const c = new FsBroker({name: 'm', mode, namespace, cwd: '/', report: () => {}});
+        try {
+          const r = namespace.roots.find((x) => x.host === root);
+          const got = {stubbed: stubbed > 0, refusedAtStart: namespace.refusedAtStart, closed: r.closed === true,
+            mkdir: await answer(c.handle('mkdir', [root])),
+            writeIn: await answer(c.handle('writeFile', [path.join(root, 'w'), 'module', 'w', 0o666])),
+            inR2: fs.readdirSync(path.join(R2, 'Bx')), inBx: fs.readdirSync(path.join(d.base, 'Bx'))};
+          assert.deepStrictEqual(got, {stubbed: true, refusedAtStart: [], closed: true, mkdir: no, writeIn: no, inR2: [], inBx: []});
+        } finally {
+          await c.closeAll();
+        }
+      });
+
+      // (the same way for a read-only folder, outside every root the module
+      // can write: an operator's link <base>/op -> A/../Bx, A refused to the
+      // walk (ERR_ACCESS_DENIED, emulated) and an operator's link to
+      // <base>/far/near, the folder op/c in <base>/far/Bx; a <base>/Bx/c too,
+      // which A/.. read as text would reach. Where A leads is unknown to the
+      // walk, so where ".." goes is too: the spawn is refused under enforce,
+      // saying why; under audit it starts and says it)
+      it('a read-only folder whose way applies ".." past a name the walk can\'t look at: the spawn refused under enforce, said under audit', async function() {
+        if (WIN) return this.skip();
+        const identity = require('../../lib/file-identity');
+        const {createForWorker} = require('../../lib/fs-broker');
+        const base = fs.realpathSync(outTmp.mkdtemp('link-via-ro-'));
+        const mod = path.join(base, 'modules', 'mod');
+        const W = path.join(base, 'W');
+        fs.mkdirSync(mod, {recursive: true});
+        fs.mkdirSync(W);
+        fs.writeFileSync(path.join(mod, 'package.json'), '{"name": "m"}');
+        fs.mkdirSync(path.join(base, 'far', 'near'), {recursive: true});
+        fs.mkdirSync(path.join(base, 'far', 'Bx', 'c'), {recursive: true});
+        fs.mkdirSync(path.join(base, 'Bx', 'c'), {recursive: true});
+        const A = path.join(base, 'A');
+        fs.symlinkSync(path.join(base, 'far', 'near'), A);
+        fs.symlinkSync('A/../Bx', path.join(base, 'op'));
+        const ro = path.join(base, 'op', 'c');
+        const reason = `can't be checked, and its path may pass through a folder the module can write`;
+        const {realpath} = fsp;
+        const {identStat} = identity;
+        const inWalk = () => /\bnamesOf\b/.test(new Error().stack);
+        let stubbed = 0;
+        const refuse = () => { stubbed++; return Promise.reject(Object.assign(new Error('refused'), {code: 'ERR_ACCESS_DENIED'})); };
+        const said = [];
+        let fsb = null;
+        let threw = null;
+        try {
+          identity.identStat = (q, ...a) => (String(q) === A && inWalk() ? refuse() : identStat(q, ...a));
+          fsp.realpath = (q, ...a) => (String(q) === A && inWalk() ? refuse() : realpath(q, ...a));
+          fsb = await createForWorker({name: 'm', mode, modulePath: mod, declared: [{path: W, access: 'rw'}, {path: ro, access: 'r'}],
+            options: {moduleDataPath: path.join(base, 'store'), modulePath: path.join(base, 'modules')}, report: (rule, text) => said.push([rule, text])})
+            .catch((e) => { threw = e; return null; });
+        } finally {
+          fsp.realpath = realpath;
+          identity.identStat = identStat;
+        }
+        try {
+          const got = {stubbed: stubbed > 0, refused: threw == null ? null : [threw.code, threw.message],
+            said: said.filter(([rule]) => rule === 'declared'), readOnly: fsb == null ? null : fsb.namespace.roots.some((r) => r.host === ro && !r.writable)};
+          assert.deepStrictEqual(got, mode === 'enforce'
+            ? {stubbed: true, refused: ['MODULE_SANDBOX_REFUSED', `the declared folder ${ro} ${reason}`], said: [], readOnly: null}
+            : {stubbed: true, refused: null, said: [['declared', `${ro} (${reason}; refused under enforce)`]], readOnly: true});
+        } finally {
+          if (fsb != null) await fsb.bridge.close();
+        }
+      });
+
+      // (a root taken as written by the system's look -- its realpath
+      // failing, with "loop" a loop of links at W/d then (W/d -> e, W/e ->
+      // d), with "file" a file at W/d -- and restored before the walk,
+      // reached by an operator's link outside every writable root
+      // (<base>/op -> W/d): not kept, it follows no answer from that look;
+      // its place is its path as written, through a link, so a call
+      // through it answers as outside, and nothing is written anywhere)
+      it('a writable root taken as written at start, its way through a writable root restored before the walk: follows nothing, answers as outside', async function() {
+        if (WIN) return this.skip();
+        const got = {};
+        const want = {};
+        for (const [put, code] of [['loop', 'ELOOP'], ['file', 'ENOTDIR']]) {
+          const d = lay('absent');
+          const dd = path.join(d.W, 'd');
+          const e = path.join(d.W, 'e');
+          if (put === 'loop') {
+            fs.symlinkSync('e', dd);
+            fs.symlinkSync('d', e);
+          } else fs.writeFileSync(dd, 'a file');
+          const op = path.join(d.base, 'op');
+          fs.symlinkSync(dd, op);
+          const root = path.join(op, 'x');
+          const declared = [{path: d.W, access: 'rw'}, {path: root, access: 'rw'}];
+          const namespace = createNamespace({moduleRoot: d.app, dataDir: d.data, tmpDir: d.tmp, mode, declared, protectedPaths: []});
+          const {realpath} = fsp;
+          let asked = 0;
+          let failed = null;
+          try {
+            // (the root's place asked on its second realpath: the loop or
+            // the file then, restored as the look ends)
+            fsp.realpath = async(q, ...a) => {
+              if (String(q) !== root || ++asked !== 2) return realpath(q, ...a);
+              try { return await realpath(q, ...a); } catch (err) {
+                failed = err.code;
+                throw err;
+              } finally {
+                fs.unlinkSync(dd);
+                if (put === 'loop') fs.unlinkSync(e);
+                fs.mkdirSync(path.join(dd, 'x'), {recursive: true});
+              }
+            };
+            await namespace.prepare();
+          } finally {
+            fsp.realpath = realpath;
+          }
+          const c = new FsBroker({name: 'm', mode, namespace, cwd: '/', report: () => {}});
+          try {
+            const r = namespace.roots.find((x) => x.host === root);
+            got[put] = {failed, closed: r.closed === true,
+              writeIn: await answer(c.handle('writeFile', [path.join(root, 'w'), 'module', 'w', 0o666])),
+              inX: fs.readdirSync(path.join(dd, 'x')), inW: fs.readdirSync(d.W).sort(), inBase: fs.readdirSync(d.base).sort(),
+              // (W/d/x, the folder the way now leads to, is no root's, yet is
+              // held as a name on the way: busy. Over-refused, not a leak --
+              // a follow-up)
+              renameX: await answer(c.handle('rename', [path.join(dd, 'x'), path.join(dd, 'y')]))};
+            want[put] = {failed: code, closed: false, writeIn: mode === 'enforce' ? 'ENOENT' : 'EACCES', inX: [],
+              inW: ['d', 'l', 'real', 'via'], inBase: ['W', 'app', 'data', 'decl', 'op', 'tmp'], renameX: 'EBUSY'};
+          } finally {
+            await c.closeAll();
+          }
+        }
+        assert.deepStrictEqual(got, want);
+      });
+
+      // (the --hardened record places only the paths it holds, resolved
+      // before the server started: a root it doesn't hold is walked as
+      // anywhere, and a way moved before the walk keeps it -- emulated: the
+      // record holds the module's own folder, the root's realpath answers
+      // and the way is moved after its stat)
+      it('under the --hardened record, a writable root it doesn\'t hold, whose way is moved before the walk: kept as written at start', async function() {
+        if (WIN) return this.skip();
+        const known = require('../../lib/hardened-realpaths');
+        const was = {has: known.has, realpathSync: known.realpathSync};
+        const d = lay('absent');
+        const R2 = path.join(d.base, 'R2');
+        const side = path.join(R2, 'side');
+        fs.mkdirSync(path.join(side, 'cache'), {recursive: true});
+        fs.unlinkSync(path.join(d.W, 'l'));
+        fs.symlinkSync(side, path.join(d.W, 'l'));
+        const record = {[d.app]: d.app};
+        const declared = [{path: d.W, access: 'rw'}, {path: R2, access: 'r'}, {path: d.cache, access: 'rw'}];
+        const namespace = createNamespace({moduleRoot: d.app, dataDir: d.data, tmpDir: d.tmp, mode, declared, protectedPaths: []});
+        const stat = fsp.stat;
+        let moved = false;
+        let asked = 0;
+        try {
+          known.has = (q) => Object.prototype.hasOwnProperty.call(record, q);
+          known.realpathSync = (q) => { asked++; return record[q]; };
+          fsp.stat = async(q, ...a) => {
+            const r = await stat(q, ...a);
+            if (!moved && String(q) === d.cache) {
+              moved = true;
+              fs.renameSync(path.join(d.W, 'l'), path.join(d.W, 'l-moved'));
+            }
+            return r;
+          };
+          await namespace.prepare();
+        } finally {
+          fsp.stat = stat;
+          Object.assign(known, was);
+        }
+        const c = new FsBroker({name: 'm', mode, namespace, cwd: '/', report: () => {}});
+        try {
+          const root = namespace.roots.find((r) => r.host === d.cache);
+          const got = {asked: asked > 0, moved, kept: root.real === d.cache, closed: root.closed === true,
+            writeIn: await answer(c.handle('writeFile', [path.join(d.cache, 'w'), 'module', 'w', 0o666])),
+            written: fs.readdirSync(path.join(side, 'cache'))};
+          assert.deepStrictEqual(got, {asked: true, moved: true, kept: true, closed: true, writeIn: mode === 'enforce' ? 'ENOENT' : 'EACCES', written: []});
+        } finally {
+          await c.closeAll();
+        }
+      });
+
+      // (a root the --hardened record holds is placed by it, and its way is
+      // looked at only by the link rule: past a link in a writable root, a
+      // name missing keeps it -- emulated: the record gives W/l/cache ->
+      // <base>/R2/side/cache, gone by the start)
+      it('under the --hardened record, a writable root it holds, whose way past a link in a writable root has a name missing at start: kept as written', async function() {
+        if (WIN) return this.skip();
+        const known = require('../../lib/hardened-realpaths');
+        const was = {has: known.has, realpathSync: known.realpathSync};
+        const d = lay('absent');
+        const R2 = path.join(d.base, 'R2');
+        const side = path.join(R2, 'side');
+        fs.mkdirSync(side, {recursive: true});
+        fs.unlinkSync(path.join(d.W, 'l'));
+        fs.symlinkSync(side, path.join(d.W, 'l'));
+        const record = {[d.app]: d.app, [d.cache]: path.join(side, 'cache')};
+        const declared = [{path: d.W, access: 'rw'}, {path: R2, access: 'r'}, {path: d.cache, access: 'rw'}];
+        const namespace = createNamespace({moduleRoot: d.app, dataDir: d.data, tmpDir: d.tmp, mode, declared, protectedPaths: []});
+        let asked = 0;
+        try {
+          known.has = (q) => Object.prototype.hasOwnProperty.call(record, q);
+          known.realpathSync = (q) => { if (q === d.cache) asked++; return record[q]; };
+          await namespace.prepare();
+        } finally {
+          Object.assign(known, was);
+        }
+        const c = new FsBroker({name: 'm', mode, namespace, cwd: '/', report: () => {}});
+        try {
+          const root = namespace.roots.find((r) => r.host === d.cache);
+          const refused = mode === 'enforce' ? 'ENOENT' : 'EACCES';
+          const got = {asked: asked > 0, kept: root.real === d.cache, closed: root.closed === true,
+            mkdir: await answer(c.handle('mkdir', [d.cache, {recursive: true}])),
+            writeIn: await answer(c.handle('writeFile', [path.join(d.cache, 'w'), 'module', 'w', 0o666])),
+            inR2: fs.readdirSync(side)};
+          assert.deepStrictEqual(got, {asked: true, kept: true, closed: true, mkdir: refused, writeIn: refused, inR2: []});
+        } finally {
+          await c.closeAll();
+        }
+      });
+
+      // (no link in a writable root on the way, and the walk stopped with
+      // names left it couldn't see past, which the system's look followed:
+      // an operator's link the walk doesn't follow -- a share's link on
+      // Windows, whose target is in a form the walk doesn't read --,
+      // emulated by its readlink refused; or a name of the operator's the
+      // walk can't look at at all, its lstat and realpath refused; or the
+      // root's stat failing otherwise than "not there", emulated: kept as
+      // written, nothing written where the link leads)
+      it('a writable root whose walk stops at a name it can\'t see past, or whose stat fails otherwise than not there, where the system found it elsewhere than as written: kept as written at start', async function() {
+        if (WIN) return this.skip();
+        const got = {};
+        const no = mode === 'enforce' ? 'ENOENT' : 'EACCES';
+        const identity = require('../../lib/file-identity');
+        const hows = ['operator link not followed', 'operator name unlooked', 'stat refused'];
+        for (const how of hows) {
+          const d = lay('absent');
+          fs.mkdirSync(path.join(d.decl, 'cache'));
+          const op = path.join(d.base, 'op');
+          fs.symlinkSync(d.decl, op);
+          const root = path.join(op, 'cache');
+          const declared = [{path: d.W, access: 'rw'}, {path: root, access: 'rw'}];
+          const namespace = createNamespace({moduleRoot: d.app, dataDir: d.data, tmpDir: d.tmp, mode, declared, protectedPaths: []});
+          const {readlink, stat, realpath} = fsp;
+          const {identStat} = identity;
+          const inWalk = () => /\bnamesOf\b/.test(new Error().stack);
+          let stubbed = 0;
+          const refuse = () => { stubbed++; return Promise.reject(Object.assign(new Error('refused'), {code: 'EACCES'})); };
+          try {
+            if (how === 'operator link not followed') fsp.readlink = (q, ...a) => (String(q) === op ? refuse() : readlink(q, ...a));
+            else if (how === 'operator name unlooked') {
+              identity.identStat = (q, ...a) => (String(q) === op && inWalk() ? refuse() : identStat(q, ...a));
+              fsp.realpath = (q, ...a) => (String(q) === op && inWalk() ? refuse() : realpath(q, ...a));
+            } else fsp.stat = (q, ...a) => (String(q) === root ? refuse() : stat(q, ...a));
+            await namespace.prepare();
+          } finally {
+            Object.assign(fsp, {readlink, stat, realpath});
+            identity.identStat = identStat;
+          }
+          const c = new FsBroker({name: 'm', mode, namespace, cwd: '/', report: () => {}});
+          try {
+            const r = namespace.roots.find((x) => x.host === root);
+            got[how] = {stubbed: stubbed > 0, closed: r.closed === true,
+              writeIn: await answer(c.handle('writeFile', [path.join(root, 'w'), 'module', 'w', 0o666])),
+              inDecl: fs.readdirSync(path.join(d.decl, 'cache'))};
+          } finally {
+            await c.closeAll();
+          }
+        }
+        assert.deepStrictEqual(got, Object.fromEntries(hows.map((h) => [h, {stubbed: true, closed: true, writeIn: no, inDecl: []}])));
+      });
+
+      // (on Windows, a link to a share -- the runner's own admin share of
+      // its system drive, \\localhost\C$ -- a target in a form the walk
+      // doesn't follow: the system follows it, the walk stops there, so a
+      // writable root past it is kept as written, nothing written where it
+      // leads. Declared by the share's own path instead, with no link on its
+      // way, it is placed and written; and one declared in another case
+      // than its folders', which the system's look gives in theirs, is
+      // placed and written too: the case alone keeps nothing)
+      it('on Windows, a writable root past a link to a share is kept as written at start; one declared by the share\'s own path, or in another case, is written', async function() {
+        if (!WIN) return this.skip();
+        const no = mode === 'enforce' ? 'ENOENT' : 'EACCES';
+        const base = fs.realpathSync(tmp.mkdtemp('via-share-'));
+        const d = {app: path.join(base, 'app'), data: path.join(base, 'data'), tmp: path.join(base, 'tmp'), decl: path.join(base, 'decl')};
+        Object.values(d).forEach((x) => fs.mkdirSync(x));
+        for (const n of ['a', 'b', 'c']) fs.mkdirSync(path.join(d.decl, n));
+        // (C:\x\y as the share gives it: \\localhost\C$\x\y)
+        const share = path.win32.join('\\\\localhost', `${base[0]}$`, base.slice(2));
+        assert.ok(fs.existsSync(path.join(share, 'decl')), `the admin share isn't reachable here: ${share}`);
+        const nas = path.join(base, 'nas');
+        fs.symlinkSync(path.join(share, 'decl'), nas, 'dir');
+        const via = path.join(nas, 'a');
+        const unc = path.join(share, 'decl', 'b');
+        const cased = path.join(base, 'DECL', 'c');
+        const declared = [via, unc, cased].map((x) => ({path: x, access: 'rw'}));
+        const namespace = createNamespace({moduleRoot: d.app, dataDir: d.data, tmpDir: d.tmp, mode, declared, protectedPaths: []});
+        await namespace.prepare();
+        const c = new FsBroker({name: 'm', mode, namespace, cwd: '/', report: () => {}});
+        try {
+          const got = {};
+          for (const [k, root, n] of [['via', via, 'a'], ['unc', unc, 'b'], ['cased', cased, 'c']]) {
+            const r = namespace.roots.find((x) => x.host === root);
+            got[k] = {refused: namespace.refusedAtStart.filter((x) => x.path === root).length, closed: r != null && r.closed === true,
+              writeIn: await answer(c.handle('writeFile', [path.join(root, 'w'), 'module', 'w', 0o666])),
+              there: fs.readdirSync(path.join(d.decl, n))};
+          }
+          assert.deepStrictEqual(got, {via: {refused: 0, closed: true, writeIn: no, there: []},
+            unc: {refused: 0, closed: false, writeIn: 'ok', there: ['w']}, cased: {refused: 0, closed: false, writeIn: 'ok', there: ['w']}});
+        } finally {
+          await c.closeAll();
+        }
+      });
+
+      // (W/d/cache, at its place to the system, nothing on its way changed:
+      // its walk is refused <base> (ERR_ACCESS_DENIED, the permission model
+      // emulated), takes it as written, and stops at W -- missing to it, or
+      // its realpath refused -- having passed no name in W. Where it
+      // stopped, the module could have changed the way since the system's
+      // look: kept, though the system found it as written; W itself isn't)
+      it('a writable root at its place, whose walk is led into a writable root by a name it can\'t look at and stops there: kept as written at start', async function() {
+        if (WIN) return this.skip();
+        const got = {};
+        const no = mode === 'enforce' ? 'ENOENT' : 'EACCES';
+        const identity = require('../../lib/file-identity');
+        const hows = ['missing to the walk', 'realpath refused'];
+        for (const how of hows) {
+          const d = lay('absent');
+          const root = path.join(d.W, 'd', 'cache');
+          fs.mkdirSync(root, {recursive: true});
+          const declared = [{path: d.W, access: 'rw'}, {path: root, access: 'rw'}];
+          const namespace = createNamespace({moduleRoot: d.app, dataDir: d.data, tmpDir: d.tmp, mode, declared, protectedPaths: []});
+          const {realpath} = fsp;
+          const {identStat} = identity;
+          const inWalk = () => /\bnamesOf\b/.test(new Error().stack);
+          const fired = new Set();
+          const refuse = (q, code) => { fired.add(`${code} ${q}`); return Promise.reject(Object.assign(new Error('refused'), {code})); };
+          try {
+            identity.identStat = (q, ...a) => {
+              if (inWalk() && String(q) === d.base) return refuse(q, 'ERR_ACCESS_DENIED');
+              if (inWalk() && String(q) === d.W && how === 'missing to the walk') return refuse(q, 'ENOENT');
+              return identStat(q, ...a);
+            };
+            fsp.realpath = (q, ...a) => {
+              if (inWalk() && String(q) === d.base) return refuse(q, 'ERR_ACCESS_DENIED');
+              if (inWalk() && String(q) === d.W && how === 'realpath refused') return refuse(q, 'EACCES');
+              return realpath(q, ...a);
+            };
+            await namespace.prepare();
+          } finally {
+            fsp.realpath = realpath;
+            identity.identStat = identStat;
+          }
+          const c = new FsBroker({name: 'm', mode, namespace, cwd: '/', report: () => {}});
+          try {
+            const r = namespace.roots.find((x) => x.host === root);
+            const w = namespace.roots.find((x) => x.host === d.W);
+            got[how] = {stopped: fired.has(how === 'missing to the walk' ? `ENOENT ${d.W}` : `EACCES ${d.W}`), real: r.real === root,
+              closed: r.closed === true, wClosed: w.closed === true,
+              writeIn: await answer(c.handle('writeFile', [path.join(root, 'w'), 'module', 'w', 0o666])),
+              inRoot: fs.readdirSync(root)};
+          } finally {
+            await c.closeAll();
+          }
+        }
+        assert.deepStrictEqual(got, Object.fromEntries(hows.map((h) => [h, {stopped: true, real: true, closed: true, wClosed: false, writeIn: no, inRoot: []}])));
+      });
+
+      // (the same stops where the system found the root at its path as
+      // written, no link on its way: nothing past them it could follow
+      // that the walk couldn't; opens as before, not kept)
+      it('a writable root whose walk stops at a name it can\'t look at, or whose stat fails otherwise than not there, found by the system as written: not kept', async function() {
+        if (WIN) return this.skip();
+        const got = {};
+        const identity = require('../../lib/file-identity');
+        const hows = ['name unlooked', 'stat refused'];
+        for (const how of hows) {
+          const d = lay('absent');
+          const root = path.join(d.decl, 'cache');
+          fs.mkdirSync(root);
+          const declared = [{path: d.W, access: 'rw'}, {path: root, access: 'rw'}];
+          const namespace = createNamespace({moduleRoot: d.app, dataDir: d.data, tmpDir: d.tmp, mode, declared, protectedPaths: []});
+          const {stat, realpath} = fsp;
+          const {identStat} = identity;
+          const inWalk = () => /\bnamesOf\b/.test(new Error().stack);
+          let stubbed = 0;
+          const refuse = () => { stubbed++; return Promise.reject(Object.assign(new Error('refused'), {code: 'EACCES'})); };
+          try {
+            if (how === 'name unlooked') {
+              identity.identStat = (q, ...a) => (String(q) === d.decl && inWalk() ? refuse() : identStat(q, ...a));
+              fsp.realpath = (q, ...a) => (String(q) === d.decl && inWalk() ? refuse() : realpath(q, ...a));
+            } else fsp.stat = (q, ...a) => (String(q) === root ? refuse() : stat(q, ...a));
+            await namespace.prepare();
+          } finally {
+            Object.assign(fsp, {stat, realpath});
+            identity.identStat = identStat;
+          }
+          const r = namespace.roots.find((x) => x.host === root);
+          got[how] = {stubbed: stubbed > 0, closed: r.closed === true, real: r.real === root};
+        }
+        assert.deepStrictEqual(got, Object.fromEntries(hows.map((h) => [h, {stubbed: true, closed: false, real: true}])));
+      });
+
+      // (a writable root not there at start, with no link and no ".." on its
+      // way: not kept -- made after the start, it is written as any root)
+      it('a writable root not there at start, with no link on its way, is made and written after the start', async() => {
+        const d = lay('absent');
+        const plain = path.join(d.base, 'plain', 'cache');
+        fs.mkdirSync(path.dirname(plain));
+        const declared = [{path: d.W, access: 'rw'}, {path: plain, access: 'rw'}];
+        const namespace = createNamespace({moduleRoot: d.app, dataDir: d.data, tmpDir: d.tmp, mode, declared, protectedPaths: []});
+        await namespace.prepare();
+        const c = new FsBroker({name: 'm', mode, namespace, cwd: '/', report: () => {}});
+        try {
+          const root = namespace.roots.find((r) => r.host === plain);
+          const got = {closed: root.closed === true, before: await answer(c.handle('stat', [plain]))};
+          fs.mkdirSync(plain);
+          got.writeIn = await answer(c.handle('writeFile', [path.join(plain, 'w'), 'module', 'w', 0o666]));
+          got.read = await c.handle('readFile', [path.join(plain, 'w'), 'r']).then((x) => String(x), (e) => e.code);
+          got.onDisk = fs.readFileSync(path.join(plain, 'w'), 'utf8');
+          assert.deepStrictEqual(got, {closed: false, before: 'ENOENT', writeIn: 'ok', read: 'module', onDisk: 'module'});
+        } finally {
+          await c.closeAll();
+        }
+      });
+
+      // (a writable root not there at start, declared through an operator's
+      // link to a writable root (<base>/Wl -> W, the root Wl/sub): the walk
+      // stops at its first missing name, W/sub, in a folder the module can
+      // write, the very place the system chose: not kept -- made after the
+      // start, it is written as any root)
+      it('a writable root not there at start, declared through an operator\'s link to a writable root, its missing name where the system places it: made and written after the start', async() => {
+        const d = lay('absent');
+        const Wl = path.join(d.base, 'Wl');
+        fs.symlinkSync(d.W, Wl);
+        const root = path.join(Wl, 'sub');
+        const declared = [{path: d.W, access: 'rw'}, {path: root, access: 'rw'}];
+        const namespace = createNamespace({moduleRoot: d.app, dataDir: d.data, tmpDir: d.tmp, mode, declared, protectedPaths: []});
+        await namespace.prepare();
+        const c = new FsBroker({name: 'm', mode, namespace, cwd: '/', report: () => {}});
+        try {
+          const r = namespace.roots.find((x) => x.host === root);
+          const got = {closed: r.closed === true, placed: r.real === path.join(d.W, 'sub'), before: await answer(c.handle('stat', [root]))};
+          got.mkdir = await answer(c.handle('mkdir', [root]));
+          got.writeIn = await answer(c.handle('writeFile', [path.join(root, 'w'), 'module', 'w', 0o666]));
+          got.onDisk = fs.readFileSync(path.join(d.W, 'sub', 'w'), 'utf8');
+          assert.deepStrictEqual(got, {closed: false, placed: true, before: 'ENOENT', mkdir: 'ok', writeIn: 'ok', onDisk: 'module'});
+        } finally {
+          await c.closeAll();
+        }
+      });
+
+      // (a way past a link in a writable root that can't be read to its end
+      // in other ways than a name missing: a link that can't be read -- its
+      // readlink refused, emulated --, a loop of links, a file on the way;
+      // and a ".." in a later link's text, or in an absolute target. Each
+      // kept as written, one answer)
+      it('a writable root whose way past a link in a writable root can\'t be read to its end, or has a ".." in a later or absolute target: kept as written at start', async function() {
+        if (WIN) return this.skip();
+        const refused = mode === 'enforce' ? 'ENOENT' : 'EACCES';
+        const got = {};
+        const want = {};
+        for (const shape of ['unreadable link', 'loop', 'file', 'later link', 'absolute']) {
+          const d = lay('absent');
+          const R2 = path.join(d.base, 'R2');
+          fs.mkdirSync(path.join(R2, 'side', 'cache'), {recursive: true});
+          fs.writeFileSync(path.join(R2, 'f'), 'a file');
+          fs.mkdirSync(path.join(d.decl, 'cache'));
+          fs.mkdirSync(path.join(d.base, 'X'));
+          fs.symlinkSync('../decl', path.join(d.base, 'X', 'm'));
+          fs.unlinkSync(path.join(d.W, 'l'));
+          const target = {'unreadable link': path.join(R2, 'side'), loop: 'l2', file: path.join(R2, 'f'),
+            'later link': path.join(d.base, 'X', 'm'), absolute: `${d.base}/X/../decl`}[shape];
+          fs.symlinkSync(target, path.join(d.W, 'l'));
+          if (shape === 'loop') fs.symlinkSync('l', path.join(d.W, 'l2'));
+          const declared = [{path: d.W, access: 'rw'}, {path: R2, access: 'r'}, {path: d.decl, access: 'rw'}, {path: d.cache, access: 'rw'}];
+          const namespace = createNamespace({moduleRoot: d.app, dataDir: d.data, tmpDir: d.tmp, mode, declared, protectedPaths: []});
+          const readlink = fsp.readlink;
+          let refusedRead = 0;
+          try {
+            if (shape === 'unreadable link') {
+              fsp.readlink = (q, ...a) => (String(q) === path.join(d.W, 'l') ? (refusedRead++, Promise.reject(Object.assign(new Error('refused'), {code: 'EACCES'}))) : readlink(q, ...a));
+            }
+            await namespace.prepare();
+          } finally {
+            fsp.readlink = readlink;
+          }
+          const c = new FsBroker({name: 'm', mode, namespace, cwd: '/', report: () => {}});
+          try {
+            const root = namespace.roots.find((r) => r.host === d.cache);
+            got[shape] = {kept: root.real === d.cache, closed: root.closed === true,
+              stat: await answer(c.handle('stat', [d.cache])),
+              statIn: await answer(c.handle('stat', [path.join(d.cache, 'f')])),
+              writeIn: await answer(c.handle('writeFile', [path.join(d.cache, 'w'), 'module', 'w', 0o666])),
+              written: fs.readdirSync(path.join(R2, 'side', 'cache')).concat(fs.readdirSync(path.join(d.decl, 'cache'))),
+              readlinkRefused: shape === 'unreadable link' ? refusedRead > 0 : null};
+            want[shape] = {kept: true, closed: true, stat: 'ENOENT', statIn: 'ENOENT', writeIn: refused, written: [], readlinkRefused: shape === 'unreadable link' ? true : null};
+          } finally {
+            await c.closeAll();
+          }
         }
         assert.deepStrictEqual(got, want);
       });
