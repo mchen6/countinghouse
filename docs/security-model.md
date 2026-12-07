@@ -685,6 +685,18 @@ where it is the other's; two starting at the same time can both be refused.
 Which code is a module's own is decided by the folder it starts from, never
 by its name.
 
+A module's data folder, and a session's folder under it, can't be, hold, or
+be inside the folder of a module installed in a `--modulePath` folder (one
+that holds a `package.json`, loaded or not), a `--loadModule` directory, or
+the code of another module the runtime knows, nor be or hold a
+`--modulePath` folder, by its real path or as given: such a
+module doesn't start, in every mode but `off` (a module started in a worker;
+`MODULE_SANDBOX_REFUSED`), before anything is made in its data folder; nor
+does one whose real path can't be read, nor any while a folder in
+`--modulePath`, or the folder of a module the runtime knows, can't be read.
+A `--moduleDataPath` beside the modules in a `--modulePath` folder is
+unchanged.
+
 Nor can a writable declared path hold a name on a path countinghouse runs
 through:
 
