@@ -123,6 +123,7 @@ one) as well as the ports it binds.
 | `test/fs-broker/45-write-positions.js` | 9731 |
 | `test/fs-broker/46-private-home.js` | 9860 |
 | `test/fs-broker/47-file-url-strings.js` | 9861–9862 |
+| `test/fs-broker/55-ungranted-declared-roots.js` | 9770 |
 | `test/job-control/test001.js` | 9527 |
 | `test/load-module/test001.js` | 9527 |
 | `test/load-module/test002.js` | 9527 |
