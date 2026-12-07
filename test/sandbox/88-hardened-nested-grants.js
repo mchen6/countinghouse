@@ -139,9 +139,12 @@ describe('sandbox 88: --hardened drops a grant inside another of its kind', func
       for (const d of ['modules', 'data']) fs.mkdirSync(path.join(x, d));
       const flags = hardened.permissionFlags({modulePath: path.join(x, 'modules'), moduleDataPath: path.join(x, 'data'), authProvider: 'sqlite', authConfigPath: path.join(keys, 'auth.sqlite3'),
         deviceConfigPath: path.join(keys, 'devices')}, INSTALL, x);
-      assert.ok(reads(flags).includes(keys), flags.join(' '));
-      assert.ok(!reads(flags).includes(path.join(keys, 'devices')), flags.join(' '));
-      assert.ok(writes(flags).includes(keys), flags.join(' '));
+      // (by its real path: the grant is the folder checked; on Windows as
+      // given, where the store is refused under --hardened)
+      const real = WIN ? keys : fs.realpathSync.native(keys);
+      assert.ok(reads(flags).includes(real), flags.join(' '));
+      assert.ok(!reads(flags).includes(path.join(keys, 'devices')) && !reads(flags).includes(path.join(real, 'devices')), flags.join(' '));
+      assert.ok(writes(flags).includes(real), flags.join(' '));
       assert.ok(!nestedFirst(reads(flags)) && !nestedFirst(writes(flags)), flags.join(' '));
       const probe = hardened.probeGrants(flags);
       assert.strictEqual(probe.ok, true, JSON.stringify(probe));
@@ -264,6 +267,35 @@ describe('sandbox 88: --hardened drops a grant inside another of its kind', func
       fs.rmdirSync(path.join(base, 'keys', 'store'));
       dirLink(path.join(base, 'data'), path.join(base, 'keys', 'l'));
       refusedAs(folder(options, install), 'holds a link');
+    });
+
+    it('named through a link: granted by its real path, never the link, and the database handed over by that path', () => {
+      const {options, install} = layout();
+      dirLink(path.join(base, 'keys'), path.join(base, 'keys-link'));
+      const real = fs.realpathSync.native(path.join(base, 'keys'));
+      const out = {};
+      const flags = hardened.permissionFlags(Object.assign({}, options, {authConfigPath: path.join(base, 'keys-link', 'auth.sqlite3')}), install, base, undefined, out);
+      // (on Windows nothing is handed over and the store is refused under
+      // --hardened: the grant stays as given)
+      const granted = WIN ? path.join(base, 'keys-link') : real;
+      // (a grant by the link's name would follow it wherever it pointed later)
+      for (const list of [reads(flags), writes(flags)]) {
+        assert.ok(list.includes(granted) && (WIN || !list.includes(path.join(base, 'keys-link'))), flags.join(' '));
+      }
+      assert.strictEqual(out.keyDatabase, WIN ? undefined : path.join(real, 'auth.sqlite3'));
+    });
+
+    (WIN ? it : it.skip)('on Windows, under the grants --hardened gives, the server refuses the store first: its access list can\'t be read', () => {
+      layout();
+      const db = path.join(base, 'keys', 'auth.sqlite3');
+      fs.writeFileSync(db, '');
+      // (the grant as given there: nothing is handed over on Windows)
+      const flags = hardened.permissionFlags({modulePath: path.join(base, 'modules'), moduleDataPath: path.join(base, 'data'), authProvider: 'sqlite', authConfigPath: db}, INSTALL, base);
+      assert.ok(writes(flags).includes(path.join(base, 'keys')), flags.join(' '));
+      const r = require('child_process').spawnSync(process.execPath, flags.concat(['-e',
+        `process.stdout.write(String(require(${JSON.stringify(path.join(INSTALL, 'lib', 'auth', 'private-store'))}).preparedStore(${JSON.stringify(db)}, 'the sqlite auth database')))`]),
+      {encoding: 'utf8', timeout: 20000});
+      assert.match(r.stdout, /permissions cannot be checked under --hardened on Windows/, `${r.stdout}\n${r.stderr}`);
     });
 
     it('inside a module folder it is granted, as the settings file\'s folder is', () => {

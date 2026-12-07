@@ -349,6 +349,15 @@ if (process.permission != null) {
       require('path').basename(handedSettingsFile) === require('path').basename(options.settingsFile)) {
     options.settingsFile = handedSettingsFile;
   }
+  // The sqlite key database likewise, by the real path of the folder its
+  // parent checked and granted (lib/hardened-launch.js permissionFlags):
+  // before the provider opens it. Only a path given (the default is in the
+  // working folder, a real path already: no --authConfigPath is made up)
+  var handedSqliteStore = require('./lib/hardened-realpaths').sqliteStore();
+  if (options.hardened === true && options.authProvider === 'sqlite' && options.authConfigPath != null && handedSqliteStore != null && typeof(handedSqliteStore.path) === 'string' &&
+      require('path').basename(handedSqliteStore.path) === require('path').basename(require('./lib/auth/auth-file-defaults').authConfigPathOf(options, process.cwd()))) {
+    options.authConfigPath = handedSqliteStore.path;
+  }
 }
 // Under the permission model without that hand-over (node --permission by
 // hand, not --hardened): the links the install is reached through cannot be
@@ -556,6 +565,10 @@ if (options.hardened === true && process.permission == null) {
     console.error(e.refusal);
     process.exit(2);
   }
+  // The sqlite key database by the real path of the folder granted, from
+  // here on: what is resolved, walked for links, checked and handed over
+  // below (the child takes it from the hand-over, above); only a path given
+  if (hardenedGranted.keyDatabase != null && options.authConfigPath != null) options.authConfigPath = hardenedGranted.keyDatabase;
   hardenedLaunch.precompute(options, __dirname, realpathRecorder);
   // Skipped: what the parent resolved, and what those resolved to (the child
   // receives a real path as an answer; it never resolves one again).

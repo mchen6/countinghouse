@@ -140,6 +140,14 @@ describe('auth 71: under --hardened the sqlite store\'s folders are checked befo
       assert.deepStrictEqual(seen, ['module_identities', 'user_devices', 'users'], 'the server\'s schema');
     });
 
+    it('starts under --hardened with the database named through a link to its folder: the server opens it by the folder\'s real path', async () => {
+      const dir = privateDir();
+      const link = path.join(path.dirname(dir), 'keys-link');
+      fs.symlinkSync(dir, link);
+      server = await startServer(testPort(9885), ['--workerThread', '--hardened', '--authProvider', 'sqlite', '--authConfigPath', path.join(link, 'auth.sqlite3')], {cwd: dir});
+      assert.deepStrictEqual(await tables(sqlite3, path.join(dir, 'auth.sqlite3')), ['module_identities', 'user_devices', 'users'], 'the server\'s schema');
+    });
+
     it('under the permission model without the parent\'s word refuses to start, naming the fix', async () => {
       const dir = privateDir();
       server = await startServer(testPort(9881), ['--workerThread', '--authProvider', 'sqlite'],
