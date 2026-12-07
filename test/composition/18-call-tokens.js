@@ -424,12 +424,23 @@ describe('composition 18: the token store and the peer path\'s checks (unit)', f
   // (the process's one auth provider, if this file builds it, makes its demo auth.json in the run's own file (root-auth), never the repository root. Built here, before the tests' setOptions, which put
   // authConfigPath back to none; the options put back after)
   let keptOptions = null;
+  // The identity refill throttle's clock, the describe's own: a timer it
+  // arms is held, never fired, so no refill one row queues (the broker's
+  // channel re-checks queue them) starts in a later row
+  let identityKept = null;
+  const heldRefillTimers = [];
   before(() => {
     keptOptions = require('../helpers/options-scope').snapshot();
     cli.authConfigPath = ownAuthConfigPath();
     require('../../lib/auth').getAuthProvider();
+    identityKept = require('../../lib/identity').stateForTests();
+    identityKept.restore();
+    identityKept.setClock({now: () => Date.now(), setTimeout: (fn) => { heldRefillTimers.push(fn); return null; }});
   });
-  after(() => require('../helpers/options-scope').restore(keptOptions));
+  after(() => {
+    require('../helpers/options-scope').restore(keptOptions);
+    identityKept.restore();
+  });
   const CHUtil = require('../../lib/countinghouse-util');
   const LOG = require('../../lib/logger');
   require('../../lib/logger').createLogger();
@@ -559,7 +570,8 @@ describe('composition 18: the token store and the peer path\'s checks (unit)', f
     const served = (msgID) => { const r = replyTo(msgID); return r != null && !refused(r) && typeof(r.token) === 'string'; };
 
     beforeEach(() => {
-      cli.setOptions({workerThread: true, mcpToolCallCost: 1});
+      // (no re-check timer left behind: a broker built here re-checks only when a row asks it)
+      cli.setOptions({workerThread: true, mcpToolCallCost: 1, peerChannelAuthRecheckSeconds: 0});
       savedCi = CHUtil.ci;
       billed = [];
       CHUtil.ci = {recordCall: (key, tool, cost, cb) => { billed.push(key); cb(null, {charged: cost, balance: 99}); }};
@@ -1948,6 +1960,28 @@ describe('composition 18: the token store and the peer path\'s checks (unit)', f
       }
     });
 
+    // a broker these rows build re-checks its grants only when a row asks it:
+    // a timer's re-check would read the identity provider in a later row
+    it('(C-meter-keys-3) a broker built for these rows runs no re-check timer', () => {
+      assert.strictEqual(cli.peerChannelAuthRecheckSeconds, 0);
+    });
+
+    // a refill a row queues (the broker's re-checks queue them) waits on the
+    // describe's held clock: never a real timer that starts it in a later row
+    it('(C-meter-keys-3) a refill queued in these rows waits on the held clock, never on a real timer', async () => {
+      const identity = require('../../lib/identity');
+      const saved = identity.stateForTests();
+      try {
+        saved.restore();   // (from a settled queue)
+        const before = heldRefillTimers.length;
+        identity.freshRefill(require('../../lib/auth').getAuthProvider()).catch(() => {});
+        await new Promise((r) => setImmediate(r));
+        assert.strictEqual(heldRefillTimers.length, before + 1, 'its throttle armed a timer of its own');
+      } finally {
+        saved.restore();   // (its queue emptied: the refill held here is no later row's)
+      }
+    });
+
     // C-meter-keys-3 (B-meter-keys (2)'s rule applied to channels): a grant
     // record names the caller by id, so the caller's key is made known to the
     // identity index first -- a key the provider lists but the index doesn't
@@ -1977,11 +2011,14 @@ describe('composition 18: the token store and the peer path\'s checks (unit)', f
       const until = async (f) => { for (let i = 0; i < 400 && !f(); i++) await sleep(5); return f(); };
       try {
         // An earlier row's refill still queued behind its throttle (the
-        // broker's channel re-checks queue one on the real clock, through
-        // this same provider): held here, its timer never fired
-        saved.setClock({now: () => Date.now(), setTimeout: () => null});
+        // broker's channel re-checks queue one, through this same provider):
+        // its timer held here, never fired
+        saved.restore();   // (from a settled queue, so the held clock is the one it arms on)
+        const held = [];
+        saved.setClock({now: () => Date.now(), setTimeout: (fn) => { held.push(fn); return null; }});
         identity.freshRefill(provider).catch(() => {});
         await new Promise((r) => setImmediate(r));
+        assert.strictEqual(held.length, 1, 'the earlier refill waits on its throttle');
         // the state put back as it was taken, its refill queue emptied: no
         // refill an earlier row left waiting is this row's
         saved.restore();
@@ -3124,12 +3161,16 @@ describe('composition 18: the token store and the peer path\'s checks (unit)', f
       // another row's token, dropped while this run is held (as the store's
       // sweep drops expired ones, on the real clock)
       const other = tokens().issue(ENTRY(17));
-      DeviceManager.prototype.invokeJobs.call(dm, dev, 'd-h17', 'svc', 'act', {}, 'job-h17', (err) => answered.push(err && err.code), {ownerKey: `owner-${hex()}`}, () => gaveUp);
-      gaveUp = true;
-      tokens().drop(other);
-      dm.verificationPass(null);
-      await turns();
-      await turns();
+      try {
+        DeviceManager.prototype.invokeJobs.call(dm, dev, 'd-h17', 'svc', 'act', {}, 'job-h17', (err) => answered.push(err && err.code), {ownerKey: `owner-${hex()}`}, () => gaveUp);
+        gaveUp = true;
+        tokens().drop(other);
+        dm.verificationPass(null);
+        await turns();
+        await turns();
+      } finally {
+        tokens().drop(other);   // (a no-op once dropped above; never left to later rows)
+      }
       // (this run's own tokens, by its worker: the store's size moves with other rows')
       assert.deepStrictEqual([sent.length, tokens().liveFor(dev.workerId), answered, DeviceManager.verdictHeldOn(dev)], [0, 0, [], 0]);
     });
