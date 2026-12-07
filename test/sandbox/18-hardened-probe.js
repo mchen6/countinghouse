@@ -123,7 +123,9 @@ describe('sandbox 18: --hardened grant probe', function() {
   // file's own; in the store it needs nothing more; anywhere else the start
   // is refused, naming why. Each side by the kernel's real path.
   describe('the settings file\'s folder', () => {
-    const own = 'move the file (--settingsFile) into a folder of its own, one that doesn\'t hold countinghouse\'s installation, module folders or store';
+    const own = 'move the file (--settingsFile) into a folder of its own, one that doesn\'t hold countinghouse\'s installation, module folders or store, the device config or a file it is granted only to read';
+    // (where moving the device config alone clears it)
+    const deviceOwn = `${own}, or move the device config (--deviceConfigPath) out of the settings file's folder`;
     // base/{install, modules, data, store, conf}: a layout with a folder of
     // the settings file's own
     const layout = () => {
@@ -141,11 +143,15 @@ describe('sandbox 18: --hardened grant probe', function() {
     const granted = (dir, name = 's.json') => ({dir, refusal: null, file: path.join(dir, name)});
     // (a folder link: a junction on Windows, which needs no privilege)
     const dirLink = (target, p) => fs.symlinkSync(target, p, process.platform === 'win32' ? 'junction' : 'dir');
-    const refusedAs = (r, said) => {
+    const refusedAs = (r, said, ending = own) => {
       assert.strictEqual(r.dir, null, JSON.stringify(r));
       assert.ok(typeof(r.refusal) === 'string' && r.refusal.startsWith('--hardened: the settings file\'s folder, '), JSON.stringify(r));
-      assert.ok(r.refusal.includes(said) && r.refusal.endsWith(own), JSON.stringify(r));
+      assert.ok(r.refusal.includes(said) && r.refusal.endsWith(ending), JSON.stringify(r));
     };
+    // (started from `cwd`, the device config where the default puts it
+    // unless `options` names it)
+    const folderFrom = (options, install, settingsFile, cwd) =>
+      hardened.settingsFolder(Object.assign({}, options, {settingsFile}), install, cwd, fs.realpathSync.native, {homedirs: () => [path.join(base, 'no-home')]});
 
     it('a folder of its own is granted read and write, by its real path; with no settings file nothing is', () => {
       const {options, install} = layout();
@@ -242,6 +248,42 @@ describe('sandbox 18: --hardened grant probe', function() {
       // and permissionFlags throws it, for framework.js to say (exit 2)
       assert.throws(() => hardened.permissionFlags(Object.assign({}, options, {settingsFile: path.join(base, 'modules', 's.json')}), install, base),
         (e) => typeof(e.refusal) === 'string' && e.refusal.includes('is the module folder (--modulePath)'));
+    });
+
+    it('refuses a folder that holds the device config folder, named or where the default puts it, there or not: naming it, with both ways out', () => {
+      const {options, install} = layout();
+      const conf = fs.realpathSync.native(path.join(base, 'conf'));
+      refusedAs(folderFrom(options, install, path.join(conf, 's.json'), conf), `holds the device config folder (--deviceConfigPath), ${path.join(conf, 'config', 'devices')}`, deviceOwn);
+      fs.mkdirSync(path.join(conf, 'config', 'devices'), {recursive: true});
+      refusedAs(folderFrom(options, install, path.join(conf, 's.json'), conf), `holds the device config folder (--deviceConfigPath), ${path.join(conf, 'config', 'devices')}`, deviceOwn);
+      fs.mkdirSync(path.join(conf, 'devices'));
+      refusedAs(folder(Object.assign({}, options, {deviceConfigPath: path.join(conf, 'devices')}), install, path.join(conf, 's.json')), `holds --deviceConfigPath, ${path.join(conf, 'devices')}`, deviceOwn);
+    });
+
+    it('refuses a folder inside the device config folder: naming it', () => {
+      const {options, install} = layout();
+      const devices = fs.realpathSync.native(path.join(base, 'conf'));
+      fs.mkdirSync(path.join(devices, '@acme'));
+      refusedAs(folder(Object.assign({}, options, {deviceConfigPath: devices}), install, path.join(devices, '@acme', 's.json')), `is inside --deviceConfigPath, ${devices}`);
+    });
+
+    for (const [option, what] of [['remoteCredentials', '--remoteCredentials'], ['moduleSettings', '--moduleSettings'], ['modulePolicy', '--modulePolicy']]) {
+      it(`refuses a folder that holds ${what}, there or not, or in a folder inside it: naming it`, () => {
+        const {options, install} = layout();
+        const conf = fs.realpathSync.native(path.join(base, 'conf'));
+        fs.mkdirSync(path.join(conf, 'sub'));
+        fs.writeFileSync(path.join(conf, 'there.json'), '{}');
+        for (const file of [path.join(conf, 'there.json'), path.join(conf, 'not-there.json'), path.join(conf, 'sub', 'f.json')]) {
+          refusedAs(folder(Object.assign({}, options, {[option]: file}), install, path.join(conf, 's.json')), `holds ${what}, ${file}`);
+        }
+      });
+    }
+
+    it('started from its folder with the device config named elsewhere (--deviceConfigPath): granted', () => {
+      const {options, install} = layout();
+      const conf = fs.realpathSync.native(path.join(base, 'conf'));
+      fs.mkdirSync(path.join(base, 'devices'));
+      assert.deepStrictEqual(folderFrom(Object.assign({}, options, {deviceConfigPath: path.join(base, 'devices')}), install, path.join(conf, 's.json'), conf), granted(conf));
     });
 
     it('compares real paths: a link to the module folder is the module folder; a link to a folder of its own is granted as that folder', function() {
