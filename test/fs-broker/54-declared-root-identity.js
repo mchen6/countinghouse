@@ -251,6 +251,7 @@ describe('fs-broker 54: a declared folder is where it was found at start', funct
       const kept = {};
       let ahead = null;
       let refused = null;
+      let refusals = 0;
       before(() => {
         for (const k of ['mkdir', 'symlink', 'link']) {
           kept[k] = fsp[k];
@@ -258,11 +259,14 @@ describe('fs-broker 54: a declared folder is where it was found at start', funct
         }
         kept.realpath = fsp.realpath;
         fsp.realpath = async(p, ...rest) => {
-          if (refused != null && String(p) === refused) throw Object.assign(new Error(`Access to this API has been restricted: ${p}`), {code: 'ERR_ACCESS_DENIED'});
+          if (refused != null && String(p) === refused) {
+            refusals += 1;
+            throw Object.assign(new Error(`Access to this API has been restricted: ${p}`), {code: 'ERR_ACCESS_DENIED'});
+          }
           return kept.realpath(p, ...rest);
         };
       });
-      after(() => { Object.assign(fsp, kept); ahead = null; refused = null; });
+      after(() => { Object.assign(fsp, kept); ahead = null; refused = null; refusals = 0; });
 
       for (const [call, args] of [['mkdir', (d) => [`${d}/w1`]], ['symlink', (d) => ['x', `${d}/w1`]], ['link', (d) => [`${d}/x`, `${d}/w1`]]]) {
         it(`(${mode}) where its way leads elsewhere once checked: a ${call} in it answers as outside, and the operator is told what may be left there`, async function() {
@@ -299,8 +303,8 @@ describe('fs-broker 54: a declared folder is where it was found at start', funct
 
       // (Node's permission model refusing the folder itself, from just ahead
       // of the call)
-      for (const [above, access, want] of [['a root the module can write', 'rw', {got: out, told: true}],
-        ['no root the module can write', 'r', {got: 'ok', told: false, made: true}]]) {
+      for (const [above, access, want] of [['a root the module can write', 'rw', {got: out, told: true, refused: true}],
+        ['no root the module can write', 'r', {got: 'ok', told: false, refused: true, made: true}]]) {
         const title = want.got === out ? 'a mkdir in it answers as outside' : 'a mkdir in it works, and nothing is said';
         it(`(${mode}) Node refusing to resolve it once checked, with the folder above it in ${above}: ${title}`, async() => {
           const base = fs.realpathSync(tmp.mkdtemp('root-identity-'));
@@ -314,12 +318,14 @@ describe('fs-broker 54: a declared folder is where it was found at start', funct
           const reports = [];
           const broker = new FsBroker({name: 'm', mode, namespace, cwd: '/', report: (rule, target) => reports.push(`${rule} ${target}`)});
           try {
+            refusals = 0;
             ahead = () => { refused = held; };
             const got = await answer(broker.handle('mkdir', [`${held}/w1`]));
-            const seen = {got, told: reports.some((r) => r.startsWith(`escape ${held}/w1`))};
+            const seen = {got, told: reports.some((r) => r.startsWith(`escape ${held}/w1`)), refused: refusals >= 1};
             if (want.made != null) seen.made = fs.existsSync(path.join(held, 'w1'));
             assert.deepStrictEqual(seen, want);
           } finally {
+            ahead = null;
             refused = null;
             await broker.closeAll();
           }
@@ -484,6 +490,21 @@ describe('fs-broker 54: a declared folder is where it was found at start', funct
         const write = await answer(t.broker.handle('writeFile', [`${t.declared}/a/f`, 'module', 'w', 0o666]));
         assert.deepStrictEqual({made, inner, write, there: fs.existsSync(path.join(t.dirs.v1, 'later', 'a', 'f'))},
           {made: 'ok', inner: 'ok', write: 'ok', there: true});
+      } finally { await t.done(); }
+    });
+
+    it(`(${mode}) not there at start, made as a file, then replaced by a folder: answers as outside`, async function() {
+      const t = await setup(this, mode, {declare: (d) => path.join(d.cur, 'later')});
+      try {
+        const steps = [];
+        for (const [call, args] of [['writeFile', [t.declared, 'module', 'w', 0o666]], ['readFile', [t.declared]], ['unlink', [t.declared]]]) {
+          steps.push(await answer(t.broker.handle(call, args)));
+        }
+        fs.unlinkSync(path.join(t.dirs.v1, 'later'));
+        fs.mkdirSync(path.join(t.dirs.v1, 'later'));
+        const write = await answer(t.broker.handle('writeFile', [`${t.declared}/f`, 'module', 'w', 0o666]));
+        assert.deepStrictEqual({steps, write, told: t.reports.some((r) => r.startsWith('escape ')), there: fs.readdirSync(path.join(t.dirs.v1, 'later'))},
+          {steps: ['ok', 'ok', 'EBUSY'], write: out, told: true, there: []});
       } finally { await t.done(); }
     });
   }
