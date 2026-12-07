@@ -78,7 +78,7 @@ describe('fs-broker 10: permission grants that share a prefix', function() {
     const {FsBroker} = require(${JSON.stringify(path.join(ROOT, 'lib', 'fs-broker', 'broker'))});
     const spec = JSON.parse(process.env.CH_SPEC);
     (async () => {
-      const fsp = require('fs/promises');
+      const fsp = require(${JSON.stringify(path.join(ROOT, 'lib', 'fs-broker', 'checked-fs'))});
       const refused = [];
       for (const p of spec.refused) refused.push(await fsp.realpath(p).then(() => false, (e) => e.code === 'ERR_ACCESS_DENIED'));
       const namespace = createNamespace(Object.assign({protectedPaths: [], mode: spec.mode}, spec.ns));

@@ -1243,10 +1243,10 @@ describe('fs-broker 48: a read-only root inside a writable root is pinned there'
     // the sync lstat is refused where the promise one is not): lstat and
     // realpath refused (the 24 line), or lstat seen and readlink refused
     // (22, whose walk then sees the names above it as they are))
-    const look = 'const fsp = require("fs").promises; const p = process.argv[1];' +
+    const look = 'const fsp = require(process.argv[2]); const p = process.argv[1];' +
       ' const code = (f) => f(p).then(() => "seen", (e) => e.code);' +
       ' Promise.all([code(fsp.lstat), code(fsp.realpath), code(fsp.readlink)]).then((r) => process.stdout.write(JSON.stringify(r)));';
-    const seen = JSON.parse(execFileSync(process.execPath, flags.concat(['-e', look, ln]), {encoding: 'utf8', timeout: 30000}));
+    const seen = JSON.parse(execFileSync(process.execPath, flags.concat(['-e', look, ln, path.join(install, 'lib', 'fs-broker', 'checked-fs.js')]), {encoding: 'utf8', timeout: 30000}));
     const blind = (detail) => `can't be checked${detail ? ` (${detail})` : ''}, and its path may pass through a folder the module can write`;
     // (the branch is the probe's, not the code's under test: a result that
     // fits the other branch fails, and the message names the one that ran)

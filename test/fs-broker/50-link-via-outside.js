@@ -970,7 +970,7 @@ describe('fs-broker 50: an operator\'s link that comes back by ".." from a name 
       // spelling -- W is kept as written too)
       it('a writable root whose walk stops at, or is led into, a writable root by a name it can\'t look at, the way changed before the walk: kept as written at start', async function() {
         if (WIN) return this.skip();
-        const identity = require('../../lib/file-identity');
+        const identity = require('../../lib/fs-broker/checked-fs');
         const no = mode === 'enforce' ? 'ENOENT' : 'EACCES';
         const inWalk = () => /\bnamesOf\b/.test(new Error().stack);
         const refuse = (code) => Promise.reject(Object.assign(new Error('refused'), {code}));
@@ -1083,7 +1083,7 @@ describe('fs-broker 50: an operator\'s link that comes back by ".." from a name 
       // Kept as written: neither made nor written, nothing in R2)
       it('a writable root not there yet whose way applies ".." past a name the walk can\'t look at: kept as written at start', async function() {
         if (WIN) return this.skip();
-        const identity = require('../../lib/file-identity');
+        const identity = require('../../lib/fs-broker/checked-fs');
         const no = mode === 'enforce' ? 'ENOENT' : 'EACCES';
         const d = lay('absent');
         const R2 = path.join(d.base, 'R2');
@@ -1134,7 +1134,7 @@ describe('fs-broker 50: an operator\'s link that comes back by ".." from a name 
       // saying why; under audit it starts and says it)
       it('a read-only folder whose way applies ".." past a name the walk can\'t look at: the spawn refused under enforce, said under audit', async function() {
         if (WIN) return this.skip();
-        const identity = require('../../lib/file-identity');
+        const identity = require('../../lib/fs-broker/checked-fs');
         const {createForWorker} = require('../../lib/fs-broker');
         const base = fs.realpathSync(outTmp.mkdtemp('link-via-ro-'));
         const mod = path.join(base, 'modules', 'mod');
@@ -1343,7 +1343,7 @@ describe('fs-broker 50: an operator\'s link that comes back by ".." from a name 
         if (WIN) return this.skip();
         const got = {};
         const no = mode === 'enforce' ? 'ENOENT' : 'EACCES';
-        const identity = require('../../lib/file-identity');
+        const identity = require('../../lib/fs-broker/checked-fs');
         const hows = ['operator link not followed', 'operator name unlooked', 'stat refused'];
         for (const how of hows) {
           const d = lay('absent');
@@ -1438,7 +1438,7 @@ describe('fs-broker 50: an operator\'s link that comes back by ".." from a name 
         if (WIN) return this.skip();
         const got = {};
         const no = mode === 'enforce' ? 'ENOENT' : 'EACCES';
-        const identity = require('../../lib/file-identity');
+        const identity = require('../../lib/fs-broker/checked-fs');
         const hows = ['missing to the walk', 'realpath refused'];
         for (const how of hows) {
           const d = lay('absent');
@@ -1488,7 +1488,7 @@ describe('fs-broker 50: an operator\'s link that comes back by ".." from a name 
       it('a writable root whose walk stops at a name it can\'t look at, or whose stat fails otherwise than not there, found by the system as written: not kept', async function() {
         if (WIN) return this.skip();
         const got = {};
-        const identity = require('../../lib/file-identity');
+        const identity = require('../../lib/fs-broker/checked-fs');
         const hows = ['name unlooked', 'stat refused'];
         for (const how of hows) {
           const d = lay('absent');
