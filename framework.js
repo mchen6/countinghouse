@@ -567,8 +567,14 @@ if (options.hardened === true && process.permission == null) {
   }
   // The sqlite key database by the real path of the folder granted, from
   // here on: what is resolved, walked for links, checked and handed over
-  // below (the child takes it from the hand-over, above); only a path given
-  if (hardenedGranted.keyDatabase != null && options.authConfigPath != null) options.authConfigPath = hardenedGranted.keyDatabase;
+  // below (the child takes it from the hand-over, above); only a path given.
+  // The path as given is kept: the folders on it are checked as a plain
+  // start checks them (parentChecked, below)
+  var keyDatabaseGiven = null;
+  if (hardenedGranted.keyDatabase != null && options.authConfigPath != null) {
+    keyDatabaseGiven = require('./lib/auth/auth-file-defaults').authConfigPathOf(options, process.cwd());
+    options.authConfigPath = hardenedGranted.keyDatabase;
+  }
   hardenedLaunch.precompute(options, __dirname, realpathRecorder);
   // Skipped: what the parent resolved, and what those resolved to (the child
   // receives a real path as an answer; it never resolves one again).
@@ -611,7 +617,7 @@ if (options.hardened === true && process.permission == null) {
   if (options.authProvider === 'sqlite' && options.singleIdentity !== true && process.platform !== 'win32') {
     var sqliteDb = require('./lib/auth/auth-file-defaults').authConfigPathOf(options, process.cwd());
     var sqliteThere = require('fs').existsSync(sqliteDb);
-    var sqliteParent = require('./lib/auth/private-store').parentChecked(sqliteDb, 'the sqlite auth database');
+    var sqliteParent = require('./lib/auth/private-store').parentChecked(sqliteDb, 'the sqlite auth database', {}, keyDatabaseGiven);
     if (sqliteParent.refusal != null) {
       console.error(sqliteParent.refusal);
       process.exit(2);

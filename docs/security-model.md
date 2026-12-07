@@ -2628,6 +2628,13 @@ and the short list of what the in-process sandbox cannot give.
   too, so the server could rewrite what it holds (module code given with
   `--modulesRoot`, and the session directory, can't be used with
   `--hardened`). Keep the settings file in a folder apart from them.
+  Likewise, under `--hardened` with `--authProvider sqlite`, a key
+  database's folder that also holds the `--remoteCredentials` file, a
+  module-settings or module-policy file, or the device config is granted
+  write too, so the server can rewrite what it holds. The defaults put
+  the database (`auth.sqlite3`) in the working folder and the device
+  config (`config/devices`) inside it: keep the database in a folder apart
+  from them (`--authConfigPath`).
 - **Resource limits can misfire.** When the main thread's own check runs
   late (a long synchronous task, or a paused VM), it restarts the clock
   instead of blaming the worker. A main thread that is busy without

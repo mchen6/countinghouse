@@ -148,6 +148,23 @@ describe('auth 71: under --hardened the sqlite store\'s folders are checked befo
       assert.deepStrictEqual(await tables(sqlite3, path.join(dir, 'auth.sqlite3')), ['module_identities', 'user_devices', 'users'], 'the server\'s schema');
     });
 
+    it('under --hardened the folders on the path as given are checked as a plain start checks them: a link in a folder others can write in refuses it', async () => {
+      const dir = privateDir();
+      // (a folder anyone may write in, not sticky, holding a link to the
+      // private folder: whoever can replace the link picks the folder)
+      const shared = path.join(path.dirname(dir), 'shared');
+      fs.mkdirSync(shared);
+      fs.chmodSync(shared, 0o777);
+      fs.symlinkSync(dir, path.join(shared, 'keys'));
+      const given = path.join(shared, 'keys', 'auth.sqlite3');
+      const plain = require(path.join(ROOT, 'lib', 'auth', 'private-store.js')).storeProblem(given, WHAT);
+      assert.ok(typeof(plain) === 'string' && plain.includes(`is under ${shared}, and group or others can write in it`), String(plain));
+      server = await startServer(testPort(9886), ['--workerThread', '--hardened', '--authProvider', 'sqlite', '--authConfigPath', given], {cwd: dir, expectExit: true});
+      assert.strictEqual(server.exitCode, 2, server.output.slice(-2000));
+      assert.ok(server.output.includes(plain), server.output.slice(-2000));
+      assert.ok(!fs.existsSync(path.join(dir, 'auth.sqlite3')), 'no database made');
+    });
+
     it('under the permission model without the parent\'s word refuses to start, naming the fix', async () => {
       const dir = privateDir();
       server = await startServer(testPort(9881), ['--workerThread', '--authProvider', 'sqlite'],
