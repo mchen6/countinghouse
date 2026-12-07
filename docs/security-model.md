@@ -358,12 +358,13 @@ writer can fill the volume afterwards, and a sparse or compressed destination,
 or a volume that counts its free space in other units, can need more. The copy
 back then fails after the cut, and that file is kept, holding the source. That
 file is removed once the destination is written to the disk and closed, and
-only while a file is still at its place, never a link or a folder put there
-since (where it can't be removed, it is kept and still counts toward the disk
-limit); if the copy fails once the destination's cut has been tried, a
+only while a file is still at its place, never a link, a folder, or a file on
+another volume put there since (where it can't be removed, it is kept and
+still counts toward the disk limit); if the copy fails once the destination's
+cut has been tried, a
 truncate that fails included, it is kept, holding the source. A staged file
-whose own file id can't be read, either when it is made or again when it is
-removed, is kept too. Where the copy failed before the destination was cut, it
+whose own file id can be read neither when it is made nor when it is removed
+is kept too. Where the copy failed before the destination was cut, it
 may hold only part of the source; the destination is then as it was. One left
 by a broker that stopped mid-copy may hold the only whole copy of the source:
 check it before deleting it.
