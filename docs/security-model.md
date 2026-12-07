@@ -336,7 +336,11 @@ are checked first, against where that folder now is, read from the text of
 its own link chain: every path under a declared folder swapped for a link
 into a protected folder answers `EACCES`, whatever is below it. Where a link
 on that chain has a `..`, or a name on it isn't there, the answer stays
-outside. A declared folder that isn't there yet is placed where it would be
+outside. A declared folder or file whose declared path leads elsewhere than
+when the module started, or whose folder holding it there has been replaced,
+is out of place too (for a folder not there yet, the folders above it are held
+instead). One deleted and made again in its place keeps working, and so does a
+file saved again in its place by writing beside it and renaming over it. A declared folder that isn't there yet is placed where it would be
 made, following its way as it stood when the module started, provided that
 way could be followed then and no link on it sits in a folder the module can
 write. Otherwise its way is taken by its text: where a link on it has a

@@ -1023,7 +1023,11 @@ describe('fs-broker 39: a failed resolution tells nothing of what is outside', f
         } finally { spy.restore(); }
         assert.ok(fs.existsSync(path.join(t.dirs.decl, 'a', 'b', 'f')), 'made in the declared folder');
         assert.ok(fs.existsSync(path.join(t.dirs.data, 'm', 'n')), 'made in /data');
-        assert.deepStrictEqual(spy.outside(), [], `looked at: ${spy.outside().join(', ')}`);
+        // (besides names in a root and roots' own paths, only a declared
+        // folder's parent, a folder the operator named: where it is held,
+        // rootIdMoved)
+        const looked = spy.outside().filter((p) => !t.broker.ns.roots.some((r) => r.name === 'declared' && path.dirname(r.real) === p));
+        assert.deepStrictEqual(looked, [], `looked at: ${looked.join(', ')}`);
         assert.ok(spy.seen.length > 0, 'the walk ran');
         assert.deepStrictEqual(t.reports.filter((r) => !r.startsWith('outside ')), [], 'nothing refused or reported');
       } finally { await t.done(); }
