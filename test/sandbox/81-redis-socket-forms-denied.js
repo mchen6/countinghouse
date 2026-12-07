@@ -534,7 +534,8 @@ describe('sandbox 81: the Redis socket a --redisUrl names is denied, in every fo
     // only while Redis is on a Unix socket; write never; over TCP nothing)
     it('the hardened launch grants read on the Redis socket\'s file, and only while Redis is on one', function() {
       if (process.platform === 'win32') return this.skip();
-      const top = trees.mkdtemp('ch-sandbox-81-');
+      // (outside the checkout: a grant inside the installation's is dropped)
+      const top = outsideTrees.mkdtemp('ch-sandbox-81h-');
       const real = path.join(top, 'run');
       fs.mkdirSync(real);
       fs.symlinkSync(real, path.join(top, 'var-run'));

@@ -19,6 +19,7 @@ const {spawn} = require('child_process');
 const http = require('http');
 const waitForReady = require('../helpers/wait-for-ready');
 const {testPort, redisArgs} = require('../helpers/test-env');
+const tmp = require('../helpers/test-tmp').forFile(['ch-addons33-'], {base: os.tmpdir()});
 
 const PRELOAD = path.join(__dirname, '..', 'fixtures', 'no-sqlite3-preload.js');
 const SVC = 'urn:countinghouse-test:serviceID:packService';
@@ -129,6 +130,13 @@ describe('module-loading 33: the module registry is opt-in (--moduleRegistry)', 
     assert.ok(!flags({}).includes('--allow-addons'), 'a bare start: none');
     assert.ok(!flags({localModulePath: '/m/x'}).includes('--allow-addons'));
     assert.ok(flags({moduleRegistry: true}).includes('--allow-addons'));
-    assert.ok(flags({authProvider: 'sqlite'}).includes('--allow-addons'));
+    // (the database in a folder of its own: --hardened refuses one that is
+    // a file system root, as the default one under / would be)
+    const base = tmp.mkdtemp('ch-addons33-');
+    for (const d of ['m', 'd', 'keys']) fs.mkdirSync(path.join(base, d));
+    assert.ok(permissionFlags({modulePath: path.join(base, 'm'), moduleDataPath: path.join(base, 'd'), authProvider: 'sqlite',
+      authConfigPath: path.join(base, 'keys', 'auth.sqlite3')}, path.join(__dirname, '..', '..'), '/').includes('--allow-addons'));
   });
+
+  tmp.hooks();
 });
