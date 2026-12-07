@@ -36,6 +36,70 @@ describe('sandbox 06: module supervisor', () => {
     assert.strictEqual(h.restarts.length, 2);
   });
 
+  // (a restart that can't start yet -- a call still running over a folder it needs, MODULE_START_WAITING -- is
+  // tried again after the backoff, and never counted as an exit: one module's stuck call never gets another
+  // suspended)
+  it('a restart that couldn\'t start yet is tried again after the backoff, never suspended, however often', () => {
+    const h = harness();
+    h.sup.track('m', {modulePath: '/m', version: '1.0.0'});
+    h.sup.exited('m', 'crash: boom', SPECS);
+    h.advance(1000);
+    const delays = [];
+    for (let i = 0; i < 8; i++) {
+      const d = h.sup.waiting('m', 'restart refused: not yet', SPECS);
+      assert.strictEqual(d.action, 'restart');
+      assert.strictEqual(h.sup.status('m').state, 'restarting');
+      delays.push(d.delayMs);
+      h.advance(d.delayMs);
+    }
+    assert.deepStrictEqual(delays, [1000, 2000, 4000, 8000, 16000, 32000, 60000, 60000]);
+    assert.strictEqual(h.restarts.length, 9);
+    assert.strictEqual(h.sup.status('m').exits.length, 1, 'a wait counted as an exit');
+    // (it starts: the waits are forgotten, and its exits are counted as before)
+    h.sup.track('m', {modulePath: '/m', version: '1.0.0'});
+    assert.strictEqual(h.sup.waiting('m', 'restart refused: not yet', SPECS).delayMs, 1000);
+    h.advance(1000);
+    h.sup.track('m', {modulePath: '/m', version: '1.0.0'});
+    assert.strictEqual(h.sup.exited('m', 'crash: boom', SPECS).delayMs, 2000);
+  });
+
+  it('the module manager hands a restart refused for a walk still waiting to the supervisor\'s backoff, never suspending it', () => {
+    const h = harness();
+    const {restartFailed} = require('../../lib/module-manager');
+    h.sup.track('m', {modulePath: '/m', version: '1.0.0'});
+    h.sup.exited('m', 'crash: boom', SPECS);
+    const record = h.sup.records.m;
+    const givenUp = [];
+    const mm = {supervisor: h.sup, givenUp: (n, code) => givenUp.push(code)};
+    // (each refusal is logged: the logger's lines taken here, given back after)
+    const LOG = require('../../lib/logger');
+    const kept = {E: LOG.E, I: LOG.I};
+    const logged = [];
+    const errors = [];
+    LOG.E = (e) => { errors.push(e instanceof Error ? e.message : String(e)); return e; };
+    LOG.I = (line) => { logged.push(String(line)); };
+    try {
+      for (let i = 0; i < 6; i++) {
+        h.advance(60000);
+        restartFailed(mm, 'm', record, Object.assign(new Error('The module could not start yet; retry shortly.'), {code: 'MODULE_START_WAITING'}));
+        assert.strictEqual(h.sup.status('m').state, 'restarting');
+      }
+      assert.deepStrictEqual(givenUp, []);
+      assert.strictEqual(h.sup.status('m').exits.length, 1);
+      assert.strictEqual(logged.filter((l) => /^module sandbox: m could not start yet; trying again in [0-9]+ ms$/.test(l)).length, 6, JSON.stringify(logged));
+      // (a wait is no error: the walk's own line said which folder; nothing at error level here)
+      assert.deepStrictEqual(errors, []);
+      // (any other failure is still an exit: three in the window suspend)
+      restartFailed(mm, 'm', record, new Error('a crash'));
+      restartFailed(mm, 'm', record, new Error('a crash'));
+      assert.strictEqual(h.sup.status('m').state, 'suspended');
+      assert.deepStrictEqual(givenUp, ['MODULE_SUSPENDED']);
+    } finally {
+      LOG.E = kept.E;
+      LOG.I = kept.I;
+    }
+  });
+
   it('caps the delay at 60 s', () => {
     const h = harness();
     const sup = new ModuleSupervisor({now: () => 0, setTimer: () => null, clearTimer: () => {}, restart: () => {}});
