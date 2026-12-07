@@ -1394,6 +1394,7 @@ describe('fs-broker 50: an operator\'s link that comes back by ".." from a name 
         if (!WIN) return this.skip();
         const no = mode === 'enforce' ? 'ENOENT' : 'EACCES';
         const base = fs.realpathSync(tmp.mkdtemp('via-share-'));
+        if (!sameDrive(base)) return this.skip();
         const d = {app: path.join(base, 'app'), data: path.join(base, 'data'), tmp: path.join(base, 'tmp'), decl: path.join(base, 'decl')};
         Object.values(d).forEach((x) => fs.mkdirSync(x));
         for (const n of ['a', 'b', 'c']) fs.mkdirSync(path.join(d.decl, n));
@@ -1405,20 +1406,23 @@ describe('fs-broker 50: an operator\'s link that comes back by ".." from a name 
         const via = path.join(nas, 'a');
         const unc = path.join(share, 'decl', 'b');
         const cased = path.join(base, 'DECL', 'c');
-        const declared = [via, unc, cased].map((x) => ({path: x, access: 'rw'}));
+        // (as a module declares and reaches them: a path with a drive letter
+        // is outside every root; a share's path as given)
+        const as = (x) => (x === unc ? x : declaredAs(x));
+        const declared = [via, unc, cased].map((x) => ({path: as(x), access: 'rw'}));
         const namespace = createNamespace({moduleRoot: d.app, dataDir: d.data, tmpDir: d.tmp, mode, declared, protectedPaths: []});
         await namespace.prepare();
         const c = new FsBroker({name: 'm', mode, namespace, cwd: '/', report: () => {}});
         try {
           const got = {};
           for (const [k, root, n] of [['via', via, 'a'], ['unc', unc, 'b'], ['cased', cased, 'c']]) {
-            const r = namespace.roots.find((x) => x.host === root);
-            got[k] = {refused: namespace.refusedAtStart.filter((x) => x.path === root).length, closed: r != null && r.closed === true,
-              writeIn: await answer(c.handle('writeFile', [path.join(root, 'w'), 'module', 'w', 0o666])),
+            const r = namespace.roots.find((x) => x.host === as(root));
+            got[k] = {found: r != null, refused: namespace.refusedAtStart.filter((x) => x.path === as(root)).length, closed: r != null && r.closed === true,
+              writeIn: await answer(c.handle('writeFile', [as(path.join(root, 'w')), 'module', 'w', 0o666])),
               there: fs.readdirSync(path.join(d.decl, n))};
           }
-          assert.deepStrictEqual(got, {via: {refused: 0, closed: true, writeIn: no, there: []},
-            unc: {refused: 0, closed: false, writeIn: 'ok', there: ['w']}, cased: {refused: 0, closed: false, writeIn: 'ok', there: ['w']}});
+          assert.deepStrictEqual(got, {via: {found: true, refused: 0, closed: true, writeIn: no, there: []},
+            unc: {found: true, refused: 0, closed: false, writeIn: 'ok', there: ['w']}, cased: {found: true, refused: 0, closed: false, writeIn: 'ok', there: ['w']}});
         } finally {
           await c.closeAll();
         }
@@ -1515,21 +1519,24 @@ describe('fs-broker 50: an operator\'s link that comes back by ".." from a name 
 
       // (a writable root not there at start, with no link and no ".." on its
       // way: not kept -- made after the start, it is written as any root)
-      it('a writable root not there at start, with no link on its way, is made and written after the start', async() => {
+      it('a writable root not there at start, with no link on its way, is made and written after the start', async function() {
         const d = lay('absent');
-        const plain = path.join(d.base, 'plain', 'cache');
-        fs.mkdirSync(path.dirname(plain));
-        const declared = [{path: d.W, access: 'rw'}, {path: plain, access: 'rw'}];
+        if (!sameDrive(d.base)) return this.skip();
+        const host = path.join(d.base, 'plain', 'cache');
+        // (as the module declares and reaches it)
+        const plain = declaredAs(host);
+        fs.mkdirSync(path.dirname(host));
+        const declared = [{path: declaredAs(d.W), access: 'rw'}, {path: plain, access: 'rw'}];
         const namespace = createNamespace({moduleRoot: d.app, dataDir: d.data, tmpDir: d.tmp, mode, declared, protectedPaths: []});
         await namespace.prepare();
         const c = new FsBroker({name: 'm', mode, namespace, cwd: '/', report: () => {}});
         try {
           const root = namespace.roots.find((r) => r.host === plain);
           const got = {closed: root.closed === true, before: await answer(c.handle('stat', [plain]))};
-          fs.mkdirSync(plain);
-          got.writeIn = await answer(c.handle('writeFile', [path.join(plain, 'w'), 'module', 'w', 0o666]));
-          got.read = await c.handle('readFile', [path.join(plain, 'w'), 'r']).then((x) => String(x), (e) => e.code);
-          got.onDisk = fs.readFileSync(path.join(plain, 'w'), 'utf8');
+          fs.mkdirSync(host);
+          got.writeIn = await answer(c.handle('writeFile', [`${plain}/w`, 'module', 'w', 0o666]));
+          got.read = await c.handle('readFile', [`${plain}/w`, 'r']).then((x) => String(x), (e) => e.code);
+          got.onDisk = fs.readFileSync(path.join(host, 'w'), 'utf8');
           assert.deepStrictEqual(got, {closed: false, before: 'ENOENT', writeIn: 'ok', read: 'module', onDisk: 'module'});
         } finally {
           await c.closeAll();
@@ -1541,12 +1548,14 @@ describe('fs-broker 50: an operator\'s link that comes back by ".." from a name 
       // stops at its first missing name, W/sub, in a folder the module can
       // write, the very place the system chose: not kept -- made after the
       // start, it is written as any root)
-      it('a writable root not there at start, declared through an operator\'s link to a writable root, its missing name where the system places it: made and written after the start', async() => {
+      it('a writable root not there at start, declared through an operator\'s link to a writable root, its missing name where the system places it: made and written after the start', async function() {
         const d = lay('absent');
+        if (!sameDrive(d.base)) return this.skip();
         const Wl = path.join(d.base, 'Wl');
-        fs.symlinkSync(d.W, Wl);
-        const root = path.join(Wl, 'sub');
-        const declared = [{path: d.W, access: 'rw'}, {path: root, access: 'rw'}];
+        fs.symlinkSync(d.W, Wl, 'dir');
+        // (as the module declares and reaches it)
+        const root = declaredAs(path.join(Wl, 'sub'));
+        const declared = [{path: declaredAs(d.W), access: 'rw'}, {path: root, access: 'rw'}];
         const namespace = createNamespace({moduleRoot: d.app, dataDir: d.data, tmpDir: d.tmp, mode, declared, protectedPaths: []});
         await namespace.prepare();
         const c = new FsBroker({name: 'm', mode, namespace, cwd: '/', report: () => {}});
@@ -1554,7 +1563,7 @@ describe('fs-broker 50: an operator\'s link that comes back by ".." from a name 
           const r = namespace.roots.find((x) => x.host === root);
           const got = {closed: r.closed === true, placed: r.real === path.join(d.W, 'sub'), before: await answer(c.handle('stat', [root]))};
           got.mkdir = await answer(c.handle('mkdir', [root]));
-          got.writeIn = await answer(c.handle('writeFile', [path.join(root, 'w'), 'module', 'w', 0o666]));
+          got.writeIn = await answer(c.handle('writeFile', [`${root}/w`, 'module', 'w', 0o666]));
           got.onDisk = fs.readFileSync(path.join(d.W, 'sub', 'w'), 'utf8');
           assert.deepStrictEqual(got, {closed: false, placed: true, before: 'ENOENT', mkdir: 'ok', writeIn: 'ok', onDisk: 'module'});
         } finally {
