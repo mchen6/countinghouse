@@ -135,8 +135,9 @@ describe('sandbox 83: a connect refused at the handle fails on its request, as t
       assert.strictEqual(violationBlocked(rule, 'audit'), true, rule);
       assert.strictEqual(violationBlocked(rule, 'enforce'), true, rule);
     }
-    assert.strictEqual(violationBlocked('require', 'audit'), false);
-    assert.strictEqual(violationBlocked('require', 'enforce'), true);
+    // (a rule audit only reports: sandbox 05's cachedData line)
+    assert.strictEqual(violationBlocked('vm', 'audit'), false);
+    assert.strictEqual(violationBlocked('vm', 'enforce'), true);
   });
   trees.hooks();
 });
