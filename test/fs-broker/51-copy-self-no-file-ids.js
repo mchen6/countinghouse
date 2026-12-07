@@ -49,6 +49,8 @@ describe('fs-broker 51: a copy onto its own source on a volume with no file ids'
   let saved;
   let savedOpen;
   let savedStatfs;
+  let savedLstat;
+  let savedStat;
   let FileHandle;
   let own;
   let t;
@@ -67,6 +69,8 @@ describe('fs-broker 51: a copy onto its own source on a volume with no file ids'
     saved = {...identity};
     savedOpen = fsp.open;
     savedStatfs = fsp.statfs;
+    savedLstat = fsp.lstat;
+    savedStat = fsp.stat;
     // (as the runtime builds it under audit: counting, never refusing)
     quota = new Quota({maxBytes: 100, maxEntries: 100, enforce: false, bytes: 10, entries: 1});
     t = await setup('audit', quota);
@@ -80,6 +84,8 @@ describe('fs-broker 51: a copy onto its own source on a volume with no file ids'
     Object.assign(identity, saved);
     fsp.open = savedOpen;
     fsp.statfs = savedStatfs;
+    fsp.lstat = savedLstat;
+    fsp.stat = savedStat;
     Object.assign(FileHandle.prototype, own);
     if (t != null) await t.done();
   });
@@ -598,6 +604,88 @@ describe('fs-broker 51: a copy onto its own source on a volume with no file ids'
       }
     }
     assert.deepStrictEqual(got, want);
+  });
+
+  // (where the two can't be told by their ids, what is at the stage's name
+  // at the end is removed only on the stage's own volume: a file there with
+  // another device id is left, and the stage with it)
+  it('at the end of a copy, a file at the stage\'s name on another volume is left alone, the stage kept, holding the source', async () => {
+    fs.writeFileSync(path.join(t.dirs.data, 'f'), 'the source');
+    fs.writeFileSync(path.join(t.dirs.data, 'h'), 'another');
+    const lstat = fsp.lstat;
+    let looked = 0;
+    fsp.lstat = async(q, ...a) => {
+      const st = await lstat(q, ...a);
+      // (the removal's look: the copy back done, the destination holding
+      // the source; what is at the name then, on another device)
+      if (path.basename(String(q)).startsWith('.countinghouse-copy-') && fs.readFileSync(path.join(t.dirs.data, 'h'), 'utf8') === 'the source') {
+        looked++;
+        return Object.assign(Object.create(Object.getPrototypeOf(st)), st, {dev: st.dev + 1n});
+      }
+      return st;
+    };
+    try {
+      await t.broker.handle('copyFile', ['/data/f', '/data/h']);
+    } finally {
+      fsp.lstat = lstat;
+    }
+    const left = leftovers(t.dirs.data);
+    assert.deepStrictEqual({h: fs.readFileSync(path.join(t.dirs.data, 'h'), 'utf8'), looked: looked > 0, left: left.map((n) => fs.readFileSync(path.join(t.dirs.data, n), 'utf8'))},
+      {h: 'the source', looked: true, left: ['the source']});
+  });
+
+  // (a stage whose own id can't be read, at its open nor again at its
+  // removal, is never removed by its name: it is kept; one read again is
+  // removed as any other)
+  const stageStats = (failing) => {
+    const n = {failed: 0};
+    fsp.open = async(p, ...rest) => {
+      const fh = await savedOpen(p, ...rest);
+      if (path.basename(String(p)).startsWith('.countinghouse-copy-')) {
+        const stat = fh.stat.bind(fh);
+        let calls = 0;
+        fh.stat = (...a) => {
+          if (!failing(calls++)) return stat(...a);
+          n.failed++;
+          return Promise.reject(Object.assign(new Error('no id'), {code: 'EIO'}));
+        };
+      }
+      return fh;
+    };
+    return n;
+  };
+
+  it('a stage whose own file id can\'t be read is kept at the end of the copy, holding the source', async () => {
+    fs.writeFileSync(path.join(t.dirs.data, 'f'), 'the source');
+    fs.writeFileSync(path.join(t.dirs.data, 'h'), 'another');
+    // (its open's read, and the removal's, the copy back done)
+    const n = stageStats((call) => call === 0 || fs.readFileSync(path.join(t.dirs.data, 'h'), 'utf8') === 'the source');
+    await t.broker.handle('copyFile', ['/data/f', '/data/h']);
+    const left = leftovers(t.dirs.data);
+    assert.deepStrictEqual({h: fs.readFileSync(path.join(t.dirs.data, 'h'), 'utf8'), failed: n.failed, left: left.map((n) => fs.readFileSync(path.join(t.dirs.data, n), 'utf8'))},
+      {h: 'the source', failed: 2, left: ['the source']});
+  });
+
+  it('a stage whose own file id is read again at its removal is removed at the end of the copy', async () => {
+    fs.writeFileSync(path.join(t.dirs.data, 'f'), 'the source');
+    fs.writeFileSync(path.join(t.dirs.data, 'h'), 'another');
+    const n = stageStats((call) => call === 0);
+    await t.broker.handle('copyFile', ['/data/f', '/data/h']);
+    assert.deepStrictEqual({h: fs.readFileSync(path.join(t.dirs.data, 'h'), 'utf8'), failed: n.failed, left: leftovers(t.dirs.data)},
+      {h: 'the source', failed: 1, left: []});
+  });
+
+  // (before the destination is cut: the destination as it was, the stage
+  // whose id can't be read kept, whatever it holds)
+  it('a stage whose own file id can\'t be read is kept where the copy fails before the destination is cut, the destination as it was', async () => {
+    fs.writeFileSync(path.join(t.dirs.data, 'f'), 'the source');
+    fs.writeFileSync(path.join(t.dirs.data, 'h'), 'another');
+    // (its open's read, and the removal's, after the stage's sync failed)
+    let synced = false;
+    stageStats((call) => call === 0 || synced);
+    FileHandle.prototype.sync = function() { synced = true; return Promise.reject(Object.assign(new Error('sync'), {code: 'EIO'})); };
+    await assert.rejects(t.broker.handle('copyFile', ['/data/f', '/data/h']), (e) => e.code === 'EIO');
+    assert.deepStrictEqual({h: fs.readFileSync(path.join(t.dirs.data, 'h'), 'utf8'), left: leftovers(t.dirs.data).length}, {h: 'another', left: 1});
   });
 
   // (a per-session worker under enforce: such a copy onto a declared file

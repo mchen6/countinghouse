@@ -361,9 +361,12 @@ file is removed once the destination is written to the disk and closed, and
 only while a file is still at its place, never a link or a folder put there
 since (where it can't be removed, it is kept and still counts toward the disk
 limit); if the copy fails once the destination's cut has been tried, a
-truncate that fails included, it is kept, holding the source. One left by a
-broker that stopped mid-copy may hold the only whole copy of the source: check
-it before deleting it.
+truncate that fails included, it is kept, holding the source. A staged file
+whose own file id can't be read, either when it is made or again when it is
+removed, is kept too. Where the copy failed before the destination was cut, it
+may hold only part of the source; the destination is then as it was. One left
+by a broker that stopped mid-copy may hold the only whole copy of the source:
+check it before deleting it.
 
 **Under `audit` a module changes nothing outside its own area through
 `fs`** (maintainer's decision, 2026-11-15). Its own area for writes is its `/data`, its `/tmp` and what it
@@ -2373,14 +2376,16 @@ and the short list of what the in-process sandbox cannot give.
   file can't be told from the one the check saw, is allowed and reported
   once for that volume; `enforce`, and `audit` with `--hardened`, refuse it.
   On a volume that gives no file ids, a file put at a staged file's name can
-  be removed in its place. Off Linux, or on Linux without /proc, that can
-  happen at any time while the copy runs; on Linux with /proc, only in the
-  moment the stage is removed. Another process can put such a file there,
-  another countinghouse process included. So can the module's next worker,
-  for a stage in the worker's own data or temporary folder, if the copy is
-  still running when that worker starts, past the time a restart waits for
-  an ended worker's calls. For a worker started for one session, only that
-  session's next worker can.
+  be removed in its place. Where the runtime can't read the staged file's
+  descriptor's path (off Linux, on Linux without /proc, or when that read
+  fails), that can happen at any time while the copy runs; otherwise, only
+  in the moment the stage is removed. Another process can put such a file
+  there, another countinghouse process included. So can the module's next
+  worker, for a stage in the worker's own data or temporary folder, if the
+  copy is still running when that worker starts, past the time a restart
+  waits for an ended worker's calls. Among a module's own workers: for a
+  worker started for one session, only that session's next worker can; for
+  one started to validate the module, none can.
 - **Volumes that report the same device id.** A volume is told from
   another by the device id the system reports. On Windows that is the
   volume's serial number: two volumes that both report 0 (where the serial
