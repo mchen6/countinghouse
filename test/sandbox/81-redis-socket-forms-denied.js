@@ -134,13 +134,13 @@ describe('sandbox 81: the Redis socket a --redisUrl names is denied, in every fo
     const {createNamespace} = require('../../lib/fs-broker/namespace');
     const FsBrokerMod = require('../../lib/fs-broker/broker');
     const {FsBroker} = FsBrokerMod;
-    const brokerFor = async(top, denied, reports) => {
+    const brokerFor = async(top, denied, reports, now) => {
       const dirs = {app: path.join(top, 'app'), data: path.join(top, 'data'), tmp: path.join(top, 'tmp')};
       Object.values(dirs).forEach((d) => fs.mkdirSync(d));
       const ns = createNamespace({moduleRoot: dirs.app, dataDir: dirs.data, tmpDir: dirs.tmp, declared: [], protectedPaths: []});
       await ns.prepare();
       return new FsBroker({name: 'socket-ask', mode: 'enforce', namespace: ns, cwd: '/app', report: (rule, target) => { if (reports != null) reports.push(`${rule} ${target}`); },
-        schedule: async(fn) => fn(), deniedSockets: () => denied});
+        schedule: async(fn) => fn(), deniedSockets: () => denied, now});
     };
     const ask = (b, p) => b.handle('connectTarget', [p]).then((v) => v, (e) => `throws ${e && e.code}`);
     const done = (b, pin) => b.handle('connectDone', [pin]);
@@ -352,6 +352,41 @@ describe('sandbox 81: the Redis socket a --redisUrl names is denied, in every fo
         await b.closeAll();
         assert.strictEqual(b.pins.size, 0);
         for (const fd of fds.slice(1)) assert.throws(() => fs.fstatSync(fd), /EBADF/, `pin ${fd} still open`);
+      } finally {
+        await closeAllOf(servers);
+      }
+    });
+
+    // (Linux: a pin no worker can still use -- its check finished after the worker stopped waiting for it, as an open
+    // held by a stalled mount does -- is closed at the next check, so such pins never fill the cap)
+    it('a pin older than any worker waits for is closed at the next check, and never counts toward the cap', async function() {
+      if (!LINUX) return this.skip();
+      const top = trees.mkdtemp('ch-sandbox-81-');
+      const sock = path.join(top, 'r.sock');
+      const other = path.join(top, 'other.sock');
+      const servers = [await listenOn(other)];
+      let clock = 1000000;
+      try {
+        const b = await brokerFor(top, config.deniedEndpoints(sock, null).socketPaths, null, () => clock);
+        const left = [];
+        for (let i = 0; i < FsBrokerMod.MAX_PINS; i++) {
+          const a = await ask(b, other);
+          assert.ok(PIN.test(a), String(a));
+          left.push(Number(a.slice('/proc/self/fd/'.length)));
+        }
+        assert.strictEqual(await ask(b, other), 'unchecked', 'the cap is reached');
+        // (no worker collected them: past the wait of any worker's check, the next check closes them)
+        clock += 40001;
+        const fresh = await ask(b, other);
+        assert.ok(PIN.test(fresh), `room made: ${fresh}`);
+        assert.strictEqual(b.pins.size, 1);
+        const freshFd = Number(fresh.slice('/proc/self/fd/'.length));
+        for (const fd of left) if (fd !== freshFd) assert.throws(() => fs.fstatSync(fd), /EBADF/, `pin ${fd} still open`);
+        // (a pin within that age is kept)
+        clock += 40000;
+        assert.ok(PIN.test(await ask(b, other)));
+        assert.strictEqual(b.pins.size, 2);
+        await b.closeAll();
       } finally {
         await closeAllOf(servers);
       }
