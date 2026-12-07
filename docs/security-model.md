@@ -367,7 +367,7 @@ and file id. On a volume that reports no file id (0), as some network
 shares do, it can't, so under `enforce` an open there is refused
 (`ENOENT`, reported as `escape`) rather than guessed at. That covers an
 existing file, and a create too, which is refused after the file is made:
-the new, empty file stays. Under `audit` such an open for writing goes
+the new, empty file stays. Under `audit` with `--hardened` it is refused the same way, and a refused create leaves its new, empty file, as under `enforce`. Under plain `audit` such an open for writing goes
 through. The first one on each volume is logged as a write that couldn't
 be checked, not one found to escape. Later ones on that volume that can't
 be checked aren't logged again until the module's worker starts again;
@@ -2377,18 +2377,17 @@ and the short list of what the in-process sandbox cannot give.
   a parent or a link changed in between makes nothing anywhere. Windows has no
   `O_NOFOLLOW`: there the checks after the open stand alone, refusing the
   descriptor, and a file such an open created where the link led can stay.
-  On a volume that gives no file ids, the checks under `audit` can't compare
+  On a volume that gives no file ids, the checks under plain `audit` can't compare
   the file, so they look at its name instead. Off Linux, a host process that
   swaps a folder on the way for a link for the open, and back again before
   that look, goes unseen; on Windows the same holds for a link at the file's
-  name. Either way the write can land where the link led. Under `audit`,
-  `--hardened` included, a write on a volume that gives no file ids, whose
+  name. Either way the write can land where the link led. Under plain `audit` a write on a volume that gives no file ids, whose
   file can't be told from the one the check saw, is allowed and reported
-  once for that volume; `enforce` refuses it.
+  once for that volume; `enforce`, and `audit` with `--hardened`, refuse it.
 - **Volumes that report the same device id.** A volume is told from
   another by the device id the system reports. On Windows that is the
   volume's serial number: two volumes that both report 0 (where the serial
-  is unavailable), or the same serial, are taken for one. Under `audit`, a
+  is unavailable), or the same serial, are taken for one. Under plain `audit`, a
   write checked on a volume that gives no file ids, whose file then opens
   on the other volume, isn't refused as a write to another volume, whether
   or not that other volume gives file ids, and the other volume gets no log
@@ -2466,7 +2465,7 @@ and the short list of what the in-process sandbox cannot give.
   - A missing read-only folder: On a volume that tells cases apart, while a read-only declared folder is missing, no folder can be made in its place, inside the writable folder that holds it, under a name that matches the declared folder's in all but case, Unicode composition or characters Unicode marks as ignorable; a folder already there by such a name is the module's own. Where the volume gives no file ids, a folder by such a name beside the declared one is refused too. If the declared folder has been moved from its place (its parent renamed, or a link put in its place), even a folder already there by such a name is refused.
   - With file ids: Inside a declared folder, where the volume gives file ids, a folder declared inside it is found by any name the volume takes for it, by another case or with a character Unicode marks as ignorable; without them, see below.
   - Host paths: A declared folder outside `/data` that isn't inside another declared folder, named by its own host path, counts as outside when that path is spelled another way. With `/srv/proj` declared and `/srv/proj/lib` declared inside it, `/srv/proj/LIB` reaches `lib`, while `/srv/PROJ/lib` and `/srv/PROJ/x` are outside. Outside means a read is refused, or under `audit` reported; a write is refused in both modes.
-  - Without file ids: On Linux, where a volume gives no file ids, a writable folder declared inside another writable one, when named by another case, is taken as part of the folder holding it: by that name it can be renamed or removed, and folders can be made and removed in it. Under `enforce` no file on such a volume can be opened (see Volumes without file ids). Under `audit` a file written by that name goes through into the inner folder, which the module may write anyway; it isn't reported, and it is counted where the folder holding it counts writes, as `/data` does. On macOS and Windows the name reaches the inner folder itself.
+  - Without file ids: On Linux, where a volume gives no file ids, a writable folder declared inside another writable one, when named by another case, is taken as part of the folder holding it: by that name it can be renamed or removed, and folders can be made and removed in it. Under `enforce` no file on such a volume can be opened, and under `audit` with `--hardened` none can be opened for writing (see Volumes without file ids). Under plain `audit` a file written by that name goes through into the inner folder, which the module may write anyway; it isn't reported, and it is counted where the folder holding it counts writes, as `/data` does. On macOS and Windows the name reaches the inner folder itself.
 - **A read-only folder inside a folder a module may write.** At each start every read-only declared folder is walked name by name, as the system resolves it. Under `enforce` the start is refused while such a folder inside a writable one isn't there, or while its path can't be checked; a read-only folder anywhere whose path can't be checked is refused too. Under `audit` the module starts, the folder is reported, and it stays read-only by its declared name, though the module can still reach it through a link of its own. Once it is there, from the next start, the folders and links between the writable folder and it, and the folder itself, are busy (`EBUSY`) to a rename, a removal or a replacement by the module, by the names the volume takes for them. Where the volume gives no file ids, they are matched by their real paths, and on Linux a name in another case isn't matched. Where the volume gives no file ids, a link in the same folder as a pinned link is busy too. A link the module makes at one of those names is refused with `EEXIST`. While any name is pinned, a name the runtime can't look at is busy too: a module that makes a folder of its own unsearchable gets `EBUSY`, not `EACCES`, from names in it. Under `audit` this `EBUSY` isn't reported.
   - Workers of one countinghouse process take turns over a shared folder (see "Workers over the same folder take turns"), so none can change the read-only part between another's check and operation. Two countinghouse processes over the same folder, or a host process, still can. To keep a file safe from those, don't grant write on a folder around it.
   - A read-only folder declared through a path of the operator's that the system can resolve but the runtime can't look at (under Node's permission model or `--hardened`), and that the operator routed through a link the module made, isn't checked.
