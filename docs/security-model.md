@@ -2305,14 +2305,12 @@ and the short list of what the in-process sandbox cannot give.
   `enforce` an open that lands outside is caught by the verification after
   open; a `stat` or other non-opening call can see the swapped target. The
   broker caches directory real paths for up to 1 s, so a host process's
-  change, or another module's change in a shared `rw` directory, can go
-  unseen for that long; under `enforce` every open is still verified, and
-  under `audit` every open for writing. The
-  other module cannot make a link that leads outside the root (the link
-  rules: no `..`, so a link leads only into its own directory, however that
-  directory is later renamed), so a stale entry cannot either. Where a path
-  failed to resolve, the broker likewise remembers that answer for up to
-  1 s, but only when the path leads outside or finds a folder missing (never
+  change can go unseen for that long; under `enforce` every open is still
+  verified, and under `audit` every open for writing. A module cannot make a
+  link that leads outside the root (the link rules: no `..`, so a link leads
+  only into its own directory, however that directory is later renamed), so
+  a stale entry cannot either. Where a path failed to resolve, the broker
+  likewise remembers that answer for up to 1 s, but only when the path leads outside or finds a folder missing (never
   for another errno), so a change there can also go unseen for up to 1 s.
   A link a host process made, or one made before 8.0.0, is not covered by
   that.
@@ -2356,6 +2354,58 @@ and the short list of what the in-process sandbox cannot give.
   on the other volume, isn't refused as a write to another volume, whether
   or not that other volume gives file ids, and the other volume gets no log
   line of its own.
+- **Workers over the same folder take turns.** Two workers whose declared
+  folders overlap (the same folder, or one inside the other), where at least
+  one of them may write there, never act between each other's check and
+  operation. This covers two sessions of one module, and two modules that
+  declare the same folder. While one renames, removes or creates something,
+  or changes a file's mode, owner or times, the other's calls wait.
+  Afterwards each other worker that shares the folder looks up again, at its
+  next call, any real path it had remembered there. The turns are per
+  worker, not per path. While a worker that may write the shared folder
+  makes any change, in its own `/data` or `/tmp` too, every call of the
+  other workers that share that folder waits, wherever it is, `/app` reads
+  included. Calls go in the order they arrived: once a change waits, the
+  calls after it wait behind it, reads too. A worker that waits for one
+  shared folder keeps the ones it already holds, so a wait can reach a
+  worker that shares only another folder with it. Workers that only read the
+  shared folder never wait for each other. A worker whose folders no other
+  worker shares waits in two cases only: while a call of its own earlier
+  worker is still running, in any of its folders (restarting the worker
+  doesn't end that call),
+  and while another module that declares a folder overlapping one of them
+  starts and checks it, for as long as that check takes, even if that folder
+  is then refused to it. This holds within one
+  countinghouse process. Two processes over the same folder (two runtimes on
+  one host, say) race each other as host processes do (above). Folders are
+  matched by path, real and as declared. Two workers don't take turns over
+  the same tree reached by two paths that aren't links (a bind mount, say),
+  or over a folder declared through a link that lies in another shared
+  folder.
+
+  A file call stuck in the host (a hung network mount, say) keeps its hold
+  on its worker's declared folders, even after that worker has ended. The
+  hold ends when the call returns, or when countinghouse's process is killed
+  (a stop waits for the call: see the 70 s item). Restarting the stuck
+  worker doesn't end it: the restarted worker's calls in those folders wait
+  for it, as another worker's calls would. Its start waits up to 70 s for it
+  in all. Past that, under `audit` the start goes on; under `enforce` it is
+  refused with `MODULE_START_WAITING` (retryable: a restart, a load or
+  reload by `/load-module` or `/reload-module`, and a module of the startup
+  list are tried again after their backoff, and this never counts toward
+  suspending the module; a load the control channel makes, as ch-local's
+  does when it applies a change to a home's packs while the runtime runs, is
+  taken back instead and not tried again; meanwhile a reloaded module's
+  tools stay listed and answer `MODULE_RESTARTING` with the time of the next
+  attempt. A per-session module's worker for a new session isn't started
+  either: that session's calls answer `SESSION_WORKER_NOT_STARTED`
+  (retryable) until the call returns.) Either way the operator's log names
+  the folder where an ended worker's call is still running. A call still
+  waiting for its turn when its 30 s deadline passes is answered `ETIMEDOUT`
+  and never runs. This holds whether the call is waiting for a folder's lock
+  or in its worker's queue for file calls. A call already running in the
+  host when its deadline passes keeps running, and while two of a worker's
+  calls are in that state, its other calls are answered `EIO`.
 - **Host paths leak in one place.** For a CommonJS file imported directly by
   an ES module, Node 24 gives `__filename` and stack frames the host path.
 - **Descriptor and handle adoption is refused under `enforce`, and under `audit` with `--hardened`; plain `audit` reports it.**
@@ -2379,13 +2429,25 @@ and the short list of what the in-process sandbox cannot give.
   - Host paths: A declared folder outside `/data` that isn't inside another declared folder, named by its own host path, counts as outside when that path is spelled another way. With `/srv/proj` declared and `/srv/proj/lib` declared inside it, `/srv/proj/LIB` reaches `lib`, while `/srv/PROJ/lib` and `/srv/PROJ/x` are outside. Outside means a read is refused, or under `audit` reported; a write is refused in both modes.
   - Without file ids: On Linux, where a volume gives no file ids, a writable folder declared inside another writable one, when named by another case, is taken as part of the folder holding it: by that name it can be renamed or removed, and folders can be made and removed in it. Under `enforce` no file on such a volume can be opened (see Volumes without file ids). Under `audit` a file written by that name goes through into the inner folder, which the module may write anyway; it isn't reported, and it is counted where the folder holding it counts writes, as `/data` does. On macOS and Windows the name reaches the inner folder itself.
 - **A read-only folder inside a folder a module may write.** At each start every read-only declared folder is walked name by name, as the system resolves it. Under `enforce` the start is refused while such a folder inside a writable one isn't there, or while its path can't be checked; a read-only folder anywhere whose path can't be checked is refused too. Under `audit` the module starts, the folder is reported, and it stays read-only by its declared name, though the module can still reach it through a link of its own. Once it is there, from the next start, the folders and links between the writable folder and it, and the folder itself, are busy (`EBUSY`) to a rename, a removal or a replacement by the module, by the names the volume takes for them. Where the volume gives no file ids, they are matched by their real paths, and on Linux a name in another case isn't matched. A link the module makes at one of those names is refused with `EEXIST`. While any name is pinned, a name the runtime can't look at is busy too: a module that makes a folder of its own unsearchable gets `EBUSY`, not `EACCES`, from names in it. Under `audit` this `EBUSY` isn't reported.
-  - A read-only folder inside a folder a module may write is checked per worker. Two workers writing the outer folder at once, two sessions of the same module included, can race those checks: in our tests they replaced or removed a file in the read-only part, or moved the read-only folder itself. Under `audit` this isn't reported. Under `audit`, a write into the read-only folder through a link the module made earlier isn't reported either; `enforce` refuses it. To keep a file safe from a module, don't grant the module write on a folder around it.
+  - Workers of one countinghouse process take turns over a shared folder (see "Workers over the same folder take turns"), so none can change the read-only part between another's check and operation. Two countinghouse processes over the same folder, or a host process, still can. To keep a file safe from those, don't grant write on a folder around it.
   - A read-only folder declared through a path of the operator's that the system can resolve but the runtime can't look at (under Node's permission model or `--hardened`), and that the operator routed through a link the module made, isn't checked.
   - A per-session module's start isn't refused this way under `enforce`: it fails at its first call, and the reason is only in the log.
 - **A writable folder declared inside another folder a module may write.** Under `enforce` and `audit`, from the next start after the folder exists, the module can't rename, remove or replace the folder itself (`EBUSY`, not reported), by any name that reaches it: the one it was declared by, the same name in another letter case, its real path through the folder holding it, or a link (except another letter case on a volume without file ids: see the "Without file ids" item). The folders between it and the folder holding it aren't held: the module can rename or remove one of them, and the declared folder goes with it, as anything else in the folder holding it does. If the name it was declared by is itself a link, only that name is held: by another name, the module can rename or remove the link itself, though not the folder it leads to. The module can still write what is in the declared folder. A read-only declared folder answers by its read-only rule instead (`EROFS` under `enforce`, `EACCES` under `audit`, reported).
-- **A stuck host operation delays a restart by at most 35 s.** After that
-  the next start goes ahead and logs what was still running; a late write
-  can land in the fresh `/tmp`, or leave the quota count a little off.
+- **A stuck host operation delays a restart:** by up to 70 s: up to 35 s
+  waiting for the ended worker, then up to 35 s more for the start's check
+  of its folders, when the stuck call holds one of them. After that, under
+  `audit` the start goes ahead; under `enforce` it is refused, and a
+  restart is tried again after its backoff until the call returns.
+  Stopping the runtime doesn't end the wait sooner: the stop itself waits
+  for that call before the process exits. Killing the process (`SIGKILL`
+  on Linux and macOS) ends it, unless the call is stuck in the system
+  itself, as on a volume that never answers, which can hold up even that.
+  Either way the log says what was still running. The bound doesn't
+  cover a call on a file the ended worker still had open that is stuck in
+  the system itself (a read from a pipe, or from a network volume that
+  never answers): the restart waits until that call returns. A late write
+  from that call can land in the new worker's fresh `/tmp`, or leave the
+  quota count a little off.
 - **The worker's environment holds only approved variables** (in `audit`
   and `enforce`). That includes no `NODE_PATH`, so a module cannot reach
   countinghouse's `lib/` by bare name. Under `enforce` `/proc/self/environ`

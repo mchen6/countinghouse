@@ -181,6 +181,33 @@ describe('fs-broker 06: the bridge', function() {
     } finally { await h.done(); }
   });
 
+  // (a call still waiting for a lock when its deadline passes gives up its
+  // place: it never runs later, when the lock frees and nobody is listening)
+  it('a call past the deadline while it waits for a lock never runs: answered ETIMEDOUT, nothing made when the lock frees', async () => {
+    let release = null;
+    const gate = new Promise((resolve) => { release = resolve; });
+    const h = await harness({deadlineMs: 200,
+      hooks: {afterCheck: (syscall, host) => (host.replace(/\\/g, '/').endsWith('/stuck') ? gate : null)}});
+    try {
+      fs.writeFileSync(path.join(h.dirs.data, 'a'), 'x');
+      // (the rename holds the broker's lock alone, stuck at its act; the
+      // mkdir waits for that lock)
+      const m = await h.run(`
+        const first = client.async('rename', ['/data/a', '/data/stuck']).then(() => 'ok', (e) => e.code);
+        let code = 'ok';
+        try { await client.async('mkdir', ['/data/made']); } catch (e) { code = e.code; }
+        return {first: await first, code};`);
+      assert.deepStrictEqual(m, {ok: true, r: {first: 'ETIMEDOUT', code: 'ETIMEDOUT'}});
+      release();
+      await h.broker.idle();
+      assert.strictEqual(fs.existsSync(path.join(h.dirs.data, 'made')), false, 'the timed-out call ran when the lock freed');
+      assert.strictEqual(fs.existsSync(path.join(h.dirs.data, 'stuck')), true, 'the change that held the lock finished');
+    } finally {
+      release();
+      await h.done();
+    }
+  });
+
   it('a worker terminated while waiting ends promptly, and close() releases its descriptors', async () => {
     const h = await harness({hooks: {afterCheck: (syscall, host) => (host.replace(/\\/g, '/').endsWith('/forever') ? new Promise(() => {}) : null)}});
     try {
