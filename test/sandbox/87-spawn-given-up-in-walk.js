@@ -8,7 +8,11 @@
 // closes the broker it made, and answers superseded.
 // Driven in-process, as sandbox 77 drives a spawn: the real createForWorker,
 // held at a gate until the spawn is no longer wanted.
+// And an unload while the worker is starting (made, its device config being
+// read, its module's load not yet sent): the worker is ended, and the
+// module's load never runs (its fixture writes a file when it does).
 const assert = require('assert');
+const fs     = require('fs');
 const os     = require('os');
 const path   = require('path');
 
@@ -16,9 +20,14 @@ const ROOT  = path.join(__dirname, '..', '..');
 const PROBE = path.join(ROOT, 'test', 'fixtures', 'validate-probe');
 // (a module that loads: the reload's row needs a first load that succeeds)
 const PLAIN = path.join(ROOT, 'test', 'fixtures', 'handler-map-module');
+// (a module whose load writes /data/loaded)
+const MARKER = path.join(ROOT, 'test', 'fixtures', 'load-marker');
+// (a bounded wait's answer when what it waits for has not come)
+const NOT_YET = Symbol('not yet');
 
 const options = require('../../lib/cli-options');
 const LOG = require('../../lib/logger');
+const {dirsFor} = require('../../lib/module-data');
 // (the store outside the runtime's own tree, as a runtime's is)
 const tmp = require('../helpers/test-tmp').forFile(['ch-spawn-87-'], {base: os.tmpdir()});
 
@@ -26,16 +35,20 @@ describe('sandbox 87: a spawn given up on during its walk starts no worker', fun
   this.timeout(60000);
   const validators = require('../../lib/validator-pool');
   const fsBroker = require('../../lib/fs-broker');
+  const deviceConfig = require('../../lib/device-config');
   let was = null;
   let createForWorker = null;
+  let readDeviceConfig = null;
   before(() => {
     LOG.createLogger();
     was = {workerThread: options.workerThread, moduleSandbox: options.moduleSandbox, moduleDataPath: options.moduleDataPath,
       moduleLoadTimeoutMs: options.moduleLoadTimeoutMs};
     createForWorker = fsBroker.createForWorker;
+    readDeviceConfig = deviceConfig.readDeviceConfig;
   });
   afterEach(() => {
     fsBroker.createForWorker = createForWorker;
+    deviceConfig.readDeviceConfig = readDeviceConfig;
   });
   after(() => {
     options.setOptions({workerThread: was.workerThread, moduleSandbox: was.moduleSandbox, moduleDataPath: was.moduleDataPath});
@@ -151,6 +164,72 @@ describe('sandbox 87: a spawn given up on during its walk starts no worker', fun
         assert.ok(err != null && err.code === 'MODULE_LOAD_SUPERSEDED', `answered superseded: ${err && (err.code || err.message)}`);
         assert.strictEqual(made.length, 1, 'the reload\'s walk made its broker');
         assert.ok(closed.length === 1 && closed[0] === made[0], 'the broker it made is closed');
+      } finally {
+        open();
+        for (const entry of tracked) await entry.terminate();
+      }
+    });
+
+    it(`${mode}: an unload while the worker is starting runs no module load, and the load answers`, async() => {
+      const store = path.join(tmp.mkdtemp('ch-spawn-87-'), 'store');
+      options.setOptions({workerThread: true, moduleSandbox: mode, moduleDataPath: store});
+      options.moduleLoadTimeoutMs = 20000;
+      // the worker's start, held at its device config's read (after the worker
+      // is made, before the module's load is sent to it) until the test opens it
+      let open = null;
+      const gate = new Promise((resolve) => { open = resolve; });
+      let entered = null;
+      const atConfig = new Promise((resolve) => { entered = resolve; });
+      let resumed = null;
+      const readDone = new Promise((resolve) => { resumed = resolve; });
+      deviceConfig.readDeviceConfig = function(opts, moduleName, callback) {
+        entered();
+        gate.then(() => readDeviceConfig.call(this, opts, moduleName, function() {
+          try { return callback.apply(this, arguments); } finally { resumed(); }
+        }));
+      };
+      const within = (p, ms) => {
+        let timer = null;
+        return Promise.race([p, new Promise((resolve) => { timer = setTimeout(() => resolve(NOT_YET), ms); })])
+          .finally(() => clearTimeout(timer));
+      };
+      const loaded = path.join(dirsFor(store, 'load-marker').data, 'loaded');
+      const mm = new (require('../../lib/module-manager'))();
+      const tracked = [];
+      const track = mm.lifecycle.track;
+      mm.lifecycle.track = function(key, entry) {
+        tracked.push(entry);
+        return track.apply(this, arguments);
+      };
+      const answered = new Promise((resolve) => {
+        mm.loadModuleByWorker(MARKER, 'load-marker', '1.0.0', (err) => resolve(err));
+      });
+      try {
+        // (a load refused before its worker's start answers first: failed with its answer, not left to the timeout)
+        const early = await Promise.race([atConfig.then(() => null), answered.then((e) => ({e}))]);
+        assert.ok(early == null, `the load answered before its worker started: ${early && early.e && (early.e.code || early.e.message)}`);
+        assert.strictEqual(tracked.length, 1, 'the load made its worker');
+        // the operator's unload, while the worker's start is held
+        const unloadErr = await new Promise((resolve) => mm.unloadModuleExternal('load-marker', (e) => resolve(e), 'unload'));
+        assert.ok(unloadErr == null, `the unload answered an error: ${unloadErr && (unloadErr.code || unloadErr.message)}`);
+        // (its worker's end answers the load, superseded by the unload, while the start
+        // is still held; a worker never ended would leave it to the load's timeout, so the wait is bounded)
+        const err = await within(answered, 10000);
+        assert.ok(err !== NOT_YET, 'the load was not answered while its worker\'s start was held');
+        assert.ok(err != null && err.code === 'MODULE_LOAD_SUPERSEDED',
+          `the load was not answered superseded: ${err && (err.code || err.message)}`);
+        await tracked[0].settled;
+        assert.ok(tracked[0].hasExited === true, 'its worker ended');
+        // (the start, let go, finishes its device config's read)
+        open();
+        assert.ok(await within(readDone, 10000) !== NOT_YET, 'the start, let go, did not finish its device config\'s read');
+        assert.ok(mm.modules['load-marker'] == null, 'the module is not loaded');
+        assert.ok(!fs.existsSync(loaded), 'the module\'s load never ran');
+        // the control: the same module, loaded with nothing held, writes the marker
+        deviceConfig.readDeviceConfig = readDeviceConfig;
+        const controlErr = await new Promise((resolve) => mm.loadModuleByWorker(MARKER, 'load-marker', '1.0.0', (e) => resolve(e)));
+        assert.ok(controlErr == null, `the control's load failed: ${controlErr && (controlErr.code || controlErr.message)}`);
+        assert.ok(fs.existsSync(loaded), 'the control\'s load did not write the marker');
       } finally {
         open();
         for (const entry of tracked) await entry.terminate();
