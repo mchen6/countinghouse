@@ -690,6 +690,17 @@ if (options.moduleSandbox !== 'off' && options.workerThread !== true) {
   console.error('--moduleSandbox ' + options.moduleSandbox + ' needs --workerThread: the sandbox applies to module workers');
   process.exit(2);
 }
+// A file the runtime only reads may not be in a folder modules write in
+// (lib/hardened-launch.js readOnlyInWriteFolders), in every mode but off;
+// under --hardened its first process asked (permissionFlags), and its
+// relaunched server, which can't look outside its grants, doesn't ask again
+if (options.moduleSandbox !== 'off' && options.hardened !== true) {
+  var placedRefusal = require('./lib/hardened-launch').readOnlyInWriteFolders(options, process.cwd());
+  if (placedRefusal != null) {
+    console.error(placedRefusal);
+    process.exit(2);
+  }
+}
 if (options.moduleSandbox === 'off') {
   logger.W(options.moduleSandboxExplicit
     ? 'module sandbox: off (--moduleSandbox off) -- module code runs with the full privileges of this process'

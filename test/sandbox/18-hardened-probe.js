@@ -11,6 +11,7 @@ const path = require('path');
 const hardened = require('../../lib/hardened-launch');
 const {mkdtemp} = require('../helpers/test-tmp');
 const {testPort} = require('../helpers/test-env');
+const {stopServer, track} = require('../helpers/sandbox-server');
 const NO_HOME = '--hardened: no home folder could be found (the account names none, and the environment names none that is there), so the settings file\'s folder can\'t be checked before it is granted write: the start is refused';
 
 describe('sandbox 18: --hardened grant probe', function() {
@@ -253,9 +254,9 @@ describe('sandbox 18: --hardened grant probe', function() {
     it('refuses a folder that holds the device config folder, named or where the default puts it, there or not: naming it, with both ways out', () => {
       const {options, install} = layout();
       const conf = fs.realpathSync.native(path.join(base, 'conf'));
-      refusedAs(folderFrom(options, install, path.join(conf, 's.json'), conf), `holds the device config folder (--deviceConfigPath), ${path.join(conf, 'config', 'devices')}`, deviceOwn);
+      refusedAs(folderFrom(options, install, path.join(conf, 's.json'), conf), `holds the device config folder (config/devices in the working folder; --deviceConfigPath moves it), ${path.join(conf, 'config', 'devices')}`, deviceOwn);
       fs.mkdirSync(path.join(conf, 'config', 'devices'), {recursive: true});
-      refusedAs(folderFrom(options, install, path.join(conf, 's.json'), conf), `holds the device config folder (--deviceConfigPath), ${path.join(conf, 'config', 'devices')}`, deviceOwn);
+      refusedAs(folderFrom(options, install, path.join(conf, 's.json'), conf), `holds the device config folder (config/devices in the working folder; --deviceConfigPath moves it), ${path.join(conf, 'config', 'devices')}`, deviceOwn);
       fs.mkdirSync(path.join(conf, 'devices'));
       refusedAs(folder(Object.assign({}, options, {deviceConfigPath: path.join(conf, 'devices')}), install, path.join(conf, 's.json')), `holds --deviceConfigPath, ${path.join(conf, 'devices')}`, deviceOwn);
     });
@@ -299,7 +300,7 @@ describe('sandbox 18: --hardened grant probe', function() {
         ['moduleSettings', '--moduleSettings', path.join(store, 'sub', 'ms.json')], ['modulePolicy', '--modulePolicy', path.join(store, 'policy.json')]]) {
         inStoreAs(folder(Object.assign({}, options, {[option]: file}), install, s), store, `holds ${what}, ${file}`, `move ${what} out of the store`);
       }
-      inStoreAs(folderFrom(options, install, s, store), store, `holds the device config folder (--deviceConfigPath), ${path.join(store, 'config', 'devices')}`, 'move the device config folder (--deviceConfigPath) out of the store');
+      inStoreAs(folderFrom(options, install, s, store), store, `holds the device config folder (config/devices in the working folder; --deviceConfigPath moves it), ${path.join(store, 'config', 'devices')}`, 'move the device config folder out of the store');
       inStoreAs(folder(Object.assign({}, options, {deviceConfigPath: store}), install, s), store, 'is --deviceConfigPath', 'use another folder for one of them');
       inStoreAs(folder(Object.assign({}, options, {deviceConfigPath: base}), install, s), store, `is inside --deviceConfigPath, ${fs.realpathSync.native(base)}`, 'move the store out of it');
       // (none of them there: the file in the store needs nothing more)
@@ -605,6 +606,245 @@ describe('sandbox 18: --hardened grant probe', function() {
       try {
         unreadable(folder(Object.assign({}, options, {modulePath: path.join(base, 'locked', 'm')}), install, path.join(base, 'conf', 's.json')), 'the module folder (--modulePath)', 'EACCES');
       } finally { fs.chmodSync(path.join(base, 'locked'), 0o700); }
+    });
+  });
+
+  // A file the runtime only reads may not be inside a folder modules write
+  // in (each by the kernel's real path, there or not)
+  describe('read-only grants against write grants', () => {
+    const layout = () => {
+      base = mkdtemp('ro-under-rw-');
+      for (const d of ['install', 'modules', 'data', 'store', 'conf']) fs.mkdirSync(path.join(base, d));
+      fs.writeFileSync(path.join(base, 'install', 'package.json'), JSON.stringify({name: 'countinghouse', files: ['framework.js', 'bin/', 'lib/', 'spec/schema.json']}));
+      base = fs.realpathSync.native(base);
+      const options = {modulePath: path.join(base, 'modules'), moduleDataPath: path.join(base, 'data'), store: 'local', storePath: path.join(base, 'store'),
+        authConfigPath: path.join(base, 'keys', 'auth.json'), deviceConfigPath: path.join(base, 'devices')};
+      fs.mkdirSync(options.deviceConfigPath);
+      return {options, install: path.join(base, 'install')};
+    };
+    const refusal = (fn) => {
+      try { fn(); } catch (e) { if (typeof(e.refusal) === 'string') return e.refusal; throw e; }
+      return null;
+    };
+    const RO = [['deviceConfigPath', '--deviceConfigPath', 'devices', true], ['remoteCredentials', '--remoteCredentials', 'creds.json'],
+      ['moduleSettings', '--moduleSettings', 'ms.json'], ['modulePolicy', '--modulePolicy', 'policy.json'], ['authConfigPath', 'the auth file (--authConfigPath)', 'auth.json']];
+    const WRITE = [['modulePath', '--modulePath', 'modules'], ['moduleDataPath', '--moduleDataPath', 'data'], ['storePath', '--storePath', 'store']];
+    for (const [, rwWhat, dir] of WRITE) {
+      it(`refuses a read-only config inside ${rwWhat}, there or not: naming it`, () => {
+        const {options, install} = layout();
+        for (const [ro, roWhat, name, folder] of RO) {
+          for (const there of [true, false]) {
+            const p = path.join(base, dir, there ? name : `missing-${name}`);
+            if (there) { if (folder) fs.mkdirSync(p); else fs.writeFileSync(p, '{}'); }
+            const said = refusal(() => hardened.permissionFlags(Object.assign({}, options, {[ro]: p}), install, base));
+            assert.ok(said != null && said.includes(roWhat) && said.includes(p), `${roWhat} at ${p} (${there ? 'there' : 'not there'}) in ${rwWhat}: ${said}`);
+          }
+        }
+      });
+    }
+
+    // every mode but off, --hardened or not: what framework.js asks
+    for (const [, rwWhat, dir] of WRITE) {
+      it(`without --hardened too: refuses a read-only config or the operator's ceiling inside ${rwWhat}, there or not: naming it`, () => {
+        const {options} = layout();
+        for (const [ro, roWhat, name, folder] of RO) {
+          for (const there of [true, false]) {
+            const p = path.join(base, dir, there ? name : `missing-${name}`);
+            if (there) { if (folder) fs.mkdirSync(p); else fs.writeFileSync(p, '{}'); }
+            const said = hardened.readOnlyInWriteFolders(Object.assign({}, options, {[ro]: p}), base, {ceiling: null});
+            assert.ok(said != null && !said.startsWith('--hardened') && said.includes(roWhat) && said.includes(p), `${roWhat} at ${p} (${there ? 'there' : 'not there'}) in ${rwWhat}: ${said}`);
+          }
+        }
+        for (const there of [true, false]) {
+          const ceiling = path.join(base, dir, there ? 'ceiling.json' : 'missing-ceiling.json');
+          if (there) fs.writeFileSync(ceiling, '{}');
+          for (const h of [false, true]) {
+            const said = hardened.readOnlyInWriteFolders(options, base, {hardened: h, ceiling});
+            assert.ok(said != null && said.includes(`holds the operator's ceiling, ${ceiling};`), `${ceiling} in ${rwWhat}, hardened ${h}: ${said}`);
+          }
+        }
+        // (given through a link, its real path elsewhere: both named)
+        if (process.platform !== 'win32') {
+          fs.symlinkSync(path.join(base, dir), path.join(base, 'via-link'));
+          const ceiling = path.join(base, 'via-link', 'ceiling.json');
+          const said = hardened.readOnlyInWriteFolders(options, base, {ceiling});
+          assert.ok(said != null && said.includes(`holds the operator's ceiling (${ceiling}), ${path.join(base, dir, 'ceiling.json')};`), said);
+        }
+      });
+    }
+
+    it('a start without --hardened, enforce and audit, exits 2 naming the file, before it serves', async () => {
+      const {options} = layout();
+      const policy = path.join(options.modulePath, 'policy.json');
+      for (const mode of ['enforce', 'audit']) {
+        // (detached, its group killed on every path: a start that got past
+        // the refusal would serve)
+        const child = require('child_process').spawn(process.execPath, [path.join(__dirname, '..', '..', 'framework.js'),
+          '--workerThread', '--moduleSandbox', mode, '--debug', '--debugKey', 'k', '--port', String(testPort(9653)), '--store', 'local',
+          '--storePath', options.storePath, '--modulePath', options.modulePath, '--moduleDataPath', options.moduleDataPath, '--modulePolicy', policy],
+        {cwd: base, detached: true, stdio: ['ignore', 'pipe', 'pipe']});
+        track(child, testPort(9653));
+        let stderr = '';
+        child.stdout.resume();
+        child.stderr.on('data', (d) => { stderr += d; });
+        let timer = null;
+        try {
+          const status = await new Promise((resolve) => {
+            timer = setTimeout(() => resolve('still running after 20 s'), 20000);
+            child.on('exit', (code) => resolve(code));
+          });
+          assert.strictEqual(status, 2, `${mode}: ${stderr}`);
+          assert.ok(stderr.includes(`holds --modulePolicy, ${policy}`), `${mode}: ${stderr}`);
+        } finally {
+          clearTimeout(timer);
+          stopServer(child);
+        }
+      }
+    });
+
+    it('refuses a folder modules write in that is a read-only config, or is inside the device config folder: naming both', () => {
+      const {options} = layout();
+      const is = hardened.readOnlyInWriteFolders(Object.assign({}, options, {deviceConfigPath: options.moduleDataPath}), base, {ceiling: null});
+      assert.ok(is != null && is.includes('is the module data folder (--moduleDataPath)') && is.includes(options.moduleDataPath), is);
+      const devices = path.join(base, 'devices');
+      const inside = hardened.readOnlyInWriteFolders(Object.assign({}, options, {modulePath: path.join(devices, 'modules')}), base, {ceiling: null});
+      assert.ok(inside != null && inside.includes(`is inside --deviceConfigPath, ${devices}`), inside);
+      assert.ok(inside.endsWith('; move the module folder out of it'), inside);
+      // (an "is" names the read-only file in full: only the folder's path is printed)
+      const data = fs.realpathSync.native(options.moduleDataPath);
+      assert.strictEqual(hardened.readOnlyInWriteFolders(options, base, {ceiling: data}),
+        `the operator's ceiling (${data}) is the module data folder (--moduleDataPath), ${data}; use another folder for one of them`);
+    });
+
+    it('compares by real path: a read-only config given through a link into a folder modules write in is refused', function() {
+      if (process.platform === 'win32') this.skip();
+      const {options} = layout();
+      fs.symlinkSync(path.join(base, 'store'), path.join(base, 'via'));
+      const said = hardened.readOnlyInWriteFolders(Object.assign({}, options, {modulePolicy: path.join(base, 'via', 'policy.json')}), base, {ceiling: null});
+      assert.ok(said != null && said.includes('the store (--storePath)') && said.includes(path.join(base, 'store', 'policy.json')), said);
+    });
+
+    // a default counts where it is in use, named as the default: the auth
+    // file while the file provider reads it (not under --debug), the device
+    // config always (each module load reads it)
+    it('a default in use counts, named as the default: auth.json and config/devices in the working folder', () => {
+      const {options} = layout();
+      const data = options.moduleDataPath;
+      const elsewhere = path.join(base, 'devices');
+      const from = (o) => hardened.readOnlyInWriteFolders(Object.assign({}, options, {authConfigPath: undefined}, o), data, {ceiling: null});
+      const auth = from({deviceConfigPath: elsewhere});
+      assert.strictEqual(auth, `the module data folder (--moduleDataPath), ${data}, holds the auth file (auth.json in the working folder; --authConfigPath moves it), ${path.join(data, 'auth.json')}; move the auth file out of the module data folder`);
+      const devices = from({debug: true, deviceConfigPath: undefined});
+      assert.strictEqual(devices, `the module data folder (--moduleDataPath), ${data}, holds the device config folder (config/devices in the working folder; --deviceConfigPath moves it), ${path.join(data, 'config', 'devices')}; move the device config folder out of the module data folder`);
+      // (no auth file under --debug or in the single-identity profile)
+      assert.strictEqual(from({debug: true, deviceConfigPath: elsewhere}), null);
+      assert.strictEqual(from({singleIdentity: true, deviceConfigPath: elsewhere}), null);
+    });
+
+    describe('before ProgramData was asked', () => {
+      // (settings-ceiling keeps ProgramData once a test in this process asked
+      // for it: not asked yet here, and put back after)
+      const ceilingModule = require('../../lib/settings-ceiling');
+      let known = null;
+      before(() => {
+        known = ceilingModule.knownCeilingFile;
+        ceilingModule.knownCeilingFile = (platform = process.platform) => (platform === 'win32' ? null : known(platform));
+      });
+      after(() => { ceilingModule.knownCeilingFile = known; });
+      it('the operator\'s ceiling on Windows before ProgramData was asked: by the environment\'s ProgramData, none when unset', () => {
+        assert.strictEqual(hardened.ceilingToCompare({ProgramData: 'C:\\PD'}, 'win32'), 'C:\\PD\\countinghouse\\ceiling.json');
+        assert.strictEqual(hardened.ceilingToCompare({}, 'win32'), null);
+        assert.strictEqual(hardened.ceilingToCompare({ProgramData: '/x'}, 'linux'), '/etc/countinghouse/ceiling.json');
+      });
+    });
+
+    it('an operator\'s ceiling in a folder that can\'t be read compares by name, never refusing the start for it', function() {
+      if (process.platform === 'win32' || process.getuid() === 0) this.skip();
+      const {options} = layout();
+      const locked = path.join(base, 'conf', 'locked');
+      fs.mkdirSync(path.join(locked, 'inner'), {recursive: true});
+      const ceiling = path.join(locked, 'inner', 'ceiling.json');
+      fs.chmodSync(locked, 0o000);
+      try {
+        // elsewhere: not refused, though its real path can't be read
+        assert.strictEqual(hardened.readOnlyInWriteFolders(options, base, {ceiling}), null);
+        for (const h of [false, true]) {
+          // a folder modules write in that holds it, by name: refused
+          const said = hardened.readOnlyInWriteFolders(Object.assign({}, options, {modulePath: path.join(base, 'conf')}), base, {hardened: h, ceiling});
+          assert.ok(said != null && said.includes(`holds the operator's ceiling, ${ceiling};`), said);
+          assert.ok(said.endsWith('; move the operator\'s ceiling out of the module folder'), said);
+        }
+      } finally { fs.chmodSync(locked, 0o700); }
+    });
+
+    it('without --hardened the Redis socket is not compared: only --hardened grants it', () => {
+      const {options} = layout();
+      const sock = path.join(base, 'data', 'redis.sock');
+      assert.strictEqual(hardened.readOnlyInWriteFolders(Object.assign({}, options, {redisUrl: sock}), base, {ceiling: null}), null);
+    });
+
+    // ch-local's home, as its start lays it out (store, module_data, modules,
+    // run/<id>/config, run/<id>/remote-credentials.json, settings.json and
+    // auth.json beside them), started from the home: not refused
+    it('ch-local\'s home layout is not refused, --hardened or not', () => {
+      base = fs.realpathSync.native(mkdtemp('ch-home-'));
+      const at = (...p) => path.join(base, ...p);
+      for (const d of ['store', 'module_data', 'modules', 'module-store', 'own', path.join('run', 'r1', 'config')]) fs.mkdirSync(at(d), {recursive: true});
+      fs.writeFileSync(at('run', 'r1', 'remote-credentials.json'), '{}');
+      fs.writeFileSync(at('settings.json'), '{}');
+      fs.writeFileSync(at('auth.json'), '{}');
+      const options = {store: 'local', storePath: at('store'), modulePath: at('modules'), moduleDataPath: at('module_data'),
+        remoteCredentials: at('run', 'r1', 'remote-credentials.json'), deviceConfigPath: at('run', 'r1', 'config'), settingsFile: at('settings.json')};
+      for (const h of [false, true]) assert.strictEqual(hardened.readOnlyInWriteFolders(options, base, {hardened: h}), null, `hardened ${h}`);
+    });
+
+    it('a read-only config whose real path can\'t be read refuses the start, naming it', function() {
+      if (process.platform === 'win32') this.skip();
+      const {options} = layout();
+      const dangling = path.join(base, 'nowhere');
+      fs.symlinkSync(path.join(base, 'gone'), dangling);
+      const said = hardened.readOnlyInWriteFolders(Object.assign({}, options, {moduleSettings: path.join(dangling, 'ms.json')}), base, {ceiling: null});
+      assert.ok(said != null && said.includes('--moduleSettings') && said.includes('cannot be read'), said);
+    });
+
+    it('refuses the operator\'s ceiling in the settings file\'s folder, there or not, and the auth file as the key file\'s folder: naming them', () => {
+      const {options, install} = layout();
+      const conf = path.join(base, 'conf');
+      for (const name of ['ceiling.json', 'missing-ceiling.json']) {
+        const ceiling = path.join(conf, name);
+        if (name === 'ceiling.json') fs.writeFileSync(ceiling, '{}');
+        const r = hardened.settingsFolder(Object.assign({}, options, {settingsFile: path.join(conf, 's.json')}), install, base,
+          fs.realpathSync.native, {homedirs: () => [path.join(base, 'no-home')], ceiling});
+        assert.ok(r.dir == null && typeof(r.refusal) === 'string' && r.refusal.includes(`holds the operator's ceiling, ${ceiling};`), JSON.stringify(r));
+      }
+      for (const name of ['auth.json', 'missing-auth.json']) {
+        const auth = path.join(conf, name);
+        if (name === 'auth.json') fs.writeFileSync(auth, '{}');
+        const r = hardened.settingsFolder(Object.assign({}, options, {settingsFile: path.join(conf, 's.json'), authConfigPath: auth}), install, base,
+          fs.realpathSync.native, {homedirs: () => [path.join(base, 'no-home')], ceiling: null});
+        assert.ok(r.dir == null && typeof(r.refusal) === 'string' && r.refusal.includes(`${fs.realpathSync.native(conf)}, is the key file's folder`), JSON.stringify(r));
+      }
+    });
+
+    it('refuses the Redis socket (--redisUrl, a path) in the settings file\'s folder, there or not: naming it', () => {
+      const {options, install} = layout();
+      for (const name of ['redis.sock', 'missing.sock']) {
+        const sock = path.join(base, 'conf', name);
+        if (name === 'redis.sock') fs.writeFileSync(sock, '');
+        const r = hardened.settingsFolder(Object.assign({}, options, {settingsFile: path.join(base, 'conf', 's.json'), redisUrl: sock}), install, base,
+          fs.realpathSync.native, {homedirs: () => [path.join(base, 'no-home')]});
+        assert.ok(r.dir == null && typeof(r.refusal) === 'string' && r.refusal.includes('the Redis socket (--redisUrl)') && r.refusal.includes(sock), JSON.stringify(r));
+      }
+    });
+
+    it('refuses the Redis socket (--redisUrl, a path) inside --moduleDataPath, there or not: naming it', () => {
+      const {options, install} = layout();
+      for (const name of ['redis.sock', 'missing.sock']) {
+        const sock = path.join(base, 'data', name);
+        if (name === 'redis.sock') fs.writeFileSync(sock, '');
+        const said = refusal(() => hardened.permissionFlags(Object.assign({}, options, {redisUrl: sock}), install, base));
+        assert.ok(said != null && said.includes('the Redis socket (--redisUrl)') && said.includes(sock), `${sock}: ${said}`);
+      }
     });
   });
 });
