@@ -11,7 +11,9 @@ const assert = require('assert');
 const events = require('events');
 require('../../lib/logger').createLogger();
 
-describe('sandbox 84: a load refused for a walk still waiting is tried again by the supervisor, never counted toward a suspension', () => {
+describe('sandbox 84: a load refused for a walk still waiting is tried again by the supervisor, never counted toward a suspension', function() {
+  // (a row loads the gateway and the device manager cold in its body)
+  this.timeout(30000);
   const cli = require('../../lib/cli-options');
   const ModuleManager = require('../../lib/module-manager');
   const ModuleSupervisor = require('../../lib/module-supervisor');
