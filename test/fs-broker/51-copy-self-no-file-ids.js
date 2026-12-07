@@ -11,13 +11,16 @@ const fs = require('fs');
 const fsp = require('fs/promises');
 const path = require('path');
 const {createNamespace} = require('../../lib/fs-broker/namespace');
-const {FsBroker, identity} = require('../../lib/fs-broker/broker');
+const {FsBroker, identity, roomForCopyBack} = require('../../lib/fs-broker/broker');
 const {Quota} = require('../../lib/fs-broker/quota');
 const tmp = require('../helpers/test-tmp').forFile(['broker-copyself-']);
+// (a validation's store and declared file, outside countinghouse's own tree,
+// as a runtime's are)
+const outTmp = require('../helpers/test-tmp').forFile(['copyself-validate-'], {base: require('os').tmpdir()});
 
 const WIN = process.platform === 'win32';
 
-async function setup(mode, quota, declareFile) {
+async function setup(mode, quota, declareFile, dataEnds) {
   const base = tmp.mkdtemp('broker-copyself-');
   const dirs = {app: path.join(base, 'app'), data: path.join(base, 'data'), tmp: path.join(base, 'tmp'), side: path.join(base, 'side')};
   Object.values(dirs).forEach((d) => fs.mkdirSync(d));
@@ -32,7 +35,9 @@ async function setup(mode, quota, declareFile) {
   const namespace = createNamespace({moduleRoot: dirs.app, dataDir: dirs.data, tmpDir: dirs.tmp, declared, protectedPaths: []});
   await namespace.prepare();
   const reports = [];
-  const broker = new FsBroker({name: 'm', mode, namespace, cwd: '/', quota, report: (rule, target) => reports.push(`${rule} ${target}`)});
+  // (dataEnds: a per-session or validating worker's broker, its /data
+  // ending with it)
+  const broker = new FsBroker({name: 'm', mode, namespace, cwd: '/', quota, dataEnds, report: (rule, target) => reports.push(`${rule} ${target}`)});
   return {dirs, broker, reports, done: () => broker.closeAll()};
 }
 // (a staged source's name, should one be left in the folder)
@@ -40,6 +45,7 @@ const leftovers = (dir) => fs.readdirSync(dir).filter((n) => n.startsWith('.coun
 
 describe('fs-broker 51: a copy onto its own source on a volume with no file ids', function() {
   this.timeout(30000);
+  outTmp.hooks();
   let saved;
   let savedOpen;
   let savedStatfs;
@@ -163,6 +169,23 @@ describe('fs-broker 51: a copy onto its own source on a volume with no file ids'
     assert.strictEqual(fs.readFileSync(path.join(t.dirs.data, 'h'), 'utf8'), 'another');
     assert.deepStrictEqual(leftovers(t.dirs.data), []);
     assert.deepStrictEqual([quota.bytes, quota.entries], [10, 1]);
+  });
+
+  it('a room check that throws fails the copy before anything is cut, the stage removed', async () => {
+    fs.writeFileSync(path.join(t.dirs.data, 'f'), 'the source');
+    fs.linkSync(path.join(t.dirs.data, 'f'), path.join(t.dirs.data, 'g'));
+    // (a throw, not a rejection: past the look's own catch)
+    fsp.statfs = () => { throw new TypeError('not a look'); };
+    await assert.rejects(t.broker.handle('copyFile', ['/data/f', '/data/g']), (e) => e.code === 'EIO' && e.path === '/data/f' && e.dest === '/data/g');
+    assert.deepStrictEqual({f: fs.readFileSync(path.join(t.dirs.data, 'f'), 'utf8'), left: leftovers(t.dirs.data), counted: [quota.bytes, quota.entries]},
+      {f: 'the source', left: [], counted: [10, 1]});
+  });
+
+  it('the room for the copy back is asked of the destination\'s folder by the host\'s own path rules', async () => {
+    const asked = [];
+    fsp.statfs = async(p) => { asked.push(String(p)); return {bsize: 4096n, bavail: 100n}; };
+    const got = [await roomForCopyBack(path.win32, 'C:\\d\\e\\f', 10, 0), await roomForCopyBack(path.posix, '/d/e/f', 10, 0)];
+    assert.deepStrictEqual({got, asked}, {got: [true, true], asked: ['C:\\d\\e', '/d/e']});
   });
 
   it('the room asked for is in the volume\'s blocks: enough goes through, one block short fails before anything is cut', async () => {
@@ -292,6 +315,141 @@ describe('fs-broker 51: a copy onto its own source on a volume with no file ids'
       ? Promise.reject(Object.assign(new Error('a stage was made'), {code: 'EPROTO'})) : savedOpen(p, ...rest));
   };
 
+  // (a per-session worker: its /data, where a declared file's stage would
+  // go, is removed when the session ends -- a stage kept there would go
+  // with it. Refused, as enforce refuses this open: nothing staged, counted
+  // or cut, the destination whole, reported as denied)
+  it('in a per-session worker, a copy onto a declared file whose two ends can\'t be told apart is refused before anything is staged', async function() {
+    if (WIN) return this.skip(); // (a declared file by its drive-letter path: the namespace's Windows cases)
+    const q = new Quota({maxBytes: 100, maxEntries: 100, enforce: false, bytes: 10, entries: 1});
+    const d = await setup('audit', q, true, true);
+    try {
+      fs.writeFileSync(path.join(d.dirs.data, 'f'), 'the source');
+      let staged = 0;
+      fsp.open = (p, ...rest) => {
+        if (path.basename(String(p)).startsWith('.countinghouse-copy-')) staged++;
+        return savedOpen(p, ...rest);
+      };
+      let cut = false;
+      FileHandle.prototype.truncate = function(...a) { cut = true; return own.truncate.apply(this, a); };
+      await assert.rejects(d.broker.handle('copyFile', ['/data/f', d.dirs.file]), (e) => e.code === 'ENOENT' && e.path === '/data/f' && e.dest === d.dirs.file);
+      assert.deepStrictEqual({staged, cut, file: fs.readFileSync(d.dirs.file, 'utf8'), counted: [q.bytes, q.entries],
+        left: [leftovers(d.dirs.data), leftovers(d.dirs.tmp), leftovers(d.dirs.side)]},
+      {staged: 0, cut: false, file: 'the declared file', counted: [10, 1], left: [[], [], []]});
+      // (the kind of report a refusal makes, with the copy's destination;
+      // the destination's open said once for its volume, as before)
+      assert.deepStrictEqual(d.reports, [`unverified ${d.dirs.file}`, `denied ${d.dirs.file}`]);
+      assert.ok(!d.reports.some((r) => /allowed/.test(r)));
+    } finally {
+      await d.done();
+    }
+  });
+
+  // (a validation's worker: its /data, the validation's own folder, is
+  // removed when it ends. Driven through the runtime's validation of a
+  // probe module, in-process, as sandbox 75 does: the broker it makes, with
+  // a declared file given, refuses the same copy while the validation runs)
+  describe('a validation', () => {
+    const options = require('../../lib/cli-options');
+    const fsBroker = require('../../lib/fs-broker');
+    const LOG = require('../../lib/logger');
+    let was = null;
+    let createForWorker = null;
+    let file = null;
+    let said = null;
+    let got = null;
+    before(() => {
+      was = {workerThread: options.workerThread, moduleSandbox: options.moduleSandbox, moduleDataPath: options.moduleDataPath, logger: LOG.logger};
+      createForWorker = fsBroker.createForWorker;
+      if (WIN) return;
+      // (the validator's log lines need the main thread's logger, as sandbox 75's)
+      LOG.createLogger();
+      const base = fs.realpathSync(outTmp.mkdtemp('copyself-validate-'));
+      options.setOptions({workerThread: true, moduleSandbox: 'audit', moduleDataPath: path.join(base, 'store')});
+      const side = path.join(base, 'side');
+      fs.mkdirSync(side);
+      file = path.join(side, 'cfg');
+      fs.writeFileSync(file, 'the declared file');
+      said = [];
+      // (the validating worker's broker, given the declared file, drives the
+      // copy once it is made)
+      fsBroker.createForWorker = function(cfg) {
+        const report = cfg.report;
+        const given = Object.assign({}, cfg, {declared: [{path: file, access: 'rw'}], report: (rule, text) => { said.push(`${rule} ${text}`); return report(rule, text); }});
+        return createForWorker.call(this, given).then(async(fsb) => {
+          fs.writeFileSync(path.join(fsb.dirs.data, 'f'), 'the source');
+          let staged = 0;
+          fsp.open = (q, ...rest) => {
+            if (path.basename(String(q)).startsWith('.countinghouse-copy-')) staged++;
+            return savedOpen(q, ...rest);
+          };
+          let refused = null;
+          try {
+            await fsb.broker.handle('copyFile', ['/data/f', file]);
+          } catch (e) {
+            refused = [e.code, e.path, e.dest];
+          } finally {
+            fsp.open = savedOpen;
+          }
+          // (the source there, so the ENOENT is the refusal's, not a missing /data/f)
+          got = {dataEnds: cfg.dataEnds, source: fs.readFileSync(path.join(fsb.dirs.data, 'f'), 'utf8'), refused, staged, file: fs.readFileSync(file, 'utf8'), left: leftovers(fsb.dirs.data), denied: said.filter((r) => r.startsWith('denied '))};
+          return fsb;
+        });
+      };
+    });
+    after(() => {
+      LOG.logger = was.logger;
+      fsBroker.createForWorker = createForWorker;
+      options.setOptions({workerThread: was.workerThread, moduleSandbox: was.moduleSandbox, moduleDataPath: was.moduleDataPath});
+    });
+    it('in a validating worker, a copy onto a declared file whose two ends can\'t be told apart is refused before anything is staged (audit)', function(done) {
+      if (WIN) return this.skip(); // (a declared file by its drive-letter path: the namespace's Windows cases)
+      const ModuleManager = require('../../lib/module-manager');
+      new ModuleManager().validateModuleSandboxed(path.join(__dirname, '..', 'fixtures', 'validate-probe'), 20000, (err) => {
+        if (err) return done(err);
+        try {
+          assert.deepStrictEqual(got, {dataEnds: true, source: 'the source', refused: ['ENOENT', '/data/f', file], staged: 0, file: 'the declared file', left: [], denied: [`denied ${file}`]});
+          return done();
+        } catch (e) { return done(e); }
+      });
+    });
+  });
+
+  it('in a per-session worker, a copy onto a declared file whose two ends can be told apart still goes through', async function() {
+    if (WIN) return this.skip(); // (a declared file by its drive-letter path: the namespace's Windows cases)
+    const d = await setup('audit', new Quota({maxBytes: 100, maxEntries: 100, enforce: false, bytes: 10, entries: 1}), true, true);
+    try {
+      // (a volume that gives file ids: the checks as they are)
+      Object.assign(identity, saved);
+      noStage();
+      fs.writeFileSync(path.join(d.dirs.data, 'f'), 'the source');
+      await d.broker.handle('copyFile', ['/data/f', d.dirs.file]);
+      assert.strictEqual(fs.readFileSync(d.dirs.file, 'utf8'), 'the source');
+      assert.deepStrictEqual(d.reports, []);
+    } finally {
+      await d.done();
+    }
+  });
+
+  it('in a per-session worker, a copy onto a file in its own /data whose two ends can\'t be told apart is staged beside it, as before', async () => {
+    const d = await setup('audit', new Quota({maxBytes: 100, maxEntries: 100, enforce: false, bytes: 10, entries: 1}), false, true);
+    try {
+      fs.writeFileSync(path.join(d.dirs.data, 'f'), 'the source');
+      fs.linkSync(path.join(d.dirs.data, 'f'), path.join(d.dirs.data, 'g'));
+      let at = null;
+      fsp.open = (p, ...rest) => {
+        if (path.basename(String(p)).startsWith('.countinghouse-copy-')) at = path.dirname(String(p));
+        return savedOpen(p, ...rest);
+      };
+      await d.broker.handle('copyFile', ['/data/f', '/data/g']);
+      assert.strictEqual(fs.readFileSync(path.join(d.dirs.data, 'f'), 'utf8'), 'the source');
+      assert.strictEqual(at != null && fs.realpathSync(at), fs.realpathSync(d.dirs.data));
+      assert.deepStrictEqual(leftovers(d.dirs.data), []);
+    } finally {
+      await d.done();
+    }
+  });
+
   it('a copy onto the same file whose two names give two device ids (two mounts of one share) leaves it whole', async () => {
     // (the runtime's own identity checks, not the stub's. Each name is on
     // its own mount: looked at by its path, or through a descriptor opened
@@ -388,13 +546,17 @@ describe('fs-broker 51: a copy onto its own source on a volume with no file ids'
   // (with the descriptor's path, Linux: the stage is removed where it
   // really is now; without it -- off Linux, or /proc not there -- what is at
   // its name is looked at, and a link or a folder there is not a file it
-  // made: nothing is removed, the stage left where it was moved)
-  it('a stage renamed away during the copy, and a link or a folder put at its name: nothing of theirs is removed', async () => {
+  // made: nothing is removed, the stage left where it was moved. A file put
+  // there: with the descriptor's path, left; without it, on a volume with
+  // no file ids, it can't be told from the stage and is removed by its
+  // name: the module racing itself in its own folder, on a volume that
+  // gives no ids, a stated limit)
+  it('a stage renamed away during the copy, and a link, a folder or a file put at its name: a link or a folder is never removed, a file only where it can\'t be told from the stage', async () => {
     const got = {};
     const want = {};
     const readlink = fsp.readlink;
     for (const proc of (process.platform === 'linux' ? ['proc', 'none'] : ['none'])) {
-      for (const put of ['link', 'folder']) {
+      for (const put of ['link', 'folder', 'file']) {
         fs.rmSync(t.dirs.data, {recursive: true});
         fs.mkdirSync(t.dirs.data);
         fs.writeFileSync(path.join(t.dirs.data, 'f'), 'the source');
@@ -407,7 +569,8 @@ describe('fs-broker 51: a copy onto its own source on a volume with no file ids'
           at = path.join(t.dirs.data, stage);
           fs.renameSync(at, path.join(t.dirs.data, 'moved'));
           if (put === 'link') fs.symlinkSync('target', at);
-          else fs.mkdirSync(at);
+          else if (put === 'folder') fs.mkdirSync(at);
+          else fs.writeFileSync(at, 'put there');
         });
         try {
           if (proc === 'none') {
@@ -421,14 +584,31 @@ describe('fs-broker 51: a copy onto its own source on a volume with no file ids'
         }
         const st = at == null ? null : fs.lstatSync(at, {throwIfNoEntry: false});
         const moved = path.join(t.dirs.data, 'moved');
-        got[`${proc} ${put}`] = {g: fs.readFileSync(path.join(t.dirs.data, 'g'), 'utf8'), there: st == null ? null : (st.isSymbolicLink() ? 'link' : st.isDirectory() ? 'folder' : 'other'),
+        got[`${proc} ${put}`] = {g: fs.readFileSync(path.join(t.dirs.data, 'g'), 'utf8'), there: st == null ? null : (st.isSymbolicLink() ? 'link' : st.isDirectory() ? 'folder' : st.isFile() ? 'file' : 'other'),
           target: fs.readFileSync(path.join(t.dirs.data, 'target'), 'utf8'), moved: fs.existsSync(moved) ? fs.readFileSync(moved, 'utf8') : null,
           asked: proc === 'none' && process.platform === 'linux' ? asked > 0 : null};
-        want[`${proc} ${put}`] = {g: 'the source', there: put, target: 'the link\'s target', moved: proc === 'proc' ? null : 'the source',
+        want[`${proc} ${put}`] = {g: 'the source', there: put === 'file' && proc === 'none' ? null : put, target: 'the link\'s target', moved: proc === 'proc' ? null : 'the source',
           asked: proc === 'none' && process.platform === 'linux' ? true : null};
       }
     }
     assert.deepStrictEqual(got, want);
+  });
+
+  // (a per-session worker under enforce: such a copy onto a declared file
+  // is refused as any such copy is, at the source's open, before the
+  // per-session refusal is reached)
+  it('in a per-session worker under enforce, a copy onto a declared file is refused at the source', async function() {
+    if (WIN) return this.skip(); // (a declared file by its drive-letter path: the namespace's Windows cases)
+    const q = new Quota({maxBytes: 100, maxEntries: 100, enforce: true, bytes: 10, entries: 1});
+    const e = await setup('enforce', q, true, true);
+    try {
+      fs.writeFileSync(path.join(e.dirs.data, 'f'), 'the source');
+      await assert.rejects(e.broker.handle('copyFile', ['/data/f', e.dirs.file]), (x) => x.code === 'ENOENT' && x.path === '/data/f');
+      assert.deepStrictEqual({file: fs.readFileSync(e.dirs.file, 'utf8'), left: [leftovers(e.dirs.data), leftovers(e.dirs.side)], counted: [q.bytes, q.entries], reports: e.reports},
+        {file: 'the declared file', left: [[], []], counted: [10, 1], reports: ['escape /data/f']});
+    } finally {
+      await e.done();
+    }
   });
 
   it('under enforce such a copy is refused, at the source, before anything is cut or staged', async () => {

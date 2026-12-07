@@ -342,12 +342,16 @@ be told apart, first copies the source into a new file named
 `.countinghouse-copy-` and 16 hex characters, in the destination's folder
 (for a declared file, in the module's data folder, which a start doesn't
 empty), then copies from it, so a copy onto the same file by another name no
-longer empties it. That file counts toward the module's disk limit while
-it's there, as any write under `audit` does, without being refused. Before
-the destination is cut, that file is written to the disk and the
-destination's volume is asked whether it has room for the copy back: a copy
-with no room, onto a volume that can't say, or needing a file in a folder
-the module can't make one in, fails before anything changes. The room is the
+longer empties it. In a worker started for one session, or to validate the
+module, whose data folder ends with it, such a copy onto a declared file is
+refused with `ENOENT` instead, and the file is left as it was. The staged
+file counts toward the module's disk limit while it's there, as any write
+under `audit` does, without being refused, unless it is in a declared
+folder, which the limit doesn't cover. Before the destination is cut, that
+file is written to the disk and the destination's volume is asked whether
+it has room for the copy back: a copy with no room, onto a volume that can't
+say, or needing a file in a folder the module can't make one in, fails
+before anything changes. The room is the
 volume's answer as given then, counted in the block size it reports: another
 writer can fill the volume afterwards, and a sparse or compressed
 destination, or a volume that counts its free space in other units, can need
@@ -2321,6 +2325,10 @@ and the short list of what the in-process sandbox cannot give.
   swaps a folder on the way for a link for the open, and back again before
   that look, goes unseen; on Windows the same holds for a link at the file's
   name. Either way the write can land where the link led.
+  Where the runtime can't read a file descriptor's path (off Linux, or on
+  Linux without /proc), on a volume that gives no file ids, a file that
+  another worker of the module, or another process, puts at a staged file's
+  name while the copy runs can be removed in its place.
 - **Volumes that report the same device id.** A volume is told from
   another by the device id the system reports. On Windows that is the
   volume's serial number: two volumes that both report 0 (where the serial
