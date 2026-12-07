@@ -286,6 +286,72 @@ describe('sandbox 18: --hardened grant probe', function() {
       assert.deepStrictEqual(folderFrom(Object.assign({}, options, {deviceConfigPath: path.join(base, 'devices')}), install, path.join(conf, 's.json'), conf), granted(conf));
     });
 
+    // (the settings file in the store, which is granted write as it is)
+    const inStoreAs = (r, store, said, ending) => {
+      assert.strictEqual(r.dir, null, JSON.stringify(r));
+      assert.strictEqual(r.refusal, `--hardened: the settings file (--settingsFile) is in the store (--storePath), ${store}, which --hardened grants write on, and the store ${said}; ${ending}`, JSON.stringify(r));
+    };
+    it('a settings file in the store: refuses a store that holds the device config folder or a file it is granted only to read, there or not, or is inside the device config folder: naming it', () => {
+      const {options, install} = layout();
+      const store = fs.realpathSync.native(options.storePath);
+      const s = path.join(store, 's.json');
+      for (const [option, what, file] of [['deviceConfigPath', '--deviceConfigPath', path.join(store, 'devices')], ['remoteCredentials', '--remoteCredentials', path.join(store, 'creds.json')],
+        ['moduleSettings', '--moduleSettings', path.join(store, 'sub', 'ms.json')], ['modulePolicy', '--modulePolicy', path.join(store, 'policy.json')]]) {
+        inStoreAs(folder(Object.assign({}, options, {[option]: file}), install, s), store, `holds ${what}, ${file}`, `move ${what} out of the store`);
+      }
+      inStoreAs(folderFrom(options, install, s, store), store, `holds the device config folder (--deviceConfigPath), ${path.join(store, 'config', 'devices')}`, 'move the device config folder (--deviceConfigPath) out of the store');
+      inStoreAs(folder(Object.assign({}, options, {deviceConfigPath: store}), install, s), store, 'is --deviceConfigPath', 'use another folder for one of them');
+      inStoreAs(folder(Object.assign({}, options, {deviceConfigPath: base}), install, s), store, `is inside --deviceConfigPath, ${fs.realpathSync.native(base)}`, 'move the store out of it');
+      // (none of them there: the file in the store needs nothing more)
+      assert.deepStrictEqual(folder(options, install, s), {dir: null, refusal: null, file: s});
+    });
+
+    it('refuses a file given through a link to nothing, on its way or at its name: it can\'t be checked', function() {
+      if (process.platform === 'win32') this.skip();
+      const {options, install} = layout();
+      const conf = fs.realpathSync.native(path.join(base, 'conf'));
+      const unreadable = (r, which) => {
+        assert.strictEqual(r.dir, null, JSON.stringify(r));
+        assert.strictEqual(r.refusal, `--hardened: the real path of ${which} cannot be read (ENOENT), so the settings file's folder can't be checked before it is granted write: the start is refused`, JSON.stringify(r));
+      };
+      fs.symlinkSync(path.join(conf, 'devices'), path.join(base, 'to-devices'));
+      unreadable(folder(Object.assign({}, options, {deviceConfigPath: path.join(base, 'to-devices')}), install, path.join(conf, 's.json')), `--deviceConfigPath (${path.join(base, 'to-devices')})`);
+      fs.symlinkSync(path.join(conf, 'later'), path.join(base, 'to-later'));
+      const creds = path.join(base, 'to-later', 'creds.json');
+      unreadable(folder(Object.assign({}, options, {remoteCredentials: creds}), install, path.join(conf, 's.json')), `--remoteCredentials (${creds})`);
+    });
+
+    it('takes a .. after a link as the kernel does for a file read as given, and the device config by name, as the server reads it', function() {
+      if (process.platform === 'win32') this.skip();
+      const {options, install} = layout();
+      const conf = fs.realpathSync.native(path.join(base, 'conf'));
+      fs.mkdirSync(path.join(conf, 'sub'));
+      fs.symlinkSync(path.join(conf, 'sub'), path.join(base, 'to-sub'));
+      const viaLink = `${base}/to-sub/../creds.json`;
+      refusedAs(folder(Object.assign({}, options, {remoteCredentials: viaLink}), install, path.join(conf, 's.json')), `holds --remoteCredentials, ${path.join(conf, 'creds.json')}`);
+      fs.writeFileSync(path.join(conf, 'policy.json'), '{}');
+      refusedAs(folder(Object.assign({}, options, {modulePolicy: `${base}/to-sub/../policy.json`}), install, path.join(conf, 's.json')), `holds --modulePolicy, ${path.join(conf, 'policy.json')}`);
+      // (the device config's files are read at path.join(folder, name), which takes the .. by name: base/devices)
+      fs.mkdirSync(path.join(base, 'devices'));
+      assert.deepStrictEqual(folder(Object.assign({}, options, {deviceConfigPath: `${base}/to-sub/../devices`}), install, path.join(conf, 's.json')), granted(conf));
+    });
+
+    it('refuses a file it holds under another path (a file bind mount): by the file\'s identity, naming it', () => {
+      const {options, install} = layout();
+      const conf = fs.realpathSync.native(path.join(base, 'conf'));
+      const creds = path.join(base, 'creds.json');
+      fs.writeFileSync(creds, '{}');
+      fs.writeFileSync(path.join(conf, 'mounted.json'), '{}');
+      // (conf/mounted.json seen as the credentials file itself, as a bind mount of it there is)
+      const asCreds = Object.assign({}, fs, {
+        statSync: (p, o) => fs.statSync(path.resolve(p) === path.join(conf, 'mounted.json') ? creds : p, o),
+        lstatSync: (p, o) => fs.lstatSync(path.resolve(p) === path.join(conf, 'mounted.json') ? creds : p, o)
+      });
+      const r = hardened.settingsFolder(Object.assign({}, options, {remoteCredentials: creds, settingsFile: path.join(conf, 's.json')}), install, base, fs.realpathSync.native,
+        {homedirs: () => [path.join(base, 'no-home')], fsOps: asCreds});
+      refusedAs(r, `holds --remoteCredentials, ${fs.realpathSync.native(creds)}`);
+    });
+
     it('compares real paths: a link to the module folder is the module folder; a link to a folder of its own is granted as that folder', function() {
       if (process.platform === 'win32') this.skip();
       const {options, install} = layout();
