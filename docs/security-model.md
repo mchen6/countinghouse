@@ -1177,7 +1177,8 @@ installation's secrets, and, with the sqlite auth store, the other files
 in that store's folder (by default the folder the server was started
 from). The file broker refuses other modules' folders, the module data
 folder, and the server's stores and configuration, in `audit` as in
-`enforce`. Node's permission model refuses anything else, and that
+`enforce`. Node's permission model refuses anything else (a read
+there answers `ENOENT`, as a path outside does under `enforce`), and that
 refusal may not be logged.
 Under `audit` with `--hardened`, a module gets the reduced `module`, but
 Node's own `Module` stays reachable through its `module` object's
