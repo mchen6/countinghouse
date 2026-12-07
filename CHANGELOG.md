@@ -120,6 +120,7 @@ the auth config.
 - A remote's answer nested more than 256 levels deep now fails the call as `REMOTE_PROTOCOL` whether or not the remote is sent a credential; without one, it used to be passed on as it was.
 - A tool a remote lists with an input schema nested more than 256 levels deep now fails the listing as `REMOTE_PROTOCOL` whether or not the remote is sent a credential (before, only with one).
 - A remote's credential now has the whitespace at its ends removed, as a request sends it. A variable holding only whitespace counts as not set (`REMOTE_CREDENTIAL_MISSING`), where before it was sent and the remote refused it. Whitespace at the start of a value given after its declared scheme is no longer sent (`Bearer` with a variable of `  <token>` was sent as `Bearer   <token>`); spaces inside a value are sent as they are.
+- A folder or file a module declares writable is now refused, in every mode but `off` (a module started in a worker), where it overlaps the code of another module the runtime knows (one loaded, being started, or named with `--loadModule`), by its real path or as declared, either way round; and a module whose own code is inside, or holds, a path another module declares writable doesn't start. Which code is a module's own is decided by the folder it starts from, never by its name. A read-only declaration is unchanged.
 
 ## 8.0.0
 
