@@ -2372,12 +2372,15 @@ and the short list of what the in-process sandbox cannot give.
   name. Either way the write can land where the link led. Under plain `audit` a write on a volume that gives no file ids, whose
   file can't be told from the one the check saw, is allowed and reported
   once for that volume; `enforce`, and `audit` with `--hardened`, refuse it.
-  Where the runtime can't read a file descriptor's path (off Linux, or on
-  Linux without /proc), on a volume that gives no file ids, a file put at a
-  staged file's name while the copy runs can be removed in its place, where
-  another process puts it there (another countinghouse process included), or
-  the module's next worker does, if the copy is still running when that
-  worker starts.
+  On a volume that gives no file ids, a file put at a staged file's name can
+  be removed in its place. Off Linux, or on Linux without /proc, that can
+  happen at any time while the copy runs; on Linux with /proc, only in the
+  moment the stage is removed. Another process can put such a file there,
+  another countinghouse process included. So can the module's next worker,
+  for a stage in the worker's own data or temporary folder, if the copy is
+  still running when that worker starts, past the time a restart waits for
+  an ended worker's calls. For a worker started for one session, only that
+  session's next worker can.
 - **Volumes that report the same device id.** A volume is told from
   another by the device id the system reports. On Windows that is the
   volume's serial number: two volumes that both report 0 (where the serial
