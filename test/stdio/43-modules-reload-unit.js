@@ -1092,5 +1092,34 @@ describe('stdio 43: the module form\'s reload on the unit machinery (M4a items 3
       assert.ok(err != null && err.code === 'CONTROL_MODULE_UNCERTAIN', String(err && err.code));
       assert.ok(mm.supervisor.records[P] === operators);
     });
+
+    it('a forward switch that waits, its record\'s retry started before the rollback (updated in place, running): that record is never cleared', async () => {
+      let own = null;
+      const {mm, err} = await forwardWaits((name, record) => {
+        own = record;
+        // (as the supervisor's track() once its retry starts the module: the same record)
+        record.state = 'running';
+      });
+      assert.ok(err != null && err.code === 'CONTROL_MODULE_UNCERTAIN', String(err && err.code));
+      assert.ok(own != null && mm.supervisor.records[P] === own, 'the running module\'s record was cleared');
+    });
+
+    it('a forward switch that waits, its own record cleared: it ends as an unload ends it (its pinned device IDs, its last settings, a scenario waiting on it as a part)', async () => {
+      const ID = 'device-of-p';
+      const ended = [];
+      const {mm, err} = await forwardWaits((name, record, m) => {
+        // (what its spawn pinned and its settings, as the real runtime holds them while it waits)
+        m.pinnedDevicePackages = new Map([[ID, name], ['device-of-another', 'another']]);
+        m.pinnedDeviceIDs = {[name]: new Set([ID]), another: new Set(['device-of-another'])};
+        m.lastSettings = new Map([[name, {}], ['another', {}]]);
+        m.on('partended', (n) => ended.push(n));
+      });
+      assert.ok(err != null && err.code === 'CONTROL_MODULE_UNCERTAIN', String(err && err.code));
+      assert.ok(mm.supervisor.records[P] == null);
+      assert.ok(!mm.pinnedDevicePackages.has(ID), 'its device ID is still pinned to it');
+      assert.strictEqual(mm.pinnedDevicePackages.get('device-of-another'), 'another');
+      assert.ok(!mm.lastSettings.has(P) && mm.lastSettings.has('another'));
+      assert.ok(ended.includes(P), `partended: ${ended.join(', ')}`);
+    });
   });
 });
