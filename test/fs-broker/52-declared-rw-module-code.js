@@ -215,12 +215,16 @@ describe('fs-broker 52: a declared writable path and another module\'s code', fu
   describe('the manager\'s list', () => {
     const ModuleManager = require('../../lib/module-manager');
     const list = () => ({modules: {}, spawningModules: new Map()});
+    // (a writable path noted: as declared, and where it will be made --
+    // root-locks.js placedReal, the same on POSIX for these paths)
+    const {placedReal} = require('../../lib/fs-broker/root-locks');
+    const notedAs = (...ps) => [...new Set(ps.flatMap((p) => [p, placedReal(p)]))];
 
     it('carries what a module declared writable, read-only ones left out', () => {
       const mm = list();
       ModuleManager.prototype.noteWritable.call(mm, 'y', {fs: [{path: '/srv/W', access: 'rw'}, {path: '/srv/R', access: 'r'}]}, '/mods/y', 'k1');
       ModuleManager.prototype.addSpawning.call(mm, 'y', 't1', '/mods/y');
-      assert.deepStrictEqual(ModuleManager.prototype.knownModuleRoots.call(mm), [{name: 'y', root: path.resolve('/mods/y'), writable: ['/srv/W']}]);
+      assert.deepStrictEqual(ModuleManager.prototype.knownModuleRoots.call(mm), [{name: 'y', root: path.resolve('/mods/y'), writable: notedAs('/srv/W')}]);
     });
 
     it('keeps carrying it once the module is in no list, until its file broker is forgotten', () => {
@@ -232,7 +236,7 @@ describe('fs-broker 52: a declared writable path and another module\'s code', fu
       const left = ModuleManager.prototype.knownModuleRoots.call(mm);
       ModuleManager.prototype.forgetWritable.call(mm, 'y', 'k1');
       assert.deepStrictEqual({left, after: ModuleManager.prototype.knownModuleRoots.call(mm)},
-        {left: [{name: 'y', root: path.resolve('/mods/y'), writable: ['/srv/W']}], after: []});
+        {left: [{name: 'y', root: path.resolve('/mods/y'), writable: notedAs('/srv/W')}], after: []});
     });
 
     it('carries it only on the folder that module runs from, not on another known by its name', () => {
@@ -243,7 +247,7 @@ describe('fs-broker 52: a declared writable path and another module\'s code', fu
       ModuleManager.prototype.noteWritable.call(mm, 'x', {fs: [{path: '/new', access: 'rw'}]}, '/new/x', 'k1');
       ModuleManager.prototype.addSpawning.call(mm, 'x', 't1', '/new/x');
       const known = ModuleManager.prototype.knownModuleRoots.call(mm);
-      assert.deepStrictEqual(known.map((k) => [k.root, k.writable]).sort(), [[path.resolve('/new/x'), ['/new']], [path.resolve('/old/x'), undefined]].sort());
+      assert.deepStrictEqual(known.map((k) => [k.root, k.writable]).sort(), [[path.resolve('/new/x'), notedAs('/new')], [path.resolve('/old/x'), undefined]].sort());
     });
 
     it('carries what every file broker of a module can write, and drops each one\'s as it is forgotten', () => {
@@ -256,7 +260,24 @@ describe('fs-broker 52: a declared writable path and another module\'s code', fu
       ModuleManager.prototype.forgetWritable.call(mm, 'y', 's1');
       const one = writable();
       ModuleManager.prototype.forgetWritable.call(mm, 'y', 's2');
-      assert.deepStrictEqual({both, one, none: writable()}, {both: ['/srv/A', '/srv/B'], one: ['/srv/B'], none: undefined});
+      assert.deepStrictEqual({both, one, none: writable()}, {both: notedAs('/srv/A', '/srv/B'), one: notedAs('/srv/B'), none: undefined});
+    });
+
+    it('keeps a file broker\'s entry, where its settling gave up with an operation still running in the host, until that broker is idle', async () => {
+      // (the manager's own methods on the list: forgetWhenIdle calls forgetWritable)
+      const mm = Object.assign(Object.create(ModuleManager.prototype), list());
+      let idle = null;
+      const fsb = {broker: {idle: () => new Promise((resolve) => { idle = resolve; })}};
+      ModuleManager.prototype.noteWritable.call(mm, 'y', {fs: [{path: '/srv/W', access: 'rw'}]}, '/mods/y', fsb);
+      ModuleManager.prototype.addSpawning.call(mm, 'y', 't1', '/mods/y');
+      const writable = () => (ModuleManager.prototype.knownModuleRoots.call(mm)[0] || {}).writable;
+      // (settled, not idle within the bound: lib/module-lifecycle.js boundedIdle)
+      const settling = ModuleManager.prototype.forgetWhenIdle.call(mm, 'y', fsb, Promise.resolve(false));
+      await new Promise((resolve) => setImmediate(resolve));
+      const running = writable();
+      idle();
+      await settling;
+      assert.deepStrictEqual({running, idle: writable()}, {running: notedAs('/srv/W'), idle: undefined});
     });
 
     for (const mode of ['enforce', 'audit']) {
@@ -341,10 +362,30 @@ describe('fs-broker 52: a declared writable path and another module\'s code', fu
           fs.mkdirSync(xRoot);
           fs.writeFileSync(path.join(xRoot, 'index.js'), CODE);
           const xWith = (known) => startOne({name: 'x', mode, modulePath: xRoot, knownModules: known.concat([{name: 'x', root: xRoot}]), knownDataPath: l.store, options});
-          assert.deepStrictEqual({y: y.start, noted: (await xWith(noted)).start, kept: (await xWith(kept)).start}, {y: 'ok', noted: 'ok', kept: 'MODULE_SANDBOX_REFUSED'});
+          assert.deepStrictEqual({y: y.start, noted: (await xWith(noted)).start, kept: (await xWith(kept)).start}, {y: 'ok', noted: 'MODULE_SANDBOX_REFUSED', kept: 'MODULE_SANDBOX_REFUSED'});
         } finally {
           if (y.fsb != null) await y.fsb.bridge.close().catch(() => {});
         }
+      });
+
+      // (y only noted, its broker not made yet: the folder is counted where
+      // it will be made, not only as declared)
+      it(`(${mode}) while y is starting, a writable folder it declares through a link and not there yet is counted where it will be made: x, whose code holds that place, doesn't start`, async function() {
+        const l = layout(this, 'link');
+        if (l == null) return;
+        const M = path.join(l.base, 'M');
+        const L = path.join(l.base, 'L');
+        fs.mkdirSync(M);
+        fs.writeFileSync(path.join(M, 'index.js'), CODE);
+        fs.symlinkSync(M, L, 'dir');
+        const W = declaredAs(path.join(L, 'sub'));
+        const options = {modulePath: l.mods, moduleDataPath: l.store, localModulePath: [M]};
+        const mm = list();
+        ModuleManager.prototype.noteWritable.call(mm, 'y', {fs: [{path: W, access: 'rw'}]}, l.y, 'k-y');
+        ModuleManager.prototype.addSpawning.call(mm, 'y', 't-y', l.y);
+        ModuleManager.prototype.addSpawning.call(mm, 'x', 't-x', M);
+        const x = await startOne({name: 'x', mode, modulePath: M, knownModules: ModuleManager.prototype.knownModuleRoots.call(mm), knownDataPath: l.store, options});
+        assert.deepStrictEqual({x: x.start, why: x.message.includes('which y can write'), sub: fs.existsSync(path.join(M, 'sub'))}, {x: 'MODULE_SANDBOX_REFUSED', why: true, sub: false});
       });
     }
   });
@@ -357,6 +398,86 @@ describe('fs-broker 52: a declared writable path and another module\'s code', fu
       assert.deepStrictEqual({start: y.start, refused: y.said.filter((s) => s.startsWith('refused '))}, {start: 'ok', refused: []});
     } finally {
       await y.done();
+    }
+  });
+
+  // A validation runs the module's code with what it declares writable, as
+  // a start does (lib/module-manager.js validateModuleSandboxed): driven
+  // in-process, x started while its file broker is being made.
+  describe('a validation', () => {
+    const options = require('../../lib/cli-options');
+    const fsBroker = require('../../lib/fs-broker');
+    const PROBE = path.join(__dirname, '..', 'fixtures', 'validate-probe');
+    let was = null;
+    before(() => {
+      require('../../lib/logger').createLogger();
+      was = {workerThread: options.workerThread, moduleSandbox: options.moduleSandbox, moduleDataPath: options.moduleDataPath, modulePolicy: options.modulePolicy};
+    });
+    afterEach(() => { fsBroker.createForWorker = createForWorker; });
+    after(() => { options.setOptions(was); });
+
+    for (const mode of ['enforce', 'audit']) {
+      it(`(${mode}) while a validation runs, a module whose code is inside a folder it declares writable doesn't start`, async function() {
+        if (WIN) return this.skip(); // (a declared folder by its drive-letter path: the namespace's Windows cases)
+        const l = layout(this, 'loadModule');
+        if (l == null) return;
+        // (the probe, declaring W writable; approved as declared)
+        const v = path.join(l.base, 'v');
+        fs.cpSync(PROBE, v, {recursive: true});
+        fs.writeFileSync(path.join(v, 'package.json'), JSON.stringify({name: 'validate-probe', version: '1.0.0',
+          countinghouse: {permissions: {fs: [{path: l.W, access: 'rw'}]}}}));
+        const policy = path.join(l.base, 'policy.json');
+        fs.writeFileSync(policy, JSON.stringify({modules: {'validate-probe': {approve: 'as-declared'}}}));
+        options.setOptions({workerThread: true, moduleSandbox: mode, moduleDataPath: l.store, modulePolicy: policy});
+        const ModuleManager = require('../../lib/module-manager');
+        const mm = new ModuleManager();
+        const xStart = () => startOne({name: 'x', mode, modulePath: l.xCode, knownModules: mm.knownModuleRoots(), knownDataPath: l.store,
+          options: {modulePath: l.mods, moduleDataPath: l.store, localModulePath: [l.xCode]}});
+        // x, started before the validation's file broker is made, and once it is made
+        let before = null;
+        let made = null;
+        fsBroker.createForWorker = async function(cfg) {
+          const probe = cfg.name === 'validate-probe' && before == null;
+          if (probe) before = await xStart();
+          const fsb = await createForWorker.apply(this, arguments);
+          if (probe) setImmediate(() => { made = xStart(); });
+          return fsb;
+        };
+        await new Promise((resolve, reject) => mm.validateModuleSandboxed(v, 20000, (err) => (err != null ? reject(err) : resolve())));
+        const refused = (x) => x != null && x.start === 'MODULE_SANDBOX_REFUSED' && x.message.includes('which validate-probe can write');
+        const left = mm.knownModuleRoots().filter((k) => k.writable != null);
+        assert.deepStrictEqual({before: refused(before), made: refused(await made), code: codeOf(l), left},
+          {before: true, made: true, code: CODE, left: []});
+      });
+
+      it(`(${mode}) a validation that declares nothing writable leaves nothing counted while it runs`, async function() {
+        if (WIN) return this.skip(); // (a declared folder by its drive-letter path: the namespace's Windows cases)
+        const l = layout(this, 'loadModule');
+        if (l == null) return;
+        // (the probe, declaring W read-only; approved as declared)
+        const v = path.join(l.base, 'v');
+        fs.cpSync(PROBE, v, {recursive: true});
+        fs.writeFileSync(path.join(v, 'package.json'), JSON.stringify({name: 'validate-probe', version: '1.0.0',
+          countinghouse: {permissions: {fs: [{path: l.W, access: 'r'}]}}}));
+        const policy = path.join(l.base, 'policy.json');
+        fs.writeFileSync(policy, JSON.stringify({modules: {'validate-probe': {approve: 'as-declared'}}}));
+        options.setOptions({workerThread: true, moduleSandbox: mode, moduleDataPath: l.store, modulePolicy: policy});
+        const ModuleManager = require('../../lib/module-manager');
+        const mm = new ModuleManager();
+        // (the manager's list, before the validation's file broker is made, and once it is made)
+        let before = null;
+        let made = null;
+        fsBroker.createForWorker = async function(cfg) {
+          const probe = cfg.name === 'validate-probe' && before == null;
+          if (probe) before = mm.knownModuleRoots();
+          const fsb = await createForWorker.apply(this, arguments);
+          if (probe) setImmediate(() => { made = mm.knownModuleRoots(); });
+          return fsb;
+        };
+        const answer = await new Promise((resolve, reject) => mm.validateModuleSandboxed(v, 20000, (err, r) => (err != null ? reject(err) : resolve(r))));
+        assert.deepStrictEqual({ran: JSON.stringify(answer.problems).includes('VALIDATE-PROBE'), before, made, after: mm.knownModuleRoots()},
+          {ran: true, before: [], made: [], after: []});
+      });
     }
   });
 });
