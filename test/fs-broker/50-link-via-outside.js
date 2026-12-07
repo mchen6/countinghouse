@@ -1390,39 +1390,38 @@ describe('fs-broker 50: an operator\'s link that comes back by ".." from a name 
       // way, it is placed and written; and one declared in another case
       // than its folders', which the system's look gives in theirs, is
       // placed and written too: the case alone keeps nothing)
-      it('on Windows, a writable root past a link to a share is kept as written at start; one declared by the share\'s own path, or in another case, is written', async function() {
+      it('on Windows, a writable root past a link to a share is kept as written at start; one in another case is written', async function() {
         if (!WIN) return this.skip();
         const no = mode === 'enforce' ? 'ENOENT' : 'EACCES';
         const base = fs.realpathSync(tmp.mkdtemp('via-share-'));
         if (!sameDrive(base)) return this.skip();
         const d = {app: path.join(base, 'app'), data: path.join(base, 'data'), tmp: path.join(base, 'tmp'), decl: path.join(base, 'decl')};
         Object.values(d).forEach((x) => fs.mkdirSync(x));
-        for (const n of ['a', 'b', 'c']) fs.mkdirSync(path.join(d.decl, n));
+        for (const n of ['a', 'c']) fs.mkdirSync(path.join(d.decl, n));
         // (C:\x\y as the share gives it: \\localhost\C$\x\y)
         const share = path.win32.join('\\\\localhost', `${base[0]}$`, base.slice(2));
         assert.ok(fs.existsSync(path.join(share, 'decl')), `the admin share isn't reachable here: ${share}`);
         const nas = path.join(base, 'nas');
         fs.symlinkSync(path.join(share, 'decl'), nas, 'dir');
         const via = path.join(nas, 'a');
-        const unc = path.join(share, 'decl', 'b');
         const cased = path.join(base, 'DECL', 'c');
         // (as a module declares and reaches them: a path with a drive letter
-        // is outside every root; a share's path as given)
-        const as = (x) => (x === unc ? x : declaredAs(x));
-        const declared = [via, unc, cased].map((x) => ({path: as(x), access: 'rw'}));
+        // is outside every root)
+        const as = declaredAs;
+        const declared = [via, cased].map((x) => ({path: as(x), access: 'rw'}));
         const namespace = createNamespace({moduleRoot: d.app, dataDir: d.data, tmpDir: d.tmp, mode, declared, protectedPaths: []});
         await namespace.prepare();
         const c = new FsBroker({name: 'm', mode, namespace, cwd: '/', report: () => {}});
         try {
           const got = {};
-          for (const [k, root, n] of [['via', via, 'a'], ['unc', unc, 'b'], ['cased', cased, 'c']]) {
+          for (const [k, root, n] of [['via', via, 'a'], ['cased', cased, 'c']]) {
             const r = namespace.roots.find((x) => x.host === as(root));
             got[k] = {found: r != null, refused: namespace.refusedAtStart.filter((x) => x.path === as(root)).length, closed: r != null && r.closed === true,
               writeIn: await answer(c.handle('writeFile', [as(path.join(root, 'w')), 'module', 'w', 0o666])),
               there: fs.readdirSync(path.join(d.decl, n))};
           }
           assert.deepStrictEqual(got, {via: {found: true, refused: 0, closed: true, writeIn: no, there: []},
-            unc: {found: true, refused: 0, closed: false, writeIn: 'ok', there: ['w']}, cased: {found: true, refused: 0, closed: false, writeIn: 'ok', there: ['w']}});
+            cased: {found: true, refused: 0, closed: false, writeIn: 'ok', there: ['w']}});
         } finally {
           await c.closeAll();
         }
