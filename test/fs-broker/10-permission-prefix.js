@@ -12,6 +12,9 @@ const path = require('path');
 const {execFileSync, spawn, spawnSync} = require('child_process');
 
 const ROOT = fs.realpathSync(path.join(__dirname, '..', '..'));
+// (this file's trees under os.tmpdir(): a module's place outside the
+// runtime's own tree matters to the spawn's judgements)
+const tmp = require('../helpers/test-tmp').forFile(['ch-fsb10-'], {base: os.tmpdir()});
 
 describe('fs-broker 10: permission grants that share a prefix', function() {
   this.timeout(30000);
@@ -194,6 +197,60 @@ describe('fs-broker 10: permission grants that share a prefix', function() {
     } catch (e) { code = e.code; }
     assert.strictEqual(code, 'MODULE_SANDBOX_REFUSED');
     assert.ok(fs.existsSync(path.join(tmpInside, 'keep.js')), 'the module\'s own file was emptied before the refusal');
+  });
+
+  // (audit under --hardened refuses it, as enforce does: the module's
+  // writes to its /data or /tmp would change its own code)
+  it('under audit with --hardened, a /tmp inside the module\'s own code refuses the spawn first, as under enforce', async () => {
+    const {createForWorker} = require('../../lib/fs-broker');
+    base = tmp.mkdtemp('ch-fsb10-own-h-');
+    const mod = path.join(base, 'mod');
+    const tmpInside = path.join(mod, 'store', 'm', 'tmp');
+    fs.mkdirSync(tmpInside, {recursive: true});
+    fs.writeFileSync(path.join(mod, 'package.json'), '{"name": "m"}');
+    fs.writeFileSync(path.join(tmpInside, 'keep.js'), 'module.exports = 1;');
+    let code = null;
+    let message = null;
+    try {
+      const fsb = await createForWorker({name: 'm', mode: 'audit', modulePath: mod, declared: [],
+        options: {moduleDataPath: path.join(mod, 'store'), modulePath: base, hardened: true}, report: () => {}});
+      await fsb.bridge.close();
+    } catch (e) { code = e.code; message = String(e.message); }
+    assert.strictEqual(code, 'MODULE_SANDBOX_REFUSED', message);
+    assert.ok(/^the module's \/(data|tmp) \(.*\) and its own code overlap/.test(message), message);
+    assert.ok(fs.existsSync(path.join(tmpInside, 'keep.js')), 'the module\'s own file was emptied before the refusal');
+  });
+
+  // (a hard link in its /data to a file outside: the broker judges a write
+  // there by the name, inside /data, and the write lands on the file
+  // outside. The spawn walk finds it; under audit with --hardened it refuses
+  // the spawn, as under enforce)
+  it('under audit with --hardened, a hard link in /data to a file outside refuses the spawn, as under enforce', async function() {
+    if (process.platform === 'win32') return this.skip();
+    const {createForWorker} = require('../../lib/fs-broker');
+    base = tmp.mkdtemp('ch-fsb10-hard-');
+    const mod = path.join(base, 'modules', 'm');
+    const store = path.join(base, 'store');
+    fs.mkdirSync(mod, {recursive: true});
+    fs.writeFileSync(path.join(mod, 'package.json'), '{"name": "m"}');
+    const spawn = (mode, hardened, said) => createForWorker({name: 'm', mode, modulePath: mod, declared: [],
+      options: {moduleDataPath: store, modulePath: path.join(base, 'modules'), hardened}, report: (rule, target) => said.push([rule, target])});
+    const first = await spawn('audit', false, []);
+    await first.bridge.close();
+    fs.writeFileSync(path.join(base, 'outside.txt'), 'theirs');
+    fs.linkSync(path.join(base, 'outside.txt'), path.join(store, 'm', 'data', 'held.txt'));
+    const said = [];
+    const again = await spawn('audit', false, said);
+    await again.bridge.close();
+    assert.ok(said.some(([rule]) => rule === 'links'), JSON.stringify(said));
+    let code = null;
+    let message = null;
+    try {
+      const fsb = await spawn('audit', true, []);
+      await fsb.bridge.close();
+    } catch (e) { code = e.code; message = String(e.message); }
+    assert.strictEqual(code, 'MODULE_SANDBOX_REFUSED', message);
+    assert.ok(/^links that could lead outside the module's data .*held\.txt/.test(message), message);
   });
 
   // (under audit the same overlap is said, and the /tmp never emptied: it
@@ -380,9 +437,9 @@ describe('fs-broker 10: permission grants that share a prefix', function() {
     const b = path.join(store, 'a', 'data', 'b');
     fs.mkdirSync(b, {recursive: true});
     fs.writeFileSync(path.join(b, 'package.json'), '{"name": "b"}');
-    const tryWith = async (mode, said) => {
+    const tryWith = async (mode, said, hardened = false) => {
       try {
-        const fsb = await createForWorker({name: 'b', mode, modulePath: b, declared: [], options: {moduleDataPath: store, modulePath: base},
+        const fsb = await createForWorker({name: 'b', mode, modulePath: b, declared: [], options: {moduleDataPath: store, modulePath: base, hardened},
           knownModules: [{name: 'a', root: a}, {name: 'b', root: b}], report: (rule, target) => said.push([rule, target])});
         await fsb.bridge.close();
         return null;
@@ -392,6 +449,8 @@ describe('fs-broker 10: permission grants that share a prefix', function() {
     const said = [];
     assert.strictEqual(await tryWith('audit', said), null);
     assert.ok(said.some(([rule, t]) => rule === 'overlap' && /a's data overlap/.test(t)), JSON.stringify(said));
+    // (audit under --hardened refuses it, as enforce does)
+    assert.strictEqual(await tryWith('audit', [], true), 'MODULE_SANDBOX_REFUSED');
   });
 
   // (and a known module's /data where it really is: an operator's link
@@ -461,4 +520,28 @@ describe('fs-broker 10: permission grants that share a prefix', function() {
     assert.strictEqual(err && err.code, 'MODULE_SANDBOX_REFUSED', String(err && err.message));
     assert.match(err.message, /cannot resolve the module's data directory/);
   });
+
+  // (audit under --hardened refuses it, as enforce does: never a data
+  // directory left unjudged)
+  it('under audit with --hardened, a data directory that can\'t be resolved refuses the spawn, as under enforce', async function() {
+    if (process.platform === 'win32' || process.getuid() === 0) return this.skip();
+    const {createForWorker} = require('../../lib/fs-broker');
+    base = tmp.mkdtemp('ch-fsb10-unres-h-');
+    const mod = path.join(base, 'mod');
+    const store = path.join(base, 'store');
+    fs.mkdirSync(mod, {recursive: true});
+    fs.mkdirSync(path.join(store, 'm'), {recursive: true});
+    fs.writeFileSync(path.join(mod, 'package.json'), '{"name": "m"}');
+    fs.chmodSync(store, 0o000);
+    let err = null;
+    try {
+      const fsb = await createForWorker({name: 'm', mode: 'audit', modulePath: mod, declared: [],
+        options: {moduleDataPath: store, modulePath: base, hardened: true}, report: () => {}});
+      await fsb.bridge.close();
+    } catch (e) { err = e; } finally { fs.chmodSync(store, 0o700); }
+    assert.strictEqual(err && err.code, 'MODULE_SANDBOX_REFUSED', String(err && err.message));
+    assert.match(err.message, /cannot resolve the module's data directory/);
+  });
+
+  tmp.hooks();
 });

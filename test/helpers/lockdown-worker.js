@@ -18,7 +18,9 @@ function inWorker(body, opts) {
     .on('error', (e) => { console.error('worker error: ' + ((e && e.stack) || e)); process.exit(1); })
     .on('exit', (c) => { console.error('worker exited with code ' + c + ' without an answer'); process.exit(1); });`;
   const flags = (opts != null && opts.permission === true) ? PERMISSION : [];
-  const r = spawnSync(process.execPath, flags.concat(['-e', script]),
+  // (opts.nodeArgs: Node flags of the process, which its worker inherits)
+  const nodeArgs = (opts != null && Array.isArray(opts.nodeArgs)) ? opts.nodeArgs : [];
+  const r = spawnSync(process.execPath, flags.concat(nodeArgs, ['-e', script]),
     {encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30000});
   try {
     return JSON.parse(String(r.stdout).trim().split('\n').pop());
