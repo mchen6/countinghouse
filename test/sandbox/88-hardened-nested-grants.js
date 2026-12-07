@@ -11,7 +11,9 @@
 // inside another one before it -- the sqlite auth database's folder as the
 // working folder, --modulePath inside --moduleDataPath, and module folders
 // inside --storePath -- whose flags now pass the launcher's probe on this
-// Node.
+// Node; and the grants kept that a name nests (a link leading out, a real
+// path that can't be read, a name differing only by case on Windows) given
+// after the folder holding them, the deepest last.
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
@@ -60,9 +62,11 @@ describe('sandbox 88: --hardened drops a grant inside another of its kind', func
       const x = tmp.mkdtemp('ch-nested88-');
       const out = tmp.mkdtemp('ch-nested88-');
       fs.symlinkSync(out, path.join(x, 'link'));
-      assert.deepStrictEqual(hardened.outermostGrants([path.join(x, 'link'), x]), [path.join(x, 'link'), x]);
+      // (kept after the folder holding its name: given first, it would cost
+      // that folder its stat, readdir and realpath)
+      assert.deepStrictEqual(hardened.outermostGrants([path.join(x, 'link'), x]), [x, path.join(x, 'link')]);
       // (and a missing grant under such a link: its nearest folder is the link's target)
-      assert.deepStrictEqual(hardened.outermostGrants([path.join(x, 'link', 'later'), x]), [path.join(x, 'link', 'later'), x]);
+      assert.deepStrictEqual(hardened.outermostGrants([path.join(x, 'link', 'later'), x]), [x, path.join(x, 'link', 'later')]);
     });
 
     it('keeps a grant whose real path can\'t be read, and one inside a folder whose real path can\'t be read', () => {
@@ -71,17 +75,34 @@ describe('sandbox 88: --hardened drops a grant inside another of its kind', func
         if (p === '/srv/x/a' || p === '/srv/y') throw denied(p);
         return p;
       };
-      assert.deepStrictEqual(hardened.outermostGrants(['/srv/x/a', '/srv/x'], realpath, 'linux'), ['/srv/x/a', '/srv/x']);
-      assert.deepStrictEqual(hardened.outermostGrants(['/srv/y/a', '/srv/y'], realpath, 'linux'), ['/srv/y/a', '/srv/y']);
+      assert.deepStrictEqual(hardened.outermostGrants(['/srv/x/a', '/srv/x'], realpath, 'linux'), ['/srv/x', '/srv/x/a']);
+      assert.deepStrictEqual(hardened.outermostGrants(['/srv/y/a', '/srv/y'], realpath, 'linux'), ['/srv/y', '/srv/y/a']);
+      // (kept ones nested by name, deepest last, whatever order they came in)
+      assert.deepStrictEqual(hardened.outermostGrants(['/srv/x/a/b', '/srv/q', '/srv/x/a', '/srv/x'], (p) => { throw denied(p); }, 'linux'),
+        ['/srv/q', '/srv/x', '/srv/x/a', '/srv/x/a/b']);
     });
 
-    it('on Windows: inside by name without case, by the host\'s separator', () => {
+    it('each list on its own: a write inside a folder granted only read stays', () => {
+      const x = tmp.mkdtemp('ch-nested88-');
+      fs.mkdirSync(path.join(x, 'w'));
+      const other = tmp.mkdtemp('ch-nested88-');
+      // (the same lists permissionFlags gives: read [x, other], write [x/w, other])
+      assert.deepStrictEqual(hardened.outermostGrants([x, other]), [x, other]);
+      assert.deepStrictEqual(hardened.outermostGrants([path.join(x, 'w'), other]), [path.join(x, 'w'), other]);
+      const flags = hardened.permissionFlags({modulePath: path.join(x, 'w'), moduleDataPath: other, deviceConfigPath: path.join(x, 'devices')}, INSTALL, other);
+      assert.ok(writes(flags).includes(path.join(x, 'w')), flags.join(' '));
+    });
+
+    it('on Windows: dropped only inside by name as spelled, by the host\'s separator; one inside by name without case kept after the outer', () => {
       const realpath = (p) => p;
-      assert.deepStrictEqual(hardened.outermostGrants(['C:\\Srv\\X\\a', 'c:\\srv\\x'], realpath, 'win32'), ['c:\\srv\\x']);
+      assert.deepStrictEqual(hardened.outermostGrants(['C:\\srv\\x\\a', 'C:\\srv\\x'], realpath, 'win32'), ['C:\\srv\\x']);
+      // (a grant names a path as the permission model reads it: one whose
+      // name differs only by case may not be covered, so it stays, after)
+      assert.deepStrictEqual(hardened.outermostGrants(['C:\\Srv\\X\\a', 'c:\\srv\\x'], realpath, 'win32'), ['c:\\srv\\x', 'C:\\Srv\\X\\a']);
       assert.deepStrictEqual(hardened.outermostGrants(['C:\\srv\\x_data', 'C:\\srv\\x'], realpath, 'win32'), ['C:\\srv\\x_data', 'C:\\srv\\x']);
       // (a path that is not there, up to the drive's root: kept when nothing is)
       const none = (p) => { throw notFound(p); };
-      assert.deepStrictEqual(hardened.outermostGrants(['C:\\srv\\x\\a', 'C:\\srv\\x'], none, 'win32'), ['C:\\srv\\x\\a', 'C:\\srv\\x']);
+      assert.deepStrictEqual(hardened.outermostGrants(['C:\\srv\\x\\a', 'C:\\srv\\x'], none, 'win32'), ['C:\\srv\\x', 'C:\\srv\\x\\a']);
     });
   });
 
@@ -109,6 +130,18 @@ describe('sandbox 88: --hardened drops a grant inside another of its kind', func
       const flags = hardened.permissionFlags({moduleDataPath: x, modulePath: path.join(x, 'modules')}, INSTALL, x);
       assert.ok(reads(flags).includes(x) && writes(flags).includes(x), flags.join(' '));
       assert.ok(!reads(flags).includes(path.join(x, 'modules')) && !writes(flags).includes(path.join(x, 'modules')), flags.join(' '));
+      const probe = hardened.probeGrants(flags);
+      assert.strictEqual(probe.ok, true, JSON.stringify(probe));
+    });
+
+    it('--modulePath a link inside --moduleDataPath leading out: both granted, the data folder first, and the probe passes', () => {
+      const {x} = layout();
+      const out = tmp.mkdtemp('ch-nested88-');
+      fs.symlinkSync(out, path.join(x, 'modules'));
+      const flags = hardened.permissionFlags({moduleDataPath: x, modulePath: path.join(x, 'modules')}, INSTALL, x);
+      for (const list of [reads(flags), writes(flags)]) {
+        assert.ok(list.includes(path.join(x, 'modules')) && list.indexOf(x) < list.indexOf(path.join(x, 'modules')), flags.join(' '));
+      }
       const probe = hardened.probeGrants(flags);
       assert.strictEqual(probe.ok, true, JSON.stringify(probe));
     });

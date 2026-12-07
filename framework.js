@@ -589,15 +589,18 @@ if (options.hardened === true && process.permission == null) {
   // it under the permission model, so they are checked here, the database
   // made when it is not there, and what was checked handed on
   // (lib/auth/private-store.js parentChecked); a database made here has its
-  // real path recorded, as the auth file's is.
-  if (options.authProvider === 'sqlite' && process.platform !== 'win32') {
+  // real path recorded, as the auth file's is. Not under --debug or the
+  // single-identity profile, which build no sqlite provider (lib/auth).
+  var sqliteChecked = null;
+  if (options.authProvider === 'sqlite' && options.debug !== true && options.singleIdentity !== true && process.platform !== 'win32') {
     var sqliteDb = require('./lib/auth/auth-file-defaults').authConfigPathOf(options, process.cwd());
     var sqliteThere = require('fs').existsSync(sqliteDb);
-    var sqliteProblem = require('./lib/auth/private-store').parentChecked(sqliteDb, 'the sqlite auth database');
-    if (sqliteProblem != null) {
-      console.error(sqliteProblem);
+    var sqliteParent = require('./lib/auth/private-store').parentChecked(sqliteDb, 'the sqlite auth database');
+    if (sqliteParent.refusal != null) {
+      console.error(sqliteParent.refusal);
       process.exit(2);
     }
+    sqliteChecked = sqliteParent.checked;
     if (!sqliteThere) realpathRecorder.realpath(sqliteDb);
   }
   // enforce on Windows: the virtual drive is picked here, where looking at
@@ -633,7 +636,7 @@ if (options.hardened === true && process.permission == null) {
   // the settings file by the spelling of the folder granted: the link walk
   // handed over (relaunch, fs-broker serverLinkPlaces) and the server use it
   if (hardenedGranted.settingsFile != null) options.settingsFile = hardenedGranted.settingsFile;
-  hardenedLaunch.relaunch(hardenedFlags, realpathRecorder.known(), handedCeiling, hardenedGranted.settingsFile);
+  hardenedLaunch.relaunch(hardenedFlags, realpathRecorder.known(), handedCeiling, hardenedGranted.settingsFile, sqliteChecked);
   // (a refusal only the child can make comes after it: the parent can't know it)
   if (startNotice != null) console.error(startNotice);
   // (this process's top level ends here: it waits for the server it started,

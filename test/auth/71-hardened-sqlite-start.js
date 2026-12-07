@@ -3,14 +3,17 @@
 // permission model, which refuses a look at any folder it isn't granted: the
 // store's check of the folders above the database (lib/auth/private-store.js
 // dirProblem, a walk to /) can't run there. The parent checks before the
-// relaunch and hands on what it checked (parentChecked); the server takes
-// only that same database (childChecked). Pinned here: a start with the
-// default folder works and its server gives the database the parent made its
-// schema, as does a start after one whose server failed; without the parent's
-// word, or with a forged one, a server under the permission model refuses to
-// start (exit 2, the fix named); a database swapped while the parent checks
-// it, or after, is refused. Linux and macOS: on Windows the sqlite store is
-// refused at every start under --hardened.
+// relaunch and hands on what it checked in the relaunch's hand-over on fd 3
+// (parentChecked; lib/hardened-realpaths.js); the server takes only that
+// same database (childChecked). Pinned here: a start with the default folder
+// works and its server gives the database the parent made its schema, as
+// does a start after one whose server failed; without the parent's word --
+// none in the hand-over, or only in an environment variable -- or with a
+// forged one, a server under the permission model refuses to start (exit 2,
+// the fix named); a database swapped while the parent checks it, or after,
+// is refused; a database that is not a regular file (a FIFO) is refused on
+// both sides, never waited on. Linux and macOS: on Windows the sqlite store
+// is refused at every start under --hardened.
 const assert = require('assert');
 const fs = require('fs');
 const os = require('os');
@@ -23,6 +26,10 @@ const testTmp = require('../helpers/test-tmp');
 const WHAT = 'the sqlite auth database';
 const VARIABLE = 'COUNTINGHOUSE_SQLITE_STORE_CHECKED';
 const STORE = JSON.stringify(path.join(ROOT, 'lib', 'auth', 'private-store.js'));
+const REALPATHS = JSON.stringify(path.join(ROOT, 'lib', 'hardened-realpaths.js'));
+const realpaths = require('../../lib/hardened-realpaths');
+// (a side that waits on a FIFO is ended here, and its row fails)
+const WAIT = {timeout: 15000, killSignal: 'SIGKILL'};
 const tmp = testTmp.forFile(['ch-hardened-sqlstart-'], {base: os.tmpdir()});
 
 // A folder this user alone can write in, whatever the umask (the store's
@@ -34,29 +41,40 @@ function privateDir() {
   return fs.realpathSync.native(dir);
 }
 
-// The parent's side, not under the permission model -> {status, stdout: the
-// variable handed on, stderr: the refusal}. hook: the body of an afterOpen
+// The parent's side, not under the permission model -> {status, stdout: what
+// it hands on, as JSON, stderr: the refusal}. hook: the body of an afterOpen
 // hook, given `file`.
 function parent(db, hook) {
   const hooks = hook != null ? `{afterOpen: (file) => { const fs = require('fs'); ${hook} }}` : '{}';
   return spawnSync(process.execPath, ['-e', `
-    const p = require(${STORE}).parentChecked(${JSON.stringify(db)}, ${JSON.stringify(WHAT)}, ${hooks});
-    if (p != null) { process.stderr.write(p); process.exit(2); }
-    process.stdout.write(process.env.${VARIABLE} || '')`], {encoding: 'utf8'});
+    const r = require(${STORE}).parentChecked(${JSON.stringify(db)}, ${JSON.stringify(WHAT)}, ${hooks});
+    if (r.refusal != null) { process.stderr.write(r.refusal); process.exit(2); }
+    process.stdout.write(r.checked == null ? '' : JSON.stringify(r.checked))`], Object.assign({encoding: 'utf8'}, WAIT));
 }
 
 // The child's side, under the permission model as the relaunch runs it:
-// granted the runtime's code and the database's files, never their folder
-// -> {status, stdout: 'ok' and whether the variable is still set, stderr}
-function child(db, handed) {
+// granted the runtime's code and the database's files, never their folder,
+// and given a hand-over on fd 3 (a file here, as receive reads one) holding
+// `handed` as the store's word: JSON text parsed, other text as it is, null
+// for none -> {status, stdout: 'ok', stderr}. env: more of the child's
+// environment.
+function child(db, handed, env = {}) {
   const files = [db, `${db}-journal`, `${db}-wal`, `${db}-shm`];
-  const env = Object.assign({}, process.env);
-  delete env[VARIABLE];
-  if (handed != null) env[VARIABLE] = handed;
-  return spawnSync(process.execPath, ['--permission', `--allow-fs-read=${ROOT}`].concat(files.map((f) => `--allow-fs-read=${f}`), files.map((f) => `--allow-fs-write=${f}`), ['-e', `
-    const p = require(${STORE}).preparedStore(${JSON.stringify(db)}, ${JSON.stringify(WHAT)});
-    if (p != null) { process.stderr.write(p); process.exit(2); }
-    process.stdout.write('ok ' + (${JSON.stringify(VARIABLE)} in process.env))`]), {encoding: 'utf8', env});
+  let word;
+  try { word = handed == null ? undefined : JSON.parse(handed); } catch (e) { word = handed; }
+  const handOver = path.join(tmp.mkdtemp('ch-hardened-sqlstart-'), 'hand-over.json');
+  fs.writeFileSync(handOver, realpaths.handOverText({}, {}, undefined, undefined, word));
+  const fd = fs.openSync(handOver, 'r');
+  try {
+    return spawnSync(process.execPath, ['--permission', `--allow-fs-read=${ROOT}`].concat(files.map((f) => `--allow-fs-read=${f}`), files.map((f) => `--allow-fs-write=${f}`), ['-e', `
+      require(${REALPATHS}).receive();
+      const p = require(${STORE}).preparedStore(${JSON.stringify(db)}, ${JSON.stringify(WHAT)});
+      if (p != null) { process.stderr.write(p); process.exit(2); }
+      process.stdout.write('ok')`]), Object.assign({encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe', fd],
+      env: Object.assign({}, process.env, realpaths.childEnv(), env)}, WAIT));
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 
 // (the tables the database holds, read by the test's own sqlite3)
@@ -115,15 +133,16 @@ describe('auth 71: under --hardened the sqlite store\'s folders are checked befo
       assert.match(server.output, NOT_CHECKED);
     });
 
-    it('under the permission model with a forged word refuses to start', async () => {
+    it('under the permission model with the parent\'s word in an environment variable only refuses to start: the word comes in the hand-over', async () => {
       const dir = privateDir();
       const db = path.join(dir, 'auth.sqlite3');
-      const forged = JSON.stringify({path: db, dev: '1', ino: '2', dirDev: '1', dirIno: '3'});
-      fs.closeSync(fs.openSync(db, 'wx', 0o600));
+      const p = parent(db);
+      assert.strictEqual(p.status, 0, p.stderr);
+      assert.ok(p.stdout !== '', 'a word to set');
       server = await startServer(testPort(9882), ['--workerThread', '--authProvider', 'sqlite'],
-        {cwd: dir, expectExit: true, env: {[VARIABLE]: forged}, nodeArgs: ['--permission', '--allow-fs-read=*', '--allow-fs-write=*', '--allow-worker', '--allow-child-process', '--allow-addons']});
+        {cwd: dir, expectExit: true, env: {[VARIABLE]: p.stdout}, nodeArgs: ['--permission', '--allow-fs-read=*', '--allow-fs-write=*', '--allow-worker', '--allow-child-process', '--allow-addons']});
       assert.strictEqual(server.exitCode, 2, server.output.slice(-2000));
-      assert.match(server.output, NOT_THE_FILE);
+      assert.match(server.output, NOT_CHECKED);
     });
   });
 
@@ -134,15 +153,14 @@ describe('auth 71: under --hardened the sqlite store\'s folders are checked befo
       assert.strictEqual(p.status, 0, p.stderr);
       const id = JSON.parse(p.stdout);
       const st = fs.lstatSync(db, {bigint: true});
-      assert.deepStrictEqual([id.path, id.dev, id.ino], [db, String(st.dev), String(st.ino)]);
-      assert.strictEqual(id.dirDev, String(st.dev));
-      assert.ok(typeof(id.dirIno) === 'string' && id.dirIno !== '', p.stdout);
-      assert.ok(!('size' in id) && !('mtimeNs' in id), 'no size or mtime');
+      // (its path and identity only: no size or mtime, which may change between the two looks)
+      assert.deepStrictEqual(id, {path: db, dev: String(st.dev), ino: String(st.ino)});
       assert.strictEqual(Number(st.size), 0);
       assert.strictEqual(Number(st.mode) & 0o777, 0o600);
+      assert.ok(!(VARIABLE in process.env), 'no environment variable');
       const c = child(db, p.stdout);
       assert.strictEqual(c.status, 0, c.stderr);
-      assert.strictEqual(c.stdout, 'ok false', 'the variable is gone once read');
+      assert.strictEqual(c.stdout, 'ok');
     });
 
     it('the child refuses with no word from the parent, another file\'s, or a malformed one', () => {
@@ -174,6 +192,19 @@ describe('auth 71: under --hardened the sqlite store\'s folders are checked befo
       assert.strictEqual(p.status, 2, p.stdout);
       assert.match(p.stderr, /was changed or replaced while it was checked: start again/);
       assert.strictEqual(p.stdout, '', 'nothing handed on');
+    });
+
+    it('a database that is a FIFO is refused by the parent and by the child, never waited on', function() {
+      const dir = privateDir();
+      const db = path.join(dir, 'auth.sqlite3');
+      if (spawnSync('mkfifo', ['-m', '600', db]).status !== 0) this.skip();
+      const p = parent(db);
+      assert.strictEqual(p.status, 2, `${p.signal || ''} ${p.stdout}`);
+      assert.match(p.stderr, /is not a regular file/);
+      const st = fs.lstatSync(db, {bigint: true});
+      const c = child(db, JSON.stringify({path: db, dev: String(st.dev), ino: String(st.ino)}));
+      assert.strictEqual(c.status, 2, `${c.signal || ''} ${c.stdout}`);
+      assert.match(c.stderr, /is not a regular file/);
     });
 
     it('a database with a second name is refused by the child', () => {
