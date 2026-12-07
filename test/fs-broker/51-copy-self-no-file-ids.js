@@ -50,7 +50,6 @@ describe('fs-broker 51: a copy onto its own source on a volume with no file ids'
   let savedOpen;
   let savedStatfs;
   let savedLstat;
-  let savedStat;
   let FileHandle;
   let own;
   let t;
@@ -70,7 +69,6 @@ describe('fs-broker 51: a copy onto its own source on a volume with no file ids'
     savedOpen = fsp.open;
     savedStatfs = fsp.statfs;
     savedLstat = fsp.lstat;
-    savedStat = fsp.stat;
     // (as the runtime builds it under audit: counting, never refusing)
     quota = new Quota({maxBytes: 100, maxEntries: 100, enforce: false, bytes: 10, entries: 1});
     t = await setup('audit', quota);
@@ -85,7 +83,6 @@ describe('fs-broker 51: a copy onto its own source on a volume with no file ids'
     fsp.open = savedOpen;
     fsp.statfs = savedStatfs;
     fsp.lstat = savedLstat;
-    fsp.stat = savedStat;
     Object.assign(FileHandle.prototype, own);
     if (t != null) await t.done();
   });
@@ -682,10 +679,10 @@ describe('fs-broker 51: a copy onto its own source on a volume with no file ids'
     fs.writeFileSync(path.join(t.dirs.data, 'h'), 'another');
     // (its open's read, and the removal's, after the stage's sync failed)
     let synced = false;
-    stageStats((call) => call === 0 || synced);
+    const n = stageStats((call) => call === 0 || synced);
     FileHandle.prototype.sync = function() { synced = true; return Promise.reject(Object.assign(new Error('sync'), {code: 'EIO'})); };
     await assert.rejects(t.broker.handle('copyFile', ['/data/f', '/data/h']), (e) => e.code === 'EIO');
-    assert.deepStrictEqual({h: fs.readFileSync(path.join(t.dirs.data, 'h'), 'utf8'), left: leftovers(t.dirs.data).length}, {h: 'another', left: 1});
+    assert.deepStrictEqual({h: fs.readFileSync(path.join(t.dirs.data, 'h'), 'utf8'), failed: n.failed, left: leftovers(t.dirs.data).length}, {h: 'another', failed: 2, left: 1});
   });
 
   // (a per-session worker under enforce: such a copy onto a declared file
