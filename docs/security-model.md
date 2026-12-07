@@ -328,7 +328,7 @@ and file id. On a volume that reports no file id (0), as some network
 shares do, it can't, so under `enforce` an open there is refused
 (`ENOENT`, reported as `escape`) rather than guessed at. That covers an
 existing file, and a create too, which is refused after the file is made:
-the new, empty file stays. Under `audit` such an open for writing goes
+the new, empty file stays. Under `audit` with `--hardened` it is refused the same way, and a refused create leaves its new, empty file, as under `enforce`. Under plain `audit` such an open for writing goes
 through. The first one on each volume is logged as a write that couldn't
 be checked, not one found to escape. Later ones on that volume that can't
 be checked aren't logged again until the module's worker starts again;
@@ -606,7 +606,28 @@ any module code). Stops:
   `localhost6.localdomain6`, `ip6-localhost`, `ip6-loopback`). A
   Unix-socket Redis, given to `--redisUrl` as the socket's path itself, is
   refused under every spelling of that path (`..`, `//`, relative), and
-  under the path it resolves to when each module's worker starts. The
+  under the path it resolves to when each module's worker starts. Outside
+  Windows, any other
+  path to the same socket is refused too: a link to it or to a folder on
+  its way (one the system has, such as `/var/run` → `/run`, or one the
+  module makes), a hard link, or a `/proc/self/root/…` spelling. Before a
+  module connects to a Unix socket path, the main thread opens that path as
+  the connect would resolve it and compares the file with the Redis socket;
+  the connect is refused when it is the socket, or when the check can't be
+  made. On Linux the connect is then made to the very file checked, so a
+  link or file the module changes after the check changes nothing. On other
+  systems the connect goes by its path, and a module that changes a link or
+  file of its own between the check and the connect can still reach the
+  socket. On Windows there is no such check: another path to the socket
+  reaches it. A connect refused as the socket is logged under the rule
+  `redis`, and one refused because the check couldn't be made under
+  `connect-check`; both are refused under `audit` too, and logged as
+  blocked. Under `--hardened` the main thread may look only at what it is
+  granted (see `--hardened`): a module's connect to a socket outside the
+  granted folders can't be checked, and is refused. A socket inside them,
+  such as one in the module's own data folder (under `--moduleDataPath`),
+  is checked as above. Declaring a folder for a module grants the main thread
+  nothing. The
   start refuses a `--redisUrl` that is a `unix:` or `redis+unix:` URL, or
   that carries a database number or a query: the store's client would read
   each as a different Redis from the one denied here. A host given by a
@@ -626,10 +647,9 @@ any module code). Stops:
   machine (a LAN IP), an address of the Redis host name that no resolution
   has returned yet (a round-robin name with more addresses than an answer
   lists, a name that moved, or one that did not resolve at start until the
-  next refresh reaches the worker), and a different path to the socket: a
-  symlink or hard link (one the system already has, or one the module
-  makes), or a `/proc/self/root/…` spelling of it, are not denied until the
-  network broker (parts 3 and 4);
+  next refresh reaches the worker), and, outside Linux, a link or file of
+  the module's own that it changes between that check and the connect, are
+  not denied until the network broker (parts 3 and 4);
 - `CHUtil.loadFile` outside the module's own directory.
 
 Each override is non-writable and non-configurable. `net`, `http` and the
@@ -997,7 +1017,9 @@ files with the runtime stopped.
 
 **7. `--hardened`.** Re-launches the server under Node's permission model
 (`--permission`) with read access to the install directory, `--modulePath`,
-`--moduleDataPath` and the configured config files, and write access to
+`--moduleDataPath` and the configured config files (and, while `--redisUrl`
+is a Unix socket, that socket's file, by the path given and the path it
+resolves to), and write access to
 `--modulePath`, `--moduleDataPath`, `--storePath` under `--store local` (read
 too), and the SQLite auth directory. With `--settingsFile`, the settings
 file's folder is granted read and write too, where the settings tool writes
@@ -1021,7 +1043,9 @@ read. Every module must live under `--modulePath`. Node 24 has no network
 permission; Node 26 has one, and `--hardened` passes `--allow-net` there
 (experimental in Node 26), so on every supported Node the network is
 unrestricted under `--hardened` until the network broker, and outbound
-network is left to the OS. A systemd unit example is in
+network is left to the OS. One exception: while Redis is on a Unix socket,
+a module's connect to a socket outside the granted folders is refused (see
+the Redis endpoint). A systemd unit example is in
 [the example below](#hardening-with-systemd).
 
 What `--hardened` doesn't hold: on Node 22.23, 24.14 and later, Node's
@@ -2272,8 +2296,8 @@ and the short list of what the in-process sandbox cannot give.
   Under `audit` and `enforce`, the runtime's own Redis socket is the
   exception: a connection to it by the path `--redisUrl` gives, or by the
   path that one resolves to when each module's worker starts, is refused
-  and reported; a different path to the same socket still reaches it (see
-  the Redis endpoint). Examples: the Docker daemon's socket, which it can
+  and reported, and outside Windows so is any other path to the same
+  socket (see the Redis endpoint). Examples: the Docker daemon's socket, which it can
   connect to if the system user can
   ([Docker documents](https://docs.docker.com/engine/install/linux-postinstall/)
   that its `docker` group, which gives a user access to that socket, grants
@@ -2284,7 +2308,9 @@ and the short list of what the in-process sandbox cannot give.
   folder exists there, under `enforce` too. Apart from that exception, a
   connection made with `fetch` or `WebSocket` isn't reported at all; the
   others show at most the "uses" notice for the network module it loads
-  (`net`, `http`, …). `--hardened` doesn't change this.
+  (`net`, `http`, …). `--hardened` doesn't change this, except that while
+  Redis is on a Unix socket, a connect to a socket outside the folders it
+  grants is refused (see the Redis endpoint).
 - **The `CHUtil.request` host check is not the network boundary.** The check
   on `CHUtil.request` governs only that
   convenience route. Code running in the module's worker can also interfere
@@ -2338,18 +2364,17 @@ and the short list of what the in-process sandbox cannot give.
   a parent or a link changed in between makes nothing anywhere. Windows has no
   `O_NOFOLLOW`: there the checks after the open stand alone, refusing the
   descriptor, and a file such an open created where the link led can stay.
-  On a volume that gives no file ids, the checks under `audit` can't compare
+  On a volume that gives no file ids, the checks under plain `audit` can't compare
   the file, so they look at its name instead. Off Linux, a host process that
   swaps a folder on the way for a link for the open, and back again before
   that look, goes unseen; on Windows the same holds for a link at the file's
-  name. Either way the write can land where the link led. Under `audit`,
-  `--hardened` included, a write on a volume that gives no file ids, whose
+  name. Either way the write can land where the link led. Under plain `audit` a write on a volume that gives no file ids, whose
   file can't be told from the one the check saw, is allowed and reported
-  once for that volume; `enforce` refuses it.
+  once for that volume; `enforce`, and `audit` with `--hardened`, refuse it.
 - **Volumes that report the same device id.** A volume is told from
   another by the device id the system reports. On Windows that is the
   volume's serial number: two volumes that both report 0 (where the serial
-  is unavailable), or the same serial, are taken for one. Under `audit`, a
+  is unavailable), or the same serial, are taken for one. Under plain `audit`, a
   write checked on a volume that gives no file ids, whose file then opens
   on the other volume, isn't refused as a write to another volume, whether
   or not that other volume gives file ids, and the other volume gets no log
@@ -2427,7 +2452,7 @@ and the short list of what the in-process sandbox cannot give.
   - A missing read-only folder: On a volume that tells cases apart, while a read-only declared folder is missing, no folder can be made in its place, inside the writable folder that holds it, under a name that matches the declared folder's in all but case, Unicode composition or characters Unicode marks as ignorable; a folder already there by such a name is the module's own. Where the volume gives no file ids, a folder by such a name beside the declared one is refused too. If the declared folder has been moved from its place (its parent renamed, or a link put in its place), even a folder already there by such a name is refused.
   - With file ids: Inside a declared folder, where the volume gives file ids, a folder declared inside it is found by any name the volume takes for it, by another case or with a character Unicode marks as ignorable; without them, see below.
   - Host paths: A declared folder outside `/data` that isn't inside another declared folder, named by its own host path, counts as outside when that path is spelled another way. With `/srv/proj` declared and `/srv/proj/lib` declared inside it, `/srv/proj/LIB` reaches `lib`, while `/srv/PROJ/lib` and `/srv/PROJ/x` are outside. Outside means a read is refused, or under `audit` reported; a write is refused in both modes.
-  - Without file ids: On Linux, where a volume gives no file ids, a writable folder declared inside another writable one, when named by another case, is taken as part of the folder holding it: by that name it can be renamed or removed, and folders can be made and removed in it. Under `enforce` no file on such a volume can be opened (see Volumes without file ids). Under `audit` a file written by that name goes through into the inner folder, which the module may write anyway; it isn't reported, and it is counted where the folder holding it counts writes, as `/data` does. On macOS and Windows the name reaches the inner folder itself.
+  - Without file ids: On Linux, where a volume gives no file ids, a writable folder declared inside another writable one, when named by another case, is taken as part of the folder holding it: by that name it can be renamed or removed, and folders can be made and removed in it. Under `enforce` no file on such a volume can be opened, and under `audit` with `--hardened` none can be opened for writing (see Volumes without file ids). Under plain `audit` a file written by that name goes through into the inner folder, which the module may write anyway; it isn't reported, and it is counted where the folder holding it counts writes, as `/data` does. On macOS and Windows the name reaches the inner folder itself.
 - **A read-only folder inside a folder a module may write.** At each start every read-only declared folder is walked name by name, as the system resolves it. Under `enforce` the start is refused while such a folder inside a writable one isn't there, or while its path can't be checked; a read-only folder anywhere whose path can't be checked is refused too. Under `audit` the module starts, the folder is reported, and it stays read-only by its declared name, though the module can still reach it through a link of its own. Once it is there, from the next start, the folders and links between the writable folder and it, and the folder itself, are busy (`EBUSY`) to a rename, a removal or a replacement by the module, by the names the volume takes for them. Where the volume gives no file ids, they are matched by their real paths, and on Linux a name in another case isn't matched. A link the module makes at one of those names is refused with `EEXIST`. While any name is pinned, a name the runtime can't look at is busy too: a module that makes a folder of its own unsearchable gets `EBUSY`, not `EACCES`, from names in it. Under `audit` this `EBUSY` isn't reported.
   - Workers of one countinghouse process take turns over a shared folder (see "Workers over the same folder take turns"), so none can change the read-only part between another's check and operation. Two countinghouse processes over the same folder, or a host process, still can. To keep a file safe from those, don't grant write on a folder around it.
   - A read-only folder declared through a path of the operator's that the system can resolve but the runtime can't look at (under Node's permission model or `--hardened`), and that the operator routed through a link the module made, isn't checked.
