@@ -1,11 +1,11 @@
 'use strict';
 // A spawn given up on while its walk waits (its supervisor record cleared by
-// an unload, so the retry is no longer wanted) starts no worker, as a
-// session's worker's spawn doesn't. The walk's wait is the file broker's
-// (createForWorker: its folders' preparation and walk, and the shared
-// folders' locks, which a sharer's call can hold); the spawn checks again, once it returns, that it is still wanted,
-// as a session's worker's spawn does (lib/module-manager.js
-// startSessionWorker), closes the broker it made, and answers superseded.
+// an unload, so the retry is no longer wanted) starts no worker. The walk's
+// wait is the file broker's (createForWorker: its folders' preparation and
+// walk, and the shared folders' locks, which a sharer's call can hold); the
+// spawn checks again, once it returns, that it is still wanted, as a
+// session's worker's spawn does (lib/module-manager.js startSessionWorker),
+// closes the broker it made, and answers superseded.
 // Driven in-process, as sandbox 77 drives a spawn: the real createForWorker,
 // held at a gate until the spawn is no longer wanted.
 const assert = require('assert');
@@ -143,7 +143,8 @@ describe('sandbox 87: a spawn given up on during its walk starts no worker', fun
         const early = await Promise.race([inWalk.then(() => null), answered.then((e) => ({e}))]);
         assert.ok(early == null, `the reload answered before its walk: ${early && early.e && (early.e.code || early.e.message)}`);
         // the operator's unload, while the reload's walk is held
-        await new Promise((resolve) => mm.unloadModuleExternal('handler-map-module', () => resolve(), 'unload'));
+        const unloadErr = await new Promise((resolve) => mm.unloadModuleExternal('handler-map-module', (e) => resolve(e), 'unload'));
+        assert.ok(unloadErr == null, `the unload answered an error: ${unloadErr && (unloadErr.code || unloadErr.message)}`);
         open();
         const err = await answered;
         assert.strictEqual(tracked.length, 1, 'no worker was made for the reload whose place the unload took');
