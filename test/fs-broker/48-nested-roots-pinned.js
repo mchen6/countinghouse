@@ -1138,7 +1138,7 @@ describe('fs-broker 48: a read-only root inside a writable root is pinned there'
   }
 
   // (the spawn: lib/fs-broker/index.js createForWorker)
-  const spawn = async(ctx, mode, before) => {
+  const spawn = async(ctx, mode, before, hardened = false) => {
     const {createForWorker} = require('../../lib/fs-broker');
     const base = fs.realpathSync(outTmp.mkdtemp('nested-spawn-'));
     if (!sameDrive(base)) { ctx.skip(); return null; }
@@ -1151,7 +1151,7 @@ describe('fs-broker 48: a read-only root inside a writable root is pinned there'
     const inner = before(w);
     const said = [];
     const run = createForWorker({name: 'm', mode, modulePath: mod, declared: [{path: declaredAs(w), access: 'rw'}, {path: declaredAs(inner), access: 'r'}],
-      options: {moduleDataPath: path.join(base, 'store'), modulePath: path.join(base, 'modules')}, report: (rule, text) => said.push([rule, text])});
+      options: {moduleDataPath: path.join(base, 'store'), modulePath: path.join(base, 'modules'), hardened}, report: (rule, text) => said.push([rule, text])});
     return {run, said, W: declaredAs(w), inner: declaredAs(inner)};
   };
   const kinds = {
@@ -1174,6 +1174,15 @@ describe('fs-broker 48: a read-only root inside a writable root is pinned there'
     it(`enforce: a read-only folder inside a writable one that ${kind} refuses the spawn, saying why`, async function() {
       await stubbed(this, 'enforce', async() => {
         const t = await spawn(this, 'enforce', before);
+        if (t == null) return;
+        await assert.rejects(t.run, (e) => e.code === 'MODULE_SANDBOX_REFUSED' && e.message === `the declared folder ${t.inner} ${reason(t)}`);
+      });
+    });
+    // (audit under --hardened refuses it, as enforce does: under audit the
+    // module can still reach the folder through a link of its own)
+    it(`audit with --hardened: a read-only folder inside a writable one that ${kind} refuses the spawn, as under enforce`, async function() {
+      await stubbed(this, 'audit', async() => {
+        const t = await spawn(this, 'audit', before, true);
         if (t == null) return;
         await assert.rejects(t.run, (e) => e.code === 'MODULE_SANDBOX_REFUSED' && e.message === `the declared folder ${t.inner} ${reason(t)}`);
       });

@@ -1202,14 +1202,21 @@ environment; a name with neither is absent. Read them with
 `inspector` (and `inspector/promises`), `wasi`, `v8`, `repl`,
 `trace_events`, `node:sqlite`, `node:test` and `node:sea`, and any built-in newer than Node 24.21 (Node 26's `node:ffi` among them), are
 unavailable:
-`require` of them fails with `MODULE_NOT_FOUND` under `enforce` (under
-`audit` it works and is logged). `module` is reduced to `builtinModules`,
-`isBuiltin` and a `createRequire` limited to your directory.
-OpenSSL engines (`crypto.setEngine`, `privateKeyEngine`, `clientCertEngine`)
-count as native code. `process.dlopen`, `process.binding`, `process.kill`, `process.abort`,
-`process.chdir` and the `process.set*id` family throw under `enforce`; under
-`audit` they work and are logged, so `process.kill` can still signal the
-server. `process.exit` works in both and ends only your module. `net`,
+`require` of them fails with `MODULE_NOT_FOUND` under `enforce`, and under
+`audit` on a server started with `--hardened`; under `audit` without it, it
+works and is logged. In those same two cases `module` is reduced to
+`builtinModules`, `isBuiltin`, the `_nodeModulePaths` and
+`_resolveFilename` that resolve-from and import-fresh use, and a
+`createRequire` for your directory:
+under `enforce` one made from anywhere else is refused, and under `audit`
+with `--hardened` it is reported and allowed. OpenSSL engines (`crypto.setEngine`, `privateKeyEngine`,
+`clientCertEngine`) count as native code. `process.dlopen`,
+`process.binding` and `process.kill` throw under `enforce` and under `audit`
+with `--hardened`; under `audit` without it they work and are logged, so
+`process.kill` can still signal the server. `process.abort`,
+`process.chdir` and the `process.set*id` family throw in a module's worker
+under every `--moduleSandbox` mode: Node doesn't offer them in a worker.
+`process.exit` works in both and ends only your module. `net`,
 `http` and similar still work in this release, and the first use of each is
 logged; `fs` goes through the file broker ([Files and paths](#files-and-paths)).
 
@@ -1240,6 +1247,22 @@ is caught and logged, and does not end the worker). Then:
   `POST /restart-module`. A restart that the sandbox refuses (because the
   module's `package.json` or the policy changed, under `enforce`) suspends
   it at once.
+- Under `enforce`, a load of your module can answer
+  **`MODULE_START_WAITING`** (retryable)
+  while one of your declared folders is held: by a call that your module's
+  earlier worker left running (one stuck on a hung network mount, say), by a
+  call still running in another module that declares the same folder, or
+  while such a module checks the folder at its own start. The runtime tries
+  the load again by itself, unless the load came over the control channel,
+  as ch-local's does when it applies a change to a home's packs while the
+  runtime runs (then the load is taken back, the change that asked for it is
+  refused, and its caller may retry); meanwhile a reloaded module's tools
+  stay listed and answer `MODULE_RESTARTING` with the time of the next
+  attempt, and a module loading for the first time has none listed until it
+  starts. This never counts toward suspending your module. Retry shortly. A
+  per-session module's worker for a new session isn't started then either:
+  that session's calls answer **`SESSION_WORKER_NOT_STARTED`** (retryable)
+  until the folder is free.
 
 Your module also sends at most `--moduleMessageRate` messages per second
 (default 2000) to the main thread, and Redis commands count; beyond that

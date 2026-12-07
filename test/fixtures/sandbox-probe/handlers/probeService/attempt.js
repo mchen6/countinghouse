@@ -210,6 +210,21 @@ const ATTEMPTS = {
   _kill:            () => process._kill(process.pid, 0),
   dataImport:       (arg) => import(`data:text/javascript,export {default} from ${JSON.stringify(require('url').pathToFileURL(arg).href)}`),
   reducedCreateRequire: () => require('module').createRequire('/tmp/x.js')('/tmp'),
+  // module's statics that read through Node's bindings, past the file broker:
+  // which of them module code reaches, by require and by getBuiltinModule
+  // (the reduced module has none; '-' for each missing)
+  moduleStatics:    () => {
+    const has = (m) => ['_stat', '_findPath', 'findPackageJSON'].map((k) => (typeof(m[k]) === 'function' ? k : '-')).join(',');
+    throw Object.assign(new Error('statics'), {code: `${has(require('module'))}|${has(process.getBuiltinModule('module'))}`});
+  },
+  // (as a module, or resolve-from, calls it: a parent with its filename and
+  // lookup paths, and a request with no extension)
+  reducedResolve:   () => {
+    const M = require('module');
+    const parent = {id: __filename, filename: __filename, paths: M._nodeModulePaths(__dirname)};
+    const found = M._resolveFilename(`./${require('path').basename(__filename, '.js')}`, parent, false);
+    throw Object.assign(new Error('resolved'), {code: require('path').basename(found)});
+  },
   child_process:    () => require('child_process'),
   sqlite:           () => require('node:sqlite'),
   nodeTest:         () => require('node:test'),
@@ -292,8 +307,8 @@ const ATTEMPTS = {
   request:          (arg) => new Promise((resolve, reject) => {
     CHUtil.request({url: arg, timeout: 2000}, (err) => (err != null && /module sandbox/.test(err.message) ? reject(err) : resolve()));
   }),
-  requestUri:       () => new Promise((resolve, reject) => {
-    CHUtil.request({url: 'http://allowed.example.test/', uri: 'http://127.0.0.1:1/', timeout: 2000}, (err) => (err != null && /module sandbox/.test(err.message) ? reject(err) : resolve()));
+  requestUri:       (arg) => new Promise((resolve, reject) => {
+    CHUtil.request({url: 'http://allowed.example.test/', uri: arg || 'http://127.0.0.1:1/', timeout: 2000}, (err) => (err != null && /module sandbox/.test(err.message) ? reject(err) : resolve()));
   }),
   createRequireDir: () => require('module').createRequire(require('path').join(__dirname, '/'))('./attempt.js'),
   requestHar:       () => new Promise((resolve, reject) => {

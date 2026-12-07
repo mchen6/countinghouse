@@ -328,7 +328,7 @@ and file id. On a volume that reports no file id (0), as some network
 shares do, it can't, so under `enforce` an open there is refused
 (`ENOENT`, reported as `escape`) rather than guessed at. That covers an
 existing file, and a create too, which is refused after the file is made:
-the new, empty file stays. Under `audit` such an open for writing goes
+the new, empty file stays. Under `audit` with `--hardened` it is refused the same way, and a refused create leaves its new, empty file, as under `enforce`. Under plain `audit` such an open for writing goes
 through. The first one on each volume is logged as a write that couldn't
 be checked, not one found to escape. Later ones on that volume that can't
 be checked aren't logged again until the module's worker starts again;
@@ -388,9 +388,19 @@ unreported.
 traffic only. What `enforce` refuses beyond them, the lockdown reports under `audit`
 and then allows: `child_process` and the other blocked built-ins,
 `worker_threads`, `process.dlopen` and native addons, and `process.binding`.
-Through them a module can start a process or a thread the sandbox does not
-hold, or run native code, and so read the always-denied files and the
-protected paths, or change anything the OS user can. Only `enforce` confines
+Under `--hardened`, `audit` refuses those too, as `enforce` does, along with
+Node's diagnostic reports, taking over a descriptor, compile caches, loader
+hooks, sending signals and listening on a Unix socket or named pipe, since
+each gets past the file broker. What `audit`
+still reports and allows: a load from outside the module's root and source
+maps, which go through the broker; the network, a connection to a local
+socket included; and Node's own `Module`'s file lookups (below). Without `--hardened`, a module can
+start a process or a thread the sandbox does not hold through those
+built-ins, run native code, or send signals to any process the system user
+owns, its own runtime and the ch-local daemon included. SIGUSR1 opens Node's
+debugger in a Node process that doesn't block it, its own runtime included.
+Through any of these it can read the always-denied files and the protected
+paths, or change anything the OS user can. Only `enforce` confines
 a module, and `enforce` too is a sandbox, not a security boundary: a module
 that escapes it runs with the runtime's rights. The runtime's own default is `--moduleSandbox enforce`; `audit` is an
 operator's explicit choice, and on Windows with no free drive letter the
@@ -504,7 +514,7 @@ any module code). Stops:
   | `resolve-from`, from `__dirname` | works | works | works | works |
   | `import-fresh`, a relative name | works | works | works | works |
   | `import-fresh` or `resolve-from`, an absolute path from `__dirname` | works | works below Node 24.15 (Linux, macOS) | works below Node 24.15 (Linux, macOS) | works below Node 24.15 (Linux, macOS) |
-  | `module.findPackageJSON` from `__filename` | works | works | works | not in the reduced `module` |
+  | `module.findPackageJSON` from `__filename` | works | works | works; not in the reduced `module` under `--hardened` | not in the reduced `module` |
   | `module-alias`, `addAlias` | works | no alias | no alias | throws |
   | `process.emitWarning = fn` | works | works | works | works |
   | `process.emitWarning = null` | throws on the next call | throws on the next call | throws on the next call | warnings off |
@@ -601,10 +611,12 @@ any module code). Stops:
   neither makes a socket nor learns what is there; logged under `audit`,
   with the name as the bind takes it (on Linux and macOS a relative one
   resolved from the process's directory; on Windows a name that isn't a
-  pipe path, as given), cut to 200 characters. The bind on the Pipe handle
+  pipe path, as given), cut to 200 characters; under `audit` with
+  `--hardened` it is refused. The bind on the Pipe handle
   prototype, where every such listen ends, is locked under `audit` and
   `enforce`, so a module can't replace it. If the Node in use has no bind
-  on its Pipe handle, the module does not start under `enforce`. The main
+  on its Pipe handle, the module does not start under `enforce`, nor under
+  `audit` with `--hardened`. The main
   thread, where the runtime's own session socket listens, is not affected.
   Listening on a TCP port is unchanged;
 - the Redis endpoint (R2-1, part 2: `--redisUrl`'s host and port, or its
@@ -747,7 +759,7 @@ secrets in it.
 For each call the broker translates the virtual path, decides by mode, then
 checks the host: the real location must lie inside its root, compared with
 roots resolved at spawn. Under `enforce` every opened descriptor is then
-verified (its device and inode, and on Linux `/proc/self/fd`) against that location,
+verified (its device and inode, and on Linux, except under `--hardened`, `/proc/self/fd`) against that location,
 and under `audit` every one opened for writing on a volume that gives file
 ids, so a path swapped for a symlink between the check and the open is
 closed and answered `ENOENT`. Mutating calls take a per-module lock exclusively and
@@ -761,7 +773,8 @@ takes only a relative target with no `..` segment, and only when the target
 really leads inside its root, following any link on the way (an absolute
 target, a `..`, or a target that leads outside is `EPERM`); `chmod` strips
 setuid, setgid and sticky bits; a cross-root
-`rename` answers `EXDEV`. Under `enforce` a module whose `/data` or `/tmp`
+`rename` answers `EXDEV`. Under `enforce`, and under `audit` with
+`--hardened`, a module whose `/data` or `/tmp`
 holds a symlink with an absolute target, or a hard link to a file that also
 has a name outside its `/data` and `/tmp`, does not start until the operator
 removes it (the log names the entries). The disk quota (`diskMb`, `diskEntries`, one pool for
@@ -1036,6 +1049,39 @@ permission; Node 26 has one, and `--hardened` passes `--allow-net` there
 unrestricted under `--hardened` until the network broker, and outbound
 network is left to the OS. A systemd unit example is in
 [the example below](#hardening-with-systemd).
+
+What `--hardened` doesn't hold: on Node 22.23, 24.14 and later, Node's
+permission model lets the server copy a tree that holds symbolic links
+(`fs.cp`) into a folder it may write, and the copy makes the links anew. On
+every version it lets the server move a link in from another folder it may
+write. A write through such a link reaches whatever it leads to that the
+system user can write, countinghouse's own code included, since Node follows
+a link wherever it leads. `--hardened` doesn't hold against a module under
+`--moduleSandbox off`. Besides the links above, such a module can use
+Node's built-in `node:sqlite`, which Node's permission model doesn't check
+(Node documents this), to create or rewrite a database file wherever the
+system user can write, countinghouse's key database and module registry
+included. It can also load native addons where the relaunch allows them.
+Under `audit` and `enforce`, with `--hardened`, a module can't start a
+thread the sandbox doesn't hold, and its file calls go through the file
+broker, which makes no link that leads outside the module's own folders.
+Under `audit` with `--hardened`, a module reads outside its own folders
+only countinghouse's installation and the code it depends on, without the
+installation's secrets, and, with the sqlite auth store, the other files
+in that store's folder (by default the folder the server was started
+from). The file broker refuses other modules' folders, the module data
+folder, and the server's stores and configuration, in `audit` as in
+`enforce`. Node's permission model refuses anything else, and that
+refusal may not be logged.
+Under `audit` with `--hardened`, a module gets the reduced `module`, but
+Node's own `Module` stays reachable through its `module` object's
+`constructor`, and the reduced `module`'s `_resolveFilename` is that
+`Module`'s own, not confined. Its file lookups (`_stat`, `_findPath`, `_readPackage`,
+`findPackageJSON`) go past the file broker: they tell whether any path
+exists, and read a `package.json`'s name, type, exports and imports, the
+always-denied files and the protected paths included. They read no other
+file contents and write nothing. Under `enforce` the same lookups answer
+"missing" outside the module's own folders and countinghouse's code.
 
 ### The local store (`--store local`)
 
@@ -2285,14 +2331,12 @@ and the short list of what the in-process sandbox cannot give.
   `enforce` an open that lands outside is caught by the verification after
   open; a `stat` or other non-opening call can see the swapped target. The
   broker caches directory real paths for up to 1 s, so a host process's
-  change, or another module's change in a shared `rw` directory, can go
-  unseen for that long; under `enforce` every open is still verified, and
-  under `audit` every open for writing. The
-  other module cannot make a link that leads outside the root (the link
-  rules: no `..`, so a link leads only into its own directory, however that
-  directory is later renamed), so a stale entry cannot either. Where a path
-  failed to resolve, the broker likewise remembers that answer for up to
-  1 s, but only when the path leads outside or finds a folder missing (never
+  change can go unseen for that long; under `enforce` every open is still
+  verified, and under `audit` every open for writing. A module cannot make a
+  link that leads outside the root (the link rules: no `..`, so a link leads
+  only into its own directory, however that directory is later renamed), so
+  a stale entry cannot either. Where a path failed to resolve, the broker
+  likewise remembers that answer for up to 1 s, but only when the path leads outside or finds a folder missing (never
   for another errno), so a change there can also go unseen for up to 1 s.
   A link a host process made, or one made before 8.0.0, is not covered by
   that.
@@ -2320,11 +2364,13 @@ and the short list of what the in-process sandbox cannot give.
   a parent or a link changed in between makes nothing anywhere. Windows has no
   `O_NOFOLLOW`: there the checks after the open stand alone, refusing the
   descriptor, and a file such an open created where the link led can stay.
-  On a volume that gives no file ids, the checks under `audit` can't compare
+  On a volume that gives no file ids, the checks under plain `audit` can't compare
   the file, so they look at its name instead. Off Linux, a host process that
   swaps a folder on the way for a link for the open, and back again before
   that look, goes unseen; on Windows the same holds for a link at the file's
-  name. Either way the write can land where the link led.
+  name. Either way the write can land where the link led. Under plain `audit` a write on a volume that gives no file ids, whose
+  file can't be told from the one the check saw, is allowed and reported
+  once for that volume; `enforce`, and `audit` with `--hardened`, refuse it.
   Where the runtime can't read a file descriptor's path (off Linux, or on
   Linux without /proc), on a volume that gives no file ids, a file that
   another worker of the module, or another process, puts at a staged file's
@@ -2332,14 +2378,66 @@ and the short list of what the in-process sandbox cannot give.
 - **Volumes that report the same device id.** A volume is told from
   another by the device id the system reports. On Windows that is the
   volume's serial number: two volumes that both report 0 (where the serial
-  is unavailable), or the same serial, are taken for one. Under `audit`, a
+  is unavailable), or the same serial, are taken for one. Under plain `audit`, a
   write checked on a volume that gives no file ids, whose file then opens
   on the other volume, isn't refused as a write to another volume, whether
   or not that other volume gives file ids, and the other volume gets no log
   line of its own.
+- **Workers over the same folder take turns.** Two workers whose declared
+  folders overlap (the same folder, or one inside the other), where at least
+  one of them may write there, never act between each other's check and
+  operation. This covers two sessions of one module, and two modules that
+  declare the same folder. While one renames, removes or creates something,
+  or changes a file's mode, owner or times, the other's calls wait.
+  Afterwards each other worker that shares the folder looks up again, at its
+  next call, any real path it had remembered there. The turns are per
+  worker, not per path. While a worker that may write the shared folder
+  makes any change, in its own `/data` or `/tmp` too, every call of the
+  other workers that share that folder waits, wherever it is, `/app` reads
+  included. Calls go in the order they arrived: once a change waits, the
+  calls after it wait behind it, reads too. A worker that waits for one
+  shared folder keeps the ones it already holds, so a wait can reach a
+  worker that shares only another folder with it. Workers that only read the
+  shared folder never wait for each other. A worker whose folders no other
+  worker shares waits in two cases only: while a call of its own earlier
+  worker is still running, in any of its folders (restarting the worker
+  doesn't end that call),
+  and while another module that declares a folder overlapping one of them
+  starts and checks it, for as long as that check takes, even if that folder
+  is then refused to it. This holds within one
+  countinghouse process. Two processes over the same folder (two runtimes on
+  one host, say) race each other as host processes do (above). Folders are
+  matched by path, real and as declared. Two workers don't take turns over
+  the same tree reached by two paths that aren't links (a bind mount, say),
+  or over a folder declared through a link that lies in another shared
+  folder.
+
+  A file call stuck in the host (a hung network mount, say) keeps its hold
+  on its worker's declared folders, even after that worker has ended. The
+  hold ends when the call returns, or when countinghouse's process is killed
+  (a stop waits for the call: see the 70 s item). Restarting the stuck
+  worker doesn't end it: the restarted worker's calls in those folders wait
+  for it, as another worker's calls would. Its start waits up to 70 s for it
+  in all. Past that, under `audit` the start goes on; under `enforce` it is
+  refused with `MODULE_START_WAITING` (retryable: a restart, a load or
+  reload by `/load-module` or `/reload-module`, and a module of the startup
+  list are tried again after their backoff, and this never counts toward
+  suspending the module; a load the control channel makes, as ch-local's
+  does when it applies a change to a home's packs while the runtime runs, is
+  taken back instead and not tried again; meanwhile a reloaded module's
+  tools stay listed and answer `MODULE_RESTARTING` with the time of the next
+  attempt. A per-session module's worker for a new session isn't started
+  either: that session's calls answer `SESSION_WORKER_NOT_STARTED`
+  (retryable) until the call returns.) Either way the operator's log names
+  the folder where an ended worker's call is still running. A call still
+  waiting for its turn when its 30 s deadline passes is answered `ETIMEDOUT`
+  and never runs. This holds whether the call is waiting for a folder's lock
+  or in its worker's queue for file calls. A call already running in the
+  host when its deadline passes keeps running, and while two of a worker's
+  calls are in that state, its other calls are answered `EIO`.
 - **Host paths leak in one place.** For a CommonJS file imported directly by
   an ES module, Node 24 gives `__filename` and stack frames the host path.
-- **Descriptor and handle adoption is refused only under `enforce`.**
+- **Descriptor and handle adoption is refused under `enforce`, and under `audit` with `--hardened`; plain `audit` reports it.**
 - **HTTP/2 `respondWithFile` is not available** to modules in any mode: it
   hands the descriptor to native code, which cannot read a brokered one. Read
   the file with `fs` and stream it.
@@ -2358,15 +2456,27 @@ and the short list of what the in-process sandbox cannot give.
   - A missing read-only folder: On a volume that tells cases apart, while a read-only declared folder is missing, no folder can be made in its place, inside the writable folder that holds it, under a name that matches the declared folder's in all but case, Unicode composition or characters Unicode marks as ignorable; a folder already there by such a name is the module's own. Where the volume gives no file ids, a folder by such a name beside the declared one is refused too. If the declared folder has been moved from its place (its parent renamed, or a link put in its place), even a folder already there by such a name is refused.
   - With file ids: Inside a declared folder, where the volume gives file ids, a folder declared inside it is found by any name the volume takes for it, by another case or with a character Unicode marks as ignorable; without them, see below.
   - Host paths: A declared folder outside `/data` that isn't inside another declared folder, named by its own host path, counts as outside when that path is spelled another way. With `/srv/proj` declared and `/srv/proj/lib` declared inside it, `/srv/proj/LIB` reaches `lib`, while `/srv/PROJ/lib` and `/srv/PROJ/x` are outside. Outside means a read is refused, or under `audit` reported; a write is refused in both modes.
-  - Without file ids: On Linux, where a volume gives no file ids, a writable folder declared inside another writable one, when named by another case, is taken as part of the folder holding it: by that name it can be renamed or removed, and folders can be made and removed in it. Under `enforce` no file on such a volume can be opened (see Volumes without file ids). Under `audit` a file written by that name goes through into the inner folder, which the module may write anyway; it isn't reported, and it is counted where the folder holding it counts writes, as `/data` does. On macOS and Windows the name reaches the inner folder itself.
+  - Without file ids: On Linux, where a volume gives no file ids, a writable folder declared inside another writable one, when named by another case, is taken as part of the folder holding it: by that name it can be renamed or removed, and folders can be made and removed in it. Under `enforce` no file on such a volume can be opened, and under `audit` with `--hardened` none can be opened for writing (see Volumes without file ids). Under plain `audit` a file written by that name goes through into the inner folder, which the module may write anyway; it isn't reported, and it is counted where the folder holding it counts writes, as `/data` does. On macOS and Windows the name reaches the inner folder itself.
 - **A read-only folder inside a folder a module may write.** At each start every read-only declared folder is walked name by name, as the system resolves it. Under `enforce` the start is refused while such a folder inside a writable one isn't there, or while its path can't be checked; a read-only folder anywhere whose path can't be checked is refused too. Under `audit` the module starts, the folder is reported, and it stays read-only by its declared name, though the module can still reach it through a link of its own. Once it is there, from the next start, the folders and links between the writable folder and it, and the folder itself, are busy (`EBUSY`) to a rename, a removal or a replacement by the module, by the names the volume takes for them. Where the volume gives no file ids, they are matched by their real paths, and on Linux a name in another case isn't matched. A link the module makes at one of those names is refused with `EEXIST`. While any name is pinned, a name the runtime can't look at is busy too: a module that makes a folder of its own unsearchable gets `EBUSY`, not `EACCES`, from names in it. Under `audit` this `EBUSY` isn't reported.
-  - A read-only folder inside a folder a module may write is checked per worker. Two workers writing the outer folder at once, two sessions of the same module included, can race those checks: in our tests they replaced or removed a file in the read-only part, or moved the read-only folder itself. Under `audit` this isn't reported. Under `audit`, a write into the read-only folder through a link the module made earlier isn't reported either; `enforce` refuses it. To keep a file safe from a module, don't grant the module write on a folder around it.
+  - Workers of one countinghouse process take turns over a shared folder (see "Workers over the same folder take turns"), so none can change the read-only part between another's check and operation. Two countinghouse processes over the same folder, or a host process, still can. To keep a file safe from those, don't grant write on a folder around it.
   - A read-only folder declared through a path of the operator's that the system can resolve but the runtime can't look at (under Node's permission model or `--hardened`), and that the operator routed through a link the module made, isn't checked.
   - A per-session module's start isn't refused this way under `enforce`: it fails at its first call, and the reason is only in the log.
 - **A writable folder declared inside another folder a module may write.** Under `enforce` and `audit`, from the next start after the folder exists, the module can't rename, remove or replace the folder itself (`EBUSY`, not reported), by any name that reaches it: the one it was declared by, the same name in another letter case, its real path through the folder holding it, or a link (except another letter case on a volume without file ids: see the "Without file ids" item). The folders between it and the folder holding it aren't held: the module can rename or remove one of them, and the declared folder goes with it, as anything else in the folder holding it does. If the name it was declared by is itself a link, only that name is held: by another name, the module can rename or remove the link itself, though not the folder it leads to. The module can still write what is in the declared folder. A read-only declared folder answers by its read-only rule instead (`EROFS` under `enforce`, `EACCES` under `audit`, reported).
-- **A stuck host operation delays a restart by at most 35 s.** After that
-  the next start goes ahead and logs what was still running; a late write
-  can land in the fresh `/tmp`, or leave the quota count a little off.
+- **A stuck host operation delays a restart:** by up to 70 s: up to 35 s
+  waiting for the ended worker, then up to 35 s more for the start's check
+  of its folders, when the stuck call holds one of them. After that, under
+  `audit` the start goes ahead; under `enforce` it is refused, and a
+  restart is tried again after its backoff until the call returns.
+  Stopping the runtime doesn't end the wait sooner: the stop itself waits
+  for that call before the process exits. Killing the process (`SIGKILL`
+  on Linux and macOS) ends it, unless the call is stuck in the system
+  itself, as on a volume that never answers, which can hold up even that.
+  Either way the log says what was still running. The bound doesn't
+  cover a call on a file the ended worker still had open that is stuck in
+  the system itself (a read from a pipe, or from a network volume that
+  never answers): the restart waits until that call returns. A late write
+  from that call can land in the new worker's fresh `/tmp`, or leave the
+  quota count a little off.
 - **The worker's environment holds only approved variables** (in `audit`
   and `enforce`). That includes no `NODE_PATH`, so a module cannot reach
   countinghouse's `lib/` by bare name. Under `enforce` `/proc/self/environ`
@@ -2424,12 +2534,13 @@ and the short list of what the in-process sandbox cannot give.
   change any module's settings, within what each module declares and never
   past a value the operator's ceiling fixes, turn a module on or off (its
   `enabled.*` row), and rewrite the history the confirm rule reads. Under
-  `enforce` no module can write them. Under `audit` a module can, in two
-  ways. It can start a thread the sandbox doesn't hold (`worker_threads`,
-  which the relaunched server is granted), which writes with the server's
-  rights. And Node's diagnostic report (`process.report.writeReport`)
-  writes a file of Node's own content past the sandbox, which is reported,
-  not stopped.
+  `enforce` no module can write them. Under `audit` without `--hardened` a
+  module can write them, in several ways, among them: a thread or a process
+  the sandbox doesn't hold (`worker_threads`, `child_process`), which writes
+  with the server's rights; native code and `process.binding`; and Node's
+  diagnostic report (`process.report.writeReport`), which writes a file of
+  Node's own content past the sandbox and is reported, not stopped. With
+  `--hardened`, `audit` refuses all of these.
   Under `--hardened`, a settings file's folder that also holds the
   `--remoteCredentials` file, a module-settings or module-policy file, the
   device config, the held-back list (`--heldBackFile`), or the records of
