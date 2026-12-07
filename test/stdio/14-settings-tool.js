@@ -880,7 +880,10 @@ describe('stdio 14: countinghouse_settings', () => {
     const ENTRY = path.join(__dirname, '..', '..', 'bin', 'countinghouse-stdio.js');
     // node's own flags for the child: what they are doesn't matter here
     const FLAGS = ['--permission', '--allow-fs-read=*'];
-    const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGBREAK'];
+    // (the launcher's own, ahead of node's flags from its start: the debug
+    // signal turned off where Node can)
+    const OWN = process.allowedNodeEnvironmentFlags.has('--disable-sigusr1') ? ['--disable-sigusr1'] : [];
+    const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGBREAK', 'SIGUSR1'];
     let saved, spawned, launch;
     before(() => {
       saved = {spawn: childProcess.spawn, places: fsBroker.serverLinkPlaces, cached: require.cache[LAUNCH],
@@ -901,7 +904,8 @@ describe('stdio 14: countinghouse_settings', () => {
       childProcess.spawn = saved.spawn;
       fsBroker.serverLinkPlaces = saved.places;
       if (saved.cached) require.cache[LAUNCH] = saved.cached; else delete require.cache[LAUNCH];
-      // the stop forwarders relaunch adds (forwardStops), this file's alone
+      // the stop forwarders relaunch adds (forwardStops) and its SIGUSR1
+      // listener, this file's alone
       SIGNALS.forEach((sig, i) => process.listeners(sig).filter((l) => !saved.listeners[i].includes(l))
         .forEach((l) => process.removeListener(sig, l)));
     });
@@ -916,16 +920,16 @@ describe('stdio 14: countinghouse_settings', () => {
       return spawned[0].args;
     };
 
-    it('are node\'s own and the start\'s own after the entry script: nothing added', () => {
+    it('are node\'s own and the start\'s own after the entry script, with the debug signal off: nothing else added', () => {
       for (const own of [['--stdio=true', '--', '--requestTimeout', '90'], ['--stdio=true', '--hardened', '--', 'x'], ['--hardened', '--stdio=true'], []]) {
-        assert.deepStrictEqual(relaunched(own), FLAGS.concat(process.execArgv, [ENTRY], own), JSON.stringify(own));
+        assert.deepStrictEqual(relaunched(own), FLAGS.concat(OWN, process.execArgv, [ENTRY], own), JSON.stringify(own));
       }
     });
 
     it('a trusted bound under the defaults and the settings file go on fd 3, never as arguments', () => {
       const ceiling = {state: 'trusted', file: '/etc/countinghouse/ceiling.json', text: '{"version":1,"requestTimeout":7}'};
       const own = ['--stdio=true', '--hardened'];
-      assert.deepStrictEqual(relaunched(own, ceiling, path.join(path.parse(process.cwd()).root, 'conf', 's.json')), FLAGS.concat(process.execArgv, [ENTRY], own));
+      assert.deepStrictEqual(relaunched(own, ceiling, path.join(path.parse(process.cwd()).root, 'conf', 's.json')), FLAGS.concat(OWN, process.execArgv, [ENTRY], own));
       const handed = Object.values(JSON.parse(spawned[0].handed));
       assert.ok(handed.some((v) => JSON.stringify(v) === JSON.stringify(ceiling)), spawned[0].handed);
       assert.ok(handed.includes(path.join(path.parse(process.cwd()).root, 'conf', 's.json')), spawned[0].handed);

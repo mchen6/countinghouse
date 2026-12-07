@@ -132,16 +132,16 @@ describe('fs-broker 37: A8\'s rest (the final pass, functional)', function() {
   // on failure)
   const stores = [];
   after(() => { for (const p of stores) tmp.remove(p); });
-  const spawnIn = async (mode, name) => {
+  const spawnIn = async (mode, name, hardened = false) => {
     const {createForWorker} = require('../../lib/fs-broker');
     const base = tmp.mkdtemp('broker-a8-');
     const mod = path.join(base, 'mod');
     fs.mkdirSync(mod);
     fs.writeFileSync(path.join(mod, 'package.json'), '{"name": "m"}');
-    const store = path.join(INSTALL, `${name}-${process.pid}-${mode}`);
+    const store = path.join(INSTALL, `${name}-${process.pid}-${mode}${hardened ? '-h' : ''}`);
     stores.push(store);
     const said = [];
-    const run = createForWorker({name: 'm', mode, modulePath: mod, declared: [], options: {moduleDataPath: store, modulePath: base}, report: (rule, text) => said.push([rule, text])});
+    const run = createForWorker({name: 'm', mode, modulePath: mod, declared: [], options: {moduleDataPath: store, modulePath: base, hardened}, report: (rule, text) => said.push([rule, text])});
     return {run, said, store};
   };
   for (const name of ['.c-a8-store', '..c-a8-store']) {
@@ -156,6 +156,11 @@ describe('fs-broker 37: A8\'s rest (the final pass, functional)', function() {
     const fsb = await run;
     await fsb.bridge.close();
     assert.strictEqual(said.filter(([rule]) => rule === 'install-secret').length, 1, JSON.stringify(said));
+  });
+  it('audit with --hardened: refused at the spawn, as under enforce', async () => {
+    const {run, store} = await spawnIn('audit', '.c-a8-store', true);
+    await assert.rejects(run, (e) => e.code === 'MODULE_SANDBOX_REFUSED' && /is under countinghouse's install, in \.c-a8-store/.test(e.message));
+    assert.strictEqual(fs.existsSync(path.join(store, 'm')), false, 'nothing made there');
   });
 
   tmp.hooks();
