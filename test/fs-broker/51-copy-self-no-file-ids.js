@@ -20,7 +20,7 @@ const outTmp = require('../helpers/test-tmp').forFile(['copyself-validate-'], {b
 
 const WIN = process.platform === 'win32';
 
-async function setup(mode, quota, declareFile, dataEnds) {
+async function setup(mode, quota, declareFile, dataEnds, hardened) {
   const base = tmp.mkdtemp('broker-copyself-');
   const dirs = {app: path.join(base, 'app'), data: path.join(base, 'data'), tmp: path.join(base, 'tmp'), side: path.join(base, 'side')};
   Object.values(dirs).forEach((d) => fs.mkdirSync(d));
@@ -36,8 +36,8 @@ async function setup(mode, quota, declareFile, dataEnds) {
   await namespace.prepare();
   const reports = [];
   // (dataEnds: a per-session or validating worker's broker, its /data
-  // ending with it)
-  const broker = new FsBroker({name: 'm', mode, namespace, cwd: '/', quota, dataEnds, report: (rule, target) => reports.push(`${rule} ${target}`)});
+  // ending with it; hardened: the server's --hardened)
+  const broker = new FsBroker({name: 'm', mode, namespace, cwd: '/', quota, dataEnds, hardened: hardened === true, report: (rule, target) => reports.push(`${rule} ${target}`)});
   return {dirs, broker, reports, done: () => broker.closeAll()};
 }
 // (a staged source's name, should one be left in the folder)
@@ -349,7 +349,8 @@ describe('fs-broker 51: a copy onto its own source on a volume with no file ids'
   // removed when it ends. Driven through the runtime's validation of a
   // probe module, in-process, as sandbox 75 does: the broker it makes, with
   // a declared file given, refuses the same copy while the validation runs)
-  describe('a validation', () => {
+  for (const mode of ['audit', 'enforce']) {
+  describe(`a validation (${mode})`, () => {
     const options = require('../../lib/cli-options');
     const fsBroker = require('../../lib/fs-broker');
     const LOG = require('../../lib/logger');
@@ -365,7 +366,7 @@ describe('fs-broker 51: a copy onto its own source on a volume with no file ids'
       // (the validator's log lines need the main thread's logger, as sandbox 75's)
       LOG.createLogger();
       const base = fs.realpathSync(outTmp.mkdtemp('copyself-validate-'));
-      options.setOptions({workerThread: true, moduleSandbox: 'audit', moduleDataPath: path.join(base, 'store')});
+      options.setOptions({workerThread: true, moduleSandbox: mode, moduleDataPath: path.join(base, 'store')});
       const side = path.join(base, 'side');
       fs.mkdirSync(side);
       file = path.join(side, 'cfg');
@@ -392,7 +393,7 @@ describe('fs-broker 51: a copy onto its own source on a volume with no file ids'
             fsp.open = savedOpen;
           }
           // (the source there, so the ENOENT is the refusal's, not a missing /data/f)
-          got = {dataEnds: cfg.dataEnds, source: fs.readFileSync(path.join(fsb.dirs.data, 'f'), 'utf8'), refused, staged, file: fs.readFileSync(file, 'utf8'), left: leftovers(fsb.dirs.data), denied: said.filter((r) => r.startsWith('denied '))};
+          got = {dataEnds: cfg.dataEnds, source: fs.readFileSync(path.join(fsb.dirs.data, 'f'), 'utf8'), refused, staged, file: fs.readFileSync(file, 'utf8'), left: leftovers(fsb.dirs.data), denied: said.filter((r) => r.startsWith('denied ')), escape: said.filter((r) => r.startsWith('escape '))};
           return fsb;
         });
       };
@@ -402,18 +403,23 @@ describe('fs-broker 51: a copy onto its own source on a volume with no file ids'
       fsBroker.createForWorker = createForWorker;
       options.setOptions({workerThread: was.workerThread, moduleSandbox: was.moduleSandbox, moduleDataPath: was.moduleDataPath});
     });
-    it('in a validating worker, a copy onto a declared file whose two ends can\'t be told apart is refused before anything is staged (audit)', function(done) {
+    it(`in a validating worker, a copy onto a declared file whose two ends can't be told apart is refused before anything is staged (${mode}${mode === 'enforce' ? ': at the source' : ''})`, function(done) {
       if (WIN) return this.skip(); // (a declared file by its drive-letter path: the namespace's Windows cases)
       const ModuleManager = require('../../lib/module-manager');
       new ModuleManager().validateModuleSandboxed(path.join(__dirname, '..', 'fixtures', 'validate-probe'), 20000, (err) => {
         if (err) return done(err);
         try {
-          assert.deepStrictEqual(got, {dataEnds: true, source: 'the source', refused: ['ENOENT', '/data/f', file], staged: 0, file: 'the declared file', left: [], denied: [`denied ${file}`]});
+          // (audit: the validating worker's own refusal, denied; enforce:
+          // the source's open, as any worker's, escape)
+          // (a refused open names its own path only: the source's, under enforce)
+          assert.deepStrictEqual(got, {dataEnds: true, source: 'the source', refused: mode === 'audit' ? ['ENOENT', '/data/f', file] : ['ENOENT', '/data/f', undefined], staged: 0, file: 'the declared file', left: [],
+            denied: mode === 'audit' ? [`denied ${file}`] : [], escape: mode === 'enforce' ? ['escape /data/f'] : []});
           return done();
         } catch (e) { return done(e); }
       });
     });
   });
+  }
 
   it('in a per-session worker, a copy onto a declared file whose two ends can be told apart still goes through', async function() {
     if (WIN) return this.skip(); // (a declared file by its drive-letter path: the namespace's Windows cases)
@@ -608,6 +614,28 @@ describe('fs-broker 51: a copy onto its own source on a volume with no file ids'
         {file: 'the declared file', left: [[], []], counted: [10, 1], reports: ['escape /data/f']});
     } finally {
       await e.done();
+    }
+  });
+
+  // (under audit with --hardened a write whose file can't be told is
+  // refused as enforce refuses it: the destination's open, which names that
+  // path only, before the stage and before the per-session refusal)
+  it('in a per-session worker under audit with --hardened, a copy onto a declared file is refused at its open, before anything is staged', async function() {
+    if (WIN) return this.skip(); // (a declared file by its drive-letter path: the namespace's Windows cases)
+    const q = new Quota({maxBytes: 100, maxEntries: 100, enforce: false, bytes: 10, entries: 1});
+    const h = await setup('audit', q, true, true, true);
+    let staged = 0;
+    fsp.open = (p, ...rest) => {
+      if (path.basename(String(p)).startsWith('.countinghouse-copy-')) staged++;
+      return savedOpen(p, ...rest);
+    };
+    try {
+      fs.writeFileSync(path.join(h.dirs.data, 'f'), 'the source');
+      const refused = await h.broker.handle('copyFile', ['/data/f', h.dirs.file]).then(() => null, (x) => [x.code, x.path, x.dest]);
+      assert.deepStrictEqual({refused, staged, file: fs.readFileSync(h.dirs.file, 'utf8'), left: [leftovers(h.dirs.data), leftovers(h.dirs.side)], counted: [q.bytes, q.entries], reports: h.reports},
+        {refused: ['ENOENT', h.dirs.file, undefined], staged: 0, file: 'the declared file', left: [[], []], counted: [10, 1], reports: [`escape ${h.dirs.file}`]});
+    } finally {
+      await h.done();
     }
   });
 
