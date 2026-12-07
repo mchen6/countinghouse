@@ -26,17 +26,16 @@ describe('fs-broker 10: permission grants that share a prefix', function() {
       {encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore']}).trim();
   }
 
-  // The quirk is Node's, and not every supported version has it: 24.0.0
-  // allows the directory itself (the floor-shim PR's 24.0.0 CI leg), while
-  // 22.23 and 24.14 refuse it. Where it is absent the case is skipped and
-  // says so; the workaround stays, and the realDir case below holds either
-  // way.
+  // The quirk is Node's: a Node without it would allow the directory
+  // itself, and the case is skipped there and says so; the workaround
+  // stays, and the realDir case below holds either way. (A sync stat, which
+  // every supported Node checks.)
   it('reproduces the refusal on the directory itself (the assumption this works around)', function() {
     base = fs.realpathSync(fs.mkdtempSync(path.join(os.homedir(), '.ch-perm-')));
     const dir = path.join(base, 'ch');
     fs.mkdirSync(dir);
     fs.mkdirSync(`${dir}_data`);
-    const out = underPermission(dir, `require('fs/promises').realpath(${JSON.stringify(dir)}).then(() => console.log('ok'), (e) => console.log(e.code))`);
+    const out = underPermission(dir, `try { require('fs').statSync(${JSON.stringify(dir)}); console.log('ok'); } catch (e) { console.log(e.code); }`);
     if (out === 'ok') {
       this.test.title += ` -- skipped: Node ${process.version} allows the directory itself`;
       this.skip();
@@ -70,10 +69,8 @@ describe('fs-broker 10: permission grants that share a prefix', function() {
   // reported as leading outside, /app still read-only.
   // The broker in a child under --permission with these grants: spec.ns the
   // namespace (its mode added), spec.ops the calls; each call's answer
-  // code and the reports, and which of spec.refused Node refuses to
-  // resolve. null where this Node ends the process on a stat of such a
-  // directory (22.16, 24.0), past any catch: the namespace can't be
-  // prepared there, whatever the broker does.
+  // code and the reports, and which of spec.refused checked-fs refuses to
+  // resolve.
   const CHILD = `const {createNamespace} = require(${JSON.stringify(path.join(ROOT, 'lib', 'fs-broker', 'namespace'))});
     const {FsBroker} = require(${JSON.stringify(path.join(ROOT, 'lib', 'fs-broker', 'broker'))});
     const spec = JSON.parse(process.env.CH_SPEC);
@@ -94,16 +91,11 @@ describe('fs-broker 10: permission grants that share a prefix', function() {
     const flags = ['--permission', `--allow-fs-read=${ROOT}`].concat(grants.read.map((p) => `--allow-fs-read=${p}`), grants.write.map((p) => `--allow-fs-write=${p}`));
     const run = spawnSync(process.execPath, flags.concat(['-e', CHILD]),
       {encoding: 'utf8', timeout: 25000, killSignal: 'SIGKILL', env: Object.assign({}, process.env, {CH_SPEC: JSON.stringify(spec)})});
-    if (run.status !== 0 && /ERR_ACCESS_DENIED/.test(run.stderr) && /namespace\.js/.test(run.stderr)) return null;
     assert.strictEqual(run.status, 0, run.stderr);
     return JSON.parse(run.stdout.trim());
   }
-  const unpreparable = (ctx) => {
-    ctx.test.title += ` -- skipped: Node ${process.version} ends the process on a stat of the directory itself`;
-    return ctx.skip();
-  };
 
-  it('a failed resolution under a module root that is such a granted directory answers as inside', function() {
+  it('a failed resolution under a module root that is such a granted directory answers as inside', () => {
     // (in the home folder, as every case here: test-tmp's trees are inside
     // the repository, which the child is granted, and a directory inside a
     // grant is no grant of its own)
@@ -116,14 +108,12 @@ describe('fs-broker 10: permission grants that share a prefix', function() {
     const ops = [['stat', ['/app/node_modules/x/package.json']], ['stat', ['/app/missing']], ['stat', ['/app']], ['mkdir', ['/app/a/b', {recursive: true}]]];
     for (const mode of ['enforce', 'audit']) {
       const out = brokerUnder(grants, {mode, ns, ops, refused: [dir]});
-      if (out == null) return unpreparable(this);
-      if (!out.refused[0] && mode === 'enforce') this.test.title += ` -- Node ${process.version} allows the directory itself: checked as a plain root`;
-      // (/app itself answers ENOENT where Node refuses to look at it, as it
+      assert.deepStrictEqual(out.refused, [true], mode);
+      // (/app itself answers ENOENT, as Node refuses to look at it, as it
       // did before the walk checked roots)
-      const app = out.refused[0] ? 'ENOENT' : 'ok';
       assert.deepStrictEqual({answers: out.answers, reports: out.reports}, mode === 'enforce' ?
-        {answers: ['ENOENT', 'ENOENT', app, 'EROFS'], reports: ['readonly /app/a/b']} :
-        {answers: ['ENOENT', 'ENOENT', app, 'EACCES'], reports: ['denied /app/a/b']}, mode);
+        {answers: ['ENOENT', 'ENOENT', 'ENOENT', 'EROFS'], reports: ['readonly /app/a/b']} :
+        {answers: ['ENOENT', 'ENOENT', 'ENOENT', 'EACCES'], reports: ['denied /app/a/b']}, mode);
     }
   });
 
@@ -131,7 +121,7 @@ describe('fs-broker 10: permission grants that share a prefix', function() {
   // follow it -- the directory is its parent, which Node refuses to
   // resolve: answered as without the grants, from the real path found at
   // spawn.
-  it('a call that doesn\'t follow a name right in such a granted directory answers as without the grants: /app, and a writable declared folder', function() {
+  it('a call that doesn\'t follow a name right in such a granted directory answers as without the grants: /app, and a writable declared folder', () => {
     for (const mode of ['enforce', 'audit']) {
       base = fs.realpathSync(fs.mkdtempSync(path.join(os.homedir(), '.ch-perm-')));
       const dir = path.join(base, 'ch');
@@ -146,8 +136,7 @@ describe('fs-broker 10: permission grants that share a prefix', function() {
         ['mkdir', [`${w}/new`]], ['unlink', [`${w}/f`]], ['rename', [`${w}/g`, `${w}/h`]], ['mkdtemp', [`${w}/job-`]]];
       try {
         const out = brokerUnder(grants, {mode, ns, ops, refused: [dir, w]});
-        if (out == null) return unpreparable(this);
-        if (!out.refused.every((r) => r) && mode === 'enforce') this.test.title += ` -- Node ${process.version} allows the directories themselves: checked as plain roots`;
+        assert.deepStrictEqual(out.refused, [true, true], mode);
         assert.deepStrictEqual({answers: out.answers, reports: out.reports}, {answers: ['ok', 'ok', 'ok', 'ok', 'ok', 'ok', 'ok'], reports: []}, mode);
         assert.deepStrictEqual(fs.readdirSync(w).sort().map((n) => n.replace(/^job-.{6}$/, 'job-')), ['h', 'job-', 'new'], mode);
       } finally {

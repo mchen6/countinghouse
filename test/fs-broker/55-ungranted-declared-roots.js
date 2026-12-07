@@ -2,7 +2,8 @@
 // server), a module's declared folder the runtime isn't granted: every
 // call answers as on a Node whose file calls refuse cleanly (24.21), with
 // no uncaught error, under enforce and audit, and the same call on a
-// granted folder goes through. The broker runs in a child under
+// granted folder goes through (symlink aside, which 24.21 allows only with
+// the whole file system granted). The broker runs in a child under
 // --permission; the uncaught errors are counted there.
 const assert = require('assert');
 const fs = require('fs');
@@ -19,25 +20,48 @@ const LIB = (...p) => JSON.stringify(path.join(ROOT, 'lib', 'fs-broker', ...p));
 // The child: spec.ns the namespace (its mode added), spec.ops the broker
 // calls, spec.brokerDenied a denied set for the broker, spec.refresh the
 // paths of a denied set refreshed twice, spec.direct calls of checked-fs
-// itself ({url} and {buffer} given as a file URL and a Buffer); spec.watch: each fs/promises call made on a path outside every
-// grant is listed (out.raw). Each answer: ok, true or false (exists), the
-// code, or "no code"; " +uncaught" when an uncaught error came with it.
+// itself ({url}, {buffer}, {bytes} and {urlish} given as a file URL, a
+// Buffer, a Uint8Array and an object Node takes for a URL; {number} as
+// it is); spec.watch: each fs/promises call made on a path its access isn't
+// granted on is listed (out.raw), and every one is counted (out.seen).
+// Each answer: ok, true or false (exists), the code, or "no code";
+// " +uncaught" when an uncaught error came with it.
 const CHILD = `const uncaught = [];
   process.on('uncaughtException', (e) => uncaught.push(e));
-  const turn = () => new Promise((r) => setImmediate(r));
-  const answer = (op, r) => (op === 'exists' ? String(r) : 'ok');
-  const failed = (e) => (e != null && typeof(e.code) === 'string' ? e.code : 'no code');
+  // (until no file request is in flight: an uncaught error one raises has
+  // come by then. On 24.21 a request the permission model refused stays
+  // listed until it is collected, so a raw call on a refused path fails
+  // here too)
+  const settle = async() => {
+    for (let n = 0; n < 1000; n++) {
+      await new Promise((r) => setImmediate(r));
+      if (!process.getActiveResourcesInfo().some((t) => t.startsWith('FSReq'))) return;
+    }
+    throw new Error('file requests still listed as in flight');
+  };
   const spec = JSON.parse(process.env.CH_SPEC);
+  const answer = (op, r) => (op === 'exists' ? String(r) : 'ok');
+  const failed = (e) => (e != null && typeof(e.code) === 'string' ? (spec.fields ? [e.code, e.syscall, e.path, e.dest].join(' ') : e.code) : 'no code');
   (async () => {
-    const out = {answers: [], reports: [], direct: [], denied: null, raw: []};
+    const out = {answers: [], reports: [], direct: [], denied: null, raw: [], seen: 0};
     if (spec.watch) {
       const raw = require('fs/promises');
-      const outside = (a) => typeof(a) === 'string' && a.startsWith('/') && !process.permission.has('fs.read', a) && !process.permission.has('fs.write', a);
+      // (the access each path of a call needs: read, and write unless the
+      // call only reads it -- copyFile's source, open read-only: flag 'r',
+      // or flags whose access mode is O_RDONLY)
+      const READS = new Set(['access', 'stat', 'lstat', 'realpath', 'readlink', 'readdir', 'statfs', 'opendir', 'readFile']);
+      const {O_WRONLY, O_RDWR} = require('fs').constants;
+      const readOnly = (fl) => fl == null || fl === 'r' || (typeof(fl) === 'number' && (fl & (O_WRONLY | O_RDWR)) === 0);
+      const writes = (name, args, i) => !READS.has(name) && !(name === 'copyFile' && i === 0) && !(name === 'open' && readOnly(args[1]));
+      const has = (scope, a) => process.permission.has(scope, a);
       for (const name of Object.keys(raw)) {
         const f = raw[name];
         if (typeof(f) !== 'function') continue;
         raw[name] = function(...args) {
-          for (const a of args) if (outside(a)) out.raw.push(name + ' ' + a);
+          out.seen++;
+          args.forEach((a, i) => {
+            if (typeof(a) === 'string' && a.startsWith('/') && (!has('fs.read', a) || (writes(name, args, i) && !has('fs.write', a)))) out.raw.push(name + ' ' + a);
+          });
           return f.apply(this, args);
         };
       }
@@ -45,7 +69,7 @@ const CHILD = `const uncaught = [];
     const marked = async(fn, ok) => {
       const before = uncaught.length;
       const a = await fn().then(ok, failed);
-      await turn();
+      await settle();
       return a + (uncaught.length > before ? ' +uncaught' : '');
     };
     if (spec.ops != null) {
@@ -69,14 +93,24 @@ const CHILD = `const uncaught = [];
     }
     if (spec.direct != null) {
       const checked = require(${LIB('checked-fs')});
-      const given = (a) => (a == null || typeof(a) !== 'object' ? a : a.url != null ? require('url').pathToFileURL(a.url) : Buffer.from(a.buffer));
+      const {pathToFileURL} = require('url');
+      const urlish = (p) => { const u = pathToFileURL(p); return {href: u.href, protocol: u.protocol, hostname: u.hostname, pathname: u.pathname}; };
+      const given = (a) => (a == null || typeof(a) !== 'object' ? a : a.url != null ? pathToFileURL(a.url) : a.buffer != null ? Buffer.from(a.buffer)
+        : a.bytes != null ? new Uint8Array(Buffer.from(a.bytes)) : a.urlish != null ? urlish(a.urlish) : a.number);
       for (const [op, args] of spec.direct) {
         const before = uncaught.length;
         const a = await checked[op](...args.map(given)).then(async(r) => { if (r != null && typeof(r.close) === 'function') await r.close(); return 'ok'; },
           (e) => (e != null && e.code === 'ERR_ACCESS_DENIED' ? [e.code, e.permission, e.resource].join(' ') : failed(e)));
-        await turn();
+        await settle();
         out.direct.push(a + (uncaught.length > before ? ' +uncaught' : ''));
       }
+    }
+    if (spec.rewrite != null) {
+      const {rewrite} = require(${LIB('errors')});
+      out.rewritten = spec.rewrite.map(([fields, syscall, enforce]) => {
+        const e = rewrite(Object.assign(new Error('refused'), fields), syscall, {virtual: '/v'}, null, null, enforce);
+        return [e.code, e.syscall, e.path].join(' ');
+      });
     }
     out.uncaught = uncaught.length;
     console.log(JSON.stringify(out));
@@ -181,12 +215,32 @@ describe('fs-broker 55: a declared folder outside the permission model\'s grants
   const NAMES = calls(() => '', 'in').map(([op]) => op);
   // (a call whose answer is the same on the granted folder in each case)
   const table = (answers) => NAMES.map((op, i) => `${op} ${answers[i]}`);
+  // the answers on a declared rw folder not granted, a declared read-only
+  // one not granted (w: its writes' answer), and a granted one, where
+  // symlink is refused (24.21 allows it only with the whole file system
+  // granted): the broker's own, where Node refuses a path as a path it
+  // can't place, ENOENT, and a symlink as the broker refuses one, EPERM
+  const OUT = table(['ENOENT', 'false', 'ENOENT', 'ENOENT', 'ENOENT', 'ENOENT', 'ENOENT', 'ENOENT', 'ENOENT', 'ENOENT',
+    'ENOENT', 'ENOENT', 'ENOENT', 'ENOENT', 'EXDEV', 'EXDEV', 'ENOENT', 'ENOENT', 'ENOENT',
+    'EPERM', 'EPERM', 'EPERM', 'EPERM', 'ENOENT', 'ENOENT', 'ENOENT', 'ENOENT', 'ENOENT', 'ENOENT',
+    'ENOENT', 'ENOENT', 'ENOENT', 'ENOENT']);
+  const OUTR = (w) => table(['ENOENT', 'false', 'ENOENT', 'ENOENT', 'ENOENT', 'ENOENT', 'ENOENT', 'ENOENT', w, w,
+    w, w, w, w, w, w, 'ENOENT', 'ENOENT', 'ENOENT',
+    'EPERM', 'EPERM', w, w, 'ENOENT', 'ENOENT', w, 'ENOENT', w, 'ENOENT',
+    'ENOENT', 'ENOENT', 'ENOENT', 'ENOENT']);
+  const IN = table(NAMES.map((op) => (op === 'exists' ? 'true' : op === 'symlink' ? 'EPERM' : 'ok')));
+  // a declared rw folder granted only to read (w: the read-only answer):
+  // reads go through, and a write answers as in a read-only folder, never
+  // ENOENT for a name a stat shows; a rename or link to or from a granted
+  // folder answers as on the folder not granted
+  const ROG = (w) => table(['ok', 'true', 'ok', 'ok', 'ok', 'ok', 'ok', 'ok', w, w,
+    w, w, w, w, 'EXDEV', 'EXDEV', w, 'ok', w,
+    w, 'EPERM', 'EPERM', 'EPERM', w, w, w, w, w, w,
+    'ok', w, 'ok', w]);
+  const readOnlyAnswer = (mode) => (mode === 'enforce' ? 'EROFS' : 'EACCES');
 
-  it('a declared rw folder not granted: each call answers as Node 24.21 does, with no uncaught error, enforce and audit', () => {
-    const want = table(['ENOENT', 'false', 'ENOENT', 'ERR_ACCESS_DENIED', 'ENOENT', 'ERR_ACCESS_DENIED', 'ENOENT', 'ENOENT', 'ERR_ACCESS_DENIED', 'ENOENT',
-      'ERR_ACCESS_DENIED', 'ERR_ACCESS_DENIED', 'ERR_ACCESS_DENIED', 'ERR_ACCESS_DENIED', 'EXDEV', 'EXDEV', 'ENOENT', 'ENOENT', 'ENOENT',
-      'EPERM', 'EPERM', 'EPERM', 'EPERM', 'ENOENT', 'ENOENT', 'ERR_ACCESS_DENIED', 'ENOENT', 'ERR_ACCESS_DENIED', 'ENOENT',
-      'ENOENT', 'ENOENT', 'ENOENT', 'ENOENT']);
+  it('a declared rw folder not granted: each call gets the broker\'s answer, never Node\'s refusal, with no uncaught error, enforce and audit', () => {
+    const want = OUT;
     for (const mode of ['enforce', 'audit']) {
       const {at, ns, grants} = fixture();
       const before = listing(at);
@@ -198,46 +252,136 @@ describe('fs-broker 55: a declared folder outside the permission model\'s grants
     }
   });
 
-  it('a declared read-only folder not granted: each call answers as Node 24.21 does, with no uncaught error, enforce and audit', () => {
+  it('a declared read-only folder not granted: each call gets the broker\'s answer, never Node\'s refusal, with no uncaught error, enforce and audit', () => {
     for (const mode of ['enforce', 'audit']) {
       const {at, ns, grants} = fixture();
       const before = listing(at);
       const ops = calls(at, 'outr').concat([['stat', [at('in', 'g')]]]);
       const out = underPermission(grants, {mode, ns, ops});
-      const w = mode === 'enforce' ? 'EROFS' : 'EACCES';
-      assert.deepStrictEqual({answers: out.answers.map((a, i) => `${ops[i][0]} ${a}`), uncaught: out.uncaught}, {answers: table(['ENOENT', 'false', 'ENOENT', 'ERR_ACCESS_DENIED', 'ENOENT', 'ERR_ACCESS_DENIED', 'ENOENT', 'ENOENT', w, w,
-        w, w, w, w, w, w, 'ENOENT', 'ENOENT', 'ENOENT',
-        'EPERM', 'EPERM', w, w, 'ENOENT', 'ENOENT', w, 'ENOENT', w, 'ENOENT',
-        'ENOENT', 'ENOENT', 'ENOENT', 'ENOENT']).concat(['stat ok']), uncaught: 0}, mode);
+      assert.deepStrictEqual({answers: out.answers.map((a, i) => `${ops[i][0]} ${a}`), uncaught: out.uncaught}, {answers: OUTR(readOnlyAnswer(mode)).concat(['stat ok']), uncaught: 0}, mode);
       assert.deepStrictEqual(listing(at), before, mode);
     }
   });
 
   // Every fs/promises call the broker makes on the main thread goes through
-  // the permission model's check first: none is made on a path outside
-  // every grant.
-  it('the broker makes no file call on a path outside every grant, enforce and audit', () => {
+  // the permission model's check first: none is made on a path its access
+  // isn't granted on -- a folder not granted, or granted for reading only
+  // (rog) -- while the calls on the granted folder are made, and answer.
+  // On rog, a write answers as in a read-only folder.
+  it('the broker makes no file call on a path its access isn\'t granted on, enforce and audit', () => {
     for (const mode of ['enforce', 'audit']) {
       const {at, ns, grants} = fixture();
-      const ops = calls(at, 'out').concat(calls(at, 'outr'));
+      fs.mkdirSync(at('rog', 'd'), {recursive: true});
+      fs.writeFileSync(at('rog', 'f'), 'x');
+      fs.symlinkSync('f', at('rog', 'l'));
+      ns.declared.push({path: at('rog'), access: 'rw'});
+      grants.read.push(at('rog'));
+      // (rog last: its calls into in are no part of in's answers)
+      const ops = calls(at, 'out').concat(calls(at, 'outr'), calls(at, 'in'), calls(at, 'rog'));
       const out = underPermission(grants, {mode, ns, ops, watch: true});
-      assert.deepStrictEqual({raw: out.raw.map((r) => r.split(base).join('<base>')), uncaught: out.uncaught}, {raw: [], uncaught: 0}, mode);
+      const n = NAMES.length;
+      const answers = out.answers.map((a, i) => `${ops[i][0]} ${a}`);
+      assert.deepStrictEqual({raw: out.raw.map((r) => r.split(base).join('<base>')), uncaught: out.uncaught,
+        out: answers.slice(0, n), outr: answers.slice(n, 2 * n), in: answers.slice(2 * n, 3 * n), rog: answers.slice(3 * n)},
+      {raw: [], uncaught: 0, out: OUT, outr: OUTR(readOnlyAnswer(mode)), in: IN, rog: ROG(readOnlyAnswer(mode))}, mode);
+      // (and the watch sees what the calls on the granted folder make)
+      assert.ok(out.seen >= n, `${mode}: ${out.seen} calls seen`);
     }
   });
 
   // The control: the same calls on a granted declared folder go through on
-  // every Node, both modes -- symlink as Node answers it itself (its target
-  // is checked as given, from the working directory).
-  it('the same calls on a granted declared folder go through, enforce and audit', () => {
+  // every Node, both modes, symlink aside: Node 24.21 allows it only with
+  // the whole file system granted, and checked-fs answers so on every Node.
+  it('the same calls on a granted declared folder go through, symlink aside, enforce and audit', () => {
     for (const mode of ['enforce', 'audit']) {
       const {at, ns, grants} = fixture();
       const ops = calls(at, 'in');
-      const out = underPermission(grants, {mode, ns, ops, direct: [['symlink', ['f', at('in', 's0')]]]});
-      const symlink = out.direct[0] === 'ok' ? 'ok' : 'ERR_ACCESS_DENIED';
-      const want = table(NAMES.map((op) => (op === 'exists' ? 'true' : op === 'symlink' ? symlink : 'ok')));
+      const out = underPermission(grants, {mode, ns, ops});
       assert.deepStrictEqual({answers: out.answers.map((a, i) => `${ops[i][0]} ${a}`), reports: out.reports, uncaught: out.uncaught},
-        {answers: want, reports: [], uncaught: 0}, mode);
+        {answers: IN, reports: [], uncaught: 0}, mode);
     }
+  });
+
+  // In a declared folder not granted, a name that is there and one that
+  // isn't get the same answer, ENOENT, from the calls that place a name
+  // without following it; symlink answers EPERM there and in a granted
+  // folder, its target relative or absolute; and nothing changes.
+  it('a declared rw folder not granted: a name there and one not there get the same answer, ENOENT, and symlink EPERM anywhere, enforce and audit', () => {
+    for (const mode of ['enforce', 'audit']) {
+      const {at, ns, grants} = fixture();
+      const o = (n) => at('out', n);
+      const i = (n) => at('in', n);
+      const before = listing(at);
+      // [op, what it is called on, args there, args not there]
+      const pairs = [['lstat', 'out', [o('f')], [o('n')]], ['readlink', 'out', [o('l')], [o('n')]], ['unlink', 'out', [o('f')], [o('n')]],
+        ['rename', 'out', [o('f'), o('v2')], [o('n'), o('v2')]], ['mkdir', 'out', [o('d')], [o('n')]],
+        ['symlink', 'out, relative', ['g', o('f')], ['g', o('n')]], ['symlink', 'out, absolute', [i('g'), o('f')], [i('g'), o('n')]],
+        ['symlink', 'in, relative', ['g', i('f')], ['g', i('n')]], ['symlink', 'in, absolute', [i('g'), i('f')], [i('g'), i('n')]]];
+      const ops = [].concat(...pairs.map(([op, , there, not]) => [[op, there], [op, not]]));
+      const labels = [].concat(...pairs.map(([op, on]) => [`${op} ${on}, there`, `${op} ${on}, not there`]));
+      const out = underPermission(grants, {mode, ns, ops});
+      assert.deepStrictEqual({answers: out.answers.map((a, n) => `${labels[n]} ${a}`), uncaught: out.uncaught},
+        {answers: labels.map((l) => `${l} ${l.startsWith('symlink') ? 'EPERM' : 'ENOENT'}`), uncaught: 0}, mode);
+      assert.deepStrictEqual(listing(at), before, mode);
+    }
+  });
+
+  // A symlink refused for want of the whole file system answers as the
+  // broker's own refusal of one, the target as its path and the link as its
+  // dest; a mkdtemp refused names the module's prefix as given.
+  it('a refused symlink answers as the broker refuses one, and a refused mkdtemp names the prefix, enforce and audit', () => {
+    for (const mode of ['enforce', 'audit']) {
+      const {at, ns, grants} = fixture();
+      const rel = (a) => a.split(base).join('<base>');
+      const ops = [['symlink', ['g', at('in', 's1')]], ['symlink', [at('in', 'g'), at('in', 's2')]], ['symlink', ['f', at('out', 's3')]],
+        ['mkdtemp', [at('out', 't-')]], ['mkdtemp', [at('else', 't-')]]];
+      const out = underPermission(grants, {mode, ns, ops, fields: true});
+      assert.deepStrictEqual({answers: out.answers.map(rel), uncaught: out.uncaught}, {answers: ['EPERM symlink g <base>/in/s1', 'EPERM symlink <base>/in/g <base>/in/s2',
+        'EPERM symlink f <base>/out/s3', 'ENOENT mkdtemp <base>/out/t- ', `${mode === 'enforce' ? 'ENOENT' : 'EACCES'} mkdtemp <base>/else/t- `], uncaught: 0}, mode);
+    }
+  });
+
+  // Node's own refusal, not one checked-fs made, answers by the same rule:
+  // a write on a path whose read is granted, the read-only answer; any
+  // other path, ENOENT; a symlink, EPERM; any other error stays itself.
+  it('rewrite answers Node\'s own refusal as checked-fs\'s: the read-only answer where the read is granted, else ENOENT, symlink EPERM', () => {
+    const {at, grants} = fixture();
+    const denied = (permission, resource) => ({code: 'ERR_ACCESS_DENIED', permission, resource});
+    const cases = [[denied('FileSystemWrite', at('in', 'g')), 'open', true], [denied('FileSystemWrite', at('mod')), 'mkdir', true],
+      [denied('FileSystemWrite', at('mod')), 'mkdir', false], [denied('FileSystemWrite', at('out', 'f')), 'unlink', true],
+      [denied('FileSystemRead', at('out', 'f')), 'stat', true], [denied('FileSystemWrite', ''), 'mkdir', true], [{code: 'ERR_ACCESS_DENIED'}, 'stat', true],
+      [denied('', ''), 'symlink', false], [{code: 'EEXIST', errno: -17}, 'mkdir', true]].concat(process.platform === 'win32' ? [[denied('FileSystemWrite', `\\\\?\\${at('in', 'g')}`), 'open', true], [denied('FileSystemWrite', `\\\\?\\${at('out', 'f')}`), 'unlink', true]] : []);
+    const out = underPermission(grants, {rewrite: cases});
+    const {unprefixed} = require(path.join(ROOT, 'lib', 'fs-broker', 'checked-fs'));
+    assert.deepStrictEqual(['\\\\?\\UNC\\srv\\s\\x', '\\\\?\\unc\\srv\\s\\x', '\\\\?\\C:\\x', 'C:\\x', '/a'].map(unprefixed),
+      ['\\\\srv\\s\\x', '\\\\srv\\s\\x', 'C:\\x', 'C:\\x', '/a']);
+    assert.deepStrictEqual({rewritten: out.rewritten, uncaught: out.uncaught}, {rewritten: ['EROFS open /v', 'EROFS mkdir /v', 'EACCES mkdir /v', 'ENOENT unlink /v',
+      'ENOENT stat /v', 'ENOENT mkdir /v', 'ENOENT stat /v', 'EPERM symlink /v', 'EEXIST mkdir /v'].concat(process.platform === 'win32' ? ['EROFS open /v', 'ENOENT unlink /v'] : []), uncaught: 0});
+  });
+
+  // Only checked-fs and the worker's patch load fs/promises in
+  // lib/fs-broker, and every call made through checked-fs is one it wraps
+  // (read from the files' text: a name it doesn't wrap would be a TypeError
+  // at run time)
+  it('only checked-fs and the worker\'s patch load fs/promises in lib/fs-broker, and every call through checked-fs is one it wraps', () => {
+    const dir = path.join(ROOT, 'lib', 'fs-broker');
+    const files = fs.readdirSync(dir).filter((f) => f.endsWith('.js')).sort();
+    const code = (f) => fs.readFileSync(path.join(dir, f), 'utf8').split('\n').filter((l) => !/^\s*\/\//.test(l)).join('\n');
+    const RAW = /require\(\s*['"](?:node:)?fs\/promises['"]\s*\)|require\(\s*['"](?:node:)?fs['"]\s*\)\.promises|\bfs\.promises\.\w+\s*\(|promisify\(/;
+    assert.deepStrictEqual(files.filter((f) => RAW.test(code(f))), ['checked-fs.js', 'patch.js']);
+    const wrapped = new Set(Object.keys(require(path.join(dir, 'checked-fs'))));
+    const used = [];
+    const binders = [];
+    for (const f of files) {
+      const text = code(f);
+      for (const [, name] of text.matchAll(/(?:const|let|var)\s+(\w+)\s*=\s*require\(\s*['"]\.\/checked-fs['"]\s*\)/g)) {
+        binders.push(f);
+        for (const [, prop] of text.matchAll(new RegExp(`\\b${name}\\.(\\w+)`, 'g'))) used.push(`${f} ${prop}`);
+      }
+    }
+    assert.deepStrictEqual(binders, ['broker.js', 'denied.js', 'errors.js', 'index.js', 'namespace.js', 'spawn-walk.js']);
+    assert.ok(used.length >= 20, used.join('\n'));
+    assert.deepStrictEqual(used.filter((u) => !wrapped.has(u.split(' ')[1])), []);
   });
 
   // An undeclared name, a denied file, a link in a folder leading out of
@@ -250,15 +394,15 @@ describe('fs-broker 55: a declared folder outside the permission model\'s grants
         ['stat', [at('in', 'away')]], ['open', [at('in', 'away'), 'r']], ['readlink', [at('in', 'away')]], ['lstat', [at('in', 'away')]]];
       const out = underPermission(grants, {mode, ns, ops, brokerDenied: [at('in', 'secret')]});
       assert.deepStrictEqual({answers: out.answers.map((a, i) => `${ops[i][0]} ${a}`), uncaught: out.uncaught}, {answers: (mode === 'enforce' ? ['stat ENOENT', 'open ENOENT', 'readdir ENOENT', 'mkdir ENOENT'] :
-        ['stat ERR_ACCESS_DENIED', 'open ERR_ACCESS_DENIED', 'readdir ERR_ACCESS_DENIED', 'mkdir EACCES']).concat(['stat EACCES', 'open EACCES',
+        ['stat ENOENT', 'open ENOENT', 'readdir ENOENT', 'mkdir EACCES']).concat(['stat EACCES', 'open EACCES',
         'stat ENOENT', 'open ENOENT', 'readlink ok', 'lstat ok']), uncaught: 0}, mode);
     }
   });
 
   // Under audit, an undeclared path outside the grants, in no denied set or
-  // protected tree: lstat, realpath, readlink and stat answer as Node 24.21
-  // does, a missing name as one that is there, and nothing is read.
-  it('audit: an undeclared path outside the grants answers lstat, realpath, readlink and stat as Node 24.21 does', () => {
+  // protected tree: lstat, realpath, readlink and stat answer ENOENT, a
+  // missing name as one that is there, and nothing is read.
+  it('audit: an undeclared path outside the grants answers lstat, realpath, readlink and stat ENOENT, there or not', () => {
     const {at, ns, grants} = fixture();
     fs.symlinkSync('x', at('else', 'lnk'));
     const ops = [['lstat', [at('else', 'x')]], ['realpath', [at('else', 'x')]], ['readlink', [at('else', 'lnk')]], ['stat', [at('else', 'x')]],
@@ -267,14 +411,15 @@ describe('fs-broker 55: a declared folder outside the permission model\'s grants
     const out = underPermission(grants, {mode: 'audit', ns, ops});
     const answers = out.answers.map((a, i) => `${ops[i][0]} ${ops[i][1][0].slice(base.length + 1)} ${a}`);
     assert.deepStrictEqual({answers, reports: out.reports.map((r) => r.split(base).join('<base>')), uncaught: out.uncaught},
-      {answers: ops.map(([op, [p]]) => `${op} ${p.slice(base.length + 1)} ERR_ACCESS_DENIED`),
+      {answers: ops.map(([op, [p]]) => `${op} ${p.slice(base.length + 1)} ENOENT`),
         reports: ['outside <base>/else/x', 'outside <base>/else/lnk', 'outside <base>/else/nope'], uncaught: 0});
   });
 
   // A grant given by a name through a link, and a declared folder given by
   // a name through a link to a granted one: as Node's own check takes the
-  // path (as given, from the working directory, not resolved).
-  it('a grant or a declared folder named through a link answers as Node 24.21 does, enforce and audit', () => {
+  // path (as given, from the working directory, not resolved), answered as
+  // outside the grants.
+  it('a grant or a declared folder named through a link answers as outside the grants, enforce and audit', () => {
     for (const mode of ['enforce', 'audit']) {
       const {at, ns, grants} = fixture();
       fs.mkdirSync(at('gr'));
@@ -288,7 +433,7 @@ describe('fs-broker 55: a declared folder outside the permission model\'s grants
         ['stat', [at('dlink', 'f')]], ['open', [at('dlink', 'f'), 'r']], ['readdir', [at('dlink', 'd')]], ['mkdir', [at('dlink', 'm')]]];
       const out = underPermission(grants, {mode, ns, ops});
       assert.deepStrictEqual({answers: out.answers.map((a, i) => `${ops[i][0]} ${a}`), uncaught: out.uncaught}, {answers: ['stat ENOENT', 'open ENOENT', 'readdir ENOENT', mode === 'enforce' ? 'mkdir ENOENT' : 'mkdir EACCES',
-        'stat ENOENT', 'open ENOENT', 'readdir ENOENT', 'mkdir ERR_ACCESS_DENIED'], uncaught: 0}, mode);
+        'stat ENOENT', 'open ENOENT', 'readdir ENOENT', 'mkdir ENOENT'], uncaught: 0}, mode);
     }
   });
 
@@ -300,7 +445,10 @@ describe('fs-broker 55: a declared folder outside the permission model\'s grants
 
   // checked-fs itself: a refused path answers Node's refusal (code,
   // permission, resource) with nothing done; two paths are each checked,
-  // either refused; an allowed path goes through.
+  // either refused; symlink is refused unless the whole file system is
+  // granted, as on 24.21; a path given as bytes or as an object Node takes
+  // for a URL is checked as the path it names, anything else left to Node's
+  // own validation; an allowed path goes through.
   it('checked-fs refuses a path the model refuses, either of two, as Node does, and passes one it allows', () => {
     const {at, grants} = fixture();
     const o = (n) => at('out', n);
@@ -310,19 +458,25 @@ describe('fs-broker 55: a declared folder outside the permission model\'s grants
       ['mkdir', [o('m')]], ['unlink', [o('f')]], ['rm', [o('f')]], ['truncate', [o('f')]],
       ['rename', [o('f'), i('x1')]], ['rename', [i('g'), o('x2')]], ['link', [o('f'), i('x3')]], ['link', [i('g'), o('x4')]],
       ['copyFile', [o('f'), i('x5')]], ['copyFile', [i('g'), o('x6')]], ['symlink', [o('f'), i('x7')]], ['symlink', [i('g'), o('x8')]],
+      ['symlink', [i('g'), i('x11')]], ['symlink', ['g', i('x12')]],
       ['open', [o('f'), 'r']], ['open', [o('f'), 'a']], ['open', [o('f'), fs.constants.O_WRONLY]], ['open', [o('f'), fs.constants.O_RDONLY | fs.constants.O_CREAT]],
-      ['stat', [{url: o('f')}]], ['stat', [{buffer: o('f')}]], ['identStat', [o('f')]],
-      ['stat', [i('g')]], ['open', [i('g'), 'r+']], ['copyFile', [i('g'), i('x9')]], ['rename', [i('x9'), i('x10')]], ['stat', [{url: i('g')}]], ['identStat', [i('g')]]];
+      ['stat', [{url: o('f')}]], ['stat', [{buffer: o('f')}]], ['stat', [{bytes: o('f')}]], ['stat', [{urlish: o('f')}]], ['stat', [{number: 7}]], ['identStat', [o('f')]],
+      ['stat', [i('g')]], ['open', [i('g'), 'r+']], ['copyFile', [i('g'), i('x9')]], ['rename', [i('x9'), i('x10')]], ['stat', [{url: i('g')}]],
+      ['stat', [{bytes: i('g')}]], ['stat', [{urlish: i('g')}]], ['identStat', [i('g')]]];
     const out = underPermission(grants, {direct});
     const R = (p) => `ERR_ACCESS_DENIED FileSystemRead ${p}`;
     const W = (p) => `ERR_ACCESS_DENIED FileSystemWrite ${p}`;
+    // (symlink: Node 24.21's answer, its permission and resource empty)
+    const S = 'ERR_ACCESS_DENIED  ';
     assert.deepStrictEqual({direct: out.direct, uncaught: out.uncaught}, {direct: [R(o('f')), R(o('f')), R(o('f')), R(o('f')), R(o('d')), R(o('d')),
       W(o('m')), W(o('f')), R(o('f')), R(o('f')),
       R(o('f')), W(o('x2')), R(o('f')), W(o('x4')),
-      R(o('f')), W(o('x6')), R(o('f')), W(o('x8')),
+      R(o('f')), W(o('x6')), S, S,
+      S, S,
       R(o('f')), W(o('f')), W(o('f')), R(o('f')),
-      R(o('f')), R(o('f')), R(o('f')),
-      'ok', 'ok', 'ok', 'ok', 'ok', 'ok'], uncaught: 0});
+      R(o('f')), R(o('f')), R(o('f')), R(o('f')), 'ERR_INVALID_ARG_TYPE', R(o('f')),
+      'ok', 'ok', 'ok', 'ok', 'ok',
+      'ok', 'ok', 'ok'], uncaught: 0});
     assert.deepStrictEqual(listing(at), before.map((l) => (l.startsWith('in: ') ? `in: ${  fs.readdirSync(at('in')).sort().join(' ')}` : l)));
     assert.deepStrictEqual(fs.readdirSync(at('in')).filter((n) => /^x/.test(n)), ['x10']);
   });
@@ -337,7 +491,7 @@ describe('fs-broker 55: a declared folder outside the permission model\'s grants
     const call = (action, input) => mcpCall(PORT, 'k', `deny_probe_probeservice_${action}`, input).then(toolOutput);
 
     ['enforce', 'audit'].forEach((mode) => {
-      it(`${mode}: it starts, its calls in the folder answer as Node 24.21 does, and nothing is logged uncaught`, async () => {
+      it(`${mode}: it starts, its calls in the folder get the broker's answer, and nothing is logged uncaught`, async () => {
         makeBase();
         const at = (...p) => path.join(base, ...p);
         const fixture = at('modules', 'deny-probe');
@@ -372,7 +526,7 @@ describe('fs-broker 55: a declared folder outside the permission model\'s grants
           {parent: [false], child: [true]}, output.slice(-3000));
         // (every answer, the call in /data last, comes from the child: the
         // only process serving the port)
-        const refused = {code: 'ERR_ACCESS_DENIED', ok: false};
+        const refused = {code: 'ENOENT', ok: false};
         assert.deepStrictEqual(got, {read: {code: 'ENOENT', content: null}, list: {code: 'ENOENT', names: null}, write: {code: 'ENOENT', ok: false},
           mkdir: refused, remove: refused, rename: refused, data: {code: null, ok: true}}, output.slice(-3000));
         assert.strictEqual(server.exitCode, null, output.slice(-3000));
