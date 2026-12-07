@@ -375,7 +375,38 @@ each session's worker logs its own. It is still refused if the file is
 known to have been replaced, if the name held a file with a known file id
 when checked but opens as one without, if the file opened reports another
 device id than the one checked, or if a link was swapped in at its name (on
-Windows, apart from the race under the accepted limits below).
+Windows, apart from the race under the accepted limits below). Under plain
+`audit`, a `copyFile` onto a file that is there, where the two can't be told
+apart, first copies the source into a new file named `.countinghouse-copy-`
+and 16 hex characters, in the destination's folder (for a declared file, in
+the module's data folder, which a start doesn't empty), then copies from it,
+so a copy onto the same file by another name no longer empties it. With
+`--hardened`, such a copy is refused at the destination's open with `ENOENT`,
+reported as `escape`, and nothing is staged. Under plain `audit`, in a worker
+started for one session, or to validate the module, whose data folder ends
+with it, such a copy onto a declared file is refused with `ENOENT` instead,
+and the file is left as it was. The staged file counts toward the module's
+disk limit while it's there, as any write under `audit` does, without being
+refused, unless it is in a declared folder, which the limit doesn't cover.
+Before the destination is cut, that file is written to the disk and the
+destination's volume is asked whether it has room for the copy back: a copy
+with no room, onto a volume that can't say, or needing a file in a folder the
+module can't make one in, fails before anything changes. The room is the
+volume's answer as given then, counted in the block size it reports: another
+writer can fill the volume afterwards, and a sparse or compressed destination,
+or a volume that counts its free space in other units, can need more. The copy
+back then fails after the cut, and that file is kept, holding the source. That
+file is removed once the destination is written to the disk and closed, and
+only while a file is still at its place, never a link, a folder, or a file on
+another volume put there since (where it can't be removed, it is kept and
+still counts toward the disk limit); if the copy fails once the destination's
+cut has been tried, a
+truncate that fails included, it is kept, holding the source. A staged file
+whose own file id can be read neither when it is made nor when it is removed
+is kept too. Where the copy failed before the destination was cut, it
+may hold only part of the source; the destination is then as it was. One left
+by a broker that stopped mid-copy may hold the only whole copy of the source:
+check it before deleting it.
 
 **Under `audit` a module changes nothing outside its own area through
 `fs`** (maintainer's decision, 2026-11-15). Its own area for writes is its `/data`, its `/tmp` and what it
@@ -2410,6 +2441,17 @@ and the short list of what the in-process sandbox cannot give.
   name. Either way the write can land where the link led. Under plain `audit` a write on a volume that gives no file ids, whose
   file can't be told from the one the check saw, is allowed and reported
   once for that volume; `enforce`, and `audit` with `--hardened`, refuse it.
+  On a volume that gives no file ids, a file put at a staged file's name can
+  be removed in its place. Where the runtime can't read the staged file's
+  descriptor's path (off Linux, on Linux without /proc, or when that read
+  fails), that can happen at any time while the copy runs; otherwise, only
+  in the moment the stage is removed. Another process can put such a file
+  there, another countinghouse process included. So can the module's next
+  worker, for a stage in the worker's own data or temporary folder, if the
+  copy is still running when that worker starts, past the time a restart
+  waits for an ended worker's calls. Among a module's own workers: for a
+  worker started for one session, only that session's next worker can; for
+  one started to validate the module, none can.
 - **Volumes that report the same device id.** A volume is told from
   another by the device id the system reports. On Windows that is the
   volume's serial number: two volumes that both report 0 (where the serial
