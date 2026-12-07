@@ -125,6 +125,21 @@ describe('auth 71: under --hardened the sqlite store\'s folders are checked befo
       assert.deepStrictEqual(await tables(sqlite3, db), ['module_identities', 'user_devices', 'users'], 'the server\'s schema');
     });
 
+    it('starts under --hardened --debug with an auth file named, whose server builds its provider: the parent checks the database there too', async () => {
+      const dir = privateDir();
+      const db = path.join(dir, 'auth.sqlite3');
+      server = await startServer(testPort(9884), ['--workerThread', '--hardened', '--debug', '--authProvider', 'sqlite', '--authConfigPath', db], {cwd: dir});
+      // (the start's grant check builds the provider, which makes its schema
+      // after the ready line: waited for, with a bound; without the parent's
+      // check the provider is refused and no schema ever comes)
+      let seen = null;
+      for (const until = Date.now() + 20000; Date.now() < until; await new Promise((r) => setTimeout(r, 200))) {
+        try { seen = await tables(sqlite3, db); } catch (e) { seen = e.code || e.message; }
+        if (Array.isArray(seen) && seen.length === 3) break;
+      }
+      assert.deepStrictEqual(seen, ['module_identities', 'user_devices', 'users'], 'the server\'s schema');
+    });
+
     it('under the permission model without the parent\'s word refuses to start, naming the fix', async () => {
       const dir = privateDir();
       server = await startServer(testPort(9881), ['--workerThread', '--authProvider', 'sqlite'],
