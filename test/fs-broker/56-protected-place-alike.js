@@ -268,6 +268,23 @@ describe('fs-broker 56: a path\'s nearest folder that is there (lib/real-or-ance
     const fsOps = {sync: {realpath: () => { throw refused(); }, lstat: SYNC.lstat}, async: {realpath: async() => { throw refused(); }, lstat: ASYNC.lstat}};
     assert.strictEqual(await walked(t.at('prot', 'E', 'x'), fsOps), 'throws EACCES');
   });
+
+  // (a name the walk can't examine for any reason but its absence can't be
+  // told a link or not: thrown, naming it, by both drivers)
+  it('a name whose lstat fails other than missing: thrown, naming it', async() => {
+    const p = t.at('prot', 'D', 'x');
+    const refused = () => Object.assign(new Error('refused'), {code: 'EACCES'});
+    const notThere = () => Object.assign(new Error('not there'), {code: 'ENOENT'});
+    const fsOps = {
+      sync: {realpath: (q) => { if (q === p) throw notThere(); return SYNC.realpath(q); }, lstat: (q) => { if (q === p) throw refused(); return SYNC.lstat(q); }},
+      async: {realpath: async(q) => { if (q === p) throw notThere(); return ASYNC.realpath(q); }, lstat: async(q) => { if (q === p) throw refused(); return ASYNC.lstat(q); }},
+    };
+    const got = [];
+    for (const run of [() => realOrAncestorSync(p, path, fsOps.sync), () => realOrAncestor(p, path, fsOps.async)]) {
+      try { got.push(await run()); } catch (e) { got.push([e.code, e.examined]); }
+    }
+    assert.deepStrictEqual(got, [['EACCES', p], ['EACCES', p]]);
+  });
 });
 
 describe('fs-broker 56: the denied set\'s own rules, and which audit answers are walked', function() {
@@ -324,6 +341,29 @@ describe('fs-broker 56: the denied set\'s own rules, and which audit answers are
   it('a denied file is matched by its configured spelling as well as its real path', async() => {
     const d = new DeniedSet([t.at('to-own', 'a', 'secret')]);
     assert.deepStrictEqual([await d.matches(t.at('to-own', 'a', 'secret'), null), await d.matches(t.at('own', 'a', 'secret'), null)], [true, true]);
+  });
+
+  // (a name on the way that can't be examined: the walk throws, and the
+  // broker's locator catches it -- closed, located as given -- so a denied
+  // set counts it as a denied file)
+  it('a name on the way that can\'t be examined: located as given, closed, and counted as a denied file', async() => {
+    const {locateOutside, hostRules} = require('../../lib/fs-broker/denied');
+    const gone = t.at('free', 'gone');
+    const p = path.join(gone, 'x');
+    const refused = () => Object.assign(new Error('refused'), {code: 'EACCES'});
+    const hostFs = {
+      realpath: (q) => fs.promises.realpath(q),
+      lstat: async(q, o) => { if (q === gone) throw refused(); return fs.promises.lstat(q, o); },
+      stat: (q, o) => fs.promises.stat(q, o),
+    };
+    const got = [];
+    for (const follow of [true, false]) {
+      const at = await locateOutside(p, follow, hostRules({hostFs}));
+      got.push([at.closed, at.loc]);
+    }
+    assert.deepStrictEqual(got, [[true, p], [true, p]]);
+    const d = new DeniedSet([t.at('own', 'a', 'secret')], {hostFs});
+    assert.strictEqual(await d.matchesOutside(p, true), true);
   });
 
   it('matchesOutside: a path whose walk can\'t tell where it leads counts as a denied file (closed)', async() => {

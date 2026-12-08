@@ -48,7 +48,7 @@ describe('sandbox 78: --hardened refuses a granted path that holds a *', functio
     }
     // (the default device config folder, under a working directory with a *)
     const said = refusalOf(() => hardened.permissionFlags(Object.assign({}, base, {modulePath: '/m', moduleDataPath: '/d'}), '/install', r('/w*rk')));
-    assert.ok(said.startsWith(`--hardened: the device config folder (--deviceConfigPath), ${path.join(r('/w*rk'), 'config', 'devices')}, has a * in its path.`), said);
+    assert.ok(said.startsWith(`--hardened: the device config folder (config/devices in the working folder; --deviceConfigPath moves it), ${path.join(r('/w*rk'), 'config', 'devices')}, has a * in its path.`), said);
     // (the installation's own folder, named with its path)
     const inst = refusalOf(() => hardened.permissionFlags(base, r('/inst*all'), '/'));
     assert.ok(inst.startsWith(`--hardened: the countinghouse installation, ${r('/inst*all')}, has a * in its path.`), inst);
