@@ -18,6 +18,7 @@ const os     = require('os');
 const path   = require('path');
 const Module = require('module');
 const {ROOT, startServer, stopServer, mcpCall, waitFor} = require('../helpers/sandbox-server');
+const {whenHardened} = require('../helpers/hardened-node');
 const {testPort} = require('../helpers/test-env');
 const {toolOutput} = require('../helpers/tool-result');
 const testTmp = require('../helpers/test-tmp');
@@ -168,7 +169,7 @@ describe('sandbox 82: --hardened refuses under audit the routes past the file br
   let root = null;
   before(() => { root = moduleRoot(); });
 
-  describe('--hardened, --moduleSandbox audit', () => {
+  whenHardened(describe)('--hardened, --moduleSandbox audit', () => {
     let server = null;
     const port = testPort(9870);
     before(async function() {
@@ -345,7 +346,7 @@ describe('sandbox 82: an fs key the broker can\'t lock, under audit', function()
   const start = (port, more) => startServer(port, ['--debug', '--debugKey', KEY, '--workerThread', ...more, '--authoringTools',
     '--moduleSandbox', 'audit', '--modulePath', root, '--loadModule', path.join(root, 'sandbox-probe')], {nodeArgs: ['-r', UNLOCKABLE]});
 
-  describe('with --hardened', () => {
+  whenHardened(describe)('with --hardened', () => {
     let server = null;
     const port = testPort(9872);
     before(async function() {
@@ -386,7 +387,7 @@ describe('sandbox 82: an fs key the broker can\'t lock, under audit', function()
 // Node has the flag (lib/hardened-launch.js relaunch). Windows has no
 // SIGUSR1. (--inspect-port=0: a debugger opened by a regression takes a
 // free port, never a fixed one.)
-describe('sandbox 82: the --hardened launcher and SIGUSR1', function() {
+whenHardened(describe)('sandbox 82: the --hardened launcher and SIGUSR1', function() {
   this.timeout(120000);
   let server = null;
   const port = testPort(9874);

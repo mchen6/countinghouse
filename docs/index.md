@@ -64,7 +64,7 @@ Reviving it wasn't free, and specifics matter, because "we were doing MCP before
 
 ## Try it
 
-Needs Node 22.16+ and a running Redis.
+Needs Node 22.16+ and a running Redis; `--hardened` needs a release build: 22.22.2+ on 22, 24.14.1+ on 24, 25.8.2+ on 25, or 26+.
 
 ```bash
 git clone https://github.com/mchen6/countinghouse.git

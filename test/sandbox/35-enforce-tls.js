@@ -15,6 +15,7 @@ const os     = require('os');
 const path   = require('path');
 const {spawnSync} = require('child_process');
 const {ROOT, startServer, stopServer, mcpCall, waitFor} = require('../helpers/sandbox-server');
+const {whenHardened} = require('../helpers/hardened-node');
 const {testPort, redisUrlFor} = require('../helpers/test-env');
 // the Redis the server uses (run-local's private one, or the system's in CI),
 // on the loopback tlsRoundTrip dials: its port is the denied endpoint
@@ -75,7 +76,7 @@ describe('sandbox 35: TLS client connections under enforce', function() {
   });
 
   ROWS.forEach(([mode, port, launch]) => {
-    describe(mode, () => {
+    (mode === 'hardened enforce' ? whenHardened(describe) : describe)(mode, () => {
       let server = null;
       let world = null;
       const call = (a, to) => mcpCall(port, KEY, tool(a), {port: (to != null) ? to : tlsPort}).then(toolOutput);

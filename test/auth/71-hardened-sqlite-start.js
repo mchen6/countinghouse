@@ -20,6 +20,7 @@ const os = require('os');
 const path = require('path');
 const {spawnSync} = require('child_process');
 const {ROOT, startServer, stopServer} = require('../helpers/sandbox-server');
+const {whenHardened} = require('../helpers/hardened-node');
 const {testPort} = require('../helpers/test-env');
 const testTmp = require('../helpers/test-tmp');
 
@@ -101,7 +102,7 @@ describe('auth 71: under --hardened the sqlite store\'s folders are checked befo
     let server = null;
     afterEach(() => { if (server != null) stopServer(server); server = null; });
 
-    it('starts under --hardened with the database in the default folder, and gives the database the parent made its schema', async () => {
+    whenHardened(it)('starts under --hardened with the database in the default folder, and gives the database the parent made its schema', async () => {
       const dir = privateDir();
       const db = path.join(dir, 'auth.sqlite3');
       server = await startServer(testPort(9880), ['--workerThread', '--moduleSandbox', 'enforce', '--hardened', '--authProvider', 'sqlite'], {cwd: dir});
@@ -110,7 +111,7 @@ describe('auth 71: under --hardened the sqlite store\'s folders are checked befo
       assert.deepStrictEqual(await tables(sqlite3, db), ['module_identities', 'user_devices', 'users'], 'the server\'s schema');
     });
 
-    it('a database the parent made, left empty by a start whose server failed, is taken by the next start and stays 0600', async () => {
+    whenHardened(it)('a database the parent made, left empty by a start whose server failed, is taken by the next start and stays 0600', async () => {
       const dir = privateDir();
       const db = path.join(dir, 'auth.sqlite3');
       const p = parent(db);
@@ -125,7 +126,7 @@ describe('auth 71: under --hardened the sqlite store\'s folders are checked befo
       assert.deepStrictEqual(await tables(sqlite3, db), ['module_identities', 'user_devices', 'users'], 'the server\'s schema');
     });
 
-    it('starts under --hardened --debug with an auth file named, whose server builds its provider: the parent checks the database there too', async () => {
+    whenHardened(it)('starts under --hardened --debug with an auth file named, whose server builds its provider: the parent checks the database there too', async () => {
       const dir = privateDir();
       const db = path.join(dir, 'auth.sqlite3');
       server = await startServer(testPort(9884), ['--workerThread', '--moduleSandbox', 'enforce', '--hardened', '--debug', '--authProvider', 'sqlite', '--authConfigPath', db], {cwd: dir});
@@ -140,7 +141,7 @@ describe('auth 71: under --hardened the sqlite store\'s folders are checked befo
       assert.deepStrictEqual(seen, ['module_identities', 'user_devices', 'users'], 'the server\'s schema');
     });
 
-    it('starts under --hardened with the database named through a link to its folder: the server opens it by the folder\'s real path', async () => {
+    whenHardened(it)('starts under --hardened with the database named through a link to its folder: the server opens it by the folder\'s real path', async () => {
       const dir = privateDir();
       const link = path.join(path.dirname(dir), 'keys-link');
       fs.symlinkSync(dir, link);
@@ -148,7 +149,7 @@ describe('auth 71: under --hardened the sqlite store\'s folders are checked befo
       assert.deepStrictEqual(await tables(sqlite3, path.join(dir, 'auth.sqlite3')), ['module_identities', 'user_devices', 'users'], 'the server\'s schema');
     });
 
-    it('under --hardened the folders on the path as given are checked as a plain start checks them: a link in a folder others can write in refuses it', async () => {
+    whenHardened(it)('under --hardened the folders on the path as given are checked as a plain start checks them: a link in a folder others can write in refuses it', async () => {
       const dir = privateDir();
       // (a folder anyone may write in, not sticky, holding a link to the
       // private folder: whoever can replace the link picks the folder)

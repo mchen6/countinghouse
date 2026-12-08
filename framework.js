@@ -295,6 +295,13 @@ if (options.testLateLoads === true && options.hardened === true) {
 // nodeOptionsRefusal). Every --hardened start: the first process, and one
 // that NODE_OPTIONS' own --permission restricted.
 if (options.hardened === true) {
+  // a Node --hardened accepts (lib/node-version.js hardenedSupported): the
+  // first process, the relaunched server and a start by hand, before any
+  // path is resolved or a server relaunched
+  if (!nodeVersion.hardenedSupported(process.versions.node)) {
+    console.error(nodeVersion.hardenedMessage(process.version));
+    process.exit(2);
+  }
   var nodeOptionsRefusal = require('./lib/hardened-launch').nodeOptionsRefusal(process.env);
   if (nodeOptionsRefusal != null) {
     console.error(nodeOptionsRefusal);

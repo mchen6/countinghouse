@@ -10,6 +10,7 @@ const os = require('os');
 const path = require('path');
 const hardened = require('../../lib/hardened-launch');
 const {mkdtemp, forFile} = require('../helpers/test-tmp');
+const {whenHardened} = require('../helpers/hardened-node');
 const {testPort} = require('../helpers/test-env');
 const {stopServer, track} = require('../helpers/sandbox-server');
 const {READY_LINE} = require('../helpers/wait-for-ready');
@@ -88,7 +89,7 @@ describe('sandbox 18: --hardened grant probe', function() {
     if (!probe.ok) assert.ok(probe.refused.some((r) => r.path === x && r.op === 'mkdir/access'), JSON.stringify(probe));
   });
 
-  it('the X / X_data layout exits 2 before relaunching, naming both paths and saying to rename one', () => {
+  whenHardened(it)('the X / X_data layout exits 2 before relaunching, naming both paths and saying to rename one', () => {
     base = mkdtemp('probe-');
     const x = path.join(base, 'X');
     const r = require('child_process').spawnSync(process.execPath, [path.join(__dirname, '..', '..', 'framework.js'),
@@ -590,6 +591,22 @@ describe('sandbox 18: --hardened grant probe', function() {
         {homedirs: () => [path.join(base, 'no-home')], fsOps: denied});
       assert.strictEqual(r.dir, null);
       assert.ok(String(r.refusal).startsWith(`--hardened: ${conf} cannot be examined (EACCES)`), r.refusal);
+    });
+
+    it('a key file\'s folder not made yet, past a name that can\'t be examined, refuses the start, naming that name', () => {
+      const {options, install} = layout();
+      const conf = fs.realpathSync.native(path.join(base, 'conf'));
+      const gone = path.join(base, 'keys-gone');
+      const denied = Object.assign({}, fs, {
+        lstatSync: (p, o) => {
+          if (path.resolve(p) === gone) throw Object.assign(new Error('denied'), {code: 'EACCES'});
+          return fs.lstatSync(p, o);
+        }
+      });
+      const r = hardened.settingsFolder(Object.assign({}, options, {settingsFile: path.join(conf, 's.json'), authConfigPath: path.join(gone, 'keys', 'auth.json')}), install, base,
+        fs.realpathSync.native, {homedirs: () => [path.join(base, 'no-home')], fsOps: denied});
+      assert.strictEqual(r.dir, null);
+      assert.ok(String(r.refusal).startsWith(`--hardened: ${gone} cannot be examined (EACCES)`), r.refusal);
     });
 
     it('a real path that can\'t be read refuses the start, naming which', () => {
@@ -1336,22 +1353,26 @@ describe('sandbox 18: --hardened grant probe', function() {
     const placed = (options, policy) => ['--workerThread', '--debug', '--debugKey', 'k', '--store', 'local', '--storePath', options.storePath,
       '--modulePath', options.modulePath, '--moduleDataPath', options.moduleDataPath, '--deviceConfigPath', options.deviceConfigPath, '--modulePolicy', policy];
 
-    it('--moduleSandbox off: a start without --hardened goes past the check; with --hardened, or by hand under the permission model, it exits 2 naming the file', async function() {
-      this.timeout(90000);
+    it('--moduleSandbox off: a start without --hardened goes past the check', async function() {
+      this.timeout(45000);
+      const {options} = layout();
+      const plain = await startOf('off', placed(options, path.join(options.modulePath, 'policy.json')), {past: 'module sandbox: off (--moduleSandbox off)'});
+      assert.strictEqual(plain.status, 'past the check', plain.out);
+    });
+
+    whenHardened(it)('--moduleSandbox off: with --hardened, or by hand under the permission model, the start exits 2 naming the file', async function() {
+      this.timeout(60000);
       const {options} = layout();
       const policy = path.join(options.modulePath, 'policy.json');
-      const off = placed(options, policy);
-      const plain = await startOf('off', off, {past: 'module sandbox: off (--moduleSandbox off)'});
-      assert.strictEqual(plain.status, 'past the check', plain.out);
       const line = `--hardened: the module folder (--modulePath), ${options.modulePath}, holds --modulePolicy, ${policy}; move --modulePolicy out of the module folder`;
       for (const nodeFlags of [[], BY_HAND]) {
-        const r = await startOf('off', off.concat(['--hardened']), {nodeFlags});
+        const r = await startOf('off', placed(options, policy).concat(['--hardened']), {nodeFlags});
         assert.strictEqual(r.status, 2, `${nodeFlags.join(' ')}: ${r.out}`);
         assert.ok(r.out.includes(line), `${nodeFlags.join(' ')}: ${r.out}`);
       }
     });
 
-    it('a --hardened start, and one by hand under the permission model, enforce and audit, exits 2 naming the file', async function() {
+    whenHardened(it)('a --hardened start, and one by hand under the permission model, enforce and audit, exits 2 naming the file', async function() {
       this.timeout(120000);
       const {options} = layout();
       const policy = path.join(options.moduleDataPath, 'policy.json');
@@ -1383,7 +1404,7 @@ describe('sandbox 18: --hardened grant probe', function() {
       .concat(reads.map((p) => `--allow-fs-read=${p}`), writes.map((p) => `--allow-fs-write=${p}`));
     const install = path.resolve(__dirname, '..', '..');
     const top = path.join(path.parse(install).root, install.slice(path.parse(install).root.length).split(path.sep)[0]);
-    it('by hand under the permission model with narrow grants, a --hardened start exits 2 before it serves', async function() {
+    whenHardened(it)('by hand under the permission model with narrow grants, a --hardened start exits 2 before it serves', async function() {
       this.timeout(45000);
       const {options} = layout();
       const r = await startOf('enforce', placed(options, path.join(base, 'conf', 'policy.json')).concat(['--hardened']),

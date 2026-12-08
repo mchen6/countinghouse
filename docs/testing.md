@@ -38,8 +38,8 @@ node scripts/run-in-docker.js --node 22 test/composition/02-ctx-call.js
 node scripts/run-in-docker.js            # CI's suite: scripts/run-tests.js --ci
 ```
 
-- `--node 22` uses Node 22.16.0 (the floor), `--node 24` (the default) the
-  newest 24.x.
+- `--node 22` uses Node 22.16.0 (the floor), where the tests that start a
+  `--hardened` server are skipped; `--node 24` (the default) the newest 24.x.
 - Each file runs with `mocha --exit`. The exit status is the run's.
 - A file to run must be one git lists, since only those are in the image.
 - The image (`test/docker/Dockerfile`) is built on every call, or reused from
