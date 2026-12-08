@@ -1025,6 +1025,31 @@ describe('sandbox 18: --hardened grant probe', function() {
       assert.strictEqual(said, `the real path of --modulePolicy (${path.join(other, 'policy.json')}) cannot be read (the way to it, walked name by name, doesn't end at it), so it can't be checked against the folders modules write in: the start is refused`);
     });
 
+    it('a read-only config whose walk ends at a name the kernel can\'t read can\'t be read: the start is refused, naming that name', () => {
+      const {options} = layout();
+      const conf = path.join(base, 'conf');
+      const ghost = path.join(base, 'ghost');
+      fs.writeFileSync(path.join(conf, 'policy.json'), '{}');
+      // (conf a link to ghost for the walk, ghost there for the walk alone)
+      const seen = Object.assign({}, fs, {
+        lstatSync: (p, o) => {
+          if (path.resolve(p) === conf) return Object.assign(Object.create(fs.Stats.prototype), {isSymbolicLink: () => true});
+          if (path.resolve(p) === ghost || path.resolve(p) === path.join(ghost, 'policy.json')) return fs.lstatSync(conf, o);
+          return fs.lstatSync(p, o);
+        },
+        readlinkSync: (p, o) => (path.resolve(p) === conf ? (o != null && o.encoding === 'buffer' ? Buffer.from('ghost') : 'ghost') : fs.readlinkSync(p, o))
+      });
+      const said = hardened.readOnlyInWriteFolders(Object.assign({}, options, {modulePolicy: path.join(conf, 'policy.json')}), base, {ceiling: null, fsOps: seen});
+      assert.strictEqual(said, `the real path of --modulePolicy (${path.join(ghost, 'policy.json')}) cannot be read (ENOENT), so it can't be checked against the folders modules write in: the start is refused`);
+      // (the operator's ceiling the same, lenient as it is)
+      fs.writeFileSync(path.join(conf, 'ceiling.json'), '{}');
+      const seenToo = Object.assign({}, seen, {
+        lstatSync: (p, o) => (path.resolve(p) === path.join(ghost, 'ceiling.json') ? fs.lstatSync(conf, o) : seen.lstatSync(p, o))
+      });
+      assert.strictEqual(hardened.readOnlyInWriteFolders(options, base, {ceiling: path.join(conf, 'ceiling.json'), fsOps: seenToo}),
+        `the real path of the operator's ceiling (${path.join(ghost, 'ceiling.json')}) cannot be read (ENOENT), so it can't be checked against the folders modules write in: the start is refused`);
+    });
+
     it('a way to a read-only config that takes 40 links is walked; 41 can\'t be read', () => {
       const {options} = layout();
       const conf = path.join(base, 'conf');
