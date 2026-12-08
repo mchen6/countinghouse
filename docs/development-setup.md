@@ -16,9 +16,9 @@ handful of things that fail quietly if you skip them.
   their own, on the newest 24.x), and the sandbox, file broker and
   single-thread tests on the newest 22.x, 24.0 and 24.14.
 - **`--hardened`** needs Node 22.22.2 or later on 22, 24.14.1 or later on 24,
-  25.8.2 or later on 25, or 26 and later. On a CI leg below that (22.16.0,
-  24.0.0, 24.14) a test that starts a `--hardened` server is skipped, its
-  title saying why, and sandbox 10 checks the refusal.
+  25.8.2 or later on 25, or 26 and later. On a CI leg below that (22.16.0 and
+  24.0.0) a test that starts a `--hardened` server is skipped, its title
+  saying why, and sandbox 10 checks the refusal.
 - **Redis** reachable at `redis://127.0.0.1:6379`. Most of the suite needs it —
   metering, rate limiting and the job queue all use it. Check with
   `redis-cli ping`, expecting `PONG`. The runtime uses several numbered
