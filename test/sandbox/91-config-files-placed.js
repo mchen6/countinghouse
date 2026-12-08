@@ -178,7 +178,7 @@ describe('sandbox 91: a config file the server reads is placed once, by its fold
     // (a start, detached and recorded as a server: stopped on every path)
     const refusedStart = (w, args) => new Promise((resolve) => {
       const child = track(spawn(process.execPath, [path.join(ROOT, 'framework.js'), '--workerThread', '--bindAddr', '127.0.0.1', '--port', String(port),
-        '--modulePath', w.modules, '--moduleDataPath', w.moduleData, '--store', 'local', '--storePath', w.store].concat(args),
+        '--modulePath', w.modules, '--moduleDataPath', w.moduleData, '--store', 'local', '--storePath', w.store, '--moduleSandbox', 'enforce'].concat(args),
       {cwd: w.base, stdio: ['ignore', 'pipe', 'pipe'], detached: true}), port);
       let stderr = '';
       child.stderr.on('data', (d) => { stderr += d; });

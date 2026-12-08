@@ -11,14 +11,15 @@ const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 const {createForWorker, protectedPaths} = require('../../lib/fs-broker');
-// (outside countinghouse's own tree, as an operator's folders are)
-const outTmp = require('../helpers/test-tmp').forFile(['cfgplace-'], {base: require('os').tmpdir()});
+// (outside countinghouse's own tree, as an operator's folders are, and
+// outside /tmp, which a module sees as its own)
+const outTmp = require('../helpers/test-tmp').forFile(['cfgplace-'], {base: process.platform === 'win32' ? require('os').tmpdir() : '/var/tmp'});
 
 const WIN = process.platform === 'win32';
 
 // <base>/data/x holds the files the server reads, and <base>/cfg and
-// <base>/other files of their own; a link in <base>/cfg leads to
-// <base>/data/x/sub.
+// <base>/other files of their own; a link in <base>/cfg leads into
+// <base>/data/x.
 function layout(ctx) {
   if (WIN) { ctx.skip(); return null; }
   const base = fs.realpathSync(outTmp.mkdtemp('cfgplace-'));
@@ -252,11 +253,13 @@ describe('fs-broker 57: a config file the server reads is placed once, by its fo
     const {place} = require('../../lib/config-files');
     const given = {hardened: true, remoteCredentials: '/srv/a/l/../creds.json', modulePolicy: '/srv/conf/policy.json'};
     assert.deepStrictEqual(place(given, '/', {handed: {remoteCredentials: '/srv/real/creds.json'}}), {remoteCredentials: '/srv/real/creds.json'});
-    const refused = (options, handed) => assert.throws(() => place(options, '/', {handed}), (e) => e instanceof Error && !(e instanceof assert.AssertionError), JSON.stringify({options, handed}));
-    refused(Object.assign({}, given, {hardened: false}), {remoteCredentials: '/srv/real/creds.json'});
-    refused(given, {remoteCredentials: '/srv/real/other.json'});
-    refused(given, {remoteCredentials: '/srv/real/creds.json', modulePolicy: '/srv/real/policy.json'});
-    refused(given, {});
+    const refused = (options, handed, flag) => assert.throws(() => place(options, '/', {handed}),
+      (e) => e.message.startsWith(`--hardened: the hand-over from the relaunching process doesn't match ${flag}${options[flag.slice(2)] == null ? ';' : ' '}`), JSON.stringify({options, handed}));
+    refused(Object.assign({}, given, {hardened: false}), {remoteCredentials: '/srv/real/creds.json'}, '--remoteCredentials');
+    refused(given, {remoteCredentials: '/srv/real/other.json'}, '--remoteCredentials');
+    refused(given, {remoteCredentials: '/srv/real/creds.json', modulePolicy: '/srv/real/policy.json'}, '--modulePolicy');
+    refused(given, {}, '--remoteCredentials');
+    refused({hardened: true}, {modulePolicy: '/srv/real/policy.json'}, '--modulePolicy');
     assert.deepStrictEqual(place({hardened: true, modulePolicy: '/srv/conf/policy.json'}, '/', {handed: {}}), {});
     // (a spelling placed by its whole real path, whose last name it doesn't keep)
     assert.deepStrictEqual(place({hardened: true, modulePolicy: '/srv/a/l/..'}, '/', {handed: {modulePolicy: '/srv/real'}}), {modulePolicy: '/srv/real'});
