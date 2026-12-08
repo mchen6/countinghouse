@@ -1253,16 +1253,20 @@ describe('sandbox 18: --hardened grant probe', function() {
     const placed = (options, policy) => ['--workerThread', '--debug', '--debugKey', 'k', '--store', 'local', '--storePath', options.storePath,
       '--modulePath', options.modulePath, '--moduleDataPath', options.moduleDataPath, '--deviceConfigPath', options.deviceConfigPath, '--modulePolicy', policy];
 
-    whenHardened(it)('--moduleSandbox off: a start without --hardened goes past the check; with --hardened, or by hand under the permission model, it exits 2 naming the file', async function() {
-      this.timeout(90000);
+    it('--moduleSandbox off: a start without --hardened goes past the check', async function() {
+      this.timeout(45000);
+      const {options} = layout();
+      const plain = await startOf('off', placed(options, path.join(options.modulePath, 'policy.json')), {past: 'module sandbox: off (--moduleSandbox off)'});
+      assert.strictEqual(plain.status, 'past the check', plain.out);
+    });
+
+    whenHardened(it)('--moduleSandbox off: with --hardened, or by hand under the permission model, the start exits 2 naming the file', async function() {
+      this.timeout(60000);
       const {options} = layout();
       const policy = path.join(options.modulePath, 'policy.json');
-      const off = placed(options, policy);
-      const plain = await startOf('off', off, {past: 'module sandbox: off (--moduleSandbox off)'});
-      assert.strictEqual(plain.status, 'past the check', plain.out);
       const line = `--hardened: the module folder (--modulePath), ${options.modulePath}, holds --modulePolicy, ${policy}; move --modulePolicy out of the module folder`;
       for (const nodeFlags of [[], BY_HAND]) {
-        const r = await startOf('off', off.concat(['--hardened']), {nodeFlags});
+        const r = await startOf('off', placed(options, policy).concat(['--hardened']), {nodeFlags});
         assert.strictEqual(r.status, 2, `${nodeFlags.join(' ')}: ${r.out}`);
         assert.ok(r.out.includes(line), `${nodeFlags.join(' ')}: ${r.out}`);
       }

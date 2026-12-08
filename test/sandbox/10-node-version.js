@@ -46,7 +46,7 @@ describe('sandbox 10: Node versions --hardened accepts', () => {
 
   it('says what it needs and what it got', () => {
     assert.strictEqual(nodeVersion.hardenedMessage('v24.14.0'),
-      '--hardened needs Node 22.22.2 or later on 22, 24.14.1 or later on 24, 25.8.2 or later on 25, or 26 and later (this is v24.14.0); update Node, or run without --hardened');
+      '--hardened needs a release build of Node 22.22.2 or later on 22, 24.14.1 or later on 24, 25.8.2 or later on 25, or 26 and later (this is v24.14.0); update Node, or run without --hardened');
   });
 
   it('the test helper runs a test on a Node --hardened accepts, and skips it on another, its title saying why', () => {

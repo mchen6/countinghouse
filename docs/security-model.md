@@ -153,9 +153,9 @@ Known limits of this rule:
 
 **Modes.** `--moduleSandbox off|audit|enforce`, default `enforce` (`audit` up to 8.0.0). The sandbox
 needs worker mode; without it the mode is `off`. countinghouse 8 needs Node
-22.16 or later. `--hardened` needs Node 22.22.2 or later on 22, 24.14.1 or
-later on 24, 25.8.2 or later on 25, or 26 and later, and refuses to start on
-any other. Below 24.15 a compatibility shim routes `require.resolve`
+22.16 or later. `--hardened` needs a release build of Node 22.22.2 or
+later on 22, 24.14.1 or later on 24, 25.8.2 or later on 25, or 26 and
+later, and refuses to start on any other. Below 24.15 a compatibility shim routes `require.resolve`
 through the sandbox's hooks (`lib/resolve-shim.js`); multi-tenant hosting of
 third-party modules should run 24.15 or later, where Node's own hook covers
 it. Below 24.15, a `#` name resolved under `enforce` by `require.resolve`
