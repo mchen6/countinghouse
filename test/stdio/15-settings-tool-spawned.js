@@ -6,6 +6,7 @@ const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 const {startStdio, withoutRedisNoise, INITIALIZE} = require('../helpers/stdio-client');
+const {whenHardened} = require('../helpers/hardened-node');
 const tmp = require('../helpers/test-tmp');
 
 // No module: the single-identity profile lists only a pack's scenario tools,
@@ -176,7 +177,7 @@ describe('stdio 15: countinghouse_settings, spawned', function() {
   // Adding --hardened, a tightening, is never a way past a trusted ceiling:
   // its parent, which can read the ceiling, refuses before it relaunches,
   // with the same line (framework.js)
-  it('with --settingsFile and --hardened under a trusted ceiling: the same four starts are refused, with the same lines', async function() {
+  whenHardened(it)('with --settingsFile and --hardened under a trusted ceiling: the same four starts are refused, with the same lines', async function() {
     if (process.platform !== 'linux') this.skip();
     this.timeout(120000);
     for (const [args, ceiling, line] of REFUSED) await refusedStart(['--hardened', ...args], ceiling, line);
@@ -188,7 +189,7 @@ describe('stdio 15: countinghouse_settings, spawned', function() {
   // and nothing is said. Its parent passes no flag on: the bound below 30 s
   // and 16 MiB is the server's own read of the hand-over. (Before, the parent
   // passed the bound on as a flag, since the server couldn't read the ceiling.)
-  it('with --settingsFile and --hardened, no cap given, under a trusted bound below the default: the server runs at the bound exactly', async function() {
+  whenHardened(it)('with --settingsFile and --hardened, no cap given, under a trusted bound below the default: the server runs at the bound exactly', async function() {
     if (process.platform !== 'linux') this.skip();
     this.timeout(180000);
     // (the settings file in a folder of its own: --hardened refuses a start
@@ -248,7 +249,7 @@ describe('stdio 15: countinghouse_settings, spawned', function() {
 
   // The parent's line about a ceiling not applied comes only when it
   // relaunches: never "starting anyway" before a refusal of its own
-  it('with --settingsFile and --hardened under a ceiling that can\'t be trusted: a start the parent refuses says nothing of the ceiling', async function() {
+  whenHardened(it)('with --settingsFile and --hardened under a ceiling that can\'t be trusted: a start the parent refuses says nothing of the ceiling', async function() {
     if (process.platform !== 'linux') this.skip();
     const bad = startStdio(['--no-workerThread', '--store', 'local', '--storePath', path.join(home, 'store'), '--modulePath', path.join(home, 'modules'),
       '--moduleDataPath', path.join(home, 'module_data'), '--hardened', '--settingsFile', path.join(home, 'settings.json')], {env: ceilingEnv('untrusted')});
@@ -266,7 +267,7 @@ describe('stdio 15: countinghouse_settings, spawned', function() {
   // --permission by hand, handed nothing, reads the ceiling itself (to serve
   // at all it needs reads above its install, lib/hardened-launch.js
   // startProblem) and says its own line. Both run the given value, 90 s.
-  it('with --settingsFile, --hardened and --requestTimeout 90: the relaunched child says nothing, its parent says the ceiling\'s state; a start under --permission by hand says its own; both run 90', async function() {
+  whenHardened(it)('with --settingsFile, --hardened and --requestTimeout 90: the relaunched child says nothing, its parent says the ceiling\'s state; a start under --permission by hand says its own; both run 90', async function() {
     if (process.platform !== 'linux') this.skip();
     this.timeout(180000);
     const UNTRUSTED = `the operator's ceiling (${FILE}) can't be trusted (the file is not owned by root), so it was not applied to --requestTimeout 90; starting anyway`;
@@ -302,7 +303,7 @@ describe('stdio 15: countinghouse_settings, spawned', function() {
   // ceiling, none, so the child starts at any start's 60 s (framework.js;
   // lib/settings-tool.js startTimeoutDefault). Before, it couldn't examine the
   // ceiling and started at the runtime's own 30 s.
-  it('with --settingsFile under --hardened, no --requestTimeout: the child runs at any start\'s 60 s, by the ceiling handed over', async function() {
+  whenHardened(it)('with --settingsFile under --hardened, no --requestTimeout: the child runs at any start\'s 60 s, by the ceiling handed over', async function() {
     // --hardened is tested on Linux (the sandbox jobs), as stdio 02 does
     if (process.platform !== 'linux') this.skip();
     // (in a folder of its own: --hardened refuses one that holds the module folders)

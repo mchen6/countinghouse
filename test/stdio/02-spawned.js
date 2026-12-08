@@ -10,6 +10,7 @@ const os = require('os');
 const path = require('path');
 const {spawnSync} = require('child_process');
 const {startStdio, waitForTool, withoutRedisNoise, INITIALIZE} = require('../helpers/stdio-client');
+const {whenHardened} = require('../helpers/hardened-node');
 const tmp = require('../helpers/test-tmp');
 const {testPort} = require('../helpers/test-env');
 
@@ -106,7 +107,7 @@ describe('--stdio, spawned', function() {
   // entry is still stdio: its --stdio=true used to be added a second time,
   // which minimist reads as an array and cli-options as false, so the child
   // served HTTP and never answered (#124).
-  it('under --hardened: still stdio, answering initialize with stdout holding JSON-RPC only', async function() {
+  whenHardened(it)('under --hardened: still stdio, answering initialize with stdout holding JSON-RPC only', async function() {
     // --hardened is tested on Linux (the sandbox jobs); not on the macOS and
     // Windows stdio legs.
     if (process.platform !== 'linux') this.skip();

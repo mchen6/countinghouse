@@ -11,6 +11,7 @@ const assert = require('assert');
 const fs     = require('fs');
 const path   = require('path');
 const {ROOT, startServer, stopServer, mcpCall} = require('../helpers/sandbox-server');
+const {whenHardened} = require('../helpers/hardened-node');
 const {mkdtemp} = require('../helpers/test-tmp');
 const {toolOutput} = require('../helpers/tool-result');
 const {testPort} = require('../helpers/test-env');
@@ -56,7 +57,7 @@ function linkedNodeModules(project) {
   return installed;
 }
 
-describe('remote 10: a remote\'s first call under --hardened, countinghouse installed as npm or with linked node_modules', function() {
+whenHardened(describe)('remote 10: a remote\'s first call under --hardened, countinghouse installed as npm or with linked node_modules', function() {
   this.timeout(240000);
   let remote = null;
   let server = null;

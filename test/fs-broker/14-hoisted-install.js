@@ -7,6 +7,7 @@ const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 const {ROOT, startServer, stopServer, mcpCall} = require('../helpers/sandbox-server');
+const {whenHardened} = require('../helpers/hardened-node');
 const {testPort} = require('../helpers/test-env');
 const {mkdtemp} = require('../helpers/test-tmp');
 const {toolOutput} = require('../helpers/tool-result');
@@ -69,7 +70,7 @@ describe('fs-broker 14: a hoisted npm install', function() {
   // each other's (nodejs/node#66812), and an npm-hoisted install has them
   // (ajv beside ajv-formats): there countinghouse refuses before relaunching,
   // naming them and saying what to do, which is what this pins.
-  it('--hardened (enforce): a worker boots and its module works (on Windows: refused clearly before relaunching)', async () => {
+  whenHardened(it)('--hardened (enforce): a worker boots and its module works (on Windows: refused clearly before relaunching)', async () => {
     const modules = path.join(project, 'modules');
     fs.cpSync(path.join(ROOT, 'test', 'fixtures', 'fs-probe'), path.join(modules, 'fs-probe'), {recursive: true});
     const args = ['--workerThread', '--hardened', '--debug', '--debugKey', 'k', '--moduleSandbox', 'enforce',
@@ -164,7 +165,7 @@ describe('fs-broker 14: dependencies installed as symlinks', function() {
   // Not pnpm: Node's permission model refuses a granted symlink when another
   // grant extends its name (redis beside redis-commands), a form of
   // nodejs/node#66812 (plan 5 ledger).
-  it('a symlinked node_modules, --hardened (enforce): a worker boots and its module works', async () => {
+  whenHardened(it)('a symlinked node_modules, --hardened (enforce): a worker boots and its module works', async () => {
     const installed = linkedNodeModules();
     const modules = path.join(project, 'modules');
     fs.cpSync(path.join(ROOT, 'test', 'fixtures', 'fs-probe'), path.join(modules, 'fs-probe'), {recursive: true});
