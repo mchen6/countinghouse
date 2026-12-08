@@ -876,6 +876,17 @@ describe('sandbox 18: --hardened grant probe', function() {
       }
     });
 
+    // (a folder in parent whose name isn't UTF-8; the row skipped where the
+    // file system refuses such a name)
+    const oddFolder = (row, parent) => {
+      const odd = Buffer.concat([Buffer.from(`${parent}/`), Buffer.from([0xff])]);
+      try { fs.mkdirSync(odd); } catch (e) {
+        row.test.title += ` -- skipped: the file system refuses a name that isn't UTF-8 (${e.code})`;
+        row.skip();
+      }
+      return odd;
+    };
+
     it('a read-only config reached through a link whose target passes a link in a folder modules write in is refused, naming that link', function() {
       if (process.platform === 'win32') this.skip();
       const {options, install} = layout();
@@ -911,6 +922,23 @@ describe('sandbox 18: --hardened grant probe', function() {
       }
     });
 
+    it('a read-only config reached through a link whose target passes a folder in a folder modules write in and leaves by ".." is refused, naming that folder', function() {
+      if (process.platform === 'win32') this.skip();
+      const {options, install} = layout();
+      const data = options.moduleDataPath;
+      fs.writeFileSync(path.join(base, 'conf', 'policy.json'), '{}');
+      fs.mkdirSync(path.join(data, 'keep'));
+      fs.symlinkSync(`${data}/keep/../../conf`, path.join(base, 'lnk'));
+      // (relative: from the link's own folder)
+      fs.symlinkSync('data/keep/../../conf', path.join(base, 'rel-lnk'));
+      for (const spelled of [path.join(base, 'lnk', 'policy.json'), path.join(base, 'rel-lnk', 'policy.json')]) {
+        const o = Object.assign({}, options, {modulePolicy: spelled});
+        const line = `the module data folder (--moduleDataPath), ${data}, holds ${path.join(data, 'keep')}, a folder on the way to --modulePolicy (${spelled}); give --modulePolicy by a path that doesn't pass through the module data folder`;
+        assert.strictEqual(hardened.readOnlyInWriteFolders(o, base, {ceiling: null}), line);
+        assert.strictEqual(refusal(() => hardened.permissionFlags(o, install, base)), `--hardened: ${line}`);
+      }
+    });
+
     it('the operator\'s ceiling reached through a link to a name not there yet in a folder modules write in is refused, naming it', function() {
       if (process.platform === 'win32') this.skip();
       const {options} = layout();
@@ -926,24 +954,46 @@ describe('sandbox 18: --hardened grant probe', function() {
       const {options} = layout();
       const data = options.moduleDataPath;
       fs.writeFileSync(path.join(base, 'conf', 'policy.json'), '{}');
-      const odd = Buffer.concat([Buffer.from(`${data}/`), Buffer.from([0xff])]);
-      fs.mkdirSync(odd);
+      const odd = oddFolder(this, data);
       fs.symlinkSync(Buffer.concat([odd, Buffer.from('/../../conf')]), path.join(base, 'odd-link'));
       const spelled = path.join(base, 'odd-link', 'policy.json');
       assert.strictEqual(hardened.readOnlyInWriteFolders(Object.assign({}, options, {modulePolicy: spelled}), base, {ceiling: null}),
-        `the real path of --modulePolicy (${path.join(base, 'odd-link')}) cannot be read (EILSEQ), so it can't be checked against the folders modules write in: the start is refused`);
+        `the real path of --modulePolicy (${path.join(base, 'odd-link')}) cannot be read (EILSEQ: a link's target on the way isn't UTF-8), so it can't be checked against the folders modules write in: the start is refused`);
     });
 
     it('the operator\'s ceiling reached through a link in a folder modules write in whose target isn\'t UTF-8 is refused, naming the link', function() {
       if (process.platform === 'win32' || process.platform === 'darwin') this.skip();
       const {options} = layout();
       const data = options.moduleDataPath;
-      const odd = Buffer.concat([Buffer.from(`${base}/`), Buffer.from([0xff])]);
-      fs.mkdirSync(odd);
+      const odd = oddFolder(this, base);
       fs.symlinkSync(odd, path.join(data, 'odd-link'));
       const ceiling = path.join(data, 'odd-link', 'ceiling.json');
       assert.strictEqual(hardened.readOnlyInWriteFolders(options, base, {ceiling}),
-        `the module data folder (--moduleDataPath), ${data}, holds ${path.join(data, 'odd-link')}, a link on the way to the operator's ceiling (${ceiling}); move the module data folder elsewhere`);
+        `the real path of the operator's ceiling (${path.join(data, 'odd-link')}) cannot be read (EILSEQ: a link's target on the way isn't UTF-8), so it can't be checked against the folders modules write in: the start is refused`);
+    });
+
+    it('the operator\'s ceiling reached through a link whose target passes a folder in a folder modules write in whose name isn\'t UTF-8, and leaves by "..", is refused', function() {
+      if (process.platform === 'win32' || process.platform === 'darwin') this.skip();
+      const {options} = layout();
+      const data = options.moduleDataPath;
+      fs.writeFileSync(path.join(base, 'conf', 'ceiling.json'), '{}');
+      const odd = oddFolder(this, data);
+      fs.symlinkSync(Buffer.concat([odd, Buffer.from('/../../conf')]), path.join(base, 'etc-link'));
+      const ceiling = path.join(base, 'etc-link', 'ceiling.json');
+      assert.strictEqual(hardened.readOnlyInWriteFolders(options, base, {ceiling}),
+        `the real path of the operator's ceiling (${path.join(base, 'etc-link')}) cannot be read (EILSEQ: a link's target on the way isn't UTF-8), so it can't be checked against the folders modules write in: the start is refused`);
+    });
+
+    it('a read-only config the kernel reads whose walk ends on a name not there can\'t be read: the start is refused', () => {
+      const {options} = layout();
+      const conf = path.join(base, 'conf');
+      fs.writeFileSync(path.join(conf, 'policy.json'), '{}');
+      // (conf there for the kernel, not there for the walk's lstat)
+      const gone = Object.assign({}, fs, {
+        lstatSync: (p, o) => { if (path.resolve(p) === conf) throw Object.assign(new Error('not there'), {code: 'ENOENT'}); return fs.lstatSync(p, o); }
+      });
+      const said = hardened.readOnlyInWriteFolders(Object.assign({}, options, {modulePolicy: path.join(conf, 'policy.json')}), base, {ceiling: null, fsOps: gone});
+      assert.strictEqual(said, `the real path of --modulePolicy (${conf}) cannot be read (ENOENT), so it can't be checked against the folders modules write in: the start is refused`);
     });
 
     it('a way to a read-only config that takes more links than the walk allows can\'t be read: the start is refused', () => {
@@ -953,10 +1003,44 @@ describe('sandbox 18: --hardened grant probe', function() {
       // (conf seen as a link to itself: the walk takes it until its bound)
       const looping = Object.assign({}, fs, {
         lstatSync: (p, o) => (path.resolve(p) === conf ? Object.assign(Object.create(fs.Stats.prototype), {isSymbolicLink: () => true}) : fs.lstatSync(p, o)),
-        readlinkSync: (p, o) => (path.resolve(p) === conf ? 'conf' : fs.readlinkSync(p, o))
+        readlinkSync: (p, o) => (path.resolve(p) === conf ? (o != null && o.encoding === 'buffer' ? Buffer.from('conf') : 'conf') : fs.readlinkSync(p, o))
       });
       const said = hardened.readOnlyInWriteFolders(Object.assign({}, options, {modulePolicy: path.join(conf, 'policy.json')}), base, {ceiling: null, fsOps: looping});
       assert.strictEqual(said, `the real path of --modulePolicy (${conf}) cannot be read (ELOOP), so it can't be checked against the folders modules write in: the start is refused`);
+    });
+
+    it('a read-only config the kernel reads whose walk ends elsewhere can\'t be read: the start is refused', () => {
+      const {options} = layout();
+      const conf = path.join(base, 'conf');
+      const other = path.join(base, 'other');
+      fs.mkdirSync(other);
+      fs.writeFileSync(path.join(conf, 'policy.json'), '{}');
+      fs.writeFileSync(path.join(other, 'policy.json'), '{}');
+      // (conf a folder for the kernel, a link to other for the walk)
+      const elsewhere = Object.assign({}, fs, {
+        lstatSync: (p, o) => (path.resolve(p) === conf ? Object.assign(Object.create(fs.Stats.prototype), {isSymbolicLink: () => true}) : fs.lstatSync(p, o)),
+        readlinkSync: (p, o) => (path.resolve(p) === conf ? (o != null && o.encoding === 'buffer' ? Buffer.from('other') : 'other') : fs.readlinkSync(p, o))
+      });
+      const said = hardened.readOnlyInWriteFolders(Object.assign({}, options, {modulePolicy: path.join(conf, 'policy.json')}), base, {ceiling: null, fsOps: elsewhere});
+      assert.strictEqual(said, `the real path of --modulePolicy (${path.join(other, 'policy.json')}) cannot be read (the way to it, walked name by name, doesn't end at it), so it can't be checked against the folders modules write in: the start is refused`);
+    });
+
+    it('a way to a read-only config that takes 40 links is walked; 41 can\'t be read', () => {
+      const {options} = layout();
+      const conf = path.join(base, 'conf');
+      fs.writeFileSync(path.join(conf, 'policy.json'), '{}');
+      // (conf seen as a link to itself the first n times it is looked at, then as the folder it is)
+      const links = (n) => {
+        let left = n;
+        return Object.assign({}, fs, {
+          lstatSync: (p, o) => (path.resolve(p) === conf && left-- > 0 ? Object.assign(Object.create(fs.Stats.prototype), {isSymbolicLink: () => true}) : fs.lstatSync(p, o)),
+          readlinkSync: (p, o) => (path.resolve(p) === conf ? (o != null && o.encoding === 'buffer' ? Buffer.from('conf') : 'conf') : fs.readlinkSync(p, o))
+        });
+      };
+      const o = Object.assign({}, options, {modulePolicy: path.join(conf, 'policy.json')});
+      assert.strictEqual(hardened.readOnlyInWriteFolders(o, base, {ceiling: null, fsOps: links(40)}), null);
+      assert.strictEqual(hardened.readOnlyInWriteFolders(o, base, {ceiling: null, fsOps: links(41)}),
+        `the real path of --modulePolicy (${conf}) cannot be read (ELOOP), so it can't be checked against the folders modules write in: the start is refused`);
     });
 
     it('a read-only config whose way passes links and a ".." but no name in a folder modules write in is not refused', function() {
@@ -968,6 +1052,10 @@ describe('sandbox 18: --hardened grant probe', function() {
       fs.symlinkSync(conf, path.join(base, 'to-conf'));
       fs.symlinkSync(path.join(base, 'to-conf'), path.join(base, 'to-to-conf'));
       fs.symlinkSync('conf', path.join(base, 'rel-conf'));
+      // (a target ending in "..", a link to the root, a target with a trailing slash)
+      fs.symlinkSync('conf/deep/..', path.join(base, 'up-conf'));
+      fs.symlinkSync('/', path.join(base, 'to-root'));
+      fs.symlinkSync('conf/', path.join(base, 'slash-conf'));
       // (the folders modules write in also given through links, and one by
       // a ".." after a link: each compared by both spellings)
       fs.symlinkSync(options.modulePath, path.join(base, 'mods-link'));
@@ -975,11 +1063,14 @@ describe('sandbox 18: --hardened grant probe', function() {
       const linked = Object.assign({}, options, {modulePath: path.join(base, 'mods-link'), moduleDataPath: 'conf-link/deep/../../data', storePath: path.join(base, 'mods-link', '..', 'store')});
       // (a folder modules write in named on the way and left at once: nothing in it is passed)
       for (const o of [options, linked]) {
-        for (const spelled of [path.join(base, 'to-to-conf', 'policy.json'), `${base}/rel-conf/deep/../policy.json`, `${base}/store/../conf/policy.json`]) {
+        for (const spelled of [path.join(base, 'to-to-conf', 'policy.json'), `${base}/rel-conf/deep/../policy.json`, `${base}/store/../conf/policy.json`,
+          path.join(base, 'up-conf', 'policy.json'), `${base}/to-root${conf}/policy.json`, path.join(base, 'slash-conf', 'policy.json')]) {
           const given = Object.assign({}, o, {modulePolicy: spelled});
           assert.strictEqual(hardened.readOnlyInWriteFolders(given, base, {ceiling: null}), null, `${o.modulePath} ${spelled}`);
           assert.strictEqual(hardened.readOnlyInWriteFolders(given, base, {hardened: true, ceiling: null, underModel: true}), null, `${o.modulePath} ${spelled}`);
         }
+        // (a folder given by a link whose target ends in "..")
+        assert.strictEqual(hardened.readOnlyInWriteFolders(Object.assign({}, o, {deviceConfigPath: path.join(base, 'up-conf')}), base, {ceiling: null}), null, o.modulePath);
       }
     });
 
