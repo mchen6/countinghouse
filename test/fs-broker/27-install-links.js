@@ -12,6 +12,7 @@ const {execFileSync} = require('child_process');
 const {linkLocations, walkLinks} = require('../../lib/fs-broker/install-links');
 const {createNamespace} = require('../../lib/fs-broker/namespace');
 const {mkdtemp} = require('../helpers/test-tmp');
+const {whenHardened} = require('../helpers/hardened-node');
 
 const ROOT = fs.realpathSync.native(path.join(__dirname, '..', '..'));
 const WIN = process.platform === 'win32';
@@ -358,7 +359,7 @@ describe('fs-broker 27: the links an install is reached through', () => {
     // it could not find the links itself; the parent's lists, one a path,
     // reach it with the real paths (lib/hardened-launch.js precompute and
     // relaunch).
-    it('--hardened: the relaunched runtime has the links its parent found, for the install, the start file and each configured path', () => {
+    whenHardened(it)('--hardened: the relaunched runtime has the links its parent found, for the install, the start file and each configured path', () => {
       // read grants: the spelling it is loaded by, the checkout, and its
       // dependencies where a worktree links them in from elsewhere
       const grants = [out, ROOT, fs.realpathSync.native(path.join(ROOT, 'node_modules'))];

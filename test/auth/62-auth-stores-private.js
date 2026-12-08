@@ -15,6 +15,7 @@ const path = require('path');
 const {spawnSync} = require('child_process');
 const FileAuthProvider = require('../../lib/auth/file-provider');
 const tmp = require('../helpers/test-tmp').forFile(['ch-auth-62-']);
+const {whenHardened} = require('../helpers/hardened-node');
 // (outside the installation, which --hardened grants read: a grant inside it
 // is dropped, so a row reading the flags for a file needs it outside)
 const outTmp = require('../helpers/test-tmp').forFile(['ch-auth-62-out-'], {base: require('os').tmpdir()});
@@ -327,7 +328,7 @@ describe('auth 62: the auth file is the operator\'s own, owner-only (B-meter-key
   // (the seventh medium) COUNTINGHOUSE_API_KEY with no auth.json is a whole
   // configuration under --hardened too: the parent makes none, and the start
   // goes on
-  (POSIX ? it : it.skip)('a --hardened start with COUNTINGHOUSE_API_KEY and no auth.json starts, and makes none', async function() {
+  whenHardened(POSIX ? it : it.skip)('a --hardened start with COUNTINGHOUSE_API_KEY and no auth.json starts, and makes none', async function() {
     this.timeout(120000);
     const {startServer, stopServer} = require('../helpers/sandbox-server');
     const cwd = tmp.mkdtemp('ch-auth-62-hard-env-');

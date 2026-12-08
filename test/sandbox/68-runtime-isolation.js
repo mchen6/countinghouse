@@ -12,6 +12,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const {ROOT, startServer, stopServer, mcpCall} = require('../helpers/sandbox-server');
+const {whenHardened} = require('../helpers/hardened-node');
 const {testPort, redisAnswers} = require('../helpers/test-env');
 
 // (whether the servers this test starts have a Redis that answers: the
@@ -198,7 +199,7 @@ describe('sandbox 68: the runtime isolated from module code after the lockdown',
   // (#493's high, round 1: under --hardened, process.execArgv carried every
   // --allow-fs-* grant -- the install, each dependency's real path, the
   // modules path: no channel names a host path there either)
-  describe('enforce, --hardened', () => {
+  whenHardened(describe)('enforce, --hardened', () => {
     let server = null;
     before(async () => {
       server = await startServer(testPort(9759), ['--debug', '--debugKey', KEY, '--workerThread', '--hardened', '--moduleSandbox', 'enforce',

@@ -7,6 +7,7 @@
 // (test/fixtures/toplevel-throw-preload.js makes both).
 const assert = require('assert');
 const {pinRootAuth} = require('../helpers/root-auth');
+const {whenHardened} = require('../helpers/hardened-node');
 const cwdTmp = require('../helpers/test-tmp').forFile(['ch-stdio56-cwd-']);
 const path = require('path');
 const net = require('net');
@@ -89,7 +90,7 @@ describe('stdio 56: a throw at the top level ends the start non-zero, with one l
   // code; route-manager loads only in the relaunched server, past the point
   // where the first process leaves its top level, so only the server throws,
   // and the launcher passes its exit 1 on: never 0, a start that worked)
-  it('--hardened: the relaunched server failing at load ends the launcher with exit 1 and the one line', async () => {
+  whenHardened(it)('--hardened: the relaunched server failing at load ends the launcher with exit 1 and the one line', async () => {
     server = await startServer(PORT, ['--workerThread', '--hardened', '--moduleSandbox', 'enforce'],
       {cwd: serverCwd, nodeArgs: PRELOAD, env: {CH_TEST_THROW_AT: './lib/route-manager'}, expectExit: true, exitWithinMs: 30000});
     assert.strictEqual(server.exitCode, 1, server.output);
@@ -102,7 +103,7 @@ describe('stdio 56: a throw at the top level ends the start non-zero, with one l
   // it waits for it, ends the start, and the server with it: never a server
   // left running alone, its stops never passed on. A process group to watch
   // is POSIX's)
-  it('--hardened: a throw once the server was relaunched ends the launcher with exit 1, and the server with it', async function() {
+  whenHardened(it)('--hardened: a throw once the server was relaunched ends the launcher with exit 1, and the server with it', async function() {
     if (process.platform === 'win32') this.skip();
     server = await startServer(PORT, ['--workerThread', '--hardened', '--moduleSandbox', 'enforce'],
       {cwd: serverCwd, nodeArgs: PRELOAD, env: {CH_TEST_THROW_IN_SEND: '1'}, expectExit: true, exitWithinMs: 30000});
@@ -125,7 +126,7 @@ describe('stdio 56: a throw at the top level ends the start non-zero, with one l
   // and leaves its top level early, to wait for it; a throw in it after that
   // is logged too, never an exit that leaves the server it started running
   // alone)
-  it('--hardened: a throw after the relaunch is logged in both processes, and the server serves on', async () => {
+  whenHardened(it)('--hardened: a throw after the relaunch is logged in both processes, and the server serves on', async () => {
     server = await startServer(PORT, ['--workerThread', '--hardened', '--moduleSandbox', 'enforce'],
       {cwd: serverCwd, nodeArgs: PRELOAD, env: {CH_TEST_THROW_LATER: '1'}});
     for (const who of ['the first process', 'the relaunched server']) {

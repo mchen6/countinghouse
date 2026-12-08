@@ -15,6 +15,7 @@ const path = require('path');
 const hardened = require('../../lib/hardened-launch');
 const workerEntry = require('../../lib/fs-broker/worker-entry');
 const {testPort} = require('../helpers/test-env');
+const {whenHardened} = require('../helpers/hardened-node');
 const tmp = require('../helpers/test-tmp').forFile(['ch-nopt79-']);
 
 describe('sandbox 79: --hardened refuses a NODE_OPTIONS that holds a permission flag', function() {
@@ -232,7 +233,7 @@ describe('sandbox 79: --hardened refuses a NODE_OPTIONS that holds a permission 
     child.on('close', (code) => { clearTimeout(t); r.status = code; resolve(r); });
   });
 
-  it('end to end: the start exits 2 before it makes or starts anything', async function() {
+  whenHardened(it)('end to end: the start exits 2 before it makes or starts anything', async function() {
     // (three starts, each bounded at 20 s)
     this.timeout(75000);
     const top = tmp.mkdtemp('ch-nopt79-');
@@ -260,7 +261,7 @@ describe('sandbox 79: --hardened refuses a NODE_OPTIONS that holds a permission 
   // with Node's own failure (exit 9, "Cannot read configuration from"),
   // which the runtime never gives: the check never ran, so that run is
   // skipped, never counted as the check's refusal)
-  it('end to end: a config file of flags after framework.js stops the start', async function() {
+  whenHardened(it)('end to end: a config file of flags after framework.js stops the start', async function() {
     this.timeout(45000);
     const top = tmp.mkdtemp('ch-nopt79-');
     fs.writeFileSync(path.join(top, 'file'), '');
@@ -274,7 +275,7 @@ describe('sandbox 79: --hardened refuses a NODE_OPTIONS that holds a permission 
   });
 
   // (--permission-audit by hand, on a Node that has it, 24.21 and later)
-  it('end to end: a start by hand under --permission-audit stops', async function() {
+  whenHardened(it)('end to end: a start by hand under --permission-audit stops', async function() {
     if (!process.allowedNodeEnvironmentFlags.has('--permission-audit')) return this.skip();
     this.timeout(45000);
     const top = tmp.mkdtemp('ch-nopt79-');
@@ -286,7 +287,7 @@ describe('sandbox 79: --hardened refuses a NODE_OPTIONS that holds a permission 
   });
   // (an env file after the script, NODE_OPTIONS unset so Node applies the
   // file's; it sets a harmless limit)
-  it('end to end: an env file after the script stops the start, and by hand under the permission model', async function() {
+  whenHardened(it)('end to end: an env file after the script stops the start, and by hand under the permission model', async function() {
     this.timeout(75000);
     const top = tmp.mkdtemp('ch-nopt79-');
     fs.writeFileSync(path.join(top, 'file'), '');
@@ -303,7 +304,7 @@ describe('sandbox 79: --hardened refuses a NODE_OPTIONS that holds a permission 
 
   // (before the script an env file's NODE_OPTIONS lands in the environment,
   // where nodeOptionsRefusal reads it: one with none goes past the check)
-  it('end to end: by hand under the permission model, an env file before the script with no NODE_OPTIONS goes past the check', async function() {
+  whenHardened(it)('end to end: by hand under the permission model, an env file before the script with no NODE_OPTIONS goes past the check', async function() {
     this.timeout(45000);
     const top = tmp.mkdtemp('ch-nopt79-');
     fs.writeFileSync(path.join(top, 'file'), '');
@@ -316,7 +317,7 @@ describe('sandbox 79: --hardened refuses a NODE_OPTIONS that holds a permission 
   // (the same, with NODE_OPTIONS in the env file: it lands in the
   // environment, where the NODE_OPTIONS check refuses it, under the model
   // or not)
-  it('end to end: an env file before the script whose NODE_OPTIONS holds a permission flag stops the start, plain or by hand', async function() {
+  whenHardened(it)('end to end: an env file before the script whose NODE_OPTIONS holds a permission flag stops the start, plain or by hand', async function() {
     this.timeout(45000);
     for (const flags of [[], ['--permission', '--allow-fs-read=*']]) {
       const top = tmp.mkdtemp('ch-nopt79-');

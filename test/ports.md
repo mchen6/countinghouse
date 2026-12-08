@@ -35,6 +35,7 @@ new port adds its row here in the same PR, so the next allocation is a diff.
 | 9870–9879 | A (2026-12-05): sandbox 82 (9870–9875) |
 | 9880–9889 | A (2026-12-06): auth 71 (9880–9886) |
 | 9890–9899 | C (2026-12-07): sandbox 91 (9890–9894) |
+| 9895 | C (2026-12-07): sandbox 10 |
 | 10840–10849 | C: run-local with CH_TEST_PORT_BASE=10840, its servers and its private Redis (10849) (2026-11-16) |
 
 ## By file
@@ -196,7 +197,7 @@ one) as well as the ports it binds.
 | `test/sandbox/07-restart.js` | 9611–9614 |
 | `test/sandbox/08-limits.js` | 9613 |
 | `test/sandbox/09-hardened.js` | 9614 |
-| `test/sandbox/10-node-version.js` | 9624 |
+| `test/sandbox/10-node-version.js` | 9895 |
 | `test/sandbox/12-load-failure.js` | 9614 |
 | `test/sandbox/17-uninstall.js` | 9635 |
 | `test/sandbox/18-hardened-probe.js` | 9653 |
