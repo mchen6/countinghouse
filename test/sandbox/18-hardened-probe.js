@@ -876,6 +876,113 @@ describe('sandbox 18: --hardened grant probe', function() {
       }
     });
 
+    it('a read-only config reached through a link whose target passes a link in a folder modules write in is refused, naming that link', function() {
+      if (process.platform === 'win32') this.skip();
+      const {options, install} = layout();
+      const conf = path.join(base, 'conf');
+      const data = options.moduleDataPath;
+      fs.mkdirSync(path.join(conf, 'sub'));
+      fs.writeFileSync(path.join(conf, 'sub', 'policy.json'), '{}');
+      fs.symlinkSync(path.join(conf, 'sub'), path.join(data, 'sub'));
+      fs.symlinkSync(path.join(data, 'sub'), path.join(base, 'lnk2'));
+      // (relative: the same link reached from the link's own folder)
+      fs.symlinkSync(path.join('data', 'sub'), path.join(base, 'lnk3'));
+      for (const spelled of [path.join(base, 'lnk2', 'policy.json'), path.join(base, 'lnk3', 'policy.json')]) {
+        const o = Object.assign({}, options, {modulePolicy: spelled});
+        const line = `the module data folder (--moduleDataPath), ${data}, holds ${path.join(data, 'sub')}, a link on the way to --modulePolicy (${spelled}); give --modulePolicy by a path that doesn't pass through the module data folder`;
+        assert.strictEqual(hardened.readOnlyInWriteFolders(o, base, {ceiling: null}), line);
+        assert.strictEqual(refusal(() => hardened.permissionFlags(o, install, base)), `--hardened: ${line}`);
+      }
+    });
+
+    it('a read-only config spelled through a folder in a folder modules write in and out by ".." is refused, naming that folder', function() {
+      if (process.platform === 'win32') this.skip();
+      const {options, install} = layout();
+      const data = options.moduleDataPath;
+      fs.writeFileSync(path.join(base, 'conf', 'policy.json'), '{}');
+      fs.mkdirSync(path.join(data, 'keep'));
+      // (given whole, and relative from a working folder in that folder)
+      for (const [spelled, cwd] of [[`${data}/keep/../../conf/policy.json`, base], ['../../conf/policy.json', path.join(data, 'keep')]]) {
+        const o = Object.assign({}, options, {modulePolicy: spelled});
+        const given = spelled.startsWith('/') ? spelled : `${cwd}/${spelled}`;
+        const line = `the module data folder (--moduleDataPath), ${data}, holds ${path.join(data, 'keep')}, a folder on the way to --modulePolicy (${given}); give --modulePolicy by a path that doesn't pass through the module data folder`;
+        assert.strictEqual(hardened.readOnlyInWriteFolders(o, cwd, {ceiling: null}), line);
+        assert.strictEqual(refusal(() => hardened.permissionFlags(o, install, cwd)), `--hardened: ${line}`);
+      }
+    });
+
+    it('the operator\'s ceiling reached through a link to a name not there yet in a folder modules write in is refused, naming it', function() {
+      if (process.platform === 'win32') this.skip();
+      const {options} = layout();
+      const data = options.moduleDataPath;
+      fs.symlinkSync(path.join(data, 'ch'), path.join(base, 'etc-link'));
+      const ceiling = path.join(base, 'etc-link', 'ceiling.json');
+      assert.strictEqual(hardened.readOnlyInWriteFolders(options, base, {ceiling}),
+        `the module data folder (--moduleDataPath), ${data}, holds ${path.join(data, 'ch')}, a name not there yet on the way to the operator's ceiling (${ceiling}); move the module data folder elsewhere`);
+    });
+
+    it('a link on the way to a read-only config whose target isn\'t UTF-8 can\'t be read: the start is refused', function() {
+      if (process.platform === 'win32' || process.platform === 'darwin') this.skip();
+      const {options} = layout();
+      const data = options.moduleDataPath;
+      fs.writeFileSync(path.join(base, 'conf', 'policy.json'), '{}');
+      const odd = Buffer.concat([Buffer.from(`${data}/`), Buffer.from([0xff])]);
+      fs.mkdirSync(odd);
+      fs.symlinkSync(Buffer.concat([odd, Buffer.from('/../../conf')]), path.join(base, 'odd-link'));
+      const spelled = path.join(base, 'odd-link', 'policy.json');
+      assert.strictEqual(hardened.readOnlyInWriteFolders(Object.assign({}, options, {modulePolicy: spelled}), base, {ceiling: null}),
+        `the real path of --modulePolicy (${path.join(base, 'odd-link')}) cannot be read (EILSEQ), so it can't be checked against the folders modules write in: the start is refused`);
+    });
+
+    it('the operator\'s ceiling reached through a link in a folder modules write in whose target isn\'t UTF-8 is refused, naming the link', function() {
+      if (process.platform === 'win32' || process.platform === 'darwin') this.skip();
+      const {options} = layout();
+      const data = options.moduleDataPath;
+      const odd = Buffer.concat([Buffer.from(`${base}/`), Buffer.from([0xff])]);
+      fs.mkdirSync(odd);
+      fs.symlinkSync(odd, path.join(data, 'odd-link'));
+      const ceiling = path.join(data, 'odd-link', 'ceiling.json');
+      assert.strictEqual(hardened.readOnlyInWriteFolders(options, base, {ceiling}),
+        `the module data folder (--moduleDataPath), ${data}, holds ${path.join(data, 'odd-link')}, a link on the way to the operator's ceiling (${ceiling}); move the module data folder elsewhere`);
+    });
+
+    it('a way to a read-only config that takes more links than the walk allows can\'t be read: the start is refused', () => {
+      const {options} = layout();
+      const conf = path.join(base, 'conf');
+      fs.writeFileSync(path.join(conf, 'policy.json'), '{}');
+      // (conf seen as a link to itself: the walk takes it until its bound)
+      const looping = Object.assign({}, fs, {
+        lstatSync: (p, o) => (path.resolve(p) === conf ? Object.assign(Object.create(fs.Stats.prototype), {isSymbolicLink: () => true}) : fs.lstatSync(p, o)),
+        readlinkSync: (p, o) => (path.resolve(p) === conf ? 'conf' : fs.readlinkSync(p, o))
+      });
+      const said = hardened.readOnlyInWriteFolders(Object.assign({}, options, {modulePolicy: path.join(conf, 'policy.json')}), base, {ceiling: null, fsOps: looping});
+      assert.strictEqual(said, `the real path of --modulePolicy (${conf}) cannot be read (ELOOP), so it can't be checked against the folders modules write in: the start is refused`);
+    });
+
+    it('a read-only config whose way passes links and a ".." but no name in a folder modules write in is not refused', function() {
+      if (process.platform === 'win32') this.skip();
+      const {options} = layout();
+      const conf = path.join(base, 'conf');
+      fs.mkdirSync(path.join(conf, 'deep'));
+      fs.writeFileSync(path.join(conf, 'policy.json'), '{}');
+      fs.symlinkSync(conf, path.join(base, 'to-conf'));
+      fs.symlinkSync(path.join(base, 'to-conf'), path.join(base, 'to-to-conf'));
+      fs.symlinkSync('conf', path.join(base, 'rel-conf'));
+      // (the folders modules write in also given through links, and one by
+      // a ".." after a link: each compared by both spellings)
+      fs.symlinkSync(options.modulePath, path.join(base, 'mods-link'));
+      fs.symlinkSync(conf, path.join(base, 'conf-link'));
+      const linked = Object.assign({}, options, {modulePath: path.join(base, 'mods-link'), moduleDataPath: 'conf-link/deep/../../data', storePath: path.join(base, 'mods-link', '..', 'store')});
+      // (a folder modules write in named on the way and left at once: nothing in it is passed)
+      for (const o of [options, linked]) {
+        for (const spelled of [path.join(base, 'to-to-conf', 'policy.json'), `${base}/rel-conf/deep/../policy.json`, `${base}/store/../conf/policy.json`]) {
+          const given = Object.assign({}, o, {modulePolicy: spelled});
+          assert.strictEqual(hardened.readOnlyInWriteFolders(given, base, {ceiling: null}), null, `${o.modulePath} ${spelled}`);
+          assert.strictEqual(hardened.readOnlyInWriteFolders(given, base, {hardened: true, ceiling: null, underModel: true}), null, `${o.modulePath} ${spelled}`);
+        }
+      }
+    });
+
     // a folder modules write in, by the kernel's reading of its ".." (after a
     // link, the link's target's parent), as a read-only config is
     it('a folder modules write in is compared by its real path, a ".." after a link read as the kernel reads it', function() {
