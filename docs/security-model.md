@@ -408,8 +408,6 @@ may hold only part of the source; the destination is then as it was. One left
 by a broker that stopped mid-copy may hold the only whole copy of the source:
 check it before deleting it.
 
-On ReFS a file's id is not guaranteed to be unique, so two files may be taken for one: keep denied files and module data off ReFS.
-
 **Under `audit` a module changes nothing outside its own area through
 `fs`** (maintainer's decision, 2026-11-15). Its own area for writes is its `/data`, its `/tmp` and what it
 declared `rw`. Every write-class operation aimed anywhere else is refused
@@ -2501,9 +2499,9 @@ and the short list of what the in-process sandbox cannot give.
   volume's serial number: two volumes that both report 0 (where the serial
   is unavailable), or the same serial, are taken for one. Under plain `audit`, a
   write checked on a volume that gives no file ids, whose file then opens
-  on the other volume, isn't refused as a write to another volume, whether
-  or not that other volume gives file ids, and the other volume gets no log
-  line of its own.
+  on the other volume, isn't refused as a write to another volume where that
+  other volume gives no file ids either, and the other volume gets no log
+  line of its own; where it gives file ids, the write is refused.
 - **Workers over the same folder take turns.** Two workers whose declared
   folders overlap (the same folder, or one inside the other), where at least
   one of them may write there, never act between each other's check and

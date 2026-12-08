@@ -462,14 +462,17 @@ describe('fs-broker 38: links never take a module past its roots', function() {
     assert.strictEqual(sameFile({dev: 1, ino: 5}, {dev: 1, ino: 5}), false, 'Numbers: not exact');
     assert.strictEqual(sameFile({dev: 1n, ino: 5n}, {dev: 1n, ino: 5n}), true);
     assert.strictEqual(sameFile({dev: 1n, ino: 5n}, {dev: 1n, ino: 6n}), false);
-    // (different only when both are known and differ: cannot tell is neither)
+    // (different when both are known and differ, or one is known and the
+    // other not on the same device; cannot tell, both unknown, is neither)
     assert.strictEqual(differentFile({dev: 1n, ino: 5n}, {dev: 1n, ino: 6n}), true);
     assert.strictEqual(differentFile({dev: 1n, ino: 5n}, {dev: 1n, ino: 5n}), false);
     assert.strictEqual(differentFile({}, {dev: 1n, ino: 5n}), false);
     assert.strictEqual(differentFile({dev: 0n, ino: 0n}, {dev: 1n, ino: 5n}), false);
     // (all ones, as a bigint stat reads an id of -1: not known either)
     assert.strictEqual(sameFile({dev: 1n, ino: -1n}, {dev: 1n, ino: -1n}), false, 'ino all ones');
-    assert.strictEqual(differentFile({dev: 1n, ino: -1n}, {dev: 1n, ino: 5n}), false, 'ino all ones');
+    assert.strictEqual(differentFile({dev: 1n, ino: -1n}, {dev: 1n, ino: -1n}), false, 'ino all ones both');
+    assert.strictEqual(differentFile({dev: 1n, ino: -1n}, {dev: 1n, ino: 5n}), true, 'ino all ones against a known id on one device: two files');
+    assert.strictEqual(differentFile({dev: 1n, ino: 0n}, {dev: 1n, ino: 5n}), true, 'ino 0 against a known id on one device: two files');
   });
 
   it('F6: a file id is known only as a bigint other than 0 and all ones', () => {
