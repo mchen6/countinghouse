@@ -1,6 +1,6 @@
 // The auth provider's own failure text never reaches the caller (the
 // back-sweep, 11-18): user-auth answered SYSTEM_ERROR_USERDB_NA with the
-// provider's err.message, which can name a CouchDB or sqlite host or port,
+// provider's err.message, which can name a CouchDB host or port,
 // to a caller that may not even be authenticated. It answers with the
 // catalogue's text now, and the detail goes to the log.
 // Run in a child process: lib/auth is replaced in its require cache.

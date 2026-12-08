@@ -77,7 +77,7 @@ describe('jobs-local 07: the owner refill a run waits for, and a session ending 
   });
 
   // (the final pass's gateway part, A2) a key rotated under a stable id on a
-  // provider with no change signal (sqlite, CouchDB: no reload ran): the index
+  // provider with no change signal (CouchDB: no reload ran): the index
   // still holds the old key, which auth no longer knows. One refill finds the
   // new key, and the run goes on under it -- never "owner removed", which
   // fails the job for good and deletes a scheduler.
@@ -216,5 +216,23 @@ describe('jobs-local 07: the owner refill a run waits for, and a session ending 
       const listed = await new Promise((resolve) => runner.listJobs(INTERNAL, (e, list) => resolve(list || [])));
       return {sessionEnded: added.err != null && added.err.sessionEnded === true, code: added.err && added.err.code, jobs: listed.length};`);
     assert.deepStrictEqual(out, {sessionEnded: true, code: 'MODULE_NOT_LISTED', jobs: 0}, JSON.stringify(out));
+  });
+
+  // (on a provider with no change signal: CouchDB) a user
+  // added to the store while the server runs is in no index until a refill:
+  // its first job is named by the user's stable id, never by its key
+  it('a user the provider lists but no index holds yet is named by its stable id from its first job, never its key', () => {
+    const out = child(`
+      provider.list = [{apiKey: 'owner-was', userName: 'w'}];
+      await identity.freshRefill(provider);
+      provider.list = provider.list.concat([{apiKey: 'owner-added', userName: 'a', id: 'added-stable'}]);
+      const indexedBefore = identity.isIndexed('owner-added');
+      const added = await add({appKey: 'owner-added'}, {name: 'n', delay: 600000});
+      if (added.err) return {addErr: added.err.code || added.err.message};
+      const rec = await stateOf(added.r.id);
+      const data = rec.job.data;
+      return {indexedBefore, hasKey: 'apiKey' in data, stable: data.ownerId === identity.idFor({id: 'added-stable'}, 'owner-added'),
+        byKey: data.ownerId === identity.idFor(null, 'owner-added'), keyInData: JSON.stringify(data).includes('owner-added')};`);
+    assert.deepStrictEqual(out, {indexedBefore: false, hasKey: false, stable: true, byKey: false, keyInData: false}, JSON.stringify(out));
   });
 });

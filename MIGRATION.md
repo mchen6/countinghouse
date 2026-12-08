@@ -1,5 +1,104 @@
 # Migration notes
 
+## 8.x -> 9.0.0
+
+### The sqlite auth provider
+
+`--authProvider sqlite` and the `countinghouse-auth-sqlite` command are
+removed, and `--authProvider` refuses any value but `file` or `couchdb`.
+`auth.json`, the file provider's store, holds all that the sqlite store
+held: each key's user name, its device grants (`*` included), `admin`, its
+stable `id` (what `set-id` set), and the modules that run as it
+(`runsModules`, what `bind-module` set).
+
+To move a store's keys, save the script below as `export-auth-sqlite.js` and
+run it with Node 22.16 or later:
+
+```sh
+node export-auth-sqlite.js auth.sqlite3 auth.json
+```
+
+It needs no countinghouse install and no native module: it uses Node's own
+`node:sqlite` (some Node versions print an `ExperimentalWarning` for it). It opens the
+database read-only, writes `auth.json` owner-only (mode `0600`), never
+replaces a file that is already there, and never prints a key. A device
+grant or module binding whose key has no user row was never honoured; it is
+left out and counted. On Windows, where a file has no mode, `auth.json`
+takes its folder's access list: if others can read it, the server refuses
+to start and names the `icacls` command that makes it yours alone.
+
+<!-- export-auth-sqlite:begin -->
+```js
+'use strict';
+// Exports a countinghouse sqlite auth store to auth.json (the file provider's
+// shape), owner-only. Usage: node export-auth-sqlite.js <auth.sqlite3> <auth.json>
+// Reads the database read-only; never prints a key; refuses to overwrite.
+const {DatabaseSync} = require('node:sqlite');
+const fs = require('fs');
+
+const [from, to] = process.argv.slice(2);
+if (from == null || to == null) {
+  console.error('usage: node export-auth-sqlite.js <auth.sqlite3> <auth.json>');
+  process.exit(2);
+}
+const db = new DatabaseSync(from, {readOnly: true});
+// (a store made by an older countinghouse may lack the admin or id column)
+const cols = new Set(db.prepare('PRAGMA table_info(users)').all().map((c) => c.name));
+const pick = ['apiKey', 'userName'].concat(['admin', 'id'].filter((c) => cols.has(c)));
+const config = {};
+for (const u of db.prepare(`SELECT ${pick.join(', ')} FROM users`).all()) {
+  const entry = {};
+  if (u.userName != null) entry.userName = u.userName;
+  entry.devices = [];
+  if (Number(u.admin) === 1) entry.admin = true;
+  if (u.id != null) entry.id = u.id;
+  config[u.apiKey] = entry;
+}
+let orphans = 0;
+for (const r of db.prepare('SELECT apiKey, deviceID FROM user_devices').all()) {
+  if (config[r.apiKey] == null) { orphans++; continue; }
+  config[r.apiKey].devices.push(r.deviceID);
+}
+// (a store made before 6.1.0 has no module_identities table)
+const bindings = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'module_identities'").get() != null;
+for (const r of bindings ? db.prepare('SELECT moduleName, apiKey FROM module_identities').all() : []) {
+  if (config[r.apiKey] == null) { orphans++; continue; }
+  (config[r.apiKey].runsModules = config[r.apiKey].runsModules || []).push(r.moduleName);
+}
+db.close();
+// 'wx': an existing auth.json is never overwritten
+try {
+  fs.writeFileSync(to, JSON.stringify(config, null, 2) + '\n', {mode: 0o600, flag: 'wx'});
+} catch (e) {
+  console.error(e.code === 'EEXIST' ? `${to} already exists; nothing written` : `${to} could not be written (${e.code})`);
+  process.exit(1);
+}
+// (Windows has no file mode: there auth.json takes its folder's access list)
+console.log(`wrote ${Object.keys(config).length} entries to ${to}${process.platform === 'win32' ? '' : ' (mode 0600)'}`);
+if (orphans > 0) console.log(`skipped ${orphans} grant row(s) whose key has no user row`);
+```
+<!-- export-auth-sqlite:end -->
+
+Before you start 9.0.0, delete the database (`auth.sqlite3`, with any
+`-journal`, `-wal` or `-shm` file beside it), or move it out of the server's
+folder and every module folder; keep a copy elsewhere if you want one. It
+holds every key. Then start with `--authProvider file` (the default) and
+`--authConfigPath auth.json`, or keep `auth.json` in the folder the server
+starts from.
+
+What works differently on `auth.json`:
+
+- A change to the sqlite store applied at the next call. A change to
+  `auth.json` applies once it is reloaded: `POST /reload-auth`, or the
+  `countinghouse_reload_auth` tool.
+- A module moved to another identity in `runsModules` takes the new binding
+  at its next load or reload, as with `bind-module`.
+
+### Also breaking for operators
+
+- Breaking for operators: a start is now refused where `--modulePath`, `--moduleDataPath` or `--storePath` (with `--store local`) is or holds a file countinghouse only reads, whether it is there yet or not, or is inside the device config folder. The files are: the device config folder (by default `config/devices` in the working folder), the `--remoteCredentials`, `--moduleSettings` or `--modulePolicy` file, the auth file while the file provider reads it (by default `auth.json` in the working folder), and the operator's ceiling. This holds under `--moduleSandbox` `enforce` and `audit`. Under `--hardened` it holds in every mode, and the Redis socket (`--redisUrl` a path) is held to the same. A file reached through a link or a folder that sits in a folder modules write in counts as held there, as does the auth file `--authConfigPath` names under `--debug`. A link whose target isn't UTF-8 anywhere on the way to one of those files refuses the start. Where `--hardened` sets Node's permission flags itself, the settings file's folder may not hold the auth file, the operator's ceiling or the Redis socket either. Move the file, or the folder, so that neither holds the other.
+- Breaking for `--hardened` operators: `--hardened` now refuses to start on Node 23, and on a Node older than 22.22.2 on 22, 24.14.1 on 24 or 25.8.2 on 25: it exits 2 and names the Node it needs. Node 26 and later is accepted, and only a release build is accepted on any line. Starts without `--hardened` keep the 22.16 minimum.
+
 ## 7.x -> 8.0.0: a module's errors
 
 | 7.x | 8.0.0 |

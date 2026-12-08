@@ -274,22 +274,20 @@ describe('auth 31: the opaque per-user id, its secret, and the operator\'s looku
   });
 
   describe('the index is built before the server serves, and refuses duplicates', () => {
-    it('a provider whose entries() fails at startup refuses the start with exit 2', async function() {
-      let sqlite3 = null;
-      try { sqlite3 = require('sqlite3'); } catch (e) { sqlite3 = null; }
-      if (sqlite3 == null) this.skip();
-      const base = fs.mkdtempSync(path.join(os.homedir(), '.ch-identity-badidx-'));
+    it('a provider whose entries() answers an error at startup refuses the start with exit 2 and its line', async () => {
+      const base = require('../helpers/test-tmp').mkdtemp('ch-auth-31e-');
       try {
-        const dbPath = path.join(base, 'auth.db');
-        // not a database (owner-only, so the start reaches entries(): a loose
-        // store is refused before it, for its mode)
-        fs.writeFileSync(dbPath, crypto.randomBytes(4096), {mode: 0o600});
-        const r = await startAndWait(['--workerThread', '--authProvider', 'sqlite', '--authConfigPath', dbPath,
-          '--moduleDataPath', path.join(base, 'store'), '--port', String(testPort(9647))]);
-        assert.strictEqual(r.code, 2, r.output.slice(-600));
-        assert.match(r.output, /identity|id index/);
+        const auth = path.join(base, 'auth.json');
+        fs.writeFileSync(auth, '{}', {mode: 0o600});
+        const r = await startAndWait(['--no-workerThread', '--store', 'local', '--storePath', path.join(base, 'store'), '--modulePath', path.join(base, 'modules'),
+          '--moduleDataPath', path.join(base, 'md'), '--authConfigPath', auth, '--port', String(testPort(9647))],
+        {NODE_OPTIONS: `--require ${JSON.stringify(path.join(ROOT, 'test', 'fixtures', 'auth-provider-preload.js'))}`, CH_TEST_PROVIDER: 'errs'});
+        assert.strictEqual(r.code, 2, r.output.slice(-1500));
+        const line = r.output.split('\n').find((l) => l.startsWith('identity: the id index could not be built'));
+        assert.strictEqual(line, 'identity: the id index could not be built from --authProvider file: the test store could not be read', r.output.slice(-1500));
+        assert.ok(!/^Error: /m.test(r.output), r.output.slice(-1500));
       } finally {
-        fs.rmSync(base, {recursive: true, force: true});
+        require('../helpers/test-tmp').remove(base);
       }
     });
 
@@ -439,7 +437,7 @@ describe('auth 31: the opaque per-user id, its secret, and the operator\'s looku
       assert.deepStrictEqual(out, {first: 'IDENTITY_REFILL_TIMEOUT', next: true});
     });
 
-    // (a provider that answers later -- sqlite, couchdb -- answers outside the
+    // (a provider that answers later -- couchdb -- answers outside the
     // rebuild's promise: a throw there, or an answer that is no list, is the
     // rebuild's failure, never an uncaught exception that leaves it pending,
     // which a start waits on: before, the start ended 0, serving nothing)
@@ -522,71 +520,6 @@ describe('auth 31: the opaque per-user id, its secret, and the operator\'s looku
         const other = await identity.know('another-key', () => one, {rememberUnlisted: true}).then((id) => identity.lookup(id) != null, (e) => e.code);
         return {other};`);
       assert.strictEqual(out.other, true);
-    });
-  });
-
-  describe('(h) sqlite: a stable id per user', () => {
-    let sqlite3 = null;
-    try { sqlite3 = require('sqlite3'); } catch (e) { sqlite3 = null; }
-    const CLI = path.join(ROOT, 'bin', 'countinghouse-auth-sqlite.js');
-    let base = null;
-    before(function() {
-      if (sqlite3 == null) this.skip();
-      base = fs.mkdtempSync(path.join(os.homedir(), '.ch-identity-sqlite-'));
-    });
-    after(() => { if (base != null) fs.rmSync(base, {recursive: true, force: true}); });
-    // (a key goes on stdin: test/helpers/auth-cli.js)
-    const cli = (dbPath, cmdArgs) => { const k = require('../helpers/auth-cli').keyed(cmdArgs); return spawnSync(process.execPath, [CLI, '--dbPath', dbPath].concat(k.args), {encoding: 'utf8', timeout: 20000, input: k.input}); };
-    const columns = (dbPath) => new Promise((resolve, reject) => {
-      const db = new sqlite3.Database(dbPath);
-      db.all('PRAGMA table_info(users)', (err, rows) => { db.close(); return err ? reject(err) : resolve(rows.map((r) => r.name)); });
-    });
-
-    it('set-id stores an id; a duplicate fails without naming a key', async () => {
-      const dbPath = path.join(base, 'auth.db');
-      assert.strictEqual(cli(dbPath, ['add-user', ALICE, 'alice']).status, 0);
-      assert.strictEqual(cli(dbPath, ['add-user', BOB, 'bob']).status, 0);
-      const ok = cli(dbPath, ['set-id', ALICE, 'alice']);
-      assert.strictEqual(ok.status, 0, ok.stderr);
-      const dup = cli(dbPath, ['set-id', BOB, 'alice']);
-      assert.notStrictEqual(dup.status, 0, 'a duplicate id was accepted');
-      assert.ok(!dup.stderr.includes(ALICE) && !dup.stderr.includes(BOB), `a key in the error: ${dup.stderr}`);
-      assert.ok((await columns(dbPath)).includes('id'));
-    });
-
-    it('a stable id resolves on the first call after a start: the index is built before the server listens', async () => {
-      const dbPath = path.join(base, 'first.db');
-      assert.strictEqual(cli(dbPath, ['add-user', ADMIN, 'admin']).status, 0);
-      assert.strictEqual(cli(dbPath, ['set-admin', ADMIN, 'true']).status, 0);
-      assert.strictEqual(cli(dbPath, ['add-user', CAROL, 'carol']).status, 0);
-      assert.strictEqual(cli(dbPath, ['set-id', CAROL, 'carol']).status, 0);
-      const store = path.join(base, 'first-store');
-      const server = await startServer(testPort(9649), ['--workerThread', '--authProvider', 'sqlite', '--authConfigPath', dbPath, '--moduleDataPath', store]);
-      try {
-        const secret = fs.readFileSync(path.join(store, '.identity-secret'), 'utf8').trim();
-        const carolId = idIn(secret, {id: 'carol'}, CAROL);
-        const r = await request(`http://127.0.0.1:${testPort(9649)}`).post('/identity-lookup').set('X-CH-Key', ADMIN).send({id: carolId});
-        assert.deepStrictEqual(r.body, {id: carolId, userName: 'carol', isAdmin: false});
-      } finally {
-        stopServer(server);
-      }
-    });
-
-    it('an existing database without the column is migrated on open', async () => {
-      const dbPath = path.join(base, 'old.db');
-      await new Promise((resolve, reject) => {
-        const db = new sqlite3.Database(dbPath);
-        db.serialize(() => {
-          db.run('CREATE TABLE users (apiKey TEXT PRIMARY KEY, userName TEXT, admin INTEGER DEFAULT 0)');
-          db.run('CREATE TABLE user_devices (apiKey TEXT NOT NULL, deviceID TEXT NOT NULL, PRIMARY KEY (apiKey, deviceID))');
-          // (owner-only once made, as the CLI and the provider use a store: it holds keys)
-          db.run('INSERT INTO users (apiKey, userName, admin) VALUES (?, ?, 0)', [CAROL, 'carol'], (err) => db.close(() => { if (err) return reject(err); fs.chmodSync(dbPath, 0o600); return resolve(); }));
-        });
-      });
-      assert.ok(!(await columns(dbPath)).includes('id'));
-      const r = cli(dbPath, ['set-id', CAROL, 'carol']);
-      assert.strictEqual(r.status, 0, r.stderr);
-      assert.ok((await columns(dbPath)).includes('id'));
     });
   });
 });
