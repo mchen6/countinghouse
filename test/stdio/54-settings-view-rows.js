@@ -138,6 +138,8 @@ describe('stdio 54: countinghouse_settings get, its rows\' changes, the page tot
     tops([]);
     assert.strictEqual((await tool.get()).total, 0);
   });
+
+  tmpDirs.hooks();
 });
 
 // The tool's description, word for word (a change is a business review): it names the three values a

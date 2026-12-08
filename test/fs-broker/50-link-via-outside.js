@@ -88,8 +88,6 @@ const sideStates = {
 
 describe('fs-broker 50: an operator\'s link that comes back by ".." from a name outside every root', function() {
   this.timeout(20000);
-  tmp.hooks();
-  outTmp.hooks();
 
   for (const mode of ['enforce', 'audit']) {
     describe(mode, () => {
@@ -1692,6 +1690,9 @@ describe('fs-broker 50: an operator\'s link that comes back by ".." from a name 
       }
     });
   }
+
+  tmp.hooks();
+  outTmp.hooks();
 });
 
 // A root's own way read as text (rootChain), with the platform given: on
