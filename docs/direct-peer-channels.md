@@ -53,16 +53,17 @@ the two paths do not check the same things at the same moments:
   each hop passes `userAuth` before it is routed. Here the same check runs
   once, at brokering time, and the channel it grants is good for every
   device the callee worker hosts (D3). A module can move to another identity
-  while the channel stays open, through a reloaded change to `auth.json` or
-  `bind-module` with sqlite, either taking effect at the next module load. A
+  while the channel stays open, through a reloaded change to `auth.json`,
+  taking effect at the next module load. A
   call by an identity the channel holds no grant for runs that identity's
   check at that call, within `--peerChannelAuthLookupTimeoutMs`. If not
   granted, it is refused (`PEER_NOT_GRANTED`, or `SYSTEM_ERROR_USERDB_NA`
   when the check can't be confirmed) and checked again at its next call;
   once granted, the identity is recorded on the channel from then on.
 - **A grant revoked while the server runs closes the channel within
-  seconds, not on the next hop.** Nothing tells the server about a
-  revocation (the sqlite CLI writes the db file from another process), so
+  seconds, not on the next hop.** Nothing tells an open channel about a
+  revocation (a reload of `auth.json` re-reads the grants; a CouchDB store
+  changes with no word to the server at all), so
   the broker re-runs the authorization check for every grant behind an open
   channel on a timer, `--peerChannelAuthRecheckSeconds`, 5 by default. On a
   denial, or when the AuthProvider cannot be reached, it closes the channel
@@ -75,8 +76,8 @@ the two paths do not check the same things at the same moments:
   revocation until its worker restarts. With the file AuthProvider, a
   revocation arises when `auth.json` is reloaded (`POST /reload-auth` or the
   `countinghouse_reload_auth` tool). Test:
-  `test/auth/19-peer-channel-revocation.js`, against sqlite and its real
-  CLI.
+  `test/auth/19-peer-channel-revocation.js`, against `auth.json` and a
+  reload.
 - **Module code can see five more error codes:** `PEER_GONE`,
   `PEER_CHANNEL_TIMEOUT`, `PEER_SELF_TARGET`, `PEER_NO_HANDLER`, and
   `PEER_CALLEE_BUSY` (the runtime refused the call because the called module

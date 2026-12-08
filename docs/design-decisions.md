@@ -6,7 +6,7 @@ architecture decisions that don't fit naturally inside
 or [`direct-peer-channels.md`](direct-peer-channels.md) — the *why*, not the
 *what*, for choices that would otherwise only live in commit messages.
 
-## AuthProvider: three pluggable backends, one narrow interface
+## AuthProvider: pluggable backends, one narrow interface
 
 `AuthProvider` (`lib/auth/provider.js`) answers exactly one question: *can
 this apiKey call this deviceID?* It deliberately does **not** know about
@@ -17,7 +17,7 @@ of *how much it costs them*, and a new backend only has to implement two
 methods (`authenticate`, `listDevices`) to be usable everywhere `userAuth`
 is checked.
 
-Three built-in implementations ship, chosen with `--authProvider file|sqlite|couchdb`
+Two built-in implementations ship, chosen with `--authProvider file|couchdb`
 (see [`authentication.md`](authentication.md) for usage):
 
 - **`FileAuthProvider`** (default) — a flat JSON file, zero external
@@ -25,16 +25,12 @@ Three built-in implementations ship, chosen with `--authProvider file|sqlite|cou
   demo key gets generated and printed automatically. This is the
   quickstart-friendly default specifically so a fresh checkout is
   immediately usable without standing up anything first.
-- **`SqliteAuthProvider`** — same zero-external-service property as the
-  file backend, but a real db file instead of hand-edited JSON, useful once
-  there are more keys than are comfortable to maintain by hand. Managed via
-  a small CLI (`bin/countinghouse-auth-sqlite.js`) against the db file
-  directly, not an HTTP admin endpoint — an endpoint for managing *who can
-  authenticate* would itself need authenticating, a circularity this
-  doesn't need.
 - **`CouchDBAuthProvider`** — for an existing CouchDB-backed deployment.
   `nano` is required lazily, only when this provider is actually selected,
-  so it never has to be installed for the other two backends.
+  so it never has to be installed for the file backend.
+
+A third, a sqlite database managed by its own CLI, shipped until 9.0.0;
+[`MIGRATION.md`](../MIGRATION.md) has the export of its keys to `auth.json`.
 
 ## Billing authority: platform metering is the only thing that deducts balance
 
@@ -96,7 +92,7 @@ not expected to deviate from without deliberately revisiting them.
   an oversight. Revocation happens through invalidation (D4): a port that
   should no longer work is closed, not left valid but unchecked. Worker
   lifecycle closes ports through D4. A grant revoked in the AuthProvider
-  while the server runs (possible with sqlite and CouchDB) is a different
+  while the server runs (CouchDB's, or `auth.json`'s at a reload) is a different
   event, and one the server is never told about, so since 7.1.0 the broker
   re-runs this same check for every open grant every
   `--peerChannelAuthRecheckSeconds` (5 by default) and closes the port on a

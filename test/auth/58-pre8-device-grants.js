@@ -3,7 +3,7 @@
 // that names a specific device's pre-8.0 ID no longer matches: a start says
 // so once per module, naming the module and both IDs, never a key
 // (lib/pre-8-device-ids.js; removed after release 1). In-process, a fake
-// provider with grantedDeviceIDs, as the file and sqlite providers have it:
+// provider with grantedDeviceIDs, as the file provider has it:
 // one call, the granted device IDs only.
 const assert = require('assert');
 const {deviceIDForName} = require('../../lib/call-address');
@@ -86,7 +86,7 @@ describe('auth 58: a grant naming a loaded module\'s pre-8.0 device ID is said o
     assert.deepStrictEqual(said, []);
   });
 
-  it('the file and sqlite providers name every granted device ID, \'*\' aside, and no key', async () => {
+  it('the file provider names every granted device ID, \'*\' aside, and no key', async () => {
     const fs = require('fs');
     const path = require('path');
     const dir = require('../helpers/test-tmp').mkdtemp('ch-auth-58u-');
@@ -96,19 +96,6 @@ describe('auth 58: a grant naming a loaded module\'s pre-8.0 device ID is said o
       const FileAuthProvider = require('../../lib/auth/file-provider');
       const ids = await new Promise((resolve, reject) => new FileAuthProvider({configPath: auth}).grantedDeviceIDs((e, v) => (e ? reject(e) : resolve(v))));
       assert.deepStrictEqual(ids.sort(), ['a', 'b', 'c']);
-      let sqlite = null;
-      try { sqlite = require('../../lib/auth/sqlite-provider'); } catch (e) { sqlite = null; }
-      if (sqlite != null) {
-        const p = new sqlite({dbPath: path.join(dir, 'auth.db')});
-        await new Promise((resolve) => p._whenReady(resolve, () => p.db.serialize(() => {
-          p.db.run('INSERT INTO user_devices (apiKey, deviceID) VALUES (?, ?)', ['key-one', 'a']);
-          p.db.run('INSERT INTO user_devices (apiKey, deviceID) VALUES (?, ?)', ['key-two', '*']);
-          p.db.run('INSERT INTO user_devices (apiKey, deviceID) VALUES (?, ?)', ['key-two', 'a'], () => resolve());
-        })));
-        const fromDb = await new Promise((resolve, reject) => p.grantedDeviceIDs((e, v) => (e ? reject(e) : resolve(v))));
-        assert.deepStrictEqual(fromDb, ['a']);
-        if (p.db != null) p.db.close();
-      }
     } finally {
       require('../helpers/test-tmp').remove(dir);
     }

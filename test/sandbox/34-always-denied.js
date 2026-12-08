@@ -1,7 +1,8 @@
 // The always-denied set (R2-1 spec, "What each sandbox mode guarantees"):
-// under audit and under enforce a module cannot read the auth configuration
-// (the JSON file, or the sqlite database with its -wal, -shm and -journal
-// side files) or the identity secret, however it names them -- directly,
+// under audit and under enforce a module cannot read the auth configuration,
+// the default database of the sqlite auth store removed in 9.0.0, in the
+// server's working folder (auth.sqlite3, with its -wal, -shm and -journal
+// files), or the identity secret, however it names them -- directly,
 // through a symlink in its /tmp, through `..`, or through a hard link in a
 // declared rw directory -- and however the file is replaced underneath; it
 // gets EACCES and the server records the denial in full. COUNTINGHOUSE_*
@@ -64,10 +65,11 @@ function world(tag) {
   return w;
 }
 
-function start(port, w, mode, provider, authPath) {
-  return startServer(port, ['--testLateLoads', '--workerThread', '--authProvider', provider || 'file', '--authConfigPath', authPath || w.authPath,
+// (cwd: the server's working folder, when not the repository's)
+function start(port, w, mode, cwd) {
+  return startServer(port, ['--testLateLoads', '--workerThread', '--authProvider', 'file', '--authConfigPath', w.authPath,
     '--moduleDataPath', w.store, '--moduleSandbox', mode, '--modulePolicy', w.policy, '--loadModule', w.fixture],
-  {env: {COUNTINGHOUSE_API_KEY: SECRET_ENV}});
+  Object.assign({env: {COUNTINGHOUSE_API_KEY: SECRET_ENV}}, cwd == null ? {} : {cwd}));
 }
 
 // (each start with the test's late-load probe, --testLateLoads: since
@@ -206,36 +208,31 @@ describe('sandbox 34: the always-denied set', function() {
     });
   });
 
-  describe('audit, sqlite provider: the database and its side files', () => {
-    let sqlite3 = null;
-    try { sqlite3 = require('sqlite3'); } catch (e) { sqlite3 = null; }
-    const CLI = path.join(ROOT, 'bin', 'countinghouse-auth-sqlite.js');
-    const port = testPort(9682);
-    let w = null;
-    let server = null;
-    before(async function() {
-      if (sqlite3 == null) this.skip();
-      w = world('sqlite');
-      w.dbPath = path.join(w.base, 'auth.db');
-      const {spawnSync} = require('child_process');
-      // (a key goes on stdin: test/helpers/auth-cli.js)
-      const cli = (args) => { const k = require('../helpers/auth-cli').keyed(args); return spawnSync(process.execPath, [CLI, '--dbPath', w.dbPath].concat(k.args), {encoding: 'utf8', timeout: 20000, input: k.input}); };
-      assert.strictEqual(cli(['add-user', ADMIN, 'admin']).status, 0);
-      assert.strictEqual(cli(['grant', ADMIN, '*']).status, 0);
-      assert.strictEqual(cli(['set-admin', ADMIN, 'true']).status, 0);
-      server = await start(port, w, 'audit', 'sqlite', w.dbPath);
-    });
-    after(() => {
-      stopServer(server);
-      if (w != null) fs.rmSync(w.base, {recursive: true, force: true});
-    });
+  // auth.sqlite3 in the server's working folder and its side files: denied
+  // under the file provider too, in audit and in enforce
+  [['audit', testPort(9682)], ['enforce', testPort(9869)]].forEach(([mode, port]) => {
+    describe(`${mode}: auth.sqlite3 in the server's working folder, and its side files`, () => {
+      let w = null;
+      let server = null;
+      before(async () => {
+        w = world(`sqlite-${mode}`);
+        fs.writeFileSync(path.join(w.base, 'auth.sqlite3'), 'not for modules', {mode: 0o600});
+        fs.writeFileSync(path.join(w.base, 'auth.sqlite3-wal'), 'not for modules', {mode: 0o600});
+        server = await start(port, w, mode, w.base);
+      });
+      after(() => {
+        stopServer(server);
+        if (w != null) fs.rmSync(w.base, {recursive: true, force: true});
+      });
 
-    it('the database, its -wal, -shm and -journal are EACCES, present or not', async () => {
-      const read = (p) => mcpCall(port, ADMIN, tool('read'), {path: p}).then(toolOutput);
-      for (const suffix of ['', '-wal', '-shm', '-journal']) {
-        assert.deepStrictEqual(await read(w.dbPath + suffix), {content: null, code: 'EACCES'}, suffix || 'the database');
-      }
-      await waitFor(() => server.output.includes(`module sandbox: ${NAME} file denied ${w.dbPath}-journal`), 5000, 'a denial line for a side file');
+      it('the database, its -wal, -shm and -journal are EACCES, present or not', async () => {
+        const read = (p) => mcpCall(port, ADMIN, tool('read'), {path: p}).then(toolOutput);
+        const db = path.join(w.base, 'auth.sqlite3');
+        for (const suffix of ['', '-wal', '-shm', '-journal']) {
+          assert.deepStrictEqual(await read(db + suffix), {content: null, code: 'EACCES'}, suffix || 'the database');
+        }
+        await waitFor(() => server.output.includes(`module sandbox: ${NAME} file denied ${db}-journal`), 5000, 'a denial line for a side file');
+      });
     });
   });
 

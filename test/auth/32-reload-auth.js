@@ -477,17 +477,5 @@ describe('auth 32: providers without a file to re-read', () => {
     });
   });
 
-  it('sqlite: reads its database on every call, so a reload is a no-op that says so', (done) => {
-    const SqliteAuthProvider = require('../../lib/auth/sqlite-provider');
-    SqliteAuthProvider.prototype.reload.call({}, (err, result) => {
-      try {
-        assert.ifError(err);
-        assert.strictEqual(result.ok, true);
-        assert.strictEqual(result.changed, 0);
-        assert.match(result.note, /reads its database on every call/);
-        return done();
-      } catch (e) { return done(e); }
-    });
-  });
   rootPin.hooks();
 });

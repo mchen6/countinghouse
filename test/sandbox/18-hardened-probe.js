@@ -244,10 +244,6 @@ describe('sandbox 18: --hardened grant probe', function() {
       fs.mkdirSync(path.join(base, 'conf', 'st'));
       const store = Object.assign({}, options, {storePath: path.join(base, 'conf', 'st')});
       refusedAs(folder(store, install, path.join(base, 'conf', 's.json')), `holds the store (--storePath), ${real(store.storePath)}`);
-      // the sqlite key database's folder, under the sqlite provider
-      fs.mkdirSync(path.join(base, 'conf', 'db'));
-      const sqlite = Object.assign({}, options, {authProvider: 'sqlite', authConfigPath: path.join(base, 'conf', 'db', 'auth.sqlite3')});
-      refusedAs(folder(sqlite, install, path.join(base, 'conf', 'db', 's.json')), 'is the key database\'s folder');
       // and permissionFlags throws it, for framework.js to say (exit 2)
       assert.throws(() => hardened.permissionFlags(Object.assign({}, options, {settingsFile: path.join(base, 'modules', 's.json')}), install, base),
         (e) => typeof(e.refusal) === 'string' && e.refusal.includes('is the module folder (--modulePath)'));
@@ -1233,7 +1229,7 @@ describe('sandbox 18: --hardened grant probe', function() {
       const flagged = refusal(() => hardened.permissionFlags(Object.assign({}, options, {debug: true, authConfigPath: auth}), install, base));
       assert.strictEqual(flagged, `--hardened: ${said}`);
       assert.strictEqual(hardened.readOnlyInWriteFolders(Object.assign({}, options, {debug: true, singleIdentity: true, authConfigPath: auth}), base, {ceiling: null}), null);
-      assert.strictEqual(hardened.readOnlyInWriteFolders(Object.assign({}, options, {debug: true, authProvider: 'sqlite', authConfigPath: auth}), base, {ceiling: null}), null);
+      assert.strictEqual(hardened.readOnlyInWriteFolders(Object.assign({}, options, {debug: true, authProvider: 'couchdb', authConfigPath: auth}), base, {ceiling: null}), null);
     });
 
     // (elsewhere the key file's folder is refused first; under --debug that
