@@ -12,8 +12,11 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const {startServer, stopServer, mcpCall, post} = require('../helpers/sandbox-server');
+const {startStdio, INITIALIZE} = require('../helpers/stdio-client');
 const {testPort} = require('../helpers/test-env');
+const {toolOutput, toolErrorCode} = require('../helpers/tool-result');
 
+const ROOT = path.join(__dirname, '..', '..');
 const MODES = ['audit', 'enforce'];
 const NAME = 'needs-things';
 const TOOL = 'needs_things_packservice_noop';
@@ -211,6 +214,31 @@ describe('sandbox 92: a module stays down while its --modulePolicy can\'t be use
     return JSON.parse(msg.slice(msg.indexOf('permissions ') + 'permissions '.length)).limits.heapMb;
   };
 
+  // compose-caller beside compose-callee: which of its calls the main thread
+  // enforces once it starts (CTX_CALL_UNDECLARED: one its pin doesn't declare)
+  const CALLEE = path.join(ROOT, 'test', 'fixtures', 'compose-callee');
+  const VIA = 'compose_caller_callerservice_viacall';
+  const DOUBLE = 'compose-callee/calleeService.double';
+  const BOOM = 'compose-callee/calleeService.boom';
+  const declare = (dir, calls, version) => {
+    const file = path.join(dir, 'package.json');
+    fs.writeFileSync(file, JSON.stringify(Object.assign(JSON.parse(fs.readFileSync(file, 'utf8')), {version, countinghouse: {calls}})));
+  };
+  const callerCopy = (w, at, calls, version = '1.0.0') => {
+    const dir = path.join(w.base, at, 'compose-caller');
+    fs.cpSync(path.join(ROOT, 'test', 'fixtures', 'compose-caller'), dir, {recursive: true});
+    declare(dir, calls, version);
+    return dir;
+  };
+  // its call of compose-callee's double, once compose-caller is up: 'answered',
+  // or the refusal's code; null while it isn't up
+  const viaCall = async (port) => {
+    const r = await mcpCall(port, KEY, VIA, {n: 2}, {allowUnknownTool: true});
+    if (toolErrorCode(r) === 'CTX_CALL_UNDECLARED') return 'CTX_CALL_UNDECLARED';
+    const out = toolOutput(r);
+    return (out != null && out.n === 4) ? 'answered' : null;
+  };
+
   it('off: a restart doesn\'t read the policy, and goes ahead while it can\'t be used', async () => {
     const w = world('off');
     const port = testPort(PORTS.off);
@@ -313,7 +341,141 @@ describe('sandbox 92: a module stays down while its --modulePolicy can\'t be use
       assert.ok(!/suspended/.test(server.output), 'never suspended');
       assert.strictEqual(lastHeap(server.output), 64);
     });
+
+    it(`${mode}: a reload to another version refused for the policy pins that version's calls: once it starts, they are the ones enforced`, async () => {
+      const w = world(mode);
+      const port = testPort(PORTS[mode]);
+      const v1 = callerCopy(w, 'mods', [DOUBLE, BOOM]);
+      const v2 = callerCopy(w, 'v2', [BOOM], '2.0.0');
+      server = await start(mode, w, ['--loadModule', CALLEE, '--loadModule', v1]);
+      assert.strictEqual(await viaCall(port), 'answered', 'its declared call answers at the start');
+      fs.unlinkSync(w.file);
+      const r = await post(port, KEY, '/reload-module', {path: v2});
+      assert.strictEqual(r.body && r.body.code, 'MODULE_POLICY_UNUSABLE', JSON.stringify(r));
+      fs.writeFileSync(w.file, JSON.stringify(POLICY));
+      let got = null;
+      await until(async () => (got = await viaCall(port)) != null, 90000, 'compose-caller up once the file can be used');
+      assert.strictEqual(got, 'CTX_CALL_UNDECLARED', 'the call 2.0.0 doesn\'t declare is refused');
+    });
+
+    it(`${mode}: a first load refused for the policy pins the copy read before its validation: once it starts, that copy's calls are the ones enforced`, async () => {
+      const w = world(mode);
+      const port = testPort(PORTS[mode]);
+      const dir = callerCopy(w, 'mods', [BOOM]);
+      server = await start(mode, w, ['--authoringTools', '--loadModule', CALLEE]);
+      const v = await mcpCall(port, KEY, 'countinghouse_validate_module', {path: dir});
+      const out = v.structuredContent != null ? v.structuredContent : v;
+      assert.strictEqual(out.ok, true, JSON.stringify(out));
+      // a call added to the file after its validation
+      declare(dir, [DOUBLE, BOOM], '1.0.0');
+      fs.unlinkSync(w.file);
+      const r = await post(port, KEY, '/load-module', {path: dir, name: 'compose-caller'});
+      assert.strictEqual(r.body && r.body.code, 'MODULE_POLICY_UNUSABLE', JSON.stringify(r));
+      fs.writeFileSync(w.file, JSON.stringify(POLICY));
+      let got = null;
+      await until(async () => (got = await viaCall(port)) != null, 90000, 'compose-caller up once the file can be used');
+      assert.strictEqual(got, 'CTX_CALL_UNDECLARED', 'the call added after its validation is refused');
+    });
   }
 
   trees.hooks();
+});
+
+describe('sandbox 92: a failed reload\'s switch-back refused for the --modulePolicy pins the version it switches back to', function() {
+  this.timeout(180000);
+  // (outside the runtime's own tree and outside /tmp, as stdio 58)
+  const tmp = require('../helpers/test-tmp').forFile(['.ch-sb92-back-'], {base: os.homedir()});
+  const X = '@t/sb92-x';
+  const Y = '@t/sb92-y';
+  const S = '@t/sb92-s';
+  const SVC_OF = (s) => `urn:countinghouse-test:serviceID:${s}`;
+  let io = null;
+  let nextId = 100;
+  const call = (name) => io.request({jsonrpc: '2.0', id: nextId++, method: 'tools/call', params: {name, arguments: {}}}, 60000);
+  afterEach(async () => {
+    if (io != null && io.child.exitCode == null) { io.child.kill(); await io.exited; }
+    io = null;
+  });
+
+  // a module: its actions' sources by name
+  function writeUnit(dir, {name, version = '1.0.0', role, calls, service, actions}) {
+    fs.mkdirSync(path.join(dir, 'handlers', service), {recursive: true});
+    const ch = {role};
+    if (calls != null) ch.calls = calls;
+    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({name, version, countinghouse: ch}));
+    const actionList = Object.keys(actions).map((a) => ({name: a, description: `${a} of ${name}`,
+      input: {schema: `/${service}/${a}/input`}, output: {schema: `/${service}/${a}/output`}}));
+    fs.writeFileSync(path.join(dir, 'api.json'), JSON.stringify({device: {friendlyName: name.replace(/^@[^/]+\//, ''), manufacturer: 't', modelDescription: name,
+      serviceList: {[SVC_OF(service)]: {actionList}}}}));
+    const schemas = {};
+    for (const a of Object.keys(actions)) schemas[a] = {input: {type: 'object'}, output: {type: 'object'}};
+    fs.writeFileSync(path.join(dir, 'schema.json'), JSON.stringify({[service]: schemas}));
+    for (const [a, src] of Object.entries(actions)) fs.writeFileSync(path.join(dir, 'handlers', service, `${a}.js`), src);
+    return dir;
+  }
+
+  for (const mode of MODES) {
+    it(`${mode}: the switch-back pins the version it switches back to, so once the file can be used that version's calls are the ones enforced`, async () => {
+      const home = tmp.mkdtemp('.ch-sb92-back-');
+      const store = path.join(home, 'module-store');
+      const at = (name, v) => path.join(store, ...name.split('/'), v);
+      const policy = path.join(home, 'policy.json');
+      fs.writeFileSync(policy, JSON.stringify(POLICY));
+      // where 2.0.0's load says it is under way and waits to be let go: its
+      // data folder (found by its file)
+      const SIG = '/data';
+      const RUN = (a) => `module.exports = async (input, ctx) => {
+        try { return {output: {v: (await ctx.call('sb92-y/yService.${a}', {})).output.v}}; } catch (e) { return {output: {v: 'code:' + e.code}}; }
+      };\n`;
+      writeUnit(at(Y, '1.0.0'), {name: Y, role: 'part', service: 'yService', actions: {
+        sb92_y_a: 'module.exports = async () => ({output: {v: \'a\'}});\n', sb92_y_b: 'module.exports = async () => ({output: {v: \'b\'}});\n'}});
+      writeUnit(at(X, '1.0.0'), {name: X, role: 'part', calls: ['sb92-y/yService.sb92_y_a'], service: 'xService', actions: {sb92_x_run: RUN('sb92_y_a')}});
+      // 2.0.0 declares only the other call, and its load fails once let go
+      writeUnit(at(X, '2.0.0'), {name: X, version: '2.0.0', role: 'part', calls: ['sb92-y/yService.sb92_y_b'], service: 'xService', actions: {sb92_x_run:
+        `const fs = require('fs');
+        fs.writeFileSync(${JSON.stringify(`${SIG}/sb92-loading`)}, 'x');
+        const end = Date.now() + 60000;
+        while (!fs.existsSync(${JSON.stringify(`${SIG}/sb92-go`)}) && Date.now() < end) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+        throw new Error('2.0.0 does not load');\n`}});
+      writeUnit(at(S, '1.0.0'), {name: S, role: 'scenario', calls: ['sb92-x/xService.sb92_x_run'], service: 'sService', actions: {t_sb92_s:
+        `module.exports = async (input, ctx) => {
+          try { return {output: {got: (await ctx.call('sb92-x/xService.sb92_x_run', {})).output.v}}; } catch (e) { return {output: {got: 'code:' + e.code}}; }
+        };\n`}});
+      io = startStdio(['--workerThread', '--store', 'local', '--storePath', path.join(home, 'store'), '--modulePath', path.join(home, 'modules'),
+        '--moduleDataPath', path.join(home, 'module_data'), '--controlChannel', 'ipc', '--modulesRoot', store,
+        '--moduleSandbox', mode, '--modulePolicy', policy], {ipc: true});
+      const init = await io.request(INITIALIZE, 30000);
+      assert.ok(init.result != null, JSON.stringify(init));
+      io.notify({jsonrpc: '2.0', method: 'notifications/initialized'});
+      const tail = () => io.err.split('\n').filter((l) => /sb92|"level":(40|50)/.test(l)).slice(-30).join('\n');
+      const got = async () => toolOutput((await call('t_sb92_s')).result).got;
+      const loaded = await io.control({type: 'load', name: S, dirs: {[S]: at(S, '1.0.0'), [X]: at(X, '1.0.0'), [Y]: at(Y, '1.0.0')}});
+      assert.strictEqual(loaded.ok, true, `${JSON.stringify(loaded)}\n${tail()}`);
+      assert.strictEqual(await got(), 'a', tail());
+      const reloading = io.control({type: 'reload', names: [S], dirs: {[S]: at(S, '1.0.0'), [X]: at(X, '2.0.0'), [Y]: at(Y, '1.0.0')}});
+      // 2.0.0 is pinned and loading: the policy can't be used from now on, and 2.0.0's load fails
+      let signal = null;
+      const end = Date.now() + 60000;
+      while (signal == null) {
+        signal = fs.readdirSync(home, {recursive: true}).map(String).find((f) => path.basename(f) === 'sb92-loading');
+        assert.ok(signal != null || Date.now() < end, `2.0.0's load under way\n${tail()}`);
+        if (signal == null) await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      fs.unlinkSync(policy);
+      fs.writeFileSync(path.join(home, path.dirname(signal), 'sb92-go'), 'x');
+      const r = await reloading;
+      assert.strictEqual(r.ok, false, JSON.stringify(r));
+      assert.ok(/module: @t\/sb92-x was switched back; its start waits until the --modulePolicy file can be used, and the supervisor starts it then/.test(io.err), tail());
+      fs.writeFileSync(policy, JSON.stringify(POLICY));
+      let last = null;
+      const until = Date.now() + 90000;
+      while ((last = await got()) === 'code:MODULE_RESTARTING') {
+        assert.ok(Date.now() < until, `1.0.0 back once the file can be used\n${tail()}`);
+        await new Promise((resolve) => setTimeout(resolve, 250));
+      }
+      assert.strictEqual(last, 'a', `1.0.0's call answers, as 1.0.0 declares it\n${tail()}`);
+    });
+  }
+
+  tmp.hooks();
 });
