@@ -10,6 +10,7 @@ the auth config.
 
 ## Unreleased
 
+- The confirmation dialogs `countinghouse_settings` shows can now be in the user's language: `ch-local` passes its words with the new `--localesPath`, and a line is shown in them only where they were made from the runtime's English and keep its form; otherwise it is in English.
 - Under `enforce`, a path outside a module's folders is judged by its text alone: a protected folder or file named by its own path is refused (`EACCES`), and other paths there answer `ENOENT`, whether or not their names are there.
 - Under `audit`, such a path is located by its nearest folder that is there, by that folder's real path, and judged against the protected folders and files at that place, so names that aren't there past that folder don't change where it is judged.
 - Under `audit`, a path that leads outside the module's folders through a link to nothing, a link whose target takes a `..` past a name that isn't there, a loop, a folder the broker can't search, or, on Windows, a drive or share that can't be reached is refused (`EACCES`): the broker can't tell where it leads.

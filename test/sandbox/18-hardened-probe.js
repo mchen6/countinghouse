@@ -9,7 +9,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const hardened = require('../../lib/hardened-launch');
-const {mkdtemp} = require('../helpers/test-tmp');
+const {mkdtemp, forFile} = require('../helpers/test-tmp');
 const {whenHardened} = require('../helpers/hardened-node');
 const {testPort} = require('../helpers/test-env');
 const {stopServer, track} = require('../helpers/sandbox-server');
@@ -630,6 +630,7 @@ describe('sandbox 18: --hardened grant probe', function() {
   // A file the runtime only reads may not be inside a folder modules write
   // in (each by the kernel's real path, there or not)
   describe('read-only grants against write grants', () => {
+    const words = forFile(['ch-s18-words-'], {base: os.tmpdir()});
     const layout = () => {
       base = mkdtemp('ro-under-rw-');
       for (const d of ['install', 'modules', 'data', 'store', 'conf']) fs.mkdirSync(path.join(base, d));
@@ -645,7 +646,8 @@ describe('sandbox 18: --hardened grant probe', function() {
       return null;
     };
     const RO = [['deviceConfigPath', '--deviceConfigPath', 'devices', true], ['remoteCredentials', '--remoteCredentials', 'creds.json'],
-      ['moduleSettings', '--moduleSettings', 'ms.json'], ['modulePolicy', '--modulePolicy', 'policy.json'], ['authConfigPath', 'the auth file (--authConfigPath)', 'auth.json']];
+      ['moduleSettings', '--moduleSettings', 'ms.json'], ['modulePolicy', '--modulePolicy', 'policy.json'], ['authConfigPath', 'the auth file (--authConfigPath)', 'auth.json'],
+      ['localesPath', '--localesPath', 'locales', true]];
     const WRITE = [['modulePath', '--modulePath', 'modules'], ['moduleDataPath', '--moduleDataPath', 'data'], ['storePath', '--storePath', 'store']];
     for (const [, rwWhat, dir] of WRITE) {
       it(`refuses a read-only config inside ${rwWhat}, there or not: naming it`, () => {
@@ -660,6 +662,88 @@ describe('sandbox 18: --hardened grant probe', function() {
         }
       });
     }
+
+    it('--localesPath: granted to read, each language\'s file there at the start, never the folder; a folder modules write in may not be inside it', () => {
+      const {options, install} = layout();
+      const locales = path.join(base, 'conf', 'locales');
+      fs.mkdirSync(locales);
+      const reads = () => hardened.permissionFlags(Object.assign({}, options, {localesPath: locales}), install, base)
+        .filter((f) => f.startsWith('--allow-fs-read=')).map((f) => f.slice('--allow-fs-read='.length));
+      const words = path.join(locales, 'zh-CN.json');
+      assert.ok(!reads().some((r) => r === locales || r.startsWith(`${locales}${path.sep}`)), reads().join(' '));
+      fs.writeFileSync(words, '{}');
+      assert.deepStrictEqual(reads().filter((r) => r === locales || r.startsWith(`${locales}${path.sep}`)), [words]);
+      // (a link out of the folder: read as none, so not granted, nor where it leads)
+      if (process.platform !== 'win32') {
+        const elsewhere = path.join(base, 'conf', 'elsewhere.json');
+        fs.writeFileSync(elsewhere, '{}');
+        fs.rmSync(words);
+        fs.symlinkSync(elsewhere, words);
+        assert.ok(!reads().some((r) => r === elsewhere || r === words), reads().join(' '));
+        fs.rmSync(words);
+        fs.writeFileSync(words, '{}');
+      }
+      const flags = hardened.permissionFlags(Object.assign({}, options, {localesPath: locales}), install, base);
+      const writes = flags.filter((f) => f.startsWith('--allow-fs-write=')).map((f) => f.slice('--allow-fs-write='.length));
+      assert.ok(!writes.some((w) => locales === w || locales.startsWith(`${w}${path.sep}`)), writes.join(' '));
+      for (const [key, rwWhat] of [['moduleDataPath', '--moduleDataPath'], ['modulePath', '--modulePath'], ['storePath', '--storePath']]) {
+        const inner = path.join(locales, `in-${key}`);
+        fs.mkdirSync(inner);
+        const said = refusal(() => hardened.permissionFlags(Object.assign({}, options, {localesPath: locales, [key]: inner}), install, base));
+        assert.ok(said != null && said.includes(rwWhat) && said.includes(`is inside --localesPath, ${locales}`), `${rwWhat} in it: ${said}`);
+      }
+    });
+
+    it('--localesPath, under the flags --hardened sets: the words of the user\'s language are read, the folder given or through a link; without the grant, English', () => {
+      const {options, install} = layout();
+      const conf = path.join(base, 'conf');
+      // (outside the checkout, whose read the child is granted below)
+      const locales = words.mkdtemp('ch-s18-words-');
+      const settingsFile = path.join(conf, 'settings.json');
+      fs.writeFileSync(settingsFile, JSON.stringify({version: 1, values: {language: 'zh-CN'}}));
+      const locale = require('../../lib/locale');
+      const approve = require('../../lib/messages/forms')['runtime.form.approve'];
+      fs.writeFileSync(path.join(locales, 'zh-CN.json'), JSON.stringify({'runtime.form.approve': {en: locale.englishHash(approve), text: '\u4e2d'}}));
+      const root = fs.realpathSync.native(path.join(__dirname, '..', '..'));
+      const realpaths = require('../../lib/hardened-realpaths');
+      // (the real paths the flags were made by handed over on fd 3, as the relaunch hands them: lib/hardened-realpaths.js)
+      const shown = (o, from = locales, afterStart = () => {}) => {
+        const rec = realpaths.recorder(fs.realpathSync.native);
+        const flags = hardened.permissionFlags(Object.assign({}, options, o), install, base, rec.realpath).concat([`--allow-fs-read=${root}`]);
+        afterStart();
+        const handOver = path.join(base, 'hand-over.json');
+        fs.writeFileSync(handOver, realpaths.handOverText(rec.known(), {}));
+        const fd = fs.openSync(handOver, 'r');
+        let r;
+        try {
+          r = require('child_process').spawnSync(process.execPath, flags.concat(['-e',
+            `require(${JSON.stringify(path.join(root, 'lib', 'hardened-realpaths.js'))}).receive(); ` +
+            `process.stdout.write(JSON.stringify(require(${JSON.stringify(path.join(root, 'lib', 'locale.js'))}).formLines([[['runtime.form.approve']]], {settingsFile: ${JSON.stringify(settingsFile)}, localesPath: ${JSON.stringify(from)}})))`]),
+          {encoding: 'utf8', timeout: 20000, env: Object.assign({}, process.env, realpaths.childEnv()), stdio: ['ignore', 'pipe', 'pipe', fd]});
+        } finally {
+          fs.closeSync(fd);
+        }
+        assert.strictEqual(r.status, 0, r.stderr);
+        return JSON.parse(r.stdout);
+      };
+      assert.deepStrictEqual(shown({settingsFile, localesPath: locales}), ['\u4e2d']);
+      assert.deepStrictEqual(shown({settingsFile}), [approve]);
+      // (a language's file not there at the start: not granted, English)
+      const zh = path.join(locales, 'zh-CN.json');
+      const text = fs.readFileSync(zh);
+      fs.rmSync(zh);
+      assert.deepStrictEqual(shown({settingsFile, localesPath: locales}, locales, () => fs.writeFileSync(zh, text)), [approve]);
+      // (given through a link: read all the same, by the real path it leads to)
+      if (process.platform !== 'win32') {
+        const link = path.join(base, 'words-link');
+        fs.symlinkSync(locales, link);
+        assert.deepStrictEqual(shown({settingsFile, localesPath: link}, link), ['\u4e2d']);
+        // (and its file a link to another file in the folder)
+        fs.renameSync(zh, path.join(locales, 'zh.json'));
+        fs.symlinkSync('zh.json', zh);
+        assert.deepStrictEqual(shown({settingsFile, localesPath: link}, link), ['\u4e2d']);
+      }
+    });
 
     // every mode but off, --hardened or not: what framework.js asks
     for (const [, rwWhat, dir] of WRITE) {
@@ -1330,5 +1414,6 @@ describe('sandbox 18: --hardened grant probe', function() {
       assert.ok(r.out.includes('countinghouse cannot look for the links on ') ||
         r.out.includes(', so it can\'t be checked against the folders modules write in: the start is refused; start without Node\'s permission flags (--hardened sets them), or grant read on '), r.out);
     });
+    words.hooks();
   });
 });
