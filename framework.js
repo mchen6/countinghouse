@@ -159,6 +159,12 @@ if (options.trustProxy != null) {
     process.exit(2);
   }
 }
+// --moduleRegistry is removed (9.0.0): refused, never a start that serves no
+// modules
+if (options.moduleRegistryRemoved === true) {
+  console.error('--moduleRegistry is removed: give each module\'s folder with --loadModule <path> (MIGRATION.md, 9.0.0)');
+  process.exit(2);
+}
 // A cost that is not a finite number >= 0 would credit callers or serve
 // calls free (review M9).
 if (options.mcpToolCallCostInvalid != null) {
