@@ -135,7 +135,7 @@ describe('stdio 49: countinghouse_overview, spawned (B-firstrun)', function() {
   });
 
   it('--localesPath without --settingsFile, or given twice, is refused at the start (exit 2), never ignored', () => {
-    const start = (extra) => spawnSync(process.execPath, [path.join(ROOT, 'framework.js'), '--workerThread', '--store', 'local', '--storePath', path.join(home, 'store'), '--stdio',
+    const start = (extra) => spawnSync(process.execPath, [path.join(ROOT, 'framework.js'), '--workerThread', '--moduleSandbox', 'enforce', '--store', 'local', '--storePath', path.join(home, 'store'), '--stdio',
       ...extra], {encoding: 'utf8', timeout: 30000, input: ''});
     const alone = start(['--localesPath', path.join(home, 'locales')]);
     assert.strictEqual(alone.status, 2, alone.stderr);
