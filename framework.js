@@ -359,6 +359,28 @@ if (process.permission != null) {
     options.authConfigPath = handedSqliteStore.path;
   }
 }
+// --remoteCredentials and --modulePolicy: each one lib/config-files.js
+// places is placed once, here, by its folder's real path, and read there,
+// so what is read and what the file broker protects is one file; the
+// spelling given is kept protected too (configFilesGiven). Every other
+// spelling is read as given. A relaunched server takes its parent's places
+// (it may not look above its grants); a file that can't be placed stops the
+// start, as one that can't be read does.
+var configPlaced = null;
+try {
+  var handedConfigFiles = (process.permission != null && require('./lib/hardened-realpaths').received()) ? require('./lib/hardened-realpaths').configFiles() : null;
+  configPlaced = require('./lib/config-files').place(options, process.cwd(), {handed: handedConfigFiles});
+} catch (e) {
+  console.error(e.message);
+  process.exit(2);
+}
+options.configFilesGiven = {};
+Object.keys(configPlaced).forEach(function(k) { options.configFilesGiven[k] = options[k]; });
+Object.assign(options, configPlaced);
+// A reader's message names a placed file by the spelling given
+function spelledAsGiven(e) {
+  return require('./lib/config-files').asSpelled(e != null && typeof(e.message) === 'string' ? e.message : String(e), options);
+}
 // Under the permission model without that hand-over (node --permission by
 // hand, not --hardened): the links the install is reached through cannot be
 // looked for, and the start is refused rather than served without them
@@ -442,28 +464,6 @@ if (options.heldBackFile != null && options.settingsFile == null) {
   console.error('--heldBackFile is only with --settingsFile (ch-local start), where countinghouse_overview reads it (got ' +
     JSON.stringify(String(options.heldBackFile)) + ')');
   process.exit(2);
-}
-// --remoteCredentials and --modulePolicy: each one lib/config-files.js
-// places is placed once, here, by its folder's real path, and read there,
-// so what is read and what the file broker protects is one file; the
-// spelling given is kept protected too (configFilesGiven). Every other
-// spelling is read as given. A relaunched server takes its parent's places
-// (it may not look above its grants); a file that can't be placed stops the
-// start, as one that can't be read does.
-var configPlaced = null;
-try {
-  var handedConfigFiles = (process.permission != null && require('./lib/hardened-realpaths').received()) ? require('./lib/hardened-realpaths').configFiles() : null;
-  configPlaced = require('./lib/config-files').place(options, process.cwd(), {handed: handedConfigFiles});
-} catch (e) {
-  console.error(e.message);
-  process.exit(2);
-}
-options.configFilesGiven = {};
-Object.keys(configPlaced).forEach(function(k) { options.configFilesGiven[k] = options[k]; });
-Object.assign(options, configPlaced);
-// A reader's message names a placed file by the spelling given
-function spelledAsGiven(e) {
-  return require('./lib/config-files').asSpelled(e != null && typeof(e.message) === 'string' ? e.message : String(e), options);
 }
 // --remoteOriginMap moves where a credential goes, so it is honoured only
 // with COUNTINGHOUSE_ACCEPTANCE=1 in this process's own environment (which a

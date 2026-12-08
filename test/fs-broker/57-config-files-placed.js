@@ -63,8 +63,8 @@ describe('fs-broker 57: a config file the server reads is placed once, by its fo
         }
         try {
           const wrote = fsb == null ? null : await answer(fsb.broker.handle('writeFile', [path.join(l.x, file), 'y', 'w', 0o666]));
-          assert.deepStrictEqual({start, refused: said.filter((s) => s.startsWith(`refused ${l.x} (`)).length, wrote: wrote !== 'ok',
-            file: fs.readFileSync(path.join(l.x, file), 'utf8')}, {start: 'ok', refused: 1, wrote: true, file: before}, said.join('\n'));
+          assert.deepStrictEqual({start, refused: said.filter((s) => s.endsWith(`refused ${l.x} (overlaps countinghouse's ${path.join(l.x, file)})`)).length, wrote,
+            file: fs.readFileSync(path.join(l.x, file), 'utf8')}, {start: 'ok', refused: 1, wrote: 'EACCES', file: before}, said.join('\n'));
         } finally {
           if (fsb != null) await fsb.bridge.close().catch(() => {});
         }
@@ -78,10 +78,10 @@ describe('fs-broker 57: a config file the server reads is placed once, by its fo
       if (l == null) return;
       const {place} = require('../../lib/config-files');
       fs.mkdirSync(path.join(l.cfg, 'plain-sub'));
-      // (as framework.js keeps it: a path its name agrees with, read as given)
+      // (as framework.js keeps it: placed, with the spelling given)
       const given = {modulePolicy: `${l.cfg}/plain-sub/../policy.json`};
-      assert.deepStrictEqual(place(given, '/'), {});
-      const options = Object.assign({modulePath: l.mods, moduleDataPath: l.store, configFilesGiven: {}}, given);
+      const options = Object.assign({modulePath: l.mods, moduleDataPath: l.store, configFilesGiven: given}, given, place(given, '/'));
+      assert.strictEqual(options.modulePolicy, path.join(l.cfg, 'policy.json'));
       const said = [];
       let fsb = null;
       let start = 'ok';
@@ -93,15 +93,15 @@ describe('fs-broker 57: a config file the server reads is placed once, by its fo
       }
       try {
         const moved = fsb == null ? null : await answer(fsb.broker.handle('rename', [path.join(l.cfg, 'plain-sub'), path.join(l.cfg, 'moved')]));
-        assert.deepStrictEqual({start, refused: said.filter((s) => s.startsWith(`refused ${l.cfg} (`)).length, moved: moved !== 'ok',
-          sub: fs.statSync(path.join(l.cfg, 'plain-sub')).isDirectory()}, {start: 'ok', refused: 1, moved: true, sub: true}, said.join('\n'));
+        assert.deepStrictEqual({start, refused: said.filter((s) => s.endsWith(`refused ${l.cfg} (overlaps countinghouse's ${path.join(l.cfg, 'policy.json')})`)).length, moved,
+          sub: fs.statSync(path.join(l.cfg, 'plain-sub')).isDirectory()}, {start: 'ok', refused: 1, moved: mode === 'enforce' ? 'ENOENT' : 'EACCES', sub: true}, said.join('\n'));
       } finally {
         if (fsb != null) await fsb.bridge.close().catch(() => {});
       }
     });
   }
 
-  it('places a path whose real path differs from its real path by name; leaves other paths as given', function() {
+  it('places each config file spelling lib/config-files.js places; leaves other paths as given', function() {
     const l = layout(this);
     if (l == null) return;
     const {place} = require('../../lib/config-files');
@@ -110,7 +110,8 @@ describe('fs-broker 57: a config file the server reads is placed once, by its fo
     assert.deepStrictEqual(place({remoteCredentials: `${l.cfg}/to-sub/../creds.json`, modulePolicy: `${l.cfg}/to-sub/../policy.json`}, '/'),
       {remoteCredentials: path.join(l.x, 'creds.json'), modulePolicy: path.join(l.x, 'policy.json')});
     assert.deepStrictEqual(place({remoteCredentials: 'to-sub/../creds.json'}, l.cfg), {remoteCredentials: path.join(l.x, 'creds.json')});
-    assert.deepStrictEqual(place({remoteCredentials: `${l.cfg}/plain-sub/../creds.json`, modulePolicy: path.join(l.cfg, 'link-policy.json')}, '/'), {});
+    assert.deepStrictEqual(place({remoteCredentials: `${l.cfg}/plain-sub/../creds.json`, modulePolicy: path.join(l.cfg, 'link-policy.json')}, '/'),
+      {remoteCredentials: path.join(l.cfg, 'creds.json')});
     assert.deepStrictEqual(place({remoteCredentials: path.join(l.cfg, 'creds.json'), modulePolicy: 'policy.json'}, l.cfg), {});
     // (a spelling that ends in a separator, by its real path: a file's is refused, as the kernel refuses it)
     assert.throws(() => place({modulePolicy: `${l.cfg}/to-sub/../policy.json/`}, '/'), /ENOTDIR/);
@@ -173,6 +174,100 @@ describe('fs-broker 57: a config file the server reads is placed once, by its fo
     assert.deepStrictEqual(Object.keys(require('../../lib/module-policy').load(options.modulePolicy).modules), ['real']);
     const creds = require('../../lib/remote/credentials');
     assert.deepStrictEqual([...creds.loadFile(options.remoteCredentials).origins.get('https://example.invalid')], ['FAKE_TOKEN_REAL']);
+  });
+
+  it('a folder on the way, swapped for a link after the start, leads the reading nowhere else', function() {
+    const l = layout(this);
+    if (l == null) return;
+    const {place} = require('../../lib/config-files');
+    fs.mkdirSync(path.join(l.cfg, 'plain-sub'));
+    const given = {modulePolicy: `${l.cfg}/plain-sub/../policy.json`};
+    const options = Object.assign({configFilesGiven: given}, given, place(given, '/'));
+    fs.rmdirSync(path.join(l.cfg, 'plain-sub'));
+    fs.symlinkSync(path.join(l.x, 'sub'), path.join(l.cfg, 'plain-sub'));
+    assert.deepStrictEqual(Object.keys(require('../../lib/module-policy').load(options.modulePolicy).modules), ['by name']);
+  });
+
+  it('a link on the way to a placed file, in a folder modules write in, stops the start', function() {
+    const l = layout(this);
+    if (l == null) return;
+    const {place} = require('../../lib/config-files');
+    const {readOnlyInWriteFolders} = require('../../lib/hardened-launch');
+    fs.mkdirSync(l.store);
+    fs.symlinkSync(path.join(l.x, 'sub'), path.join(l.store, 'lnk'));
+    const given = {modulePolicy: `${l.store}/lnk/../policy.json`};
+    const options = Object.assign({modulePath: l.mods, moduleDataPath: l.store, configFilesGiven: given}, given, place(given, '/'));
+    assert.strictEqual(options.modulePolicy, path.join(l.x, 'policy.json'));
+    assert.strictEqual(readOnlyInWriteFolders(options, l.base, {hardened: false, underModel: false}),
+      `the module data folder (--moduleDataPath), ${l.store}, holds ${path.join(l.store, 'lnk')}, a link on the way to --modulePolicy (${given.modulePolicy}); ` +
+      'give --modulePolicy by a path that doesn\'t pass through the module data folder');
+  });
+
+  for (const mode of ['enforce', 'audit']) {
+    it(`(${mode}) a module can't declare a folder that holds a link on the way to a placed file`, async function() {
+      const l = layout(this);
+      if (l == null) return;
+      const {place} = require('../../lib/config-files');
+      // <base>/w/b/lnk leads into <base>/data/x
+      const b = path.join(l.base, 'w', 'b');
+      fs.mkdirSync(b, {recursive: true});
+      fs.mkdirSync(path.join(l.x, 'sub', 'deep'));
+      fs.symlinkSync(path.join(l.x, 'sub', 'deep'), path.join(b, 'lnk'));
+      const given = {modulePolicy: `${b}/lnk/../../policy.json`};
+      const options = Object.assign({modulePath: l.mods, moduleDataPath: l.store, configFilesGiven: given}, given, place(given, '/'));
+      assert.strictEqual(options.modulePolicy, path.join(l.x, 'policy.json'));
+      const said = [];
+      let fsb = null;
+      let start = 'ok';
+      try {
+        fsb = await createForWorker({name: 'y', mode, modulePath: path.join(l.mods, 'y'), declared: [{path: b, access: 'rw'}],
+          knownModules: [{name: 'y', root: path.join(l.mods, 'y')}], knownDataPath: l.store, options, report: (rule, text) => said.push(`${rule} ${text}`)});
+      } catch (e) {
+        start = (e && e.code) || String(e);
+      }
+      try {
+        const moved = fsb == null ? null : await answer(fsb.broker.handle('rename', [path.join(b, 'lnk'), path.join(b, 'moved')]));
+        assert.deepStrictEqual({start, refused: said.filter((s) => s.endsWith(`refused ${b} (holds ${path.join(b, 'lnk')}, on a path countinghouse runs through)`)).length, moved,
+          link: fs.readlinkSync(path.join(b, 'lnk'))}, {start: 'ok', refused: 1, moved: mode === 'enforce' ? 'ENOENT' : 'EACCES', link: path.join(l.x, 'sub', 'deep')}, said.join('\n'));
+      } finally {
+        if (fsb != null) await fsb.bridge.close().catch(() => {});
+      }
+    });
+  }
+
+  it('a broker made without a start refuses a file that can\'t be placed, in its reader\'s words', async function() {
+    const l = layout(this);
+    if (l == null) return;
+    const missing = `${l.cfg}/to-sub/../none/missing.json`;
+    let said = null;
+    try { require('../../lib/module-policy').load(missing); } catch (e) { said = e.message; }
+    const made = await createForWorker({name: 'y', mode: 'enforce', modulePath: path.join(l.mods, 'y'), declared: [],
+      knownModules: [{name: 'y', root: path.join(l.mods, 'y')}], knownDataPath: l.store, options: {modulePath: l.mods, moduleDataPath: l.store, modulePolicy: missing},
+      report: () => {}}).then((fsb) => fsb.bridge.close().catch(() => {}).then(() => 'made'), (e) => e.message);
+    assert.strictEqual(made, said);
+  });
+
+  it('a relaunched server takes its parent\'s places as they are, only under --hardened, for the spellings it was given and by the same last name', function() {
+    if (WIN) { this.skip(); return; }
+    const {place} = require('../../lib/config-files');
+    const given = {hardened: true, remoteCredentials: '/srv/a/l/../creds.json', modulePolicy: '/srv/conf/policy.json'};
+    assert.deepStrictEqual(place(given, '/', {handed: {remoteCredentials: '/srv/real/creds.json'}}), {remoteCredentials: '/srv/real/creds.json'});
+    const refused = (options, handed) => assert.throws(() => place(options, '/', {handed}), (e) => e instanceof Error && !(e instanceof assert.AssertionError), JSON.stringify({options, handed}));
+    refused(Object.assign({}, given, {hardened: false}), {remoteCredentials: '/srv/real/creds.json'});
+    refused(given, {remoteCredentials: '/srv/real/other.json'});
+    refused(given, {remoteCredentials: '/srv/real/creds.json', modulePolicy: '/srv/real/policy.json'});
+    refused(given, {});
+    assert.deepStrictEqual(place({hardened: true, modulePolicy: '/srv/conf/policy.json'}, '/', {handed: {}}), {});
+    // (a spelling placed by its whole real path, whose last name it doesn't keep)
+    assert.deepStrictEqual(place({hardened: true, modulePolicy: '/srv/a/l/..'}, '/', {handed: {modulePolicy: '/srv/real'}}), {modulePolicy: '/srv/real'});
+  });
+
+  it('a message names a placed file by the spelling given, as a whole path only', () => {
+    const {asSpelled} = require('../../lib/config-files');
+    const options = {modulePolicy: '/srv/x/policy.json', configFilesGiven: {modulePolicy: '/srv/cfg/l/../policy.json'}};
+    assert.strictEqual(asSpelled('--modulePolicy: cannot read /srv/x/policy.json: ENOENT', options), '--modulePolicy: cannot read /srv/cfg/l/../policy.json: ENOENT');
+    assert.strictEqual(asSpelled('refused /srv/x (overlaps countinghouse\'s /srv/x/policy.json)', options), 'refused /srv/x (overlaps countinghouse\'s /srv/cfg/l/../policy.json)');
+    for (const other of ['denied /srv/x/policy.json.bak', 'denied /srv/x/policy.json/extra', 'denied /mnt/srv/x/policy.json']) assert.strictEqual(asSpelled(other, options), other);
   });
 
   // <base>/data/x/policy.json is itself a link, to p1.json, repointed after

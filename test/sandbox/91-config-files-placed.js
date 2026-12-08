@@ -8,7 +8,8 @@
 // parent's places). A link changed after the start leads neither the policy
 // a reload reads nor the protection anywhere else. A policy the start didn't
 // place, swapped in through a link (a mounted config map's update), is read
-// anew by a reload.
+// anew by a reload. A link on the way to a placed file, in the module data
+// folder, stops the start.
 //
 // Ports 9890 (audit), 9891 (enforce), 9892 (enforce, --hardened), 9893
 // (enforce, a config map's swap), 9894 (a start refused).
@@ -31,6 +32,13 @@ const UNAPPROVED = 'but --modulePolicy approves none of it';
 const EFFECTIVE = 'module sandbox: deny-probe effective permissions ';
 const READ_BY = (token) => `module sandbox: deny-probe: env ${token} denied: a credentials allowance reads it`;
 const TOKENS = ['FAKE_TOKEN_REAL', 'FAKE_TOKEN_BY_NAME', 'FAKE_TOKEN_OTHER'];
+// what a write in the refused folder answers: the files the server reads,
+// and a file beside them
+const WROTE = {
+  'audit': {'creds.json': 'EACCES', 'policy.json': 'EACCES', 'beside.txt': 'EACCES'},
+  'enforce': {'creds.json': 'EACCES', 'policy.json': 'EACCES', 'beside.txt': 'ENOENT'},
+  'enforce, --hardened': {'creds.json': 'EACCES', 'policy.json': 'EACCES', 'beside.txt': 'ENOENT'}
+};
 function sawRead(output) {
   const effective = output.split('\n').filter((l) => l.includes(EFFECTIVE));
   return {loads: effective.length > 0, limit: effective.every((l) => /diskEntries\\?":4321\b/.test(l)), tokens: TOKENS.filter((t) => output.includes(READ_BY(t)))};
@@ -69,7 +77,7 @@ function world(tag) {
 
 describe('sandbox 91: a config file the server reads is placed once, by its folder\'s real path', function() {
   this.timeout(180000);
-  if (process.platform === 'win32') return;   // Windows takes ".." by name
+  if (process.platform === 'win32') return;   // (POSIX only)
 
   [['audit', testPort(9890), false], ['enforce', testPort(9891), false], ['enforce', testPort(9892), true]].forEach(([mode, port, hardened]) => {
     const label = `${mode}${hardened ? ', --hardened' : ''}`;
@@ -92,10 +100,13 @@ describe('sandbox 91: a config file the server reads is placed once, by its fold
       });
 
       it('the folder that holds the files the server reads is refused to the module: neither file can be written', async () => {
-        for (const f of ['creds.json', 'policy.json']) {
-          assert.strictEqual((await call('write', {path: path.join(w.x, f), content: 'planted'})).ok, false, f);
+        const codes = {};
+        for (const f of ['creds.json', 'policy.json', 'beside.txt']) {
+          codes[f] = (await call('write', {path: path.join(w.x, f), content: 'planted'})).code;
         }
-        assert.strictEqual((await call('write', {path: path.join(w.x, 'beside.txt'), content: 'x'})).ok, false);
+        const x = fs.realpathSync(w.x);
+        const refused = server.output.split('\n').filter((l) => l.includes(`module sandbox: ${NAME} file refused ${x} (overlaps countinghouse's ${x}${path.sep}`)).length > 0;
+        assert.deepStrictEqual({codes, refused}, {codes: WROTE[label], refused: true}, server.output.slice(-3000));
         assert.deepStrictEqual({creds: fs.readFileSync(path.join(w.x, 'creds.json'), 'utf8'), policy: fs.readFileSync(path.join(w.x, 'policy.json'), 'utf8')}, w.before);
         assert.ok(!fs.existsSync(path.join(w.x, 'beside.txt')));
       });
@@ -110,12 +121,15 @@ describe('sandbox 91: a config file the server reads is placed once, by its fold
       it('a link changed after the start: a reload still reads the policy placed at start, and the files placed then stay refused', async () => {
         fs.unlinkSync(path.join(w.cfg, 'to-sub'));
         fs.symlinkSync(path.join(w.other, 'sub'), path.join(w.cfg, 'to-sub'));
+        // (what the reload's load says, after what the start's said)
+        const mark = server.output.length;
         const reload = await post(port, KEY, '/reload-module', {path: w.fixture});
         assert.ok(reload.status < 300, JSON.stringify(reload.body));
+        for (const until = Date.now() + 10000; !server.output.slice(mark).includes(EFFECTIVE) && Date.now() < until;) await new Promise((r) => setTimeout(r, 100));
         if (!hardened) assert.deepStrictEqual(await call('write', {path: path.join(w.rw, 'again.txt'), content: 'x'}), {ok: true, code: null});
         if (mode === 'enforce') assert.ok(!server.output.includes(UNAPPROVED), server.output.slice(-2000));
-        assert.deepStrictEqual(sawRead(server.output), {loads: true, limit: true, tokens: ['FAKE_TOKEN_REAL']}, server.output.slice(-2000));
-        assert.strictEqual((await call('write', {path: path.join(w.x, 'creds.json'), content: 'planted'})).ok, false);
+        assert.deepStrictEqual(sawRead(server.output.slice(mark)), {loads: true, limit: true, tokens: ['FAKE_TOKEN_REAL']}, server.output.slice(-2000));
+        assert.strictEqual((await call('write', {path: path.join(w.x, 'creds.json'), content: 'planted'})).code, WROTE[label]['creds.json']);
         assert.deepStrictEqual({creds: fs.readFileSync(path.join(w.x, 'creds.json'), 'utf8'), policy: fs.readFileSync(path.join(w.x, 'policy.json'), 'utf8')}, w.before);
       });
     });
@@ -158,7 +172,7 @@ describe('sandbox 91: a config file the server reads is placed once, by its fold
     });
   });
 
-  describe('a placed file the server can\'t read', () => {
+  describe('a start refused', () => {
     const port = testPort(9894);
     after(() => stopOn(port));
     // (a start, detached and recorded as a server: stopped on every path)
@@ -179,11 +193,21 @@ describe('sandbox 91: a config file the server reads is placed once, by its fold
           make(path.join(w.x, file));
           const given = `${w.cfg}/to-sub/../${file}`;
           const r = await refusedStart(w, [flag, given]);
-          assert.deepStrictEqual({status: r.status, given: r.stderr.includes(flag) && r.stderr.includes(given), placed: r.stderr.includes(path.join(w.x, file))},
+          assert.deepStrictEqual({status: r.status, given: r.stderr.includes(flag) && r.stderr.includes(given), placed: r.stderr.includes(path.join(fs.realpathSync(w.x), file))},
             {status: 2, given: true, placed: false}, r.stderr);
         });
       }
     }
+    it('a link on the way to a placed file, in the module data folder: the start is refused, the link named', async () => {
+      const w = world('link-in-data');
+      const data = path.join(fs.realpathSync(w.base), 'module_data');
+      fs.mkdirSync(data);
+      fs.symlinkSync(path.join(w.x, 'sub'), path.join(data, 'lnk'));
+      const given = `${data}/lnk/../policy.json`;
+      const r = await refusedStart(w, ['--modulePolicy', given]);
+      assert.deepStrictEqual({status: r.status, said: r.stderr.includes(`holds ${path.join(data, 'lnk')}, a link on the way to --modulePolicy (${given})`)},
+        {status: 2, said: true}, r.stderr);
+    });
   });
 
   trees.hooks();
