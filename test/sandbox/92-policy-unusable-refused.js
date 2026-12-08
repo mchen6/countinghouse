@@ -20,7 +20,7 @@ const TOOL = 'needs_things_packservice_noop';
 const EXIT = 'needs_things_packservice_exit';
 const SVC = 'urn:countinghouse-test:serviceID:packService';
 const KEY = 'k';
-const PORTS = {off: 9900, audit: 9901, enforce: 9902};
+const PORTS = {off: 9900, audit: 9901, enforce: 9902, setting: 9903};
 const POLICY = {limits: {heapMb: 64}, modules: {[NAME]: {fs: [{path: '/var/log/myapp/one', access: 'r'}]}}};
 const DECLARED = {fs: [{path: '/var/log/myapp', access: 'r'}], limits: {heapMb: 512}};
 // (a value in the file that no answer may quote)
@@ -220,6 +220,46 @@ describe('sandbox 92: a module stays down while its --modulePolicy can\'t be use
     const r = await post(port, KEY, '/restart-module', {name: NAME});
     assert.strictEqual(r.status, 200, JSON.stringify(r));
     assert.ok(await answered(port), 'serving after the restart');
+  });
+
+  // a module whose required setting names a host only the policy grants:
+  // under enforce, while the policy can't be used, that host is not granted
+  const HOST_NAME = 'needs-host';
+  const HOST_TOOL = 'needs_host_packservice_noop';
+  const HOST = 'api.sb92.invalid';
+  it('enforce: a module whose setting needs a host the policy grants, restarted while the policy can\'t be used, is refused for the policy, not for its setting, and starts once the file can be used', async () => {
+    const w = world('enforce');
+    const dir = path.join(w.mods, HOST_NAME);
+    fs.mkdirSync(path.join(dir, 'handlers', 'packService'), {recursive: true});
+    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({name: HOST_NAME, version: '1.0.0', license: 'Apache-2.0',
+      countinghouse: {permissions: {net: [{host: HOST}]}, settings: {api: {type: 'string', format: 'hostname', required: true}}}}));
+    const action = {name: 'noop', description: 'answers', input: {schema: '/packService/noop/input'}, output: {schema: '/packService/noop/output'}};
+    fs.writeFileSync(path.join(dir, 'api.json'), JSON.stringify({device: {friendlyName: HOST_NAME, manufacturer: 'countinghouse-test', modelDescription: HOST_NAME,
+      serviceList: {[SVC]: {actionList: [action]}}}}));
+    fs.writeFileSync(path.join(dir, 'schema.json'), JSON.stringify({$schema: 'https://json-schema.org/draft/2020-12/schema', $id: '#/', type: 'object',
+      packService: {noop: {input: {type: 'object'}, output: {type: 'object'}}}}));
+    fs.writeFileSync(path.join(dir, 'handlers', 'packService', 'noop.js'), 'module.exports = async () => ({output: {answered: true}});\n');
+    const policy = JSON.stringify({modules: {[HOST_NAME]: {approve: 'as-declared'}}});
+    fs.writeFileSync(w.file, policy);
+    const settings = path.join(w.base, 'conf', 'module-settings.json');
+    fs.writeFileSync(settings, JSON.stringify({[HOST_NAME]: {api: HOST}}));
+    const port = testPort(PORTS.setting);
+    server = await startServer(port, ['--workerThread', '--moduleSandbox', 'enforce', '--debug', '--debugKey', KEY,
+      '--store', 'local', '--storePath', path.join(w.base, 'store'), '--modulePath', w.mods, '--moduleDataPath', path.join(w.base, 'data'),
+      '--modulePolicy', w.file, '--moduleSettings', settings, '--loadModule', dir]);
+    const serving = async () => {
+      const r = await mcpCall(port, KEY, HOST_TOOL, {}, {allowUnknownTool: true});
+      const out = (r != null && r.structuredContent != null) ? r.structuredContent : r;
+      return out != null && out.answered === true;
+    };
+    assert.ok(await serving(), 'serving at the start');
+    fs.unlinkSync(w.file);
+    const r = await post(port, KEY, '/restart-module', {name: HOST_NAME});
+    assert.strictEqual(r.body && r.body.code, 'MODULE_POLICY_UNUSABLE', JSON.stringify(r));
+    assert.ok(r.body.message.startsWith(`Module load failed: ${HOST_NAME} ${reasonOf(w.file, 'can\'t be read (ENOENT)')}`), r.body.message);
+    assert.ok(!(await serving()), 'down while the file can\'t be used');
+    fs.writeFileSync(w.file, policy);
+    await until(serving, 90000, 'serving once the file can be used');
   });
 
   for (const mode of MODES) {
