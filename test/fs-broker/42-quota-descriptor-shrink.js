@@ -1088,7 +1088,7 @@ describe('fs-broker 42: a descriptor gives back only what is still counted', fun
       } finally { await t.done(); }
     });
 
-    it(`a file with no file id (ino 0, as on a volume without them) has no base: a cut beside gives nothing back, over (${mode})`, async () => {
+    for (const [ino, said] of [[0n, 'ino 0, as on a volume without them'], [-1n, 'an id of all ones, as a stat reads -1']]) it(`a file with no file id (${said}) has no base: a cut beside gives nothing back, over (${mode})`, async () => {
       const t = await setup(mode);
       try {
         await t.h('writeFile', ['/data/keep', Buffer.alloc(700), 'w', 0o666]);
@@ -1096,13 +1096,13 @@ describe('fs-broker 42: a descriptor gives back only what is still counted', fun
         const fa = await t.h('open', ['/data/a', 'a']);
         const fb = await t.h('open', ['/data/a', 'r+']);
         // (both descriptors as on such a volume: their identity, and every
-        // status their FileHandles answer, ino 0)
+        // status their FileHandles answer, that ino)
         for (const fd of [fa, fb]) {
           const e = t.broker.fds.get(fd);
-          e.key = e.key.replace(/:[0-9]+$/, ':0');
+          e.key = e.key.replace(/:[0-9]+$/, `:${ino}`);
           const fh = e.fh;
           const stat = fh.stat;
-          fh.stat = async function(...sa) { const st = await stat.apply(fh, sa); st.ino = typeof st.ino === 'bigint' ? 0n : 0; return st; };
+          fh.stat = async function(...sa) { const st = await stat.apply(fh, sa); st.ino = typeof st.ino === 'bigint' ? ino : Number(ino); return st; };
         }
         const gate = held(t.broker.fds.get(fa).fh, 'write');
         const w = t.h('write', [fa, Buffer.alloc(100), null]);
