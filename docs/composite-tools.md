@@ -349,13 +349,6 @@ node -e "var f='auth.json',fs=require('fs');
   fs.writeFileSync(f, JSON.stringify(c,null,2));"
 ```
 
-With `--authProvider sqlite`, the same binding is a CLI command:
-
-```sh
-printf '%s\n' composite-demo-internal | node bin/countinghouse-auth-sqlite.js --dbPath auth.sqlite3 bind-module composite-demo
-node bin/countinghouse-auth-sqlite.js --dbPath auth.sqlite3 unbind-module composite-demo   # removes it
-```
-
 Under `--debug` with no auth file (the file provider with no
 `--authConfigPath` and no `COUNTINGHOUSE_API_KEY`: single-tenant, admin), a
 declaring module that no identity runs is bound to the debug key instead

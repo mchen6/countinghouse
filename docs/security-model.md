@@ -1121,8 +1121,8 @@ files with the runtime stopped.
 `--moduleDataPath` and the configured config files (and, while `--redisUrl`
 is a Unix socket, that socket's file, by the path given and the path it
 resolves to), and write access to
-`--modulePath`, `--moduleDataPath`, `--storePath` under `--store local` (read
-too), and the SQLite auth directory. With `--settingsFile`, the settings
+`--modulePath`, `--moduleDataPath` and `--storePath` under `--store local`
+(read too). With `--settingsFile`, the settings
 file's folder is granted read and write too, where the settings tool writes
 beside the file, but only when it is a folder of the file's own (a file in
 the store needs nothing more): a start is refused when that folder is a file
@@ -1147,7 +1147,6 @@ one of those files, or is inside the device config folder, compared by real
 path and by the identity of each folder on the way to it.
 The server then writes the file through that real path,
 and a file in the store through the store's own `--storePath` spelling.
-With `--authProvider sqlite`, the database's folder is granted read and write, where SQLite writes its journals, and is held to the settings file's folder's refusals: a start is refused when it is or holds your home folder, countinghouse's installation, a module folder or the store, is inside countinghouse's code, or holds a link. A folder inside a module folder is granted, as the settings file's is: in every mode but off, the broker refuses the database's files to modules.
 This applies to the whole process, **main thread included**, so it limits what
 any module can reach on the host even under `audit`, but cannot separate a
 module from countinghouse's own data in the directories the process may
@@ -1177,9 +1176,7 @@ thread the sandbox doesn't hold, and its file calls go through the file
 broker, which makes no link that leads outside the module's own folders.
 Under `audit` with `--hardened`, a module reads outside its own folders
 only countinghouse's installation and the code it depends on, without the
-installation's secrets, and, with the sqlite auth store, the other files
-in that store's folder (by default the folder the server was started
-from). The file broker refuses other modules' folders, the module data
+installation's secrets. The file broker refuses other modules' folders, the module data
 folder, and the server's stores and configuration, in `audit` as in
 `enforce`. Node's permission model refuses anything else (a read
 there answers `ENOENT`, as a path outside does under `enforce`), and that
@@ -1993,8 +1990,7 @@ and every one is bounded.
   every call, so within those 5 s a revoked grant's tool gets the auth
   refusal (which tells it from a name never registered), and a new grant's
   answers "unknown tool". A reload of the auth config ends that window at
-  once for the file provider; the sqlite provider has no change signal, so
-  for it the 5 s is the bound. The CouchDB provider keeps its own cache of
+  once. The CouchDB provider keeps its own cache of
   the users it has looked up (at most 4096, the least recently used
   dropped), which never expires on its own: a change made in CouchDB is seen
   after `POST /reload-auth`, which empties it, or a restart. The cost: a key not in
@@ -2262,19 +2258,13 @@ profile: [deployment.md](deployment.md) gives the posture, a reference setup,
 and the short list of what the in-process sandbox cannot give.
 
 - **API keys are held in the clear by the auth stores and in the main
-  thread's memory.** The auth stores keep keys as they are: `auth.json`, the
-  sqlite database and the CouchDB documents. So protect them as secrets. The
+  thread's memory.** The auth stores keep keys as they are: `auth.json` and
+  the CouchDB documents. So protect them as secrets. The
   runtime enforces what it can check on the files it reads: it reads
   `auth.json` only when the file is its own user's, a regular file under one
   name, never a link, and owner-only (mode `0600`; on Windows an ACL that
-  lets only that user read it). The sqlite database is checked the same way
-  before it is opened, together with its side files (`-journal`, `-wal`,
-  `-shm`) and, on Linux and macOS, its directory and every directory above
-  it, which no other user may write in: SQLite plays back a journal it finds
-  there. On Windows its folder is not checked. The runtime creates both stores so.
-  Anything else refuses the start, naming the fix. Under `--hardened` on
-  Windows the sqlite store is refused at every start, as its ACL can't be
-  checked there. A reload of an `auth.json` that is this user's own but
+  lets only that user read it). The runtime creates it so.
+  Anything else refuses the start, naming the fix. A reload of an `auth.json` that is this user's own but
   others may only read applies only what tightens; one that others may
   have written (no access list, a grant that writes, or an access list
   that can't be read) is refused. The exception is --hardened on Windows,
@@ -2619,9 +2609,9 @@ and the short list of what the in-process sandbox cannot give.
   symlink inside `--modulePath` that points elsewhere is readable, and write
   access covers all of `--modulePath` and `--moduleDataPath` (including other
   modules' directories and the module registry database). `--allow-addons`
-  is added only for the SQLite auth provider, or for `--moduleRegistry` with
-  no `--loadModule` (the module registry database uses `sqlite3`); a start
-  with neither gets no native addons at all. It puts native code in
+  is added only for `--moduleRegistry` with no `--loadModule` (the module
+  registry database uses `sqlite3`); a start without it gets no native
+  addons at all. It puts native code in
   the **main thread** outside the permission model. It does not cover
   Node 26's `node:ffi`: under `--permission`, `ffi.dlopen` needs its own
   `--allow-ffi`, which `--hardened` never passes, so on Node 26 FFI is refused
@@ -2670,13 +2660,6 @@ and the short list of what the in-process sandbox cannot give.
   config folder or the `--remoteCredentials`, `--moduleSettings` or
   `--modulePolicy` file, and module code given with `--modulesRoot`, and
   the session directory, can't be used with `--hardened`.
-  Likewise, under `--hardened` with `--authProvider sqlite`, a key
-  database's folder that also holds the `--remoteCredentials` file, a
-  module-settings or module-policy file, or the device config is granted
-  write too, so the server can rewrite what it holds. The defaults put
-  the database (`auth.sqlite3`) in the working folder and the device
-  config (`config/devices`) inside it: keep the database in a folder apart
-  from them (`--authConfigPath`).
 - **Resource limits can misfire.** When the main thread's own check runs
   late (a long synchronous task, or a paused VM), it restarts the clock
   instead of blaming the worker. A main thread that is busy without
@@ -3086,7 +3069,7 @@ these are the checks that predate them and still apply:
     endpoint in every spelling (layer 1 above), except by the routes listed
     there. Under `off` nothing does.
 - **Per-apiKey device authorization** (`AuthProvider`, `lib/auth/` — see
-  [`design-decisions.md`](design-decisions.md#authprovider-three-pluggable-backends-one-narrow-interface)
+  [`design-decisions.md`](design-decisions.md#authprovider-pluggable-backends-one-narrow-interface)
   for why it's split into three backends, and
   [`authentication.md`](authentication.md) for how to configure each one).
   Every entry path in `docs/cross-cutting-matrix.md`'s table
@@ -3094,9 +3077,9 @@ these are the checks that predate them and still apply:
   the target `deviceID` (`USER_HAS_NO_DEVICE`; a REST device route answers
   it as it answers a device that isn't there or isn't listed, one
   `MODULE_NOT_LISTED` 404, so no caller can probe which modules exist), via
-  one of three pluggable
-  backends: `FileAuthProvider` (default, a JSON file), `SqliteAuthProvider`,
-  or `CouchDBAuthProvider` (needs a real CouchDB instance, `nano` no
+  one of two pluggable
+  backends: `FileAuthProvider` (default, a JSON file) or
+  `CouchDBAuthProvider` (needs a real CouchDB instance, `nano` no
   longer a hard dependency). This is caller-identity authorization, not
   module sandboxing — it constrains which apiKey can invoke which device's
   actions, not what a loaded module's own code can do once its handler
@@ -3119,8 +3102,8 @@ these are the checks that predate them and still apply:
     channel's callee doesn't host (`PEER_NOT_GRANTED`).
     A call is checked against the identity its calling module runs as at
     that call. A module can move to another identity while its channel stays
-    open, through a reloaded change to `auth.json` or `bind-module` with
-    `--authProvider sqlite`, either taking effect at the next module load.
+    open, through a reloaded change to `auth.json`, taking effect at the
+    next module load.
     Its next call then runs that identity's `userAuth`, and is refused if
     that identity is not granted the device: `PEER_NOT_GRANTED`, or
     `SYSTEM_ERROR_USERDB_NA` when the check can't be confirmed.

@@ -39,8 +39,7 @@ describe('sandbox 78: --hardened refuses a granted path that holds a *', functio
       [{deviceConfigPath: '/dev*ices'}, '--deviceConfigPath', r('/dev*ices')],
       [{modulePolicy: '/p*/policy.json'}, '--modulePolicy', r('/p*/policy.json')],
       [{moduleSettings: '/s*/settings.json'}, '--moduleSettings', r('/s*/settings.json')],
-      [{remoteCredentials: '/c*/creds.json'}, '--remoteCredentials', r('/c*/creds.json')],
-      [{authProvider: 'sqlite', authConfigPath: '/q*/auth.sqlite3'}, 'the sqlite auth database\'s folder (--authConfigPath)', r('/q*')]
+      [{remoteCredentials: '/c*/creds.json'}, '--remoteCredentials', r('/c*/creds.json')]
     ];
     for (const [given, what, p] of rows) {
       const said = refusalOf(() => hardened.permissionFlags(Object.assign({}, base, given), '/install', '/'));

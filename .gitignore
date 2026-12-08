@@ -31,9 +31,10 @@ nohup.out
 .c9revisions/
 .vscode/
 
-# FileAuthProvider/SqliteAuthProvider default config -- may contain real
-# API keys (or the auto-generated demo key), never meant to be committed.
-# See lib/auth/ and README.md's Authentication section.
+# FileAuthProvider's default config -- may contain real API keys (or the
+# auto-generated demo key), never meant to be committed. See lib/auth/ and
+# README.md's Authentication section. auth.sqlite3 is the key store of the
+# sqlite provider removed in 9.0.0, which an older checkout may still hold.
 /auth.json
 /auth.sqlite3
 
