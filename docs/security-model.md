@@ -1041,9 +1041,10 @@ thread, in every mode. Under `off` a module's output goes to the process's
 streams as before, unbounded.
 
 **Uninstall.** `POST /uninstall-module {name, keepData}` (admin key) deletes
-the module's keys and `<moduleDataPath>/<name>` unless `keepData`,
-never following links. It refuses while the module is loaded, restarting or
-suspended, and never removes the module's code under `--modulePath`.
+the module's keys and `<moduleDataPath>/<name>`, never following links; with
+`keepData` it keeps both, and forgets only the module's last settings. It
+refuses while the module is loaded, restarting or suspended, and never
+removes the module's code under `--modulePath`.
 Unload, restart and reload never delete data.
 
 **Only what the runtime made is deleted.** Every recursive delete the

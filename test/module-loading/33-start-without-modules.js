@@ -16,14 +16,13 @@ const {testPort, redisArgs} = require('../helpers/test-env');
 
 describe('module-loading 33: a start with no --loadModule', function() {
   this.timeout(120000);
-  const homes = [];
   let io = null;
   afterEach(async () => {
     if (io != null && io.child.exitCode == null) { io.child.kill(); await io.exited; }
     io = null;
   });
-  after(() => { for (const h of homes) fs.rmSync(h, {recursive: true, force: true}); });
-  const home = () => { const h = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-ml-33-')); homes.push(h); fs.mkdirSync(path.join(h, 'modules')); return h; };
+  const tmp = require('../helpers/test-tmp').forFile(['ch-ml-33-'], {base: os.tmpdir()});
+  const home = () => { const h = tmp.mkdtemp('ch-ml-33-'); fs.mkdirSync(path.join(h, 'modules')); return h; };
   const base = (h) => ['--workerThread', '--store', 'local', '--storePath', path.join(h, 'store'), '--modulePath', path.join(h, 'modules'),
     '--moduleDataPath', path.join(h, 'module_data')];
 
@@ -68,4 +67,6 @@ describe('module-loading 33: a start with no --loadModule', function() {
     assert.ok(!flags({}).includes('--allow-addons'), 'a start with no --loadModule');
     assert.ok(!flags({localModulePath: '/m/x'}).includes('--allow-addons'), 'a start with --loadModule');
   });
+
+  tmp.hooks();
 });
