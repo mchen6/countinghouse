@@ -34,7 +34,6 @@ new port adds its row here in the same PR, so the next allocation is a diff.
 | 9860–9869 | B (2026-12-04): fs-broker 46 (9860), fs-broker 47 (9861–9862), sandbox 78 (9863) |
 | 9870–9879 | A (2026-12-05): sandbox 82 (9870–9875) |
 | 9880–9889 | free (auth 71 removed with the sqlite provider) |
-| 9880–9889 | A (2026-12-06): auth 71 (9880–9886) |
 | 9890–9899 | C (2026-12-07): sandbox 91 (9890–9894) |
 | 9895 | C (2026-12-07): sandbox 10 |
 | 10840–10849 | C: run-local with CH_TEST_PORT_BASE=10840, its servers and its private Redis (10849) (2026-11-16) |
