@@ -19,7 +19,7 @@ const LIB = path.join(ROOT, 'lib', 'hardened-realpaths');
 // fd 3 as the relaunch does, and the install's links with it (undefined:
 // none handed). It prints what the expression `ask` gives, with r the
 // library, read once its output has closed.
-function childGives(grants, known, links, ask, ceiling, settingsFile) {
+function childGives(grants, known, links, ask, ceiling, settingsFile, configFiles) {
   return new Promise((resolve, reject) => {
     const code = `const r = require(${JSON.stringify(LIB)}); r.receive(); process.stdout.write(JSON.stringify(${ask}));`;
     // (the relaunch's own grants for reading the hand-over)
@@ -31,7 +31,7 @@ function childGives(grants, known, links, ask, ceiling, settingsFile) {
     child.stdout.on('data', (c) => { out += c; });
     child.stderr.on('data', (c) => { err += c; });
     child.on('close', () => { try { resolve(JSON.parse(out)); } catch (e) { reject(new Error(`the child printed ${JSON.stringify(out)}; stderr: ${err.slice(-2000)}`)); } });
-    realpaths.send(child, known, links, ceiling, settingsFile);
+    realpaths.send(child, known, links, ceiling, settingsFile, configFiles);
   });
 }
 
@@ -305,5 +305,17 @@ describe('sandbox 19: --hardened precomputed real paths', function() {
     assert.strictEqual(await childGives([], {}, {}, ask, undefined, file), file);
     assert.strictEqual(await childGives([], {}, {}, ask, undefined, undefined), 'none');
     assert.strictEqual(await childGives([], {}, {}, ask, undefined, path.join('conf', 'settings.json')), 'none');
+  });
+
+  // --remoteCredentials and --modulePolicy as the parent placed them
+  // (lib/config-files.js): each an absolute path; any other is none.
+  it('the config files\' places travel on fd 3; one not absolute, or not a path, is none', async () => {
+    const ask = `(r.configFiles() === undefined ? 'none' : r.configFiles())`;
+    const at = path.join(path.parse(process.cwd()).root, 'srv', 'conf');
+    assert.deepStrictEqual(await childGives([], {}, {}, ask, undefined, undefined,
+      {modulePolicy: path.join(at, 'policy.json'), remoteCredentials: path.join('conf', 'creds.json'), other: path.join(at, 'other.json')}), {modulePolicy: path.join(at, 'policy.json')});
+    assert.deepStrictEqual(await childGives([], {}, {}, ask, undefined, undefined, {remoteCredentials: 5, modulePolicy: [path.join(at, 'policy.json')]}), {});
+    assert.deepStrictEqual(await childGives([], {}, {}, ask, undefined, undefined, [path.join(at, 'policy.json')]), {});
+    assert.deepStrictEqual(await childGives([], {}, {}, ask, undefined, undefined, undefined), {});
   });
 });

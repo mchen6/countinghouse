@@ -28,10 +28,13 @@ function remove(dir) {
 // they are registered, so the describe's own after() (a server stopped, a
 // module unregistered) runs before its trees go. base: under test/.tmp (the
 // default), or os.tmpdir() for a module a runtime loads, whose place outside
-// the runtime's own tree matters (its resolution, the sandbox's code root).
+// the runtime's own tree matters (its resolution, the sandbox's code root),
+// or another base outside it, whose leftovers are pinned there too.
 function forFile(prefixes, {base = BASE} = {}) {
   const made = [];
-  const inTmpdir = () => fs.readdirSync(os.tmpdir()).filter((e) => prefixes.some((p) => e.startsWith(p))).length;
+  const places = [...new Set([os.tmpdir(), base])].filter((p) => p !== BASE);
+  const count = (place) => { try { return fs.readdirSync(place).filter((e) => prefixes.some((p) => e.startsWith(p))).length; } catch (e) { if (e.code === 'ENOENT') return 0; throw e; } };
+  const inTmpdir = () => places.reduce((n, place) => n + count(place), 0);
   let at = null;
   return {
     mkdtemp(prefix) {
@@ -51,7 +54,7 @@ function forFile(prefixes, {base = BASE} = {}) {
         at = now;
         // (never more than before: a tree a describe's own before() made
         // under os.tmpdir() is in the count taken, and gone now)
-        assert.ok(now <= was, `this file left a ${prefixes.join(' or ')} directory in ${os.tmpdir()} (${was} before, ${now} after)`);
+        assert.ok(now <= was, `this file left a ${prefixes.join(' or ')} directory in ${places.join(' or ')} (${was} before, ${now} after)`);
       });
     }
   };

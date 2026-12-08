@@ -368,6 +368,28 @@ if (process.permission != null) {
     options.settingsFile = handedSettingsFile;
   }
 }
+// --remoteCredentials and --modulePolicy: each one lib/config-files.js
+// places is placed once, here, by its folder's real path, and read there,
+// so what is read and what the file broker protects is one file; the
+// spelling given is kept protected too (configFilesGiven). Every other
+// spelling is read as given. A relaunched server takes its parent's places
+// (it may not look above its grants); a file that can't be placed stops the
+// start, as one that can't be read does.
+var configPlaced = null;
+try {
+  var handedConfigFiles = (process.permission != null && require('./lib/hardened-realpaths').received()) ? require('./lib/hardened-realpaths').configFiles() : null;
+  configPlaced = require('./lib/config-files').place(options, process.cwd(), {handed: handedConfigFiles});
+} catch (e) {
+  console.error(e.message);
+  process.exit(2);
+}
+options.configFilesGiven = {};
+Object.keys(configPlaced).forEach(function(k) { options.configFilesGiven[k] = options[k]; });
+Object.assign(options, configPlaced);
+// A reader's message names a placed file by the spelling given
+function spelledAsGiven(e) {
+  return require('./lib/config-files').asSpelled(e != null && typeof(e.message) === 'string' ? e.message : String(e), options);
+}
 // Under the permission model without that hand-over (node --permission by
 // hand, not --hardened): the links the install is reached through cannot be
 // looked for, and the start is refused rather than served without them
@@ -488,7 +510,7 @@ if (options.remoteCredentials != null || process.argv.some((a) => a === '--remot
       throw new Error('--remoteCredentials: a version 1 file is not taken with --controlChannel; it is version 2 (ch-local writes it)');
     }
   } catch (e) {
-    console.error(e.message);
+    console.error(spelledAsGiven(e));
     process.exit(2);
   }
 }
@@ -639,7 +661,7 @@ if (options.hardened === true && process.permission == null) {
   // the settings file by the spelling of the folder granted: the link walk
   // handed over (relaunch, fs-broker serverLinkPlaces) and the server use it
   if (hardenedGranted.settingsFile != null) options.settingsFile = hardenedGranted.settingsFile;
-  hardenedLaunch.relaunch(hardenedFlags, realpathRecorder.known(), handedCeiling, hardenedGranted.settingsFile);
+  hardenedLaunch.relaunch(hardenedFlags, realpathRecorder.known(), handedCeiling, hardenedGranted.settingsFile, configPlaced);
   // (a refusal only the child can make comes after it: the parent can't know it)
   if (startNotice != null) console.error(startNotice);
   // (this process's top level ends here: it waits for the server it started,
@@ -733,7 +755,7 @@ if (options.modulePolicy != null) {
   try {
     require('./lib/module-policy').load(options.modulePolicy);
   } catch (e) {
-    console.error(e.message);
+    console.error(spelledAsGiven(e));
     process.exit(2);
   }
 }
