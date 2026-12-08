@@ -1116,12 +1116,13 @@ describe('sandbox 18: --hardened grant probe', function() {
     });
 
     // A start, detached and its group killed on every path (a start past the
-    // check would serve). -> {status, out}: status the exit code; 'past the
-    // check' once `past` shows in its output; a string past 20 s.
-    const startOf = (args, {cwd = base, nodeFlags = [], past = null, port = 9653} = {}) => new Promise((resolve) => {
+    // check would serve), its sandbox mode named. -> {status, out}: status
+    // the exit code; 'past the check' once `past` shows in its output; a
+    // string past 20 s.
+    const startOf = (mode, args, {cwd = base, nodeFlags = [], past = null} = {}) => new Promise((resolve) => {
       const child = require('child_process').spawn(process.execPath, nodeFlags.concat([path.join(__dirname, '..', '..', 'framework.js'),
-        '--port', String(testPort(port))], args), {cwd, detached: true, stdio: ['ignore', 'pipe', 'pipe']});
-      track(child, testPort(port));
+        '--moduleSandbox', mode, '--port', String(testPort(9653))], args), {cwd, detached: true, stdio: ['ignore', 'pipe', 'pipe']});
+      track(child, testPort(9653));
       const r = {out: ''};
       let timer = null;
       const done = (status) => { if (r.status !== undefined) return; r.status = status; clearTimeout(timer); stopServer(child); resolve(r); };
@@ -1139,12 +1140,12 @@ describe('sandbox 18: --hardened grant probe', function() {
       this.timeout(90000);
       const {options} = layout();
       const policy = path.join(options.modulePath, 'policy.json');
-      const off = placed(options, policy).concat(['--moduleSandbox', 'off']);
-      const plain = await startOf(off, {past: 'module sandbox: off (--moduleSandbox off)'});
+      const off = placed(options, policy);
+      const plain = await startOf('off', off, {past: 'module sandbox: off (--moduleSandbox off)'});
       assert.strictEqual(plain.status, 'past the check', plain.out);
       const line = `--hardened: the module folder (--modulePath), ${options.modulePath}, holds --modulePolicy, ${policy}; move --modulePolicy out of the module folder`;
       for (const nodeFlags of [[], BY_HAND]) {
-        const r = await startOf(off.concat(['--hardened']), {nodeFlags});
+        const r = await startOf('off', off.concat(['--hardened']), {nodeFlags});
         assert.strictEqual(r.status, 2, `${nodeFlags.join(' ')}: ${r.out}`);
         assert.ok(r.out.includes(line), `${nodeFlags.join(' ')}: ${r.out}`);
       }
@@ -1157,7 +1158,7 @@ describe('sandbox 18: --hardened grant probe', function() {
       const line = `--hardened: the module data folder (--moduleDataPath), ${options.moduleDataPath}, holds --modulePolicy, ${policy}; move --modulePolicy out of the module data folder`;
       for (const mode of ['enforce', 'audit']) {
         for (const nodeFlags of [[], BY_HAND]) {
-          const r = await startOf(placed(options, policy).concat(['--moduleSandbox', mode, '--hardened']), {nodeFlags});
+          const r = await startOf(mode, placed(options, policy).concat(['--hardened']), {nodeFlags});
           assert.strictEqual(r.status, 2, `${mode} ${nodeFlags.join(' ')}: ${r.out}`);
           assert.ok(r.out.includes(line), `${mode} ${nodeFlags.join(' ')}: ${r.out}`);
         }
@@ -1168,7 +1169,7 @@ describe('sandbox 18: --hardened grant probe', function() {
       this.timeout(45000);
       const {options} = layout();
       const data = options.moduleDataPath;
-      const r = await startOf(['--workerThread', '--moduleSandbox', 'enforce', '--store', 'local', '--storePath', options.storePath,
+      const r = await startOf('enforce', ['--workerThread', '--store', 'local', '--storePath', options.storePath,
         '--modulePath', options.modulePath, '--moduleDataPath', data, '--deviceConfigPath', options.deviceConfigPath], {cwd: data});
       assert.strictEqual(r.status, 2, r.out);
       assert.ok(r.out.includes(`the module data folder (--moduleDataPath), ${data}, holds the auth file (auth.json in the working folder; --authConfigPath moves it), ${path.join(data, 'auth.json')}; move the auth file out of the module data folder`), r.out);
@@ -1185,7 +1186,7 @@ describe('sandbox 18: --hardened grant probe', function() {
     it('by hand under the permission model with narrow grants, a --hardened start exits 2 before it serves', async function() {
       this.timeout(45000);
       const {options} = layout();
-      const r = await startOf(placed(options, path.join(base, 'conf', 'policy.json')).concat(['--moduleSandbox', 'enforce', '--hardened']),
+      const r = await startOf('enforce', placed(options, path.join(base, 'conf', 'policy.json')).concat(['--hardened']),
         {nodeFlags: narrow([top], [options.modulePath, options.moduleDataPath, options.storePath]), past: READY_LINE});
       assert.strictEqual(r.status, 2, r.out);
       assert.ok(!r.out.includes(READY_LINE), r.out);
