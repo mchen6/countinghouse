@@ -95,7 +95,7 @@ describe('sandbox 10: a --hardened start on a Node it refuses', function() {
     const code = await new Promise((resolve, reject) => {
       const bound = setTimeout(() => { stopGroup(); reject(new Error(`still running after 15 s: ${stderr}`)); }, 15000);
       child.on('error', (e) => { clearTimeout(bound); stopGroup(); reject(e); });
-      child.on('exit', (status) => { clearTimeout(bound); resolve(status); });
+      child.on('close', (status) => { clearTimeout(bound); resolve(status); });
     });
     assert.strictEqual(code, 2, stderr);
     // (the one line, whole: a warning Node prints may stand beside it)
