@@ -15,7 +15,7 @@ const fs = require('fs');
 const path = require('path');
 const {virtualFormFor, assertGrantRoots} = require('../../lib/fs-broker/roots');
 const {createNamespace} = require('../../lib/fs-broker/namespace');
-const {FsBroker} = require('../../lib/fs-broker/broker');
+const {FsBroker, stagePathOf} = require('../../lib/fs-broker/broker');
 const tmp = require('../helpers/test-tmp');
 
 // The review's inputs, as a module would pass them, cwd /app.
@@ -119,6 +119,20 @@ describe('stdio 07: "\\" paths on Windows (issue #40, round 4)', () => {
         assert.strictEqual(r.kind, 'outside', v);
         assert.strictEqual(r.virtual, form(v), v);
       }
+    });
+
+    it('win32: a copy\'s stage beside a drive path is named in that path\'s folder by the host\'s rules; one in a root, or outside by a path with no drive, keeps the namespace\'s', async () => {
+      const n = await namespace('win32');
+      const form = virtualFormFor('win32');
+      const at = (v) => { const res = n.resolve(form(v), '/app'); return {res, virtual: res.virtual}; };
+      const name = '.countinghouse-copy-0123456789abcdef';
+      assert.strictEqual(at('C:\\x\\h').res.kind, 'outside');
+      assert.strictEqual(stagePathOf(at('C:\\x\\h'), path.win32, name), `C:\\x\\${name}`);
+      assert.strictEqual(stagePathOf(at('d:/y/h'), path.win32, name), `d:\\y\\${name}`);
+      assert.strictEqual(at('/data/sub/h').res.kind, 'root');
+      assert.strictEqual(stagePathOf(at('/data/sub/h'), path.win32, name), `/data/sub/${name}`);
+      assert.strictEqual(at('/foo/h').res.kind, 'outside');
+      assert.strictEqual(stagePathOf(at('/foo/h'), path.win32, name), `/foo/${name}`);
     });
 
     it('win32: a namespace path in either form still maps into its root', async () => {
