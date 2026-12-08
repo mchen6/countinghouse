@@ -36,6 +36,9 @@ const eacces = (e) => e.code === 'EACCES';
 
 ['audit', 'enforce'].forEach((mode) => {
   describe(`fs-broker 24: the module's own package.json takes no write (${mode})`, function() {
+    // (a write through a link in /tmp that leads out: under enforce the
+    // answer for any path out of its root, under audit refused)
+    const linkRefused = (e) => e.code === (mode === 'enforce' ? 'ENOENT' : 'EACCES');
     this.timeout(10000);
     let t = null;
     beforeEach(async () => { t = await setup(mode); });
@@ -97,9 +100,10 @@ const eacces = (e) => e.code === 'EACCES';
       await assert.rejects(t.broker.handle('writeFile', [path.join(pins, 'm.json'), '{"calls":["x/y.z"]}']), eacces);
       await assert.rejects(t.broker.handle('unlink', [path.join(pins, 'm.json')]), eacces);
       await assert.rejects(t.broker.handle('rename', [pins, path.join(t.dirs.store, 'gone')]), eacces);
-      // through a link in /tmp to the directory
+      // through a link in /tmp to the directory (under enforce a path that
+      // leads out of its root answers as outside)
       fs.symlinkSync(pins, path.join(t.dirs.tmp, 'p'));
-      await assert.rejects(t.broker.handle('writeFile', ['/tmp/p/m2.json', '{}']), eacces);
+      await assert.rejects(t.broker.handle('writeFile', ['/tmp/p/m2.json', '{}']), linkRefused);
       assert.strictEqual(fs.readFileSync(path.join(pins, 'm2.json'), 'utf8'), '{"calls":[]}');
       assert.ok(!fs.existsSync(path.join(pins, 'm3.json')));
     });
@@ -128,9 +132,9 @@ const eacces = (e) => e.code === 'EACCES';
       await assert.rejects(t.broker.handle('rename', [t.base, `${t.base}.old`]), eacces);
       await assert.rejects(t.broker.handle('chmod', [t.dirs.store, 0o777]), eacces);
       await assert.rejects(t.broker.handle('rmdir', [t.dirs.keys]), eacces);
-      // through a link in /tmp to the directory
+      // through a link in /tmp to the directory (as outside under enforce)
       fs.symlinkSync(t.dirs.store, path.join(t.dirs.tmp, 's'));
-      await assert.rejects(t.broker.handle('chmod', ['/tmp/s', 0o777]), eacces);
+      await assert.rejects(t.broker.handle('chmod', ['/tmp/s', 0o777]), linkRefused);
       assert.ok(fs.existsSync(path.join(t.dirs.store, '.pins')) && fs.existsSync(t.dirs.keys) && fs.existsSync(t.host));
       assert.ok(t.reports.includes(`denied ${t.dirs.store}`), t.reports.join(', '));
     });
