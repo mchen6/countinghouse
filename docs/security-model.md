@@ -579,10 +579,11 @@ any module code). Stops:
     `resolve-from` and `import-fresh` do) reaches Node's resolver in its
     host form, confined to the module's root: in a worker by the file
     broker's mapping, which answers a module file by its virtual name, and
-    answers every path it hands back -- `realpath`'s, `mkdtemp`'s and
-    `mkdir`'s, `readlink`'s, a directory entry's, glob's, `cp`'s filter
-    arguments, an error's path -- in the module's own spelling (on Windows
-    `<V>:\app\...`; only the namespace's own paths, never a host one); in
+    answers every path it hands back -- `realpath`'s, `mkdir`'s,
+    `readlink`'s, a directory entry's, glob's, `cp`'s filter arguments, an
+    error's path -- in the module's own spelling (on Windows
+    `<V>:\app\...`; only the namespace's own paths, never a host one), and
+    `mkdtemp`'s as the prefix the module gave, as Node's is; in
     single-thread mode by the facade, through the root of the module that
     called, answering the host path (development mode, no isolation; on
     Windows, where a single-thread module's directory is its host path,

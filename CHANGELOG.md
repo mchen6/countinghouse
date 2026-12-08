@@ -140,6 +140,7 @@ the auth config.
 - A module now doesn't start, in every mode but `off` (a module started in a worker), where its data folder, or a session's folder under it, is, holds, or is inside the folder of a module installed in a `--modulePath` folder, a `--loadModule` directory, or the code of another module the runtime knows, or is, or holds, a `--modulePath` folder, by its real path or as given. A `--moduleDataPath` beside the modules in a `--modulePath` folder is unchanged. A module also doesn't start while its data folder's real path, a folder in `--modulePath`, or the folder of a module the runtime knows can't be read.
 - Under `--hardened`, a start is now refused when the settings file's folder (`--settingsFile`) holds the device config folder or the `--remoteCredentials`, `--moduleSettings` or `--modulePolicy` file, whether it is there yet or not, or is inside the device config folder. A settings file in the store is held to these refusals, by the store's path.
 - `--remoteCredentials` and `--modulePolicy` are read, and kept from modules, as the one file each path opens.
+- A module's `fs.mkdtemp`, in every form and in `mkdtempDisposable`, now answers the prefix as the module gave it, then the six characters made, as Node does: a relative prefix gives a relative path, and `.`, `..` or a doubled `/` stay as written, and on Windows a drive path or a `\` stays as written. Before, it answered the absolute path the prefix resolved to. The folder is made where it was before.
 
 ## 8.0.0
 
