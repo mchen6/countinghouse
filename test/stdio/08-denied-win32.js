@@ -126,14 +126,13 @@ describe('stdio 08: the always-denied set on Windows, and sticky identities (iss
 
     it('not a denied file: a neighbour, another drive\'s', async () => {
       const d = set();
-      for (const v of ['C:\\ch\\auth.json.bak', 'E:\\ch\\auth.json', '/ch/other']) assert.strictEqual(await d.matchesOutside(v, false), false, v);
+      for (const v of ['C:\\ch\\auth.json.bak', 'D:\\ch\\auth.json', '/ch/other']) assert.strictEqual(await d.matchesOutside(v, false), false, v);
     });
 
-    // (a path whose walk fails at its root: on a drive that isn't there --
-    // its drive letter's root answers ENOENT -- nothing is on its way, so it
-    // is located as given; a share that can't be reached, or a drive root
-    // that fails otherwise, is a check that can't be made: closed)
-    it('a drive that isn\'t there: located as given; a share that can\'t be reached, or a drive root failing otherwise: closed', async () => {
+    // (a path whose walk fails at its root -- a drive that isn't there, a
+    // share that can't be reached, a drive root that fails otherwise -- is a
+    // check that can't be made: closed, and so counted as a denied file)
+    it('a drive that isn\'t there, a share that can\'t be reached, a drive root failing otherwise: closed', async () => {
       const {locateOutside, hostRules} = require('../../lib/fs-broker/denied');
       const rootFails = Object.assign({}, hostFs, {realpath: async(p) => {
         if (path.win32.resolve(p).toUpperCase() === 'F:\\') throw Object.assign(new Error('EACCES'), {code: 'EACCES'});
@@ -148,10 +147,42 @@ describe('stdio 08: the always-denied set on Windows, and sticky identities (iss
         }
       }
       assert.deepStrictEqual(got, {
-        'E:\\ch\\auth.json no follow': [false, 'E:\\ch\\auth.json'], 'E:\\ch\\auth.json follow': [false, 'E:\\ch\\auth.json'],
+        'E:\\ch\\auth.json no follow': [true, 'E:\\ch\\auth.json'], 'E:\\ch\\auth.json follow': [true, 'E:\\ch\\auth.json'],
         '\\\\srv\\share\\ch\\auth.json no follow': [true, '\\\\srv\\share\\ch\\auth.json'], '\\\\srv\\share\\ch\\auth.json follow': [true, '\\\\srv\\share\\ch\\auth.json'],
         'F:\\ch\\auth.json no follow': [true, 'F:\\ch\\auth.json'], 'F:\\ch\\auth.json follow': [true, 'F:\\ch\\auth.json']
       });
+      const d = new DeniedSet(DENIED, {platform: 'win32', hostFs: rootFails});
+      for (const v of ['E:\\ch\\other', '\\\\srv\\share\\other']) assert.strictEqual(await d.matchesOutside(v, false), true, v);
+    });
+
+    // (enforce decides an outside path by its text: the text is resolved by
+    // Windows rules first, so a "..", a doubled separator or a path with no
+    // drive is the denied file it names)
+    it('the broker, enforce: a denied file named with "..", a doubled separator or no drive is EACCES', async () => {
+      const base = tmp.mkdtemp('ch-den-');
+      try {
+        const dirs = {app: path.join(base, 'app'), data: path.join(base, 'data'), tmp: path.join(base, 'tmp')};
+        Object.values(dirs).forEach((x) => fs.mkdirSync(x));
+        const ns = createNamespace({moduleRoot: dirs.app, dataDir: dirs.data, tmpDir: dirs.tmp, declared: [], protectedPaths: [], platform: 'win32'});
+        await ns.prepare();
+        // (with no drive, the current one: what Windows rules make of it here)
+        const driveless = path.win32.resolve('\\ch\\enf-secret');
+        const broker = new FsBroker({name: 'm', mode: 'enforce', namespace: ns, cwd: '/app',
+          denied: new DeniedSet(DENIED.concat([driveless]), {platform: 'win32', hostFs})});
+        const form = virtualFormFor('win32');
+        try {
+          const got = {};
+          for (const v of ['C:\\ch\\x\\..\\auth.json', 'C:\\ch\\\\auth.json', 'C:\\ch\\.\\auth.json', '\\ch\\enf-secret', '/ch/x/../enf-secret']) {
+            got[v] = await broker.handle('stat', [form(v)]).then(() => 'ok', (e) => e.code);
+          }
+          assert.deepStrictEqual(Object.values(got), Array(5).fill('EACCES'), JSON.stringify(got));
+          assert.strictEqual(await broker.handle('stat', [form('C:\\ch\\x\\..\\other')]).then(() => 'ok', (e) => e.code), 'ENOENT');
+        } finally {
+          await broker.closeAll();
+        }
+      } finally {
+        tmp.remove(base);
+      }
     });
 
     it('the broker, audit: rename, unlink and lstat by a drive "\\" path are EACCES', async () => {
