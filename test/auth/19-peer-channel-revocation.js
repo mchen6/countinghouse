@@ -4,9 +4,10 @@
 // On the direct path (the default) a module's right to call another
 // module's device is checked once, when the channel between their workers is
 // brokered, and the channel is then reused. Nothing used to re-check it, so
-// with an AuthProvider that can change at run time -- sqlite here, through
-// its own CLI, exactly as an operator would -- a revoked module identity kept
-// reaching the device until its worker happened to restart. The broker now
+// with an AuthProvider that can change at run time -- auth.json here,
+// rewritten and reloaded (POST /reload-auth), exactly as an operator would;
+// a reload re-reads the grants but tells no open channel -- a revoked module
+// identity kept reaching the device until its worker happened to restart. The broker now
 // re-runs the same check for every open grant on a timer
 // (--peerChannelAuthRecheckSeconds, 1 here, 5 by default) and closes the
 // channel on a denial.
@@ -19,7 +20,6 @@ const assert  = require('assert');
 const fs      = require('fs');
 const path    = require('path');
 const request = require('supertest');
-const { exec, execFileSync } = require('child_process');
 
 const waitForReady = require('../helpers/wait-for-ready');
 const {testPort, redisFlag, startShell, stopAll} = require('../helpers/test-env');
@@ -27,22 +27,32 @@ const {testPort, redisFlag, startShell, stopAll} = require('../helpers/test-env'
 const ROOT    = path.join(__dirname, '..', '..');
 const PORT    = testPort(9601);
 const url     = `http://127.0.0.1:${PORT}`;
-// (in a directory only this user can write in, as the sqlite store requires;
-// made in before())
+// (made in before())
 const tmp = require('../helpers/test-tmp').forFile(['ch-auth-19-']);
-let DB_PATH = null;
+let AUTH_PATH = null;
 
 const CALLER          = `caller-key-19-${process.pid}`;
 const MODULE_IDENTITY = 'aabbcc';
 
 const RECHECK_SECONDS = 1;
 
-// (a key goes on stdin: test/helpers/auth-cli.js)
-function authCli(args) {
-  const k = require('../helpers/auth-cli').keyed(args);
-  execFileSync(process.execPath,
-    [path.join(ROOT, 'bin', 'countinghouse-auth-sqlite.js'), '--dbPath', DB_PATH].concat(k.args),
-    {cwd: ROOT, input: k.input, stdio: ['pipe', 'pipe', 'pipe']});
+// auth.json, owner-only, with the module identity granted every device or none
+function writeAuth(granted) {
+  fs.writeFileSync(AUTH_PATH, JSON.stringify({
+    [CALLER]: {userName: 'caller', devices: ['*'], admin: true},
+    // echo-device-client-module declares its calls (R2-1 Task 4), so the
+    // identity must run it: bound by its module name (#147, #148)
+    [MODULE_IDENTITY]: {userName: 'echo-device-client-module', devices: granted ? ['*'] : [], runsModules: ['echo-device-client-module']}
+  }), {mode: 0o600});
+}
+
+// the operator's reload; it must apply
+function reloadAuth(cb) {
+  request(url).post('/reload-auth').set('X-CH-Key', CALLER).send({}).end((err, res) => {
+    if (err) return cb(err);
+    if (res.status !== 200 || res.body == null || res.body.ok !== true) return cb(new Error(`the reload did not apply: ${res.status} ${JSON.stringify(res.body)}`));
+    return cb();
+  });
 }
 
 function callThroughTheHop(cb) {
@@ -76,17 +86,11 @@ describe('auth 19: revoking a module identity closes its open peer channel', fun
   this.timeout(0);
 
   before((done) => {
-    DB_PATH = path.join(tmp.mkdtemp('ch-auth-19-'), 'auth.sqlite3');
-    authCli(['add-user', CALLER, 'caller']);
-    authCli(['grant', CALLER, '*']);
-    authCli(['add-user', MODULE_IDENTITY, 'echo-device-client-module']);
-    authCli(['grant', MODULE_IDENTITY, '*']);
-    // echo-device-client-module declares its calls (R2-1 Task 4), so the
-    // identity must run it: bound by its module name (#147, #148)
-    authCli(['bind-module', MODULE_IDENTITY, 'echo-device-client-module']);
+    AUTH_PATH = path.join(tmp.mkdtemp('ch-auth-19-'), 'auth.json');
+    writeAuth(true);
 
     waitForReady(startShell(`"./bin/countinghouse"${redisFlag()} --workerThread --bindAddr 127.0.0.1 --port ${PORT
-         } --authProvider sqlite --authConfigPath ${DB_PATH
+         } --authProvider file --authConfigPath ${AUTH_PATH
          } --peerChannelAuthRecheckSeconds ${RECHECK_SECONDS
          } --loadModule ./pre-installed-packages/echo-device-module` +
          ' --loadModule ./pre-installed-packages/echo-device-client-module',
@@ -108,8 +112,8 @@ describe('auth 19: revoking a module identity closes its open peer channel', fun
   });
 
   it('is refused within a few re-check intervals of the grant being revoked', (done) => {
-    authCli(['revoke', MODULE_IDENTITY, '*']);
-    untilHopIs(false, 8000, (err) => { done(err); });
+    writeAuth(false);
+    reloadAuth((e) => (e != null ? done(e) : untilHopIs(false, 8000, (err) => { done(err); })));
   });
 
   it('stays refused: the channel is not quietly re-opened', (done) => {
@@ -123,8 +127,8 @@ describe('auth 19: revoking a module identity closes its open peer channel', fun
   });
 
   it('works again once the grant is restored', (done) => {
-    authCli(['grant', MODULE_IDENTITY, '*']);
-    untilHopIs(true, 8000, (err) => { done(err); });
+    writeAuth(true);
+    reloadAuth((e) => (e != null ? done(e) : untilHopIs(true, 8000, (err) => { done(err); })));
   });
   tmp.hooks();
 });

@@ -30,10 +30,10 @@ new port adds its row here in the same PR, so the next allocation is a diff.
 | 9840–9849 | B (2026-11-27): questions 09; metering 07 (9843, 9844); usage 30 (9845, 9846); usage 31 (9847, 9848, 9849) |
 | 9853–9859 | B (2026-12-05): store 12 (9853, 9854), store 13 (9855, 9856) |
 | 9840–9849 | B (2026-11-27): questions 09; metering 07 (9843, 9844); usage 30 (9845, 9846) |
-| 9860–9869 | B (2026-12-04): fs-broker 46 (9860), fs-broker 47 (9861–9862), sandbox 79 (9864), module-loading 49 (9866), module-loading 50 (9867) |
+| 9860–9869 | B (2026-12-04): fs-broker 46 (9860), fs-broker 47 (9861–9862), sandbox 79 (9864), module-loading 49 (9866), module-loading 50 (9867), auth 72 (9868), sandbox 34 (9869) |
 | 9860–9869 | B (2026-12-04): fs-broker 46 (9860), fs-broker 47 (9861–9862), sandbox 78 (9863) |
 | 9870–9879 | A (2026-12-05): sandbox 82 (9870–9875) |
-| 9880–9889 | A (2026-12-06): auth 71 (9880–9886) |
+| 9880–9889 | free (auth 71 removed with the sqlite provider) |
 | 9890–9899 | C (2026-12-07): sandbox 91 (9890–9894) |
 | 9895 | C (2026-12-07): sandbox 10 |
 | 9900–9909 | B (2026-12-08): sandbox 92 (9900–9903) |
@@ -68,7 +68,7 @@ one) as well as the ports it binds.
 | `test/auth/24-job-ownership.js` | 9669 |
 | `test/auth/25-job-schedulers.js` | 9670 |
 | `test/auth/30-no-keys-reach-modules.js` | 9631 |
-| `test/auth/31-identity.js` | 9646–9649 |
+| `test/auth/31-identity.js` | 9646–9648 |
 | `test/auth/32-reload-auth.js` | 9628, 9852 |
 | `test/auth/33-jobs-authorized-at-run.js` | 9641 |
 | `test/auth/34-job-bounds.js` | 9642 |
@@ -87,7 +87,7 @@ one) as well as the ports it binds.
 | `test/auth/59-unauth-limit.js` | 9822, 9823, 9824, 9825 |
 | `test/auth/60-overview-scope.js` | 9826, 9827 |
 | `test/auth/62-auth-stores-private.js` | 9833 |
-| `test/auth/61-job-owner-never-the-key.js` | 9830, 9831, 9832 |
+| `test/auth/61-job-owner-never-the-key.js` | 9830, 9832 |
 | `test/auth/64-job-run-refused-uncharged.js` | 9839 |
 | `test/auth/65-job-rerun-refused-uncharged.js` | 9836 |
 | `test/benchmark/test001.js` | 9527 |
@@ -177,7 +177,7 @@ one) as well as the ports it binds.
 | `test/remote/18-shared-session-said.js` | 9776 (declared in a remote's url only; nothing binds it) |
 | `test/remote/19-declared-tools.js` | 9803 |
 | `test/auth/67-couchdb-no-default.js` | 9772 (a start refused before it listens) |
-| `test/auth/71-hardened-sqlite-start.js` | 9880, 9881, 9882, 9883, 9884, 9885, 9886 |
+| `test/auth/72-auth-provider-known.js` | 9868 (a start refused before it listens) |
 | `test/remote/15-pinned-remote.js` | 9766–9768 |
 | `test/module-loading/21-module-layout.js` | 9740–9741 |
 | `test/module-loading/33-registry-opt-in.js` | 9594 |
@@ -224,7 +224,7 @@ one) as well as the ports it binds.
 | `test/sandbox/63-unlisted-part-restarting.js` | 9793 |
 | `test/sandbox/32-job-late-completion.js` | 9643 |
 | `test/sandbox/33-operator-actions-in-order.js` | 9644–9645 |
-| `test/sandbox/34-always-denied.js` | 9680–9682 |
+| `test/sandbox/34-always-denied.js` | 9680–9682, 9869 |
 | `test/sandbox/35-enforce-tls.js` | 9683–9685 |
 | `test/sandbox/39-resolve-shim.js` | 9724–9725 |
 | `test/sandbox/41-main-thread-validation.js` | 9749 |

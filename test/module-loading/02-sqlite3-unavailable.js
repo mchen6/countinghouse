@@ -12,7 +12,7 @@ const request = require('supertest');
 // require-time failure, so optionalDependencies alone does not cover it.
 //
 // This asserts the thing that actually matters to a user on such a host:
-// everything except the sqlite backend works normally. The server is started
+// everything except the module registry DB works normally. The server is started
 // with a preload that makes require('sqlite3') throw ERR_DLOPEN_FAILED, so
 // the environment is genuinely sqlite3-less without touching node_modules.
 const PORT             = testPort(9591);
@@ -143,11 +143,10 @@ describe('module-loading 02: with sqlite3 unloadable, the file backend still wor
       });
   });
 
-  it('selecting the sqlite backend fails with an actionable message, not a loader stack', (done) => {
-    // separate short-lived process: this is expected to fail at startup
+  it('the module registry database fails with an actionable message, not a loader stack', (done) => {
+    // separate short-lived process: this is expected to fail at its require
     exec(`node -r ${PRELOAD} -e "` +
-         `var p=require('./lib/auth/sqlite-provider');` +
-         `try { new p({dbPath:'/tmp/should-not-be-created-'+process.pid+'.sqlite3'}); }` +
+         `try { require('./lib/device-db'); }` +
          `catch(e) { console.log(e.message); }"`,
          (err, stdout) => {
            const text = String(stdout);
@@ -156,7 +155,7 @@ describe('module-loading 02: with sqlite3 unloadable, the file backend still wor
              'glibc >= 2.38',                 // the reason
              'this system has glibc',          // the observed version
              '--build-from-source',            // way out (a)
-             '--authProvider file'             // way out (b)
+             '--loadModule <path>'             // way out (b)
            ].forEach((needle) => {
              if (text.indexOf(needle) === -1) {
                throw new Error(`expected the diagnostic to mention "${needle}", got: ${text}`);

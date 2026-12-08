@@ -2,11 +2,11 @@
 
 Every request carries an API key (`X-CH-Key` header for HTTP and MCP
 alike), and `AuthProvider` decides which devices that key can see and
-call. There are three built-in backends, selected with
-`--authProvider file|sqlite|couchdb` (default `file`). See
-[`design-decisions.md`](design-decisions.md#authprovider-three-pluggable-backends-one-narrow-interface)
-for why the interface is scoped this narrowly and why three backends
-exist at all.
+call. There are two built-in backends, selected with
+`--authProvider file|couchdb` (default `file`); any other value is refused
+at start. See
+[`design-decisions.md`](design-decisions.md#authprovider-pluggable-backends-one-narrow-interface)
+for why the interface is scoped this narrowly.
 
 `--debug` (used by this repo's own test suite) bypasses `AuthProvider`
 entirely — every apiKey is accepted. That's for local iteration only, not
@@ -102,122 +102,6 @@ before anything reachable outside localhost. See
 [`security-model.md`](security-model.md) for the full threat model this
 sits inside.
 
-## `sqlite`
-
-Same zero-external-service property as `file`, but a real db file instead
-of hand-edited JSON — useful once there are more keys than are
-comfortable to maintain by hand.
-
-> **Platform limitation — this backend needs a working `sqlite3` native
-> module, and that is not available everywhere.**
->
-> `sqlite3` is an **optionalDependency**. It ships a prebuilt native binding
-> linked against **glibc 2.38**, so on a host with an older glibc (Ubuntu
-> 22.04 LTS ships 2.35) the package installs successfully and then fails to
-> *load*, with `ERR_DLOPEN_FAILED`. Marking it optional is therefore
-> necessary but not sufficient: npm only skips a dependency that fails to
-> install, and this one installs fine.
->
-> Selecting `--authProvider sqlite` on such a host fails at startup with an
-> explicit message naming the cause, this system's glibc version, and both
-> ways forward:
->
-> ```
-> --authProvider sqlite requires the optional "sqlite3" package, which is
-> installed but cannot be loaded on this host.
->   Cause:   sqlite3 ships a prebuilt native binding that requires glibc >= 2.38;
->            this system has glibc 2.35.
->   Fix (a): rebuild sqlite3 from source against this system's glibc:
->              npm install sqlite3 --build-from-source
->            (needs a C++ toolchain: build-essential and python3)
->   Fix (b): use --authProvider file (the default), which needs no native
->            modules at all
-> ```
->
-> **Nothing else is affected.** The `file` and `couchdb` backends, the MCP
-> gateway, metering, rate limiting and the module-lifecycle routes all work
-> normally without `sqlite3` — the documented `--loadModule` startup path
-> never touches the module registry DB (the only other thing that uses it).
-> Covered by `test/module-loading/02-sqlite3-unavailable.js`, which runs the
-> whole file-backend flow with `sqlite3` made unloadable.
->
-> **npm and install scripts.** With npm 11.20.0 (bundled with Node 26.13.0),
-> `npm install` still ran `sqlite3`'s install script, which fetches its
-> binding, but warned that it is "not yet covered by allowScripts", and
-> `npm help install-scripts` already describes dependency install scripts as
-> blocked by default; if a fresh install leaves `sqlite3` without its
-> binding, allow it with `npm install-scripts approve sqlite3` (it records
-> the approval in your `package.json`'s `allowScripts`).
-
-The CLI below has the same requirement, and reports the same diagnosis.
-
-Start the server with `--authProvider sqlite` (`--authConfigPath` sets the
-db file path, default `./auth.sqlite3`), then manage users with the
-bundled CLI (it operates on the db file directly, not through the running
-server). The database holds keys in the clear: the CLI and the server
-create it owner-only (`0600`), and refuse one that is not this user's own
-and owner-only, naming the `chmod 600` that fixes it. SQLite's own files
-beside it (`-journal`, `-wal`, `-shm`) are held to the same rule. On Linux
-and macOS its directory must be one only you can write in (your own or
-root's, and not group- or world-writable, sticky or not), because SQLite
-plays back a `-journal` it finds beside the database, whoever put it there.
-Every directory above it must be yours or root's, and writable by no one
-else, except a sticky one such as `/tmp`, or your own primary group's. That
-group is accepted because most Linux systems give each user a private group
-of their own, and a umask of `0002` then leaves the directories in a home
-group-writable (`0775`) with no one else in the group. The store's own
-directory stays strict either way. If your primary group is shared with
-other users, keep the store under directories that group can't write in. So
-keep the database out of a shared directory such as `/tmp` itself. On Windows
-the directory is not checked: keep the database in a folder only you can
-create files in. Under `--hardened` on Windows the sqlite store is refused at
-every start (its ACL can't be checked there); use the file provider there.
-Under `--hardened` the database's directory must also be a folder of its own (the server is granted write on it): a start is refused when it is or holds your home folder, countinghouse's installation, its module folders or store, is inside countinghouse's code, or holds a link. The default, `./auth.sqlite3`, is refused when the working folder is one of those; give `--authConfigPath` a folder of its own.
-
-A command about a user reads that user's API key from **stdin**, never
-from an argument (an argument would sit in your shell history and in the
-process list): pipe it in, or run the command at a terminal and type it at
-the prompt `API key (input hidden): `, which does not show what you type.
-Nothing the CLI prints holds a key; `list` names users by name and id.
-
-```sh
-printf '%s\n' "$KEY" | node bin/countinghouse-auth-sqlite.js add-user alice
-printf '%s\n' "$KEY" | node bin/countinghouse-auth-sqlite.js grant '*'
-node bin/countinghouse-auth-sqlite.js list
-# alice (id -): *
-
-printf '%s\n' "$KEY" | node bin/countinghouse-auth-sqlite.js revoke '*'
-printf '%s\n' "$KEY" | node bin/countinghouse-auth-sqlite.js grant some-specific-device-id
-printf '%s\n' "$KEY" | node bin/countinghouse-auth-sqlite.js remove-user
-
-# admin rights (see "Admin keys" below) -- independent of device grants
-printf '%s\n' "$KEY" | node bin/countinghouse-auth-sqlite.js set-admin true
-node bin/countinghouse-auth-sqlite.js list
-# alice (id -, admin): some-specific-device-id
-printf '%s\n' "$KEY" | node bin/countinghouse-auth-sqlite.js set-admin false
-
-# a composing module's identity (the sqlite form of auth.json's runsModules,
-# docs/composite-tools.md): by the module's package.json name
-printf '%s\n' "$INTERNAL_KEY" | node bin/countinghouse-auth-sqlite.js bind-module composite-demo
-node bin/countinghouse-auth-sqlite.js list
-# composite-demo-identity (id -): *; runs modules: composite-demo
-node bin/countinghouse-auth-sqlite.js unbind-module composite-demo
-```
-
-A binding, a rebind (which says which identity the module moved from) and an
-unbinding take effect at the module's next load or reload: a running module
-keeps the binding it was verified with. `remove-user` removes the key's
-bindings too. The CLI's ok lines name users by user name, never by key, and
-a database it creates is owner-only (mode 0600).
-
-Pass `--dbPath <path>` before the subcommand if not using the default
-location. `grant`/`revoke` take a deviceID or the literal `'*'` for
-wildcard access, matching `file`'s convention.
-
-There's deliberately no HTTP endpoint for managing keys — an endpoint for
-"who's allowed to authenticate" would itself need authenticating, which is
-circular complexity this doesn't need.
-
 ## `couchdb`
 
 For an existing CouchDB-backed deployment. Needs the optional `nano`
@@ -263,7 +147,7 @@ User documents look like:
 
 `devices` may also contain `{"deviceID": "*"}` for wildcard access — an
 addition on top of the original schema, kept for consistency with the
-other two backends. `balance` is read by this provider's underlying
+file backend. `balance` is read by this provider's underlying
 document but not part of `authenticate()`'s result; balance and pricing
 are `MeteringProvider`'s domain, not `AuthProvider`'s.
 
@@ -296,12 +180,6 @@ How to grant it:
 ```jsonc
 // file backend -- auth.json
 {"your-admin-key": {"userName": "operator", "devices": ["*"], "admin": true}}
-```
-
-```sh
-# sqlite backend (the key on stdin)
-printf '%s\n' "$ADMIN_KEY" | node bin/countinghouse-auth-sqlite.js add-user operator
-printf '%s\n' "$ADMIN_KEY" | node bin/countinghouse-auth-sqlite.js set-admin true
 ```
 
 ```sh
@@ -363,10 +241,7 @@ by their full scheduler id (`<id>:<name>`, as bullmq lists it) in place of
 the name. A job is
 authorized each time it runs. With a stable `id`, the schedulers stay the
 user's through a rotation. On the file provider the rotation takes effect at
-`POST /reload-auth`, which reads the new key in under the same `id`. On
-sqlite no reload is needed: a run whose key the database no longer holds
-makes the runtime read the entries once more, and the run goes on under the
-new key. CouchDB keeps the users it looked up cached until a reload or a
+`POST /reload-auth`, which reads the new key in under the same `id`. CouchDB keeps the users it looked up cached until a reload or a
 restart, so there the old key keeps working until then. A request with a key
 the provider accepts but the runtime hasn't read in yet waits briefly (at
 most 1.5 s) for that read, so it reaches the user's jobs; one that can't wait
@@ -382,7 +257,6 @@ what is still wanted with the new key.
 
 Start with `file` — it's the default for a reason, and covers everything
 from local evaluation through a handful of hand-managed production keys.
-Move to `sqlite` once editing JSON by hand for every new key stops
-scaling. Use `couchdb` only if you already operate a CouchDB instance for
-this deployment; it doesn't offer anything the other two don't, aside
-from fitting into an existing CouchDB-centric setup.
+Use `couchdb` only if you already operate a CouchDB instance for this
+deployment; it doesn't offer anything `file` doesn't, aside from fitting
+into an existing CouchDB-centric setup.

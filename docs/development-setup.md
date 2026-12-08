@@ -25,9 +25,9 @@ handful of things that fail quietly if you skip them.
   databases on that instance (5, 7, 9, 10, 11), so give it one that is not
   shared with something else you care about.
 - A toolchain able to build native addons, for `sqlite3` (the optional
-  SQLite `AuthProvider`). If it fails to build, the runtime still works —
-  `lib/optional-sqlite3.js` degrades deliberately — but the SQLite provider
-  and its tests will not.
+  module registry, `lib/device-db.js`). If it fails to build, the runtime
+  still works — `lib/optional-sqlite3.js` degrades deliberately — but the
+  registry and its tests will not.
 
 ```bash
 git clone https://github.com/mchen6/countinghouse.git
@@ -96,7 +96,7 @@ dependency** — `lib/couchdb-adapter/` requires it lazily, inside functions, so
 the rest of the runtime is unaffected and the tests skip rather than fail.
 This is a known defect, not a configuration step you are missing: the CouchDB
 provider cannot work in a clean install until `nano` is declared. The file
-and SQLite providers are unaffected.
+provider is unaffected.
 
 ### Two tests that flake under load
 

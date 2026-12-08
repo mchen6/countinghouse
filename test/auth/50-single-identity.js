@@ -157,7 +157,7 @@ describe('auth 50: the review of B4', function() {
   });
 
   it('an explicit --authProvider, or an --authConfigPath with no path, turns the profile off', () => {
-    for (const argv of [{store: 'local', stdio: true, authProvider: 'sqlite'}, {store: 'local', stdio: true, authConfigPath: ''},
+    for (const argv of [{store: 'local', stdio: true, authProvider: 'file'}, {store: 'local', stdio: true, authConfigPath: ''},
       {store: 'local', stdio: true, authConfigPath: true}]) {
       const out = child(`const o = lib('cli-options'); o.setOptions(${JSON.stringify(argv)}); return {single: o.singleIdentity};`);
       assert.strictEqual(out.single, false, JSON.stringify(argv));
