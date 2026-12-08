@@ -13,7 +13,8 @@ const path = require('path');
 const {createForWorker, protectedPaths} = require('../../lib/fs-broker');
 // (outside countinghouse's own tree, as an operator's folders are, and
 // outside /tmp, which a module sees as its own)
-const outTmp = require('../helpers/test-tmp').forFile(['cfgplace-'], {base: process.platform === 'win32' ? require('os').tmpdir() : '/var/tmp'});
+const TMP = require('os').tmpdir();
+const outTmp = require('../helpers/test-tmp').forFile(['cfgplace-'], {base: process.platform === 'win32' || !/^\/tmp(\/|$)/.test(TMP) ? TMP : '/var/tmp'});
 
 const WIN = process.platform === 'win32';
 

@@ -124,8 +124,7 @@ describe('fs-broker 27: the links an install is reached through', () => {
     for (const p of walk.passed) assert.ok([install, path.join(base, 'copy', 'sub')].some((q) => q === p || q.startsWith(p.endsWith(path.sep) ? p : p + path.sep)), p);
   });
 
-  it('an absolute path is walked as it is spelled, on POSIX', function() {
-    if (process.platform === 'win32') { this.skip(); return; }
+  posixIt('an absolute path is walked as it is spelled, on POSIX', () => {
     const sub = dir('real', 'sub');
     dir('real', 'x');
     const l = link(sub, 'l');
