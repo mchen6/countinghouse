@@ -2607,7 +2607,7 @@ and the short list of what the in-process sandbox cannot give.
   symlink inside `--modulePath` that points elsewhere is readable, and write
   access covers all of `--modulePath` and `--moduleDataPath` (including other
   modules' directories). `--hardened` never passes `--allow-addons`, so
-  no native addon loads in the process. Node 26's `node:ffi` is apart:
+  no native addon loads in the server's process. Node 26's `node:ffi` is apart:
   under `--permission`, `ffi.dlopen` needs its own `--allow-ffi`, which
   `--hardened` never passes either, so on Node 26 FFI is refused
   by the permission model for the whole process, beneath the built-in
@@ -2688,8 +2688,11 @@ and the short list of what the in-process sandbox cannot give.
   OS user and same network stack as the main thread. Outside `--hardened`
   the main thread can open any file the OS user can.
 - **Native code in the main thread is outside all of this.** The lockdown
-  stops module code from loading native addons; the server loads none of
-  its own.
+  stops module code from loading native addons. The server's own optional
+  native addons (msgpackr-extract, used by bullmq through msgpackr;
+  dtrace-provider, used by bunyan), where they are installed and built,
+  load in the main thread and are not constrained without `--hardened`.
+  Under `--hardened` Node refuses them, and both fall back to JavaScript.
 - **Everything runs in the same process as the code it restricts.** A bug in V8, in Node's loader hooks, or
   an internal API this work overlooked gets past it. Operators who run code
   from parties they have not reviewed need a process, container or VM
