@@ -443,6 +443,18 @@ if (options.heldBackFile != null && options.settingsFile == null) {
     JSON.stringify(String(options.heldBackFile)) + ')');
   process.exit(2);
 }
+// --localesPath (set by ch-local): the words of the runtime's forms in the
+// user's language, only beside --settingsFile, whose tool shows the forms
+// (refused elsewhere, not ignored, as --heldBackFile)
+if (options.localesPathInvalid === true) {
+  console.error('--localesPath needs one path (--localesPath <folder>, given once)');
+  process.exit(2);
+}
+if (options.localesPath != null && options.settingsFile == null) {
+  console.error('--localesPath is used only with --settingsFile, as ch-local start passes them (got ' +
+    JSON.stringify(String(options.localesPath)) + ')');
+  process.exit(2);
+}
 // --remoteOriginMap moves where a credential goes, so it is honoured only
 // with COUNTINGHOUSE_ACCEPTANCE=1 in this process's own environment (which a
 // module never sees: every COUNTINGHOUSE_* is withheld), checked whole here,

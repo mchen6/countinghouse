@@ -133,4 +133,17 @@ describe('stdio 49: countinghouse_overview, spawned (B-firstrun)', function() {
     assert.strictEqual(twice.status, 2, twice.stderr);
     assert.match(twice.stderr, /--heldBackFile needs a path/);
   });
+
+  it('--localesPath without --settingsFile, or given twice, is refused at the start (exit 2), never ignored', () => {
+    const start = (extra) => spawnSync(process.execPath, [path.join(ROOT, 'framework.js'), '--workerThread', '--store', 'local', '--storePath', path.join(home, 'store'), '--stdio',
+      ...extra], {encoding: 'utf8', timeout: 30000, input: ''});
+    const alone = start(['--localesPath', path.join(home, 'locales')]);
+    assert.strictEqual(alone.status, 2, alone.stderr);
+    assert.match(alone.stderr, /--localesPath is used only with --settingsFile, as ch-local start passes them \(got "/);
+    for (const extra of [['--localesPath', path.join(home, 'a'), '--localesPath', path.join(home, 'b')], ['--localesPath']]) {
+      const bad = start(['--settingsFile', path.join(home, 'settings.json'), ...extra]);
+      assert.strictEqual(bad.status, 2, bad.stderr);
+      assert.match(bad.stderr, /--localesPath needs one path/);
+    }
+  });
 });
