@@ -592,6 +592,22 @@ describe('sandbox 18: --hardened grant probe', function() {
       assert.ok(String(r.refusal).startsWith(`--hardened: ${conf} cannot be examined (EACCES)`), r.refusal);
     });
 
+    it('a key file\'s folder not made yet, past a name that can\'t be examined, refuses the start, naming that name', () => {
+      const {options, install} = layout();
+      const conf = fs.realpathSync.native(path.join(base, 'conf'));
+      const gone = path.join(base, 'keys-gone');
+      const denied = Object.assign({}, fs, {
+        lstatSync: (p, o) => {
+          if (path.resolve(p) === gone) throw Object.assign(new Error('denied'), {code: 'EACCES'});
+          return fs.lstatSync(p, o);
+        }
+      });
+      const r = hardened.settingsFolder(Object.assign({}, options, {settingsFile: path.join(conf, 's.json'), authConfigPath: path.join(gone, 'keys', 'auth.json')}), install, base,
+        fs.realpathSync.native, {homedirs: () => [path.join(base, 'no-home')], fsOps: denied});
+      assert.strictEqual(r.dir, null);
+      assert.ok(String(r.refusal).startsWith(`--hardened: ${gone} cannot be examined (EACCES)`), r.refusal);
+    });
+
     it('a real path that can\'t be read refuses the start, naming which', () => {
       const {options, install} = layout();
       const unreadable = (r, which, code) => {

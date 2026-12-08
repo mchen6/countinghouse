@@ -39,14 +39,16 @@ const WIN = process.platform === 'win32';
 const HOPS = process.platform === 'linux' ? 40 : 32;
 const ROOT_USER = typeof process.getuid === 'function' && process.getuid() === 0;
 
-async function setup(mode) {
+async function setup(mode, withDenied) {
   const base = fs.realpathSync(tmp.mkdtemp('broker-resolve-'));
   const dirs = {app: path.join(base, 'app'), data: path.join(base, 'data'), tmp: path.join(base, 'tmp'), out: path.join(base, 'outside')};
   Object.values(dirs).forEach((d) => fs.mkdirSync(d));
   const namespace = createNamespace({moduleRoot: dirs.app, dataDir: dirs.data, tmpDir: dirs.tmp, declared: [], protectedPaths: []});
   await namespace.prepare();
   const reports = [];
-  const broker = new FsBroker({name: 'm', mode, namespace, cwd: '/', report: (rule, target) => reports.push(`${rule} ${target}`)});
+  // (withDenied: a denied set, as a server's broker always has one)
+  const denied = withDenied ? new (require('../../lib/fs-broker/denied').DeniedSet)([path.join(base, 'elsewhere', 'secret')]) : undefined;
+  const broker = new FsBroker({name: 'm', mode, namespace, cwd: '/', report: (rule, target) => reports.push(`${rule} ${target}`), denied});
   return {base, dirs, broker, reports, done: () => broker.closeAll()};
 }
 
@@ -152,6 +154,34 @@ describe('fs-broker 39: a failed resolution tells nothing of what is outside', f
           if (mode === 'audit') assert.ok(t.reports.includes(`denied ${leaf}`), `denied ${leaf}: ${t.reports.join(', ')}`);
         }
         assert.strictEqual(fs.readFileSync(path.join(t.dirs.out, 'file'), 'utf8'), 'outside the roots');
+      } finally {
+        unlock(t);
+        await t.done();
+      }
+    });
+
+    // (with a denied set, as on a server: under audit a path out whose walk
+    // can't tell where it leads -- a loop, a folder it can't search, a link
+    // to nothing -- is refused, reported denied; one through a file is
+    // placed, and answers as the kernel does. Enforce: outside, alike)
+    it(`through a link out with a denied set (${mode}): a loop, a folder it can't search or nothing on the way are refused alike`, async function() {
+      const t = await setup(mode, true);
+      try {
+        if (!linkOrSkip(this, path.join(t.dirs.out, 'file'), path.join(t.dirs.data, 'probe'))) return;
+        fs.unlinkSync(path.join(t.dirs.data, 'probe'));
+        const rows = outLinks(t);
+        for (const [name, target] of rows) fs.symlinkSync(target, path.join(t.dirs.data, name), WIN ? 'dir' : undefined);
+        const closed = rows.filter(([name]) => name !== 'via-file').map(([name]) => `/data/${name}/x`);
+        for (const op of ['stat', 'lstat', 'readFile']) {
+          const got = await alike(closed, (leaf) => t.broker.handle(...READS[op](leaf)));
+          assert.deepStrictEqual(got, Array(closed.length).fill(mode === 'enforce' ? 'ENOENT' : 'EACCES'), op);
+          const viaFile = mode === 'enforce' ? 'ENOENT' : await native(path.join(t.dirs.data, 'via-file', 'x'));
+          assert.strictEqual(await answer(t.broker.handle(...READS[op]('/data/via-file/x'))), viaFile, `${op} via-file`);
+        }
+        for (const leaf of closed) {
+          const rule = mode === 'enforce' ? 'escape' : 'denied';
+          assert.ok(t.reports.includes(`${rule} ${leaf}`), `${rule} ${leaf}: ${t.reports.join(', ')}`);
+        }
       } finally {
         unlock(t);
         await t.done();

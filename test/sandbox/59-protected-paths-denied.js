@@ -128,10 +128,13 @@ describe('sandbox 59: countinghouse\'s protected paths are no module\'s', functi
         assert.ok(mode === 'audit' ? plain.code === null : plain.code === 'ENOENT', JSON.stringify(plain).slice(0, 200));
       });
 
-      it('and through a symlink in its own /tmp', async () => {
+      it('and refused through a symlink in its own /tmp (EACCES under audit, ENOENT under enforce)', async () => {
+        // (a link in its own /tmp that leads out: under enforce the answer
+        // for any path out of its root)
+        const viaLink = mode === 'enforce' ? 'ENOENT' : 'EACCES';
         for (const [p, tag] of [[w.otherData, 'data'], [w.kv, 'kv'], [w.otherCode, 'code'], [path.join(w.sibling, 'package.json'), 'sibling']]) {
           fs.symlinkSync(p, path.join(w.moduleTmp, `${tag}-link`));
-          assert.deepStrictEqual(await call('read', {path: `/tmp/${tag}-link`}), {content: null, code: 'EACCES'}, `symlink ${p}`);
+          assert.deepStrictEqual(await call('read', {path: `/tmp/${tag}-link`}), {content: null, code: viaLink}, `symlink ${p}`);
         }
       });
 

@@ -81,8 +81,14 @@ describe('sandbox 34: the always-denied set', function() {
       let w = null;
       let server = null;
       const read = (p) => mcpCall(port, ADMIN, tool('read'), {path: p}).then(toolOutput);
-      const deniedLine = (target) => waitFor(() => server.output.includes(`module sandbox: ${NAME} file denied ${target}`), 5000,
-        `a denial line for ${target}`, () => server.output.split('\n').filter((l) => l.includes('module sandbox')).slice(-8));
+      const reportLine = (kind, target) => waitFor(() => server.output.includes(`module sandbox: ${NAME} file ${kind} ${target}`), 5000,
+        `a ${kind} line for ${target}`, () => server.output.split('\n').filter((l) => l.includes('module sandbox')).slice(-8));
+      const deniedLine = (target) => reportLine('denied', target);
+      // (through a link in its own /tmp that leads out: refused under audit;
+      // under enforce answered as any path out of its root is, reported as
+      // an escape)
+      const viaLink = mode === 'enforce' ? {content: null, code: 'ENOENT'} : {content: null, code: 'EACCES'};
+      const linkLine = (target) => reportLine(mode === 'enforce' ? 'escape' : 'denied', target);
 
       before(async () => {
         w = world(mode);
@@ -102,10 +108,10 @@ describe('sandbox 34: the always-denied set', function() {
         await deniedLine(w.authPath);
       });
 
-      it('the auth config is EACCES through a symlink in /tmp', async () => {
+      it('the auth config is refused through a symlink in /tmp (EACCES under audit, ENOENT under enforce)', async () => {
         fs.symlinkSync(w.authPath, path.join(w.moduleTmp, 'auth-link'));
-        assert.deepStrictEqual(await read('/tmp/auth-link'), {content: null, code: 'EACCES'});
-        await deniedLine('/tmp/auth-link');
+        assert.deepStrictEqual(await read('/tmp/auth-link'), viaLink);
+        await linkLine('/tmp/auth-link');
       });
 
       it('the auth config is EACCES through `..` from /data', async () => {
@@ -119,31 +125,31 @@ describe('sandbox 34: the always-denied set', function() {
         await deniedLine(path.join(w.rw, 'auth-hard'));
       });
 
-      it('still EACCES through the symlink after the auth file is rewritten in place (a new inode)', async () => {
+      it('still refused through the symlink after the auth file is rewritten in place, a new inode (EACCES under audit, ENOENT under enforce)', async () => {
         const before = fs.statSync(w.authPath).ino;
         const tmp = path.join(w.base, 'auth.json.new');
         require('../helpers/private-auth').writePrivate(tmp, fs.readFileSync(w.authPath));
         fs.renameSync(tmp, w.authPath);
         assert.notStrictEqual(fs.statSync(w.authPath).ino, before, 'premise: the rewrite changed the inode');
-        assert.deepStrictEqual(await read('/tmp/auth-link'), {content: null, code: 'EACCES'});
+        assert.deepStrictEqual(await read('/tmp/auth-link'), viaLink);
         assert.deepStrictEqual(await read(w.authPath), {content: null, code: 'EACCES'});
       });
 
-      it('the identity secret is EACCES directly and through a symlink', async () => {
+      it('the identity secret is EACCES directly, and refused through a symlink (EACCES under audit, ENOENT under enforce)', async () => {
         assert.deepStrictEqual(await read(w.secretPath), {content: null, code: 'EACCES'});
         fs.symlinkSync(w.secretPath, path.join(w.moduleTmp, 'secret-link'));
-        assert.deepStrictEqual(await read('/tmp/secret-link'), {content: null, code: 'EACCES'});
+        assert.deepStrictEqual(await read('/tmp/secret-link'), viaLink);
         await deniedLine(w.secretPath);
       });
 
       // B-j1: the id that names the server's job queue; a module that could
       // rewrite, move or alias it would put the server on another's queue
-      it('the server id is EACCES to read, and refused to write, rename and hard-link; directly and through a symlink; the file unchanged', async () => {
+      it('the server id is EACCES to read directly, and refused through a symlink (EACCES under audit, ENOENT under enforce); refused to write, rename and hard-link; the file unchanged', async () => {
         const id = fs.readFileSync(w.serverIdPath, 'utf8');
         const call = (name, input) => mcpCall(port, ADMIN, tool(name), input).then(toolOutput);
         assert.deepStrictEqual(await read(w.serverIdPath), {content: null, code: 'EACCES'});
         fs.symlinkSync(w.serverIdPath, path.join(w.moduleTmp, 'server-id-link'));
-        assert.deepStrictEqual(await read('/tmp/server-id-link'), {content: null, code: 'EACCES'});
+        assert.deepStrictEqual(await read('/tmp/server-id-link'), viaLink);
         for (const [name, input] of [['write', {path: w.serverIdPath, content: '0000000000000000'}],
           ['rename', {from: w.serverIdPath, to: '/tmp/moved-server-id'}],
           ['link', {from: w.serverIdPath, to: '/tmp/server-id-hard'}]]) {
