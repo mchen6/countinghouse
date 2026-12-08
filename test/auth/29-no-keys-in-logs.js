@@ -67,7 +67,7 @@ describe('auth 29: no API key in a log line', function() {
 
   // R2-1 Task 5 (plan step 3b): an unknown key one character off a real one
   // is refused SYSTEM_ERROR_UNKNOWN_USER with no piece of either key, by the
-  // file and sqlite providers and by user-auth, in the answer or the log.
+  // file provider and by user-auth, in the answer or the log.
   it('a near-miss key leaves no 6-character piece of either key in the answer or the log', () => {
     const NEAR = `${KEY.slice(0, -1)}${KEY.endsWith('f') ? 'e' : 'f'}`;
     const run = spawnSync(process.execPath, ['-e', `
@@ -87,20 +87,12 @@ describe('auth 29: no API key in a log line', function() {
       const done = () => { fs.rmSync(dir, {recursive: true, force: true}); process.stdout.write('OUT ' + JSON.stringify({answers, seen}) + '\\n'); process.exit(0); };
       file.authenticate(${JSON.stringify(NEAR)}, 'dev-1', null, null, (err, r) => {
         answers.push(JSON.stringify([err && err.message, r && r.err && r.err.message, r && r.err && r.err.code]));
-        let sqlite = null;
-        try { require.resolve('sqlite3'); sqlite = lib('auth/sqlite-provider'); } catch (e) { sqlite = null; }
-        if (sqlite == null) return done();
-        const p = new sqlite({dbPath: path.join(dir, 'auth.db')});
-        p.db.serialize(() => p.db.run('INSERT INTO users (apiKey, userName) VALUES (?, ?)', [${JSON.stringify(KEY)}, 'tenant']));
-        p.authenticate(${JSON.stringify(NEAR)}, 'dev-1', null, null, (e2, r2) => {
-          answers.push(JSON.stringify([e2 && e2.message, r2 && r2.err && r2.err.message, r2 && r2.err && r2.err.code]));
-          done();
-        });
+        done();
       });`], {encoding: 'utf8', timeout: 20000});
     const line = (run.stdout || '').split('\n').find((l) => l.startsWith('OUT '));
     assert.ok(line != null, `no output: ${run.stdout} ${run.stderr}`);
     const {answers, seen} = JSON.parse(line.slice(4));
-    assert.ok(answers.length >= 1 && answers.every((a) => a.includes('SYSTEM_ERROR_UNKNOWN_USER')), answers.join('\n'));
+    assert.ok(answers.length === 1 && answers.every((a) => a.includes('SYSTEM_ERROR_UNKNOWN_USER')), answers.join('\n'));
     const text = answers.concat(seen).join('\n');
     for (const k of [KEY, NEAR]) {
       for (let i = 0; i + 6 <= k.length; i++) {

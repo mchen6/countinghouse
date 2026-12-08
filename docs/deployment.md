@@ -221,9 +221,9 @@ Notes:
   refused (`X` beside `X_data`; see
   [cli-and-api-reference.md](cli-and-api-reference.md)).
 - Check the base image's glibc (`ldd --version` in the image) if you use the
-  SQLite auth provider: its prebuilt `sqlite3` binding needs glibc ≥ 2.38, or
-  a rebuild from source ([authentication.md](authentication.md)). The default
-  file provider needs no native module.
+  module registry (`--moduleRegistry`): its prebuilt `sqlite3` binding needs
+  glibc ≥ 2.38, or a rebuild from source. `--loadModule` needs no native
+  module.
 
 ## Reference: Kubernetes
 

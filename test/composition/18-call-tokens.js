@@ -1099,12 +1099,11 @@ describe('composition 18: the token store and the peer path\'s checks (unit)', f
       });
     });
 
-    // End to end, in-process, on the store that can move a module's identity while the module runs (--authProvider
-    // sqlite: bind-module upserts it, and the next composition pass reads it): the real pass on a device manager binds
-    // the caller module, the operator's CLI changes the store, and the hop after is decided by the real access check
-    // (user-auth, the provider) against what the store says then.
+    // End to end, in-process, on a store that moves a module's identity while the module runs (auth.json's runsModules,
+    // applied at a reload, and read by the next composition pass): the real pass on a device manager binds the caller
+    // module, the operator changes the store, and the hop after is decided by the real access check (user-auth, the
+    // provider) against what the store says then.
     describe('a calling module moved to another identity in its auth store while its channel is open (end to end, in-process)', () => {
-      const {execFileSync} = require('child_process');
       const DeviceManager = require('../../lib/device-manager');
       const WorkerMessage = require('../../lib/worker-message');
       const {meterId} = require('../../lib/key-fingerprint');
@@ -1124,24 +1123,6 @@ describe('composition 18: the token store and the peer path\'s checks (unit)', f
       // Each store, changed only as its operator changes it while the server runs, -> {grant(k), revoke(k), move(k) (the
       // module to k), provider, close()}; X granted the callee and running the module, Y granted it too
       const stores = {
-        // the operator's own CLI on the db, from another process
-        sqlite: (X, Y) => {
-          const dbPath = path.join(dir, `auth-${hex()}.sqlite3`);
-          const cli = (args) => {
-            const k = require('../helpers/auth-cli').keyed(args);
-            execFileSync(process.execPath, [path.join(ROOT, 'bin', 'countinghouse-auth-sqlite.js'), '--dbPath', dbPath].concat(k.args),
-              {cwd: ROOT, input: k.input, stdio: ['pipe', 'pipe', 'pipe']});
-          };
-          cli(['add-user', X, 'rg-x']);
-          cli(['grant', X, TARGET_ID]);
-          cli(['bind-module', X, 'rg-caller']);
-          cli(['add-user', Y, 'rg-y']);
-          cli(['grant', Y, TARGET_ID]);
-          const SqliteAuthProvider = require('../../lib/auth/sqlite-provider');
-          const sq = new SqliteAuthProvider({dbPath: dbPath});
-          return {provider: sq, grant: async (k) => cli(['grant', k, TARGET_ID]), revoke: async (k) => cli(['revoke', k, TARGET_ID]),
-            move: async (k) => cli(['bind-module', k, 'rg-caller']), close: () => { if (sq.db != null) sq.db.close(); }};
-        },
         // the default provider: auth.json rewritten owner-only (a verified file, applied whole at a reload), then the
         // provider's own reload() (what POST /reload-auth and countinghouse_reload_auth call; the rest of their path, the
         // grant sets and the identity index, is lib/auth's and not this case's: its entries are the store's, stubbed in)

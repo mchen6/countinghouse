@@ -203,8 +203,8 @@ describe('auth 62: the auth file is the operator\'s own, owner-only (B-meter-key
     const p = new FileAuthProvider({configPath: file});
     const name = p._lookup(KEY).userName;
     assert.ok(!String(name).includes(KEY), `named by its key: ${name}`);
-    // no name at all, as entries() says and the sqlite store answers (never a
-    // made-up one that moves with the entry's place or meets a real name)
+    // no name at all, as entries() says (never a made-up one that moves with
+    // the entry's place or meets a real name)
     assert.strictEqual(name, null);
     p.entries((err, list) => assert.strictEqual(list.find((e) => e.apiKey === KEY).userName, null));
   });
@@ -255,8 +255,8 @@ describe('auth 62: the auth file is the operator\'s own, owner-only (B-meter-key
     assert.deepStrictEqual(grant({platform: posix, options: Object.assign({singleIdentity: true}, named)}), {read: false, write: false}, 'single identity: no file provider');
     // the default, by its one function: in the working directory
     assert.deepStrictEqual(grant({platform: posix}), {read: true, write: false}, 'the default path');
-    // an unknown or unset provider is the file provider (lib/auth), so it is
-    // granted; sqlite's and CouchDB's are not
+    // an unset provider is the file provider (lib/auth), so it is granted;
+    // CouchDB's is not
     assert.deepStrictEqual(grant({platform: posix, options: Object.assign({authProvider: null}, named)}), {read: true, write: false}, 'unset: the file provider');
   });
 
@@ -283,13 +283,11 @@ describe('auth 62: the auth file is the operator\'s own, owner-only (B-meter-key
     assert.strictEqual(fileAuthPathOf({}, cwd), path.join(cwd, 'auth.json'), 'unset: the file provider');
     assert.strictEqual(fileAuthPathOf({authProvider: 'file', authConfigPath: ''}, cwd), path.join(cwd, 'auth.json'), 'empty: the default, never the directory');
     assert.strictEqual(fileAuthPathOf({authProvider: 'file', authConfigPath: 'conf/a.json'}, cwd), path.join(cwd, 'conf', 'a.json'));
-    for (const o of [{debug: true}, {singleIdentity: true}, {authProvider: 'sqlite'}, {authProvider: 'couchdb'}]) {
+    for (const o of [{debug: true}, {singleIdentity: true}, {authProvider: 'couchdb'}]) {
       assert.strictEqual(fileAuthPathOf(Object.assign({authProvider: 'file'}, o), cwd), null, JSON.stringify(o));
     }
   });
 
-  // the sqlite store's default is its own file, and the broker protects the
-  // file that holds the keys, whichever store it is
   // (the final pass's gateway part, A13) a load error names the auth store
   // as it is, never "null": the default file, or CouchDB's database
   it('authStoreName names the store a message points at: the default file, the given one, or CouchDB\'s database', () => {
@@ -298,7 +296,6 @@ describe('auth 62: the auth file is the operator\'s own, owner-only (B-meter-key
     // Windows '/srv/ch' gains its drive -- #531's high, L7)
     const cwd = path.resolve('/srv/ch');
     assert.strictEqual(authStoreName({}, cwd), path.join(cwd, 'auth.json'));
-    assert.strictEqual(authStoreName({authProvider: 'sqlite'}, cwd), path.join(cwd, 'auth.sqlite3'));
     assert.strictEqual(authStoreName({authConfigPath: 'k.json'}, cwd), path.join(cwd, 'k.json'));
     assert.strictEqual(authStoreName({authProvider: 'couchdb'}, cwd), 'the CouchDB database');
     // the three composition messages take it, never options.authConfigPath itself
@@ -306,23 +303,24 @@ describe('auth 62: the auth file is the operator\'s own, owner-only (B-meter-key
     assert.ok(!/\$\{options\.authConfigPath\}/.test(src), 'a message still names options.authConfigPath');
   });
 
-  it('authConfigPathOf names the sqlite store\'s default, and the broker protects and denies it', () => {
-    const {authConfigPathOf} = require('../../lib/auth/auth-file-defaults');
+  it('authConfigPathOf names the store\'s file, and the broker protects and denies it, alone', () => {
+    const {authConfigPathOf, authStoreFilesOf} = require('../../lib/auth/auth-file-defaults');
     const cwd = path.join(dir, 'cwd');
-    assert.strictEqual(authConfigPathOf({authProvider: 'sqlite'}, cwd), path.join(cwd, 'auth.sqlite3'));
-    assert.strictEqual(authConfigPathOf({authProvider: 'sqlite', authConfigPath: 'k.db'}, cwd), path.join(cwd, 'k.db'));
+    assert.strictEqual(authConfigPathOf({}, cwd), path.join(cwd, 'auth.json'));
+    assert.strictEqual(authConfigPathOf({authProvider: 'file', authConfigPath: 'k.json'}, cwd), path.join(cwd, 'k.json'));
     assert.strictEqual(authConfigPathOf({authProvider: 'couchdb'}, cwd), null, 'CouchDB: no file here');
+    assert.deepStrictEqual(authStoreFilesOf({authConfigPath: 'k.json'}, cwd), [path.join(cwd, 'k.json')], 'the file alone');
+    assert.deepStrictEqual(authStoreFilesOf({authProvider: 'couchdb'}, cwd), []);
     const r = spawnSync(process.execPath, ['-e', `const broker = require(${JSON.stringify(path.join(ROOT, 'lib', 'fs-broker'))});
       const denied = require(${JSON.stringify(path.join(ROOT, 'lib', 'fs-broker', 'denied'))});
-      const options = {authProvider: 'sqlite', modulePath: 'm', moduleDataPath: 'd'};
+      const options = {authProvider: 'file', modulePath: 'm', moduleDataPath: 'd'};
       process.stdout.write(JSON.stringify({prot: broker.protectedPaths(options), denied: denied.deniedPathsFor(options)}));`],
     {cwd: dir, encoding: 'utf8', timeout: 20000});
     const o = JSON.parse(r.stdout);
-    const db = path.join(fs.realpathSync(dir), 'auth.sqlite3');
-    assert.ok(o.prot.map((p) => path.resolve(dir, String(p))).some((p) => fs.realpathSync(path.dirname(p)) === path.dirname(db) && path.basename(p) === 'auth.sqlite3'), JSON.stringify(o.prot));
-    assert.ok(o.denied.some((p) => /auth\.sqlite3-wal$/.test(p)), JSON.stringify(o.denied));
-    // (its journals are protected from a declaration too, as they hold its pages)
-    for (const side of ['-wal', '-shm', '-journal']) assert.ok(o.prot.some((p) => p.endsWith(`auth.sqlite3${side}`)), `${side}: ${JSON.stringify(o.prot)}`);
+    const file = path.join(fs.realpathSync(dir), 'auth.json');
+    const isFile = (p) => fs.realpathSync(path.dirname(path.resolve(dir, String(p)))) === path.dirname(file) && path.basename(String(p)) === 'auth.json';
+    assert.ok(o.prot.some(isFile), JSON.stringify(o.prot));
+    assert.ok(o.denied.some(isFile), JSON.stringify(o.denied));
   });
 
   // (the seventh medium) COUNTINGHOUSE_API_KEY with no auth.json is a whole
@@ -427,7 +425,7 @@ describe('auth 62: the auth file is the operator\'s own, owner-only (B-meter-key
 
   // the fix a refusal names, by its kind (both stores)
   (POSIX ? it : it.skip)('the fix named: chmod for a mode, chown then chmod for an owner, none otherwise', () => {
-    const {fixFor} = require('../../lib/auth/private-store');
+    const {fixFor} = require('../../lib/private-file');
     assert.strictEqual(fixFor('mode', '/f'), ', as it holds API keys: chmod 600 /f');
     assert.strictEqual(fixFor('owner', '/f'), '; it holds API keys: chown it to this user, then chmod 600 /f');
     assert.strictEqual(fixFor(undefined, '/f'), '');
@@ -491,205 +489,5 @@ describe('auth 62: the auth file is the operator\'s own, owner-only (B-meter-key
   });
 
   outTmp.hooks();
-  tmp.hooks();
-});
-
-// the sqlite store and its users CLI: the DB file is the operator's own,
-// owner-only (made so, refused otherwise); keys reach the CLI on stdin only,
-// and nothing it prints holds one
-describe('auth 62: the sqlite store and its users CLI (B-meter-keys 4r)', function() {
-  this.timeout(60000);
-  let sqlite3 = null;
-  try { sqlite3 = require('sqlite3'); } catch (e) { sqlite3 = null; }
-  const CLI = path.join(ROOT, 'bin', 'countinghouse-auth-sqlite.js');
-  let dir = null;
-  before(function() {
-    if (sqlite3 == null) this.skip();
-    require('../../lib/logger').createLogger();
-    dir = tmp.mkdtemp('ch-auth-62-sqlite-');
-  });
-  const cli = (db, args, input) => spawnSync(process.execPath, [CLI, '--dbPath', db].concat(args), {encoding: 'utf8', timeout: 20000, input: input == null ? '' : input});
-
-  it('the CLI reads the key from stdin: add-user, grant, list; no key in anything it prints', () => {
-    const db = path.join(dir, 'users.sqlite3');
-    const outs = [cli(db, ['add-user', 'alice'], `${KEY}\n`), cli(db, ['grant', '*'], `${KEY}\n`), cli(db, ['set-id', 'alice-stable'], `${KEY}\n`), cli(db, ['list'])];
-    for (const r of outs) assert.strictEqual(r.status, 0, r.stderr);
-    const all = outs.map((r) => r.stdout + r.stderr).join('\n');
-    assert.ok(!all.includes(KEY), `a key in the CLI's output: ${all}`);
-    assert.match(outs[3].stdout, /^alice \(id alice-stable\): \*$/m);
-    if (POSIX) assert.strictEqual(fs.statSync(db).mode & 0o777, 0o600, 'made owner-only');
-  });
-
-  it('a key given as an argument is refused (usage), never echoed', () => {
-    const db = path.join(dir, 'argv.sqlite3');
-    const r = cli(db, ['add-user', KEY, 'alice']);
-    assert.notStrictEqual(r.status, 0);
-    assert.ok(!`${r.stdout}${r.stderr}`.includes(KEY), r.stdout + r.stderr);
-  });
-
-  it('nothing on stdin is refused', () => {
-    const r = cli(path.join(dir, 'empty.sqlite3'), ['add-user', 'alice'], '');
-    assert.notStrictEqual(r.status, 0);
-    assert.match(r.stderr, /no API key on stdin/);
-  });
-
-  (POSIX ? it : it.skip)('a loose DB file is refused by the CLI and the provider, the fix named', () => {
-    const db = path.join(dir, 'loose.sqlite3');
-    assert.strictEqual(cli(db, ['add-user', 'alice'], `${KEY}\n`).status, 0);
-    fs.chmodSync(db, 0o644);
-    const r = cli(db, ['list']);
-    assert.notStrictEqual(r.status, 0);
-    assert.match(r.stderr, /mode 644.*chmod 600/s);
-    const SqliteAuthProvider = require('../../lib/auth/sqlite-provider');
-    assert.throws(() => new SqliteAuthProvider({dbPath: db}), (e) => e.code === 'AUTH_CONFIG_INVALID' && /chmod 600/.test(e.message) && !e.message.includes(KEY));
-  });
-
-  // (the review's 4) the key is its first line: a pipe left open is no hang
-  it('the CLI takes the key at the first line, with stdin left open', async () => {
-    const {spawn} = require('child_process');
-    const child = spawn(process.execPath, [CLI, '--dbPath', path.join(dir, 'open.sqlite3'), 'add-user', 'olive'], {stdio: ['pipe', 'pipe', 'pipe']});
-    child.stdin.write(`${KEY}\n`);
-    const code = await new Promise((resolve) => {
-      const t = setTimeout(() => { child.kill(); resolve('hung'); }, 15000);
-      child.on('exit', (c) => { clearTimeout(t); resolve(c); });
-    });
-    child.stdin.destroy();
-    assert.strictEqual(code, 0);
-    // (the user is there, under that key: the path ran)
-    assert.match(cli(path.join(dir, 'open.sqlite3'), ['list']).stdout, /^olive \(id -\)/m);
-    assert.strictEqual(cli(path.join(dir, 'open.sqlite3'), ['remove-user'], `${KEY}\n`).status, 0);
-  });
-
-  // (the second medium's 5) a key past the bound is refused, never cut short
-  it('a key over 64 KiB is refused, never cut short, and no user added; one of exactly 64 KiB is taken', () => {
-    const db = path.join(dir, 'long.sqlite3');
-    // (no line end; and a line whose cut at the bound would fall on spaces)
-    for (const input of ['k'.repeat(70 * 1024), `${'k'.repeat(65530)}${' '.repeat(10)}tail\n`]) {
-      const r = cli(db, ['add-user', 'lena'], input);
-      assert.notStrictEqual(r.status, 0, `${input.length}: ${r.stderr}`);
-      assert.match(r.stderr, /longer than 64 KiB/);
-    }
-    assert.ok(!/lena/.test(cli(db, ['list']).stdout), 'no user added');
-    assert.strictEqual(cli(db, ['add-user', 'lena'], `${'k'.repeat(64 * 1024)}\n`).status, 0, 'exactly 64 KiB');
-  });
-
-  // (the review's 7) a second name (a hard link) is refused, as auth.json's
-  (POSIX ? it : it.skip)('a DB file with a second name is refused by the CLI and the provider', () => {
-    const db = path.join(dir, 'linked.sqlite3');
-    assert.strictEqual(cli(db, ['add-user', 'alice'], `${KEY}\n`).status, 0);
-    fs.linkSync(db, path.join(dir, 'linked-2.sqlite3'));
-    const r = cli(db, ['list']);
-    assert.notStrictEqual(r.status, 0);
-    assert.match(r.stderr, /2 names \(hard links\)/);
-    const SqliteAuthProvider = require('../../lib/auth/sqlite-provider');
-    assert.throws(() => new SqliteAuthProvider({dbPath: db}), (e) => e.code === 'AUTH_CONFIG_INVALID' && /hard links/.test(e.message));
-  });
-
-  // (the review's 8) without sqlite3 the start is refused before a file is made
-  it('a provider with no sqlite3 to load leaves no DB file behind', () => {
-    const db = path.join(dir, 'nosqlite.sqlite3');
-    const r = spawnSync(process.execPath, ['-e', `const Module = require('module');
-      const load = Module._load;
-      Module._load = function(request, ...rest) { if (request === 'sqlite3') throw Object.assign(new Error("Cannot find module 'sqlite3'"), {code: 'MODULE_NOT_FOUND'}); return load.call(this, request, ...rest); };
-      const P = require(${JSON.stringify(path.join(ROOT, 'lib', 'auth', 'sqlite-provider'))});
-      try { new P({dbPath: ${JSON.stringify(db)}}); } catch (e) { process.stdout.write('refused'); }`], {encoding: 'utf8', timeout: 20000});
-    assert.match(r.stdout, /refused/, r.stderr);
-    assert.ok(!fs.existsSync(db), 'no DB file left');
-  });
-
-  // (the high on #520, M1) SQLite plays back a hot -journal beside the
-  // database at open, whoever made it: a store is used only in a directory
-  // no one else can write in, and with side files that are this user's own
-  // and owner-only
-  (POSIX ? it : it.skip)('a DB in a directory others can write in is refused, sticky or not, naming the directory', () => {
-    for (const mode of [0o770, 0o775, 0o1777]) {
-      const shared = path.join(dir, `shared-${mode.toString(8)}`);
-      fs.mkdirSync(shared);
-      fs.chmodSync(shared, mode);
-      const db = path.join(shared, 'users.sqlite3');
-      const r = cli(db, ['add-user', 'alice'], `${KEY}\n`);
-      assert.notStrictEqual(r.status, 0, `${mode.toString(8)}: ${r.stderr}`);
-      assert.match(r.stderr, /group or others can write in it/, r.stderr);
-      // (a shared, sticky directory is never to be chmod-ed: the store moves)
-      if ((mode & 0o1000) !== 0) assert.match(r.stderr, /move it to a directory only this user can write in/, r.stderr);
-      else assert.match(r.stderr, /chmod go-w/, r.stderr);
-      assert.ok(!fs.existsSync(db), 'no store made there');
-      const SqliteAuthProvider = require('../../lib/auth/sqlite-provider');
-      assert.throws(() => new SqliteAuthProvider({dbPath: db}), (e) => e.code === 'AUTH_CONFIG_INVALID' && /group or others can write in it/.test(e.message));
-    }
-  });
-
-  // (the round's medium) every directory above it too: one another user can
-  // write in (not sticky) lets them rename the store's directory away
-  (POSIX ? it : it.skip)('a DB under a directory others can write in, at any depth, is refused', () => {
-    const up = path.join(dir, 'up-shared');
-    fs.mkdirSync(path.join(up, 'mine'), {recursive: true});
-    // (others may write in it, and it is not sticky; a directory only this
-    // user's own primary group may write in is fine above the store)
-    fs.chmodSync(up, 0o777);
-    fs.chmodSync(path.join(up, 'mine'), 0o700);
-    const r = cli(path.join(up, 'mine', 'users.sqlite3'), ['add-user', 'alice'], `${KEY}\n`);
-    assert.notStrictEqual(r.status, 0, r.stderr);
-    assert.match(r.stderr, /up-shared/, r.stderr);
-    fs.chmodSync(up, 0o700);
-  });
-
-  (POSIX ? it : it.skip)('a side file (-journal, -wal, -shm) that is loose or a link is refused, so none is played back', () => {
-    for (const side of ['-journal', '-wal', '-shm']) {
-      const db = path.join(dir, `side${side}.sqlite3`);
-      assert.strictEqual(cli(db, ['add-user', 'alice'], `${KEY}\n`).status, 0);
-      fs.writeFileSync(db + side, 'planted', {mode: 0o644});
-      fs.chmodSync(db + side, 0o644);
-      const r = cli(db, ['list']);
-      assert.notStrictEqual(r.status, 0, side);
-      assert.match(r.stderr, new RegExp(`${side}.*accessible by group or others`), r.stderr);
-      fs.unlinkSync(db + side);
-      fs.symlinkSync(path.join(dir, 'elsewhere'), db + side);
-      assert.match(cli(db, ['list']).stderr, /symbolic link/, side);
-      fs.unlinkSync(db + side);
-    }
-  });
-
-  // (the high's L4) a `file:` name is a file to node-sqlite3, so it is checked
-  // and made owner-only as any other
-  (POSIX ? it : it.skip)('a --dbPath starting file: is a file, made owner-only', () => {
-    const r = spawnSync(process.execPath, [CLI, '--dbPath', 'file:keys.db', 'add-user', 'alice'], {cwd: dir, encoding: 'utf8', input: `${KEY}\n`, timeout: 20000});
-    assert.strictEqual(r.status, 0, r.stderr);
-    assert.strictEqual(fs.statSync(path.join(dir, 'file:keys.db')).mode & 0o777, 0o600);
-  });
-
-  // (the high's L5) the key given as an argument too is refused, never stored
-  // as a name nor echoed
-  it('an argument equal to the key on stdin is refused, never stored or echoed', () => {
-    const db = path.join(dir, 'twice.sqlite3');
-    for (const arg of [KEY, ` ${KEY}`, `${KEY}-alice`]) {
-      const a = cli(db, ['add-user', arg], `${KEY}\n`);
-      assert.notStrictEqual(a.status, 0, JSON.stringify(arg));
-      assert.ok(!`${a.stdout}${a.stderr}`.includes(KEY));
-    }
-    const r = cli(db, ['add-user', KEY], `${KEY}\n`);
-    assert.notStrictEqual(r.status, 0);
-    assert.ok(!`${r.stdout}${r.stderr}`.includes(KEY), r.stdout + r.stderr);
-    assert.match(r.stderr, /holds the API key/);
-    assert.ok(!cli(db, ['list']).stdout.includes(KEY));
-  });
-
-  // (the high's F9a) --dbPath with no value is a usage error
-  it('--dbPath with no value is a usage error, not a crash', () => {
-    const r = spawnSync(process.execPath, [CLI, 'list', '--dbPath'], {encoding: 'utf8', timeout: 20000});
-    assert.strictEqual(r.status, 1, r.stderr);
-    assert.match(r.stderr, /^Usage:/m);
-    assert.ok(!/TypeError|\n\s+at /.test(r.stderr), r.stderr);
-  });
-
-  (POSIX ? it : it.skip)('a DB file the provider creates is owner-only', async () => {
-    const db = path.join(dir, 'made.sqlite3');
-    const SqliteAuthProvider = require('../../lib/auth/sqlite-provider');
-    const p = new SqliteAuthProvider({dbPath: db});
-    await p.ready;
-    await new Promise((resolve) => p.db.close(resolve));
-    assert.strictEqual(fs.statSync(db).mode & 0o777, 0o600);
-  });
-
   tmp.hooks();
 });

@@ -185,6 +185,9 @@ describe('composition 21: a device that claims another module\'s friendlyName', 
   it('gets no binding: the module is unbound, named by its module name, and its device purged', async () => {
     await waitFor(() => /composition declaration is invalid: name-claimer[^\n]*runsModules/.test(server.output), 10000, 'the unbound module in the log',
       async () => server.output.slice(-3000));
+    // (its fix names the auth file's runsModules only: no other store's command)
+    const line = server.output.split('\n').find((l) => /composition declaration is invalid: name-claimer/.test(l));
+    assert.ok(!/sqlite|bind-module/.test(line), line);
     // purged: its tool is gone, not merely failing
     const r = await mcpCall(PORT, KEY, ATTEMPT, {route: 'declared', as: INTERNAL}, {allowUnknownTool: true});
     assert.match(JSON.stringify(r), /unknown tool/, `the claimed binding was taken: ${JSON.stringify(r).slice(0, 400)}`);

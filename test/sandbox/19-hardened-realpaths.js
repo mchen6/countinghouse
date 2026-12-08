@@ -31,7 +31,7 @@ function childGives(grants, known, links, ask, ceiling, settingsFile, configFile
     child.stdout.on('data', (c) => { out += c; });
     child.stderr.on('data', (c) => { err += c; });
     child.on('close', () => { try { resolve(JSON.parse(out)); } catch (e) { reject(new Error(`the child printed ${JSON.stringify(out)}; stderr: ${err.slice(-2000)}`)); } });
-    realpaths.send(child, known, links, ceiling, settingsFile, undefined, configFiles);
+    realpaths.send(child, known, links, ceiling, settingsFile, configFiles);
   });
 }
 
