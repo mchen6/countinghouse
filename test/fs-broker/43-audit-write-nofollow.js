@@ -102,6 +102,7 @@ describe('fs-broker 43: a write open under audit never follows a link the check 
     assert.strictEqual(u({dev: 7n, ino: 5n}, {dev: 7n, ino: 0n}), false, 'known at the check, unknown opened: a difference');
     assert.strictEqual(u({dev: 7n, ino: 0n}, {dev: 8n, ino: 0n}), false, 'another volume: a difference');
     assert.strictEqual(u(null, {dev: 7n, ino: 0n}), false);
+    assert.strictEqual(u({dev: 7n, ino: -1n}, {dev: 7n, ino: -1n}), true, 'ids all ones: none either');
   });
 
   // (--hardened: audit refuses a write whose file can't be told, as enforce

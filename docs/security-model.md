@@ -363,7 +363,7 @@ it doesn't. Before, a link to nothing answered `EROFS`, so the answer told
 a module whether a file outside its folders exists.
 
 **Volumes without file ids.** The broker tells files apart by their volume
-and file id. On a volume that reports no file id (0), as some network
+and file id. On a volume that reports no file id (0, or all ones), as some network
 shares do, it can't, so under `enforce` an open there is refused
 (`ENOENT`, reported as `escape`) rather than guessed at. That covers an
 existing file, and a create too, which is refused after the file is made:
@@ -407,6 +407,8 @@ is kept too. Where the copy failed before the destination was cut, it
 may hold only part of the source; the destination is then as it was. One left
 by a broker that stopped mid-copy may hold the only whole copy of the source:
 check it before deleting it.
+
+On ReFS a file's id is not guaranteed to be unique, so two files may be taken for one: keep denied files and module data off ReFS.
 
 **Under `audit` a module changes nothing outside its own area through
 `fs`** (maintainer's decision, 2026-11-15). Its own area for writes is its `/data`, its `/tmp` and what it

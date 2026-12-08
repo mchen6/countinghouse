@@ -456,7 +456,7 @@ describe('fs-broker 38: links never take a module past its roots', function() {
     for (const good of [c.O_RDONLY, c.O_WRONLY | c.O_CREAT | c.O_TRUNC, c.O_RDWR | c.O_APPEND | c.O_CREAT, c.O_WRONLY | c.O_CREAT | c.O_EXCL]) assert.strictEqual(flagsAllowed(good, c), true);
   });
 
-  it('F6: for the broker\'s checks, two identities are one file only when both are known (bigint dev and ino, ino not 0)', () => {
+  it('F6: for the broker\'s checks, two identities are one file only when both are known (bigint dev and ino, ino not 0 or all ones)', () => {
     assert.strictEqual(sameFile({}, {}), false);
     assert.strictEqual(sameFile({dev: 0n, ino: 0n}, {dev: 0n, ino: 0n}), false);
     assert.strictEqual(sameFile({dev: 1, ino: 5}, {dev: 1, ino: 5}), false, 'Numbers: not exact');
@@ -467,6 +467,20 @@ describe('fs-broker 38: links never take a module past its roots', function() {
     assert.strictEqual(differentFile({dev: 1n, ino: 5n}, {dev: 1n, ino: 5n}), false);
     assert.strictEqual(differentFile({}, {dev: 1n, ino: 5n}), false);
     assert.strictEqual(differentFile({dev: 0n, ino: 0n}, {dev: 1n, ino: 5n}), false);
+    // (all ones, as a bigint stat reads an id of -1: not known either)
+    assert.strictEqual(sameFile({dev: 1n, ino: -1n}, {dev: 1n, ino: -1n}), false, 'ino all ones');
+    assert.strictEqual(differentFile({dev: 1n, ino: -1n}, {dev: 1n, ino: 5n}), false, 'ino all ones');
+  });
+
+  it('F6: a file id is known only as a bigint other than 0 and all ones', () => {
+    const {idKnown} = require('../../lib/file-identity');
+    assert.strictEqual(idKnown({dev: 1n, ino: 5n}), true);
+    assert.strictEqual(idKnown({dev: 1n, ino: 2n ** 63n - 1n}), true);
+    assert.strictEqual(idKnown({dev: 1n, ino: 0n}), false);
+    assert.strictEqual(idKnown({dev: 1n, ino: -1n}), false);
+    assert.strictEqual(idKnown({dev: 1, ino: 5}), false, 'a Number: not exact');
+    assert.strictEqual(idKnown({dev: 1n}), false);
+    assert.strictEqual(idKnown(null), false);
   });
 
   it('F6: every identity check of the broker\'s goes through that one test (a stub of it is seen at each call site)', async() => {
