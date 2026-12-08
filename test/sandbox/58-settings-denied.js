@@ -241,7 +241,7 @@ describe('sandbox 58: ch-local\'s home is no module\'s', function() {
         await new Promise((r) => setTimeout(r, 1500));
         const present = await call('read', {path: through});
         assert.deepStrictEqual(present, absent, `x a folder, as x absent: ${JSON.stringify(present)}`);
-        assert.deepStrictEqual(absent, {content: null, code: mode === 'enforce' ? 'ENOENT' : 'EACCES'});
+        assert.deepStrictEqual(absent, {content: null, code: 'ENOENT'});
         assert.strictEqual(fs.readFileSync(w.secret, 'utf8'), 'x', 'the secret is untouched');
       });
 
@@ -253,7 +253,7 @@ describe('sandbox 58: ch-local\'s home is no module\'s', function() {
         else { fs.renameSync(w.proj, `${w.proj}.nosuch`); fs.mkdirSync(w.proj); }
         fs.symlinkSync(path.join(w.home, 'no-such'), w.work);
         await new Promise((r) => setTimeout(r, 1500));   // past any once-a-second re-read of a root
-        assert.deepStrictEqual(await call('read', {path: path.join(w.work, 'run', 'daemon', 'secret')}), {content: null, code: mode === 'enforce' ? 'ENOENT' : 'EACCES'});
+        assert.deepStrictEqual(await call('read', {path: path.join(w.work, 'run', 'daemon', 'secret')}), {content: null, code: 'ENOENT'});
         assert.ok(!fs.existsSync(path.join(w.home, 'no-such')), 'nothing made in the home');
       });
 
