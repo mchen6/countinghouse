@@ -376,18 +376,18 @@ known to have been replaced, if the name held a file with a known file id
 when checked but opens as one without, if the file opened reports another
 device id than the one checked, or if a link was swapped in at its name (on
 Windows, apart from the race under the accepted limits below). Under plain
-`audit`, a `copyFile` onto a file that is there, where the two can't be told
+`audit` and under `off`, a `copyFile` onto a file that is there, where the two can't be told
 apart, first copies the source into a new file named `.countinghouse-copy-`
 and 16 hex characters, in the destination's folder (for a declared file, in
 the module's data folder, which a start doesn't empty), then copies from it,
-so a copy onto the same file by another name no longer empties it. With
+so a copy onto the same file by another name no longer empties it. Under `audit` with
 `--hardened`, such a copy is refused at the destination's open with `ENOENT`,
-reported as `escape`, and nothing is staged. Under plain `audit`, in a worker
+reported as `escape`, and nothing is staged; under `off` it is staged, with or without `--hardened`. Under `enforce` the copy never gets this far: an open there whose file can't be told apart is refused, as above. Under plain `audit` and under `off`, in a worker
 started for one session, or to validate the module, whose data folder ends
 with it, such a copy onto a declared file is refused with `ENOENT` instead,
-and the file is left as it was. The staged file counts toward the module's
-disk limit while it's there, as any write under `audit` does, without being
-refused, unless it is in a declared folder, which the limit doesn't cover.
+and the file is left as it was. Under `audit` the staged file counts toward the module's
+disk limit while it's there, as any write does, without being
+refused, unless it is in a declared folder, which the limit doesn't cover; under `off` nothing is counted.
 Before the destination is cut, that file is written to the disk and the
 destination's volume is asked whether it has room for the copy back: a copy
 with no room, onto a volume that can't say, or needing a file in a folder the
