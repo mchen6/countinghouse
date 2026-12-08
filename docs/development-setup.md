@@ -24,10 +24,6 @@ handful of things that fail quietly if you skip them.
   `redis-cli ping`, expecting `PONG`. The runtime uses several numbered
   databases on that instance (5, 7, 9, 10, 11), so give it one that is not
   shared with something else you care about.
-- A toolchain able to build native addons, for `sqlite3` (the optional
-  module registry, `lib/device-db.js`). If it fails to build, the runtime
-  still works — `lib/optional-sqlite3.js` degrades deliberately — but the
-  registry and its tests will not.
 
 ```bash
 git clone https://github.com/mchen6/countinghouse.git
@@ -98,16 +94,14 @@ This is a known defect, not a configuration step you are missing: the CouchDB
 provider cannot work in a clean install until `nano` is declared. The file
 provider is unaffected.
 
-### Two tests that flake under load
+### A test that flakes under load
 
-Both pass reliably on their own and fail occasionally when several heavy
+It passes reliably on its own and fails occasionally when several heavy
 segments run back to back:
 
 - `test/auth/12-composing-module-identities.js` — fails with `unknown tool: …`
-- `test/module-loading/02-sqlite3-unavailable.js` — fails on a metering
-  balance mismatch
 
-They are environmental, not signal. If you hit one, make sure no `framework.js`
+It is environmental, not signal. If you hit it, make sure no `framework.js`
 processes are left running, consider `redis-cli flushall`, and re-run that
 segment alone before believing it.
 

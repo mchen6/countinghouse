@@ -1040,8 +1040,8 @@ field cut at 8 KiB and cleaned the same way and the module named by the main
 thread, in every mode. Under `off` a module's output goes to the process's
 streams as before, unbounded.
 
-**Uninstall.** `POST /uninstall-module {name, keepData}` (admin key) removes
-the registry entry and deletes `<moduleDataPath>/<name>` unless `keepData`,
+**Uninstall.** `POST /uninstall-module {name, keepData}` (admin key) deletes
+the module's keys and `<moduleDataPath>/<name>` unless `keepData`,
 never following links. It refuses while the module is loaded, restarting or
 suspended, and never removes the module's code under `--modulePath`.
 Unload, restart and reload never delete data.
@@ -1168,8 +1168,7 @@ a link wherever it leads. `--hardened` doesn't hold against a module under
 `--moduleSandbox off`. Besides the links above, such a module can use
 Node's built-in `node:sqlite`, which Node's permission model doesn't check
 (Node documents this), to create or rewrite a database file wherever the
-system user can write, countinghouse's key database and module registry
-included. It can also load native addons where the relaunch allows them.
+system user can write.
 Under `audit` and `enforce`, with `--hardened`, a module can't start a
 thread the sandbox doesn't hold, and its file calls go through the file
 broker, which makes no link that leads outside the module's own folders.
@@ -2607,13 +2606,10 @@ and the short list of what the in-process sandbox cannot give.
 - **`--hardened` limits.** Node's permission model follows symlinks, so a
   symlink inside `--modulePath` that points elsewhere is readable, and write
   access covers all of `--modulePath` and `--moduleDataPath` (including other
-  modules' directories and the module registry database). `--allow-addons`
-  is added only for `--moduleRegistry` with no `--loadModule` (the module
-  registry database uses `sqlite3`); a start without it gets no native
-  addons at all. It puts native code in
-  the **main thread** outside the permission model. It does not cover
-  Node 26's `node:ffi`: under `--permission`, `ffi.dlopen` needs its own
-  `--allow-ffi`, which `--hardened` never passes, so on Node 26 FFI is refused
+  modules' directories). `--hardened` never passes `--allow-addons`, so
+  no native addon loads in the process. Node 26's `node:ffi` is apart:
+  under `--permission`, `ffi.dlopen` needs its own `--allow-ffi`, which
+  `--hardened` never passes either, so on Node 26 FFI is refused
   by the permission model for the whole process, beneath the built-in
   allowlist that already refuses `node:ffi` to module code (checked on
   26.13.0: `ERR_ACCESS_DENIED`, `permission: 'FFI'`, with or without
@@ -2692,8 +2688,8 @@ and the short list of what the in-process sandbox cannot give.
   OS user and same network stack as the main thread. Outside `--hardened`
   the main thread can open any file the OS user can.
 - **Native code in the main thread is outside all of this.** The lockdown
-  stops module code from loading native addons; the server's own addons
-  (`sqlite3`, when used) are not constrained.
+  stops module code from loading native addons; the server loads none of
+  its own.
 - **Everything runs in the same process as the code it restricts.** A bug in V8, in Node's loader hooks, or
   an internal API this work overlooked gets past it. Operators who run code
   from parties they have not reviewed need a process, container or VM

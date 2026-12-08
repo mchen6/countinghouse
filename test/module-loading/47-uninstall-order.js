@@ -1,8 +1,6 @@
 'use strict';
 // The uninstall's order: every refusal before anything is removed, then the
-// module's keys, then its --moduleRegistry row, then its data directory. An
-// uninstall whose store could not be reached used to remove the row first and
-// leave the keys and the data to a later module of the same name. The data
+// module's keys, then its data directory. The data
 // directory's checks (a <name>/ that is not a directory, a link on the way to
 // it, one that can't be read, a sessions/ that can't be listed, a <name>/ the
 // ownership marker can't be written in) are read before the keys go; the
@@ -10,8 +8,7 @@
 // swapped in between is refused there.
 //
 // Server-free: the store's kv is a fake whose purge records itself (and can
-// fail, or swap a link in, while it runs), and the registry's removal is
-// stubbed.
+// fail, or swap a link in, while it runs).
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
@@ -19,23 +16,18 @@ const options = require('../../lib/cli-options');
 const LOG = require('../../lib/logger');
 const {CODES} = require('../../lib/error-catalogue');
 
-describe('module-loading 47: the uninstall removes nothing before every check has passed, the keys before the registry row', function() {
+describe('module-loading 47: the uninstall removes nothing before every check has passed', function() {
   this.timeout(30000);
   const trees = require('../helpers/test-tmp').forFile(['ch-ml47-']);
   const store = require('../../lib/store');
-  const deviceDb = require('../../lib/device-db');
   let saved = null;
   let ModuleManager = null;
   let calls = [];
   let onPurge = null;   // (prefix) -> run inside the purge of that prefix; may throw
-  let registryOn = true;
-  let registryFails = false;
-  let registryChanges = 1;
   const chmodded = [];
   before(() => {
     LOG.createLogger();
-    saved = {workerThread: options.workerThread, moduleDataPath: options.moduleDataPath, usesModuleRegistry: options.usesModuleRegistry,
-      getStore: store.getStore, removeModuleInfo: deviceDb.removeModuleInfo};
+    saved = {workerThread: options.workerThread, moduleDataPath: options.moduleDataPath, getStore: store.getStore};
     options.workerThread = true;
     // (a kv like the local store's: purgeNamespace takes its deletePrefix)
     const kv = {deletePrefix(prefix) {
@@ -44,23 +36,15 @@ describe('module-loading 47: the uninstall removes nothing before every check ha
       return 0;
     }};
     store.getStore = () => ({kv});
-    options.usesModuleRegistry = () => registryOn;
-    deviceDb.removeModuleInfo = function(name, cb) {
-      calls.push(`registry ${name}`);
-      if (registryFails) return cb.call(null, new Error('the registry is read-only'));
-      return cb.call({changes: registryChanges}, null);
-    };
     ModuleManager = require('../../lib/module-manager');
   });
   after(() => {
     for (const p of chmodded) { try { fs.chmodSync(p, 0o700); } catch (e) { /* gone */ } }
     options.workerThread = saved.workerThread;
     options.moduleDataPath = saved.moduleDataPath;
-    options.usesModuleRegistry = saved.usesModuleRegistry;
     store.getStore = saved.getStore;
-    deviceDb.removeModuleInfo = saved.removeModuleInfo;
   });
-  beforeEach(() => { calls = []; onPurge = null; registryOn = true; registryFails = false; registryChanges = 1; });
+  beforeEach(() => { calls = []; onPurge = null; });
   afterEach(() => {
     // (a directory made unreadable is made readable again, so its tree can go)
     for (const p of chmodded.splice(0)) { try { fs.chmodSync(p, 0o700); } catch (e) { /* gone */ } }
@@ -73,33 +57,25 @@ describe('module-loading 47: the uninstall removes nothing before every check ha
   const permissionsBite = process.platform !== 'win32' && !(typeof(process.getuid) === 'function' && process.getuid() === 0);
   const unreadableText = (p, code) => CODES.MODULE_DATA_UNREADABLE.en.replace('{path}', p).replace('{code}', code);
 
-  it('the keys go before the registry row', async () => {
+  it('the keys go, the module\'s and its sessions\', and the answer has no registry field', async () => {
     dataRoot();
-    const {e} = await uninstall('order-mod');
+    const {e, r} = await uninstall('keys-mod');
     assert.strictEqual(e, null, String(e && e.message));
-    assert.deepStrictEqual(calls, ['purge m:order-mod:', 'purge ms:order-mod:', 'registry order-mod']);
+    assert.deepStrictEqual(calls, ['purge m:keys-mod:', 'purge ms:keys-mod:']);
+    assert.deepStrictEqual(Object.keys(r).sort(), ['dataDeleted', 'kept', 'keysDeleted', 'name']);
   });
 
-  it('with no --moduleRegistry: the keys go, no registry call', async () => {
-    dataRoot();
-    registryOn = false;
-    const {e, r} = await uninstall('noreg-mod');
-    assert.strictEqual(e, null, String(e && e.message));
-    assert.deepStrictEqual(calls, ['purge m:noreg-mod:', 'purge ms:noreg-mod:']);
-    assert.strictEqual(r.registryEntryRemoved, false);
-  });
-
-  it('keepData: no key purged and the data directory kept; the registry row goes', async () => {
+  it('keepData: no key purged and the data directory kept', async () => {
     const root = dataRoot();
     fs.mkdirSync(path.join(root, 'kept-mod', 'data'), {recursive: true});
     const {e, r} = await uninstall('kept-mod', true);
     assert.strictEqual(e, null, String(e && e.message));
-    assert.deepStrictEqual(calls, ['registry kept-mod']);
+    assert.deepStrictEqual(calls, []);
     assert.strictEqual(r.keysDeleted, null);
     assert.ok(fs.existsSync(path.join(root, 'kept-mod', 'data')));
   });
 
-  it('a purge that fails partway: the registry row and the data directory kept, only the store\'s code said; a second uninstall finishes', async () => {
+  it('a purge that fails partway: the data directory kept, only the store\'s code said; a second uninstall finishes', async () => {
     const root = dataRoot();
     fs.mkdirSync(path.join(root, 'half-mod', 'data'), {recursive: true});
     onPurge = (prefix) => {
@@ -119,34 +95,18 @@ describe('module-loading 47: the uninstall removes nothing before every check ha
     onPurge = null;
     const second = await uninstall('half-mod');
     assert.strictEqual(second.e, null, String(second.e && second.e.message));
-    assert.deepStrictEqual(calls, ['purge m:half-mod:', 'purge ms:half-mod:', 'registry half-mod']);
+    assert.deepStrictEqual(calls, ['purge m:half-mod:', 'purge ms:half-mod:']);
   });
 
-  it('a registry row that can\'t be removed: the keys are gone, the data directory kept; not retryable (the operator uninstalls again once the registry is fixed)', async () => {
-    const root = dataRoot();
-    fs.mkdirSync(path.join(root, 'rowfail-mod', 'data'), {recursive: true});
-    registryFails = true;
-    const mm = new ModuleManager();
-    mm.lastSettings.set('rowfail-mod', {values: {}});
-    const {e} = await uninstall('rowfail-mod', false, mm);
-    assert.strictEqual(e && e.code, 'REMOVE_MODULE_INFO_FAIL', String(e && e.message));
-    // (the registry's own message is the log's, never the answer's)
-    assert.ok(!e.message.includes('read-only'), e.message);
-    assert.ok(mm.lastSettings.has('rowfail-mod'), 'a refused uninstall keeps the last settings');
-    assert.deepStrictEqual(calls, ['purge m:rowfail-mod:', 'purge ms:rowfail-mod:', 'registry rowfail-mod']);
-    assert.ok(fs.existsSync(path.join(root, 'rowfail-mod', 'data')));
-    assert.strictEqual(CODES.REMOVE_MODULE_INFO_FAIL.retryable, false);
-  });
-
-  it('no data directory: the keys and the row go, and the answer is a success', async () => {
+  it('no data directory: the keys go, and the answer is a success', async () => {
     dataRoot();
     const {e, r} = await uninstall('@none/mod');
     assert.strictEqual(e, null, String(e && e.message));
     assert.strictEqual(r.dataDeleted, false);
-    assert.deepStrictEqual(calls, ['purge m:%40none%2Fmod:', 'purge ms:%40none%2Fmod:', 'registry @none/mod']);
+    assert.deepStrictEqual(calls, ['purge m:%40none%2Fmod:', 'purge ms:%40none%2Fmod:']);
   });
 
-  it('a data directory that is a link is refused before anything is removed: no key purged, no registry row touched', async () => {
+  it('a data directory that is a link is refused before anything is removed: no key purged', async () => {
     const root = dataRoot();
     const outside = trees.mkdtemp('ch-ml47-');
     fs.writeFileSync(path.join(outside, 'keep'), 'keep');
@@ -254,7 +214,7 @@ describe('module-loading 47: the uninstall removes nothing before every check ha
     lock(path.join(root, 'foreign-mod'), 0o500);
     const {e, r} = await uninstall('foreign-mod');
     assert.strictEqual(e, null, String(e && e.message));
-    assert.deepStrictEqual(calls, ['purge m:foreign-mod:', 'purge ms:foreign-mod:', 'registry foreign-mod']);
+    assert.deepStrictEqual(calls, ['purge m:foreign-mod:', 'purge ms:foreign-mod:']);
     assert.strictEqual(r.dataDeleted, false);
     assert.ok(r.kept.some((k) => k.endsWith('foreign-mod')), JSON.stringify(r.kept));
     assert.strictEqual(fs.readFileSync(path.join(root, 'foreign-mod', 'stray'), 'utf8'), 'keep');
@@ -290,7 +250,7 @@ describe('module-loading 47: the uninstall removes nothing before every check ha
     };
     const {e} = await uninstall('swap-mod');
     assert.strictEqual(e && e.code, 'MODULE_DATA_NOT_DIRECTORY', String(e && e.message));
-    assert.deepStrictEqual(calls, ['purge m:swap-mod:', 'purge ms:swap-mod:', 'registry swap-mod']);
+    assert.deepStrictEqual(calls, ['purge m:swap-mod:', 'purge ms:swap-mod:']);
     assert.strictEqual(fs.readFileSync(path.join(outside, 'data', 'f'), 'utf8'), 'keep');
     assert.ok(fs.existsSync(path.join(root, 'moved-away', 'data')));
   });
@@ -319,13 +279,11 @@ describe('module-loading 47: the uninstall removes nothing before every check ha
     try { first = await uninstall('full-mod'); } finally { fsp.open = realOpen; }
     assert.strictEqual(first.e && first.e.code, 'MODULE_DATA_NOT_REMOVED', String(first.e && first.e.message));
     assert.ok(first.e.message.startsWith(notRemovedText(path.join(root, 'full-mod'), 'ENOSPC')), first.e.message);
-    assert.deepStrictEqual(calls, ['purge m:full-mod:', 'purge ms:full-mod:', 'registry full-mod']);
+    assert.deepStrictEqual(calls, ['purge m:full-mod:', 'purge ms:full-mod:']);
     assert.ok(fs.existsSync(path.join(root, 'full-mod', 'data', 'f')));
     calls = [];
-    registryChanges = 0;
     const second = await uninstall('full-mod');
     assert.strictEqual(second.e, null, String(second.e && second.e.message));
-    assert.strictEqual(second.r.registryEntryRemoved, false);
     assert.strictEqual(second.r.dataDeleted, true);
     assert.ok(!fs.existsSync(path.join(root, 'full-mod')));
   });
@@ -353,7 +311,7 @@ describe('module-loading 47: the uninstall removes nothing before every check ha
     const res = await uninstall('late-mod');
     assert.strictEqual(res.e && res.e.code, 'MODULE_DATA_NOT_REMOVED', String(res.e && res.e.message));
     assert.ok(res.e.message.startsWith(notRemovedText(path.join(root, 'late-mod'), 'EACCES')), res.e.message);
-    assert.deepStrictEqual(calls, ['purge m:late-mod:', 'purge ms:late-mod:', 'registry late-mod']);
+    assert.deepStrictEqual(calls, ['purge m:late-mod:', 'purge ms:late-mod:']);
   });
 
   it('a sessions/ made unlistable while the keys were purged: MODULE_DATA_NOT_REMOVED (EACCES) at the listing', async function() {
@@ -450,7 +408,7 @@ describe('module-loading 47: the uninstall removes nothing before every check ha
   it('MODULE_DATA_NOT_REMOVED is in the catalogue, an operator\'s and not retryable, its text word for word', () => {
     const c = CODES.MODULE_DATA_NOT_REMOVED;
     assert.deepStrictEqual([c.kind, c.retryable, c.httpStatus], ['operator', false, 500]);
-    assert.strictEqual(c.en, 'The module\'s stored data and its registry entry, if any, are gone, but its data directory {path} could not be removed ({code}), so it is kept, perhaps only in part -- fix the cause (a full or read-only disk, its permissions), then uninstall again to remove it, or remove it by hand');
+    assert.strictEqual(c.en, 'The module\'s stored data is gone, but its data directory {path} could not be removed ({code}), so it is kept, perhaps only in part -- fix the cause (a full or read-only disk, its permissions), then uninstall again to remove it, or remove it by hand');
   });
 
   trees.hooks();

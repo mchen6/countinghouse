@@ -20,13 +20,12 @@ describe('module-loading 42: the start\'s discovery counts its own list only', f
   let ModuleManager = null;
   let saved = null;
   before(() => {
-    saved = {workerThread: options.workerThread, localModulePath: options.localModulePath, registry: options.moduleRegistry};
+    saved = {workerThread: options.workerThread, localModulePath: options.localModulePath};
     ModuleManager = require('../../lib/module-manager');
   });
   after(() => {
     options.workerThread = saved.workerThread;
     if (saved.localModulePath === undefined) delete options.localModulePath; else options.localModulePath = saved.localModulePath;
-    options.moduleRegistry = saved.registry;
   });
 
   // a manager whose startup list is a and b, each 150 ms to load (the worker
@@ -34,7 +33,6 @@ describe('module-loading 42: the start\'s discovery counts its own list only', f
   function start(names = ['a', 'b']) {
     options.workerThread = true;
     options.localModulePath = names.map((n) => `/modules/${n}`);
-    options.moduleRegistry = false;
     const mm = new ModuleManager();
     const rec = {discovered: [], loaded: []};
     mm.on('allmodulediscovered', () => rec.discovered.push(rec.loaded.slice()));
@@ -78,7 +76,6 @@ describe('module-loading 42: the start\'s discovery counts its own list only', f
   it('a start\'s module whose load fails is discovered too: discovery still ends', async () => {
     options.workerThread = true;
     options.localModulePath = ['/modules/a', '/modules/b'];
-    options.moduleRegistry = false;
     const mm = new ModuleManager();
     let discovered = 0;
     mm.on('allmodulediscovered', () => { discovered += 1; });

@@ -85,13 +85,12 @@ describe('module-loading 39: startup loads several at once, registered in the li
     let ModuleManager = null;
     let saved = null;
     before(() => {
-      saved = {workerThread: options.workerThread, localModulePath: options.localModulePath, registry: options.moduleRegistry};
+      saved = {workerThread: options.workerThread, localModulePath: options.localModulePath};
       ModuleManager = require('../../lib/module-manager');
     });
     after(() => {
       options.workerThread = saved.workerThread;
       if (saved.localModulePath === undefined) delete options.localModulePath; else options.localModulePath = saved.localModulePath;
-      options.moduleRegistry = saved.registry;
     });
 
     // a manager whose startup list is `names` and whose loads are stubbed:
@@ -105,7 +104,6 @@ describe('module-loading 39: startup loads several at once, registered in the li
     async function start(names, {fails = null, unloadedWhileWaiting = null, workerThread = true} = {}) {
       options.workerThread = workerThread;
       options.localModulePath = names.map((n) => `/modules/${n}`);
-      options.moduleRegistry = false;
       const mm = new ModuleManager();
       // single-thread mode's onModuleLoad waits on a real discovery; only the
       // concurrency is checked there

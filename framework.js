@@ -840,22 +840,6 @@ try {
 if (startNotice != null) console.error(startNotice);
 require('./lib/validator-pool').startEarly();
 
-// deviceDB (lib/device-db.js, sqlite3-backed) is only ever consulted by
-// ModuleManager.prototype.loadAllModules's registry-lookup branch, and only
-// under --moduleRegistry with no --loadModule path (options.usesModuleRegistry)
-// -- every other start, the --loadModule quickstart path and a start with no
-// module alike, never touches it.
-// Requiring sqlite3 unconditionally here loads its native binding on
-// every single startup regardless, which is unnecessary work for the
-// common case and the actual crash on a glibc too old for the current
-// prebuilt binary (ERR_DLOPEN_FAILED) -- gating the require itself,
-// not just the init() call, avoids that entirely for anyone who never
-// needed the registry DB in the first place.
-// --moduleRegistry only: the registry is opt-in (lib/cli-options.js).
-if (options.usesModuleRegistry()) {
-  require('./lib/device-db').init(options.modulePath);
-}
-
 var ModuleManager = require('./lib/module-manager');
 var RouteManager  = require('./lib/route-manager');
 
