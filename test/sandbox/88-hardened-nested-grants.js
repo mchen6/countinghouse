@@ -106,7 +106,7 @@ describe('sandbox 88: --hardened drops a grant inside another of its kind', func
       // (the same lists permissionFlags gives: read [x, other], write [x/w, other])
       assert.deepStrictEqual(hardened.outermostGrants([x, other]), [x, other]);
       assert.deepStrictEqual(hardened.outermostGrants([path.join(x, 'w'), other]), [path.join(x, 'w'), other]);
-      const flags = hardened.permissionFlags({modulePath: path.join(x, 'w'), moduleDataPath: other, deviceConfigPath: path.join(x, 'devices')}, INSTALL, other);
+      const flags = hardened.permissionFlags({modulePath: path.join(x, 'w'), moduleDataPath: other, deviceConfigPath: path.join(x, 'devices'), debug: true}, INSTALL, other);
       assert.ok(writes(flags).includes(path.join(x, 'w')), flags.join(' '));
     });
 
@@ -153,7 +153,7 @@ describe('sandbox 88: --hardened drops a grant inside another of its kind', func
     it('--modulePath inside --moduleDataPath: the module folder\'s grants dropped, read and write', () => {
       const {x} = layout();
       fs.mkdirSync(path.join(x, 'modules'));
-      const flags = hardened.permissionFlags({moduleDataPath: x, modulePath: path.join(x, 'modules')}, INSTALL, x);
+      const flags = hardened.permissionFlags({moduleDataPath: x, modulePath: path.join(x, 'modules'), deviceConfigPath: tmp.mkdtemp('ch-nested88-'), debug: true}, INSTALL, x);
       assert.ok(reads(flags).includes(x) && writes(flags).includes(x), flags.join(' '));
       assert.ok(!reads(flags).includes(path.join(x, 'modules')) && !writes(flags).includes(path.join(x, 'modules')), flags.join(' '));
       const probe = hardened.probeGrants(flags);
@@ -164,7 +164,7 @@ describe('sandbox 88: --hardened drops a grant inside another of its kind', func
       const {x} = layout();
       const out = tmp.mkdtemp('ch-nested88-');
       fs.symlinkSync(out, path.join(x, 'modules'));
-      const flags = hardened.permissionFlags({moduleDataPath: x, modulePath: path.join(x, 'modules')}, INSTALL, x);
+      const flags = hardened.permissionFlags({moduleDataPath: x, modulePath: path.join(x, 'modules'), deviceConfigPath: tmp.mkdtemp('ch-nested88-'), debug: true}, INSTALL, x);
       for (const list of [reads(flags), writes(flags)]) {
         assert.ok(list.includes(path.join(x, 'modules')) && list.indexOf(x) < list.indexOf(path.join(x, 'modules')), flags.join(' '));
       }
@@ -176,7 +176,7 @@ describe('sandbox 88: --hardened drops a grant inside another of its kind', func
       const {x} = layout();
       fs.mkdirSync(path.join(x, 'modules'));
       fs.mkdirSync(path.join(x, 'data'));
-      const flags = hardened.permissionFlags({store: 'local', storePath: x, moduleDataPath: path.join(x, 'data'), modulePath: path.join(x, 'modules')}, INSTALL, x);
+      const flags = hardened.permissionFlags({store: 'local', storePath: x, moduleDataPath: path.join(x, 'data'), modulePath: path.join(x, 'modules'), deviceConfigPath: tmp.mkdtemp('ch-nested88-'), debug: true}, INSTALL, x);
       assert.ok(reads(flags).includes(x) && writes(flags).includes(x), flags.join(' '));
       for (const inner of ['modules', 'data']) {
         assert.ok(!reads(flags).includes(path.join(x, inner)) && !writes(flags).includes(path.join(x, inner)), flags.join(' '));
@@ -193,9 +193,10 @@ describe('sandbox 88: --hardened drops a grant inside another of its kind', func
       // then a folder granted read only)
       fs.mkdirSync(path.join(x, 'modules'));
       const data = tmp.mkdtemp('ch-nested88-');
-      const flags = hardened.permissionFlags({modulePath: path.join(x, 'modules'), moduleDataPath: data, deviceConfigPath: path.join(data, 'devices')}, INSTALL, x);
-      // the device config folder: read only, inside the module data folder's read grant: dropped
-      assert.ok(!reads(flags).includes(path.join(data, 'devices')), flags.join(' '));
+      const devices = tmp.mkdtemp('ch-nested88-');
+      const flags = hardened.permissionFlags({modulePath: path.join(x, 'modules'), moduleDataPath: data, deviceConfigPath: devices, modulePolicy: path.join(devices, 'policy.json')}, INSTALL, x);
+      // --modulePolicy: read only, inside the device config folder's read grant: dropped
+      assert.ok(!reads(flags).includes(path.join(devices, 'policy.json')), flags.join(' '));
       // the install directory is granted read only; a write inside it is never dropped for it
       const inInstall = path.join(INSTALL, 'node_modules', '.cache-nested88');
       const flags2 = hardened.permissionFlags({modulePath: inInstall, moduleDataPath: data}, INSTALL, x);

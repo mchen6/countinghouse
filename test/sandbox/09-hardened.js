@@ -238,10 +238,13 @@ describe('sandbox 09: --hardened', function() {
   // ephemeral loopback server.
   whenHardened(it)('CHUtil.request works under --hardened, its library loaded before module code', async () => {
     fs.cpSync(path.join(ROOT, 'test', 'fixtures', 'lazy-net-probe'), path.join(root, 'lazy-net-probe'), {recursive: true});
-    const policy = path.join(root, 'policy.json');
+    // (the policy in a folder of its own: a start refuses a file it only reads inside a folder modules write in)
+    const policyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-hardened-policy-'));
+    const policy = path.join(policyDir, 'policy.json');
     fs.writeFileSync(policy, JSON.stringify({modules: {'lazy-net-probe': {approve: 'as-declared'}}}));
-    const standIn = await startStandIn();
+    let standIn = null;
     try {
+      standIn = await startStandIn();
       server = await startServer(testPort(9614), ['--debug', '--debugKey', KEY, '--workerThread', '--hardened', '--moduleSandbox', 'enforce',
         '--modulePolicy', policy, '--modulePath', root, '--loadModule', path.join(root, 'lazy-net-probe')]);
       const probe = async (args) => toolOutput(await mcpCall(testPort(9614), KEY, 'lazy_net_probe_netservice_probe', args));
@@ -253,7 +256,8 @@ describe('sandbox 09: --hardened', function() {
       const r = await probe({what: 'request', url: `${standIn.base}/`});
       assert.deepStrictEqual([r.outcome, r.status, r.body], ['ok', 200, 'ok'], JSON.stringify(r));
     } finally {
-      await standIn.close();
+      if (standIn != null) await standIn.close();
+      fs.rmSync(policyDir, {recursive: true, force: true});
     }
   });
 

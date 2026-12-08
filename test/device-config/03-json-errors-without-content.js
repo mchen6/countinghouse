@@ -7,6 +7,7 @@ const crypto = require('crypto');
 const fs     = require('fs');
 const os     = require('os');
 const path   = require('path');
+const tmp    = require('../helpers/test-tmp').forFile(['.ch-json-errors-'], {base: os.homedir()});
 const {ROOT, startServer, stopServer, post} = require('../helpers/sandbox-server');
 const {testPort} = require('../helpers/test-env');
 
@@ -16,14 +17,13 @@ const noPiece = (text, where) => pieces.forEach((p) => assert.ok(!text.includes(
 
 describe('device-config 03: JSON errors without the file\'s content', function() {
   this.timeout(60000);
-  let base = null;
-  afterEach(() => { if (base != null) fs.rmSync(base, {recursive: true, force: true}); base = null; });
-
   it('a device config with a syntax error right after a secret is logged by line and column only', async () => {
-    base = fs.mkdtempSync(path.join(os.homedir(), '.ch-json-errors-'));
+    const base = tmp.mkdtemp('.ch-json-errors-');
+    const devices = path.join(base, 'devices');
+    fs.mkdirSync(devices);
     // Unquoted, so V8 says "Unexpected token 's', ..." and quotes the secret.
-    fs.writeFileSync(path.join(base, 'fs-probe.json'), `{\n  "apiSecret": ${SECRET}\n}\n`);
-    const server = await startServer(testPort(9629), ['--workerThread', '--debug', '--debugKey', 'k', '--deviceConfigPath', base,
+    fs.writeFileSync(path.join(devices, 'fs-probe.json'), `{\n  "apiSecret": ${SECRET}\n}\n`);
+    const server = await startServer(testPort(9629), ['--workerThread', '--debug', '--debugKey', 'k', '--deviceConfigPath', devices,
       '--moduleDataPath', path.join(base, 'store')]);
     try {
       await post(testPort(9629), 'k', '/load-module', {path: path.join(ROOT, 'test', 'fixtures', 'fs-probe'), name: 'fs-probe'});
@@ -37,7 +37,7 @@ describe('device-config 03: JSON errors without the file\'s content', function()
   });
 
   it('a --modulePolicy file with an "Unexpected token" error is located, and none of it is quoted', () => {
-    base = fs.mkdtempSync(path.join(os.homedir(), '.ch-json-errors-'));
+    const base = tmp.mkdtemp('.ch-json-errors-');
     const file = path.join(base, 'policy.json');
     fs.writeFileSync(file, `{"modules": {"m": {"env": {"TOKEN": "${SECRET}" oops}}}}`);
     let message = null;
@@ -46,4 +46,5 @@ describe('device-config 03: JSON errors without the file\'s content', function()
     assert.match(message, /not valid JSON at line 1, column \d+/);
     noPiece(message, 'the policy error');
   });
+  tmp.hooks();
 });
