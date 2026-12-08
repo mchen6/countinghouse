@@ -15,15 +15,19 @@ handful of things that fail quietly if you skip them.
   24.15.0, the newest 24.x and the newest 26.x (the stdio tests in a job of
   their own, on the newest 24.x), and the sandbox, file broker and
   single-thread tests on the newest 22.x, 24.0 and 24.14.
+- **`--hardened`** needs a release build of Node 22.22.2 or later on 22,
+  24.14.1 or later on 24, 25.8.2 or later on 25, or 26 and later. On a CI
+  leg below that (22.16.0 and 24.0.0) a test that starts a `--hardened` server is skipped, its title
+  saying why, and sandbox 10 checks the refusal.
 - **Redis** reachable at `redis://127.0.0.1:6379`. Most of the suite needs it —
   metering, rate limiting and the job queue all use it. Check with
   `redis-cli ping`, expecting `PONG`. The runtime uses several numbered
   databases on that instance (5, 7, 9, 10, 11), so give it one that is not
   shared with something else you care about.
 - A toolchain able to build native addons, for `sqlite3` (the optional
-  SQLite `AuthProvider`). If it fails to build, the runtime still works —
-  `lib/optional-sqlite3.js` degrades deliberately — but the SQLite provider
-  and its tests will not.
+  module registry, `lib/device-db.js`). If it fails to build, the runtime
+  still works — `lib/optional-sqlite3.js` degrades deliberately — but the
+  registry and its tests will not.
 
 ```bash
 git clone https://github.com/mchen6/countinghouse.git
@@ -92,7 +96,7 @@ dependency** — `lib/couchdb-adapter/` requires it lazily, inside functions, so
 the rest of the runtime is unaffected and the tests skip rather than fail.
 This is a known defect, not a configuration step you are missing: the CouchDB
 provider cannot work in a clean install until `nano` is declared. The file
-and SQLite providers are unaffected.
+provider is unaffected.
 
 ### Two tests that flake under load
 

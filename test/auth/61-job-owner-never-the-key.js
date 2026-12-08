@@ -1,9 +1,9 @@
 'use strict';
 // B-meter-keys (2): a job names its owner by the opaque id, never by the
 // key -- not in its BullMQ data, a scheduler's template or the history -- for
-// every key that can make one: one in the auth file, COUNTINGHOUSE_API_KEY
-// (which the file's entries did not list, so its jobs stored the key), and a
-// sqlite user added while the server runs (in no index until a refill). The
+// every key that can make one: one in the auth file and COUNTINGHOUSE_API_KEY
+// (which the file's entries did not list, so its jobs stored the key); a user
+// added while the server runs, in no index until a refill, is jobs-local 07's. The
 // owner's key is found again from the index before every run, so the run is
 // still authorized and billed to its owner; one that can't be found fails
 // for good, saying which case it is and never the key.
@@ -11,10 +11,8 @@ const assert  = require('assert');
 const crypto  = require('crypto');
 const fs      = require('fs');
 const path    = require('path');
-const {keyed} = require('../helpers/auth-cli');
 const request = require('supertest');
 const redis   = require('redis');
-const {execFileSync} = require('child_process');
 const {Queue} = require('bullmq');
 const {ROOT, startServer, stopServer} = require('../helpers/sandbox-server');
 const {testPort, redisConnectionFor, redisUrlFor} = require('../helpers/test-env');
@@ -59,12 +57,6 @@ async function queueText(prefix) {
     client.quit();
   }
 }
-// the opaque id lib/identity.js gives an entry with a stable id, from the
-// server's own secret file
-const stableIdOf = (store, stable) => {
-  const secret = Buffer.from(fs.readFileSync(path.join(store, '.identity-secret'), 'utf8').trim(), 'hex');
-  return `u_${crypto.createHmac('sha256', secret).update(`id:${stable}`, 'utf8').digest('base64url').slice(0, 22)}`;
-};
 async function failedReason(queue, id, ms = 30000) {
   const deadline = Date.now() + ms;
   while (Date.now() < deadline) {
@@ -145,49 +137,6 @@ describe('auth 61: a job names its owner by id, never by the key (B-meter-keys (
         after = now;
       }
       assert.strictEqual(after, before - 1, `billed to its owner: before ${before}, after ${after}`);
-    });
-  });
-
-  describe('a sqlite user added while the server runs', () => {
-    const PORT = testPort(9831);
-    const URL = `http://127.0.0.1:${PORT}`;
-    const ADMIN = newKey();
-    const BOB = newKey();
-    let base = null;
-    let store = null;
-    let db = null;
-    let server = null;
-    let queue = null;
-    // (a key reaches the users CLI on stdin, never as an argument: B-meter-keys 4r)
-    const cli = (...args) => {
-      const k = keyed(args);
-      return execFileSync(process.execPath, [path.join(ROOT, 'bin', 'countinghouse-auth-sqlite.js'), '--dbPath', db].concat(k.args), {encoding: 'utf8', input: k.input});
-    };
-    before(async () => {
-      base = tmp.mkdtemp('ch-owner-sqlite-');
-      store = path.join(base, 'store');
-      db = path.join(base, 'auth.sqlite3');
-      cli('add-user', ADMIN, 'admin');
-      cli('set-admin', ADMIN, 'true');
-      server = await startServer(PORT, ['--workerThread', '--authProvider', 'sqlite', '--authConfigPath', db,
-        '--moduleDataPath', store, '--loadModule', FIXTURE]);
-      queue = new Queue('job-queue', {prefix: prefixFor(store), connection: redisConnectionFor(JOB_DB)});
-    });
-    after(async () => {
-      if (queue != null) { await queue.obliterate({force: true}).catch(() => {}); await queue.close(); }
-      stopServer(server);
-    });
-
-    it('is named by its stable id from its first job, never its key', async () => {
-      cli('add-user', BOB, 'bob');
-      cli('grant', BOB, DEVICE);
-      cli('set-id', BOB, 'bob-stable');
-      const added = await addJob(URL, BOB, `owner-sqlite-${process.pid}`, {delay: 600000});
-      assert.strictEqual(added.status, 200, JSON.stringify(added.body));
-      const data = (await queue.getJob(added.body.id)).data;
-      assert.ok(!('apiKey' in data), JSON.stringify(data));
-      assert.strictEqual(data.ownerId, stableIdOf(store, 'bob-stable'), 'the stable id, so a later refill finds it');
-      assert.ok(!(await queueText(prefixFor(store))).text.includes(BOB), 'a raw key in the queue');
     });
   });
 

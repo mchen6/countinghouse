@@ -159,13 +159,13 @@ describe('stdio 53: the private check, from the vectors shared with ch-local', f
     assert.deepStrictEqual(wrong, []);
   });
 
-  // The two file callers' lines on a real NULL DACL: said plainly, no icacls lines (lib/private-file.js readChecked,
-  // lib/auth/private-store.js storeProblem); the Windows leg
-  (WIN ? it : it.skip)('a file with no access list is refused plainly by both file callers, with no icacls lines (the Windows leg)', () => {
+  // The file caller's line on a real NULL DACL: said plainly, no icacls lines (lib/private-file.js readChecked); the
+  // Windows leg
+  (WIN ? it : it.skip)('a file with no access list is refused plainly by the file caller, with no icacls lines (the Windows leg)', () => {
     const root = tmp.mkdtemp('ch-acl-vectors-');
     try {
       const me = lib.fileAcl(root).user;
-      // (the folder private, so the store's own folder check passes and the file's line is the one said)
+      // (the folder private, so the file's line is the one said)
       icacls(root, ['/inheritance:r', '/grant:r', `*${me}:(OI)(CI)F`, '*S-1-5-18:(OI)(CI)F']);
       const file = path.join(root, 'secret.json');
       fs.writeFileSync(file, '{}');
@@ -178,8 +178,6 @@ describe('stdio 53: the private check, from the vectors shared with ch-local', f
       // (its kind: 'acl-w', others may have written it -- a reload never reads it unchecked)
       assert.throws(() => require('../../lib/private-file').readChecked(file, {what: 'the test file', form: /[\s\S]*/, formText: 'text', maxBytes: 1024,
         refuse: (message, kind) => Object.assign(new Error(message), {kind})}, {settle: false}), (e) => plainLine.test(e.message) && !/icacls/i.test(e.message) && e.kind === 'acl-w');
-      const said = require('../../lib/auth/private-store').storeProblem(file, 'the test file');
-      assert.ok(said != null && plainLine.test(said) && !/icacls/i.test(said), String(said));
     } finally {
       tmp.remove(root);
     }

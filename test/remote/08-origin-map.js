@@ -21,6 +21,7 @@ const fs = require('fs');
 const path = require('path');
 const {spawnSync} = require('child_process');
 const {ROOT} = require('../helpers/sandbox-server');
+const {whenHardened} = require('../helpers/hardened-node');
 const {startRemoteServer} = require('../helpers/remote-mcp-server');
 const {testPort} = require('../helpers/test-env');
 const {createUsage, receiptSentence} = require('../../lib/usage');
@@ -359,7 +360,7 @@ describe('remote 08: --remoteOriginMap sends a declared origin\'s calls to a loc
       assert.match(r.stderr, /remote origin mapped: https:\/\/github-08\.invalid -> http:\/\/127\.0\.0\.1:6379 \(acceptance only\)/);
       assert.strictEqual(r.status, 0, r.stderr.slice(-1500));
     });
-    it('under --hardened the mapping is logged once, by the child that serves', async () => {
+    whenHardened(it)('under --hardened the mapping is logged once, by the child that serves', async () => {
       const {spawn} = require('child_process');
       const root = tmpDirs.mkdtemp('ch-remote-08h-');
       const child = spawn(process.execPath, [path.join(ROOT, 'framework.js'), '--workerThread', '--hardened', '--bindAddr', '127.0.0.1', '--port', String(HARDENED_PORT),

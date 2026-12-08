@@ -13,6 +13,7 @@ const {execFileSync, spawnSync} = require('child_process');
 const {startServer, stopServer, mcpCall} = require('../helpers/sandbox-server');
 const {testPort} = require('../helpers/test-env');
 const {toolOutput} = require('../helpers/tool-result');
+const {whenHardened} = require('../helpers/hardened-node');
 
 const ROOT = fs.realpathSync(path.join(__dirname, '..', '..'));
 const LIB = (...p) => JSON.stringify(path.join(ROOT, 'lib', 'fs-broker', ...p));
@@ -484,7 +485,7 @@ describe('fs-broker 55: a declared folder outside the permission model\'s grants
   // The server itself, --hardened: a module declaring such a folder starts
   // and is served; its calls there answer as above, the server logs no
   // uncaught error, and a call in /data after them goes through.
-  describe('--hardened: a module that declares such a folder', () => {
+  whenHardened(describe)('--hardened: a module that declares such a folder', () => {
     let server = null;
     afterEach(() => { stopServer(server); server = null; });
     const PORT = testPort(9770);

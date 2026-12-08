@@ -1,16 +1,21 @@
 // Preloaded (NODE_OPTIONS --require) into a test's own spawned runtime only
-// (test/auth/31-identity.js, 32-reload-auth.js): framework.js's auth provider answers its
-// entries() as CH_TEST_PROVIDER says, so a start whose provider fails in a
-// way no built-in one does today can be made at will:
+// (test/auth/31-identity.js, 32-reload-auth.js, 55-call-second-gate.js): framework.js's auth
+// provider answers as CH_TEST_PROVIDER says, so a provider that behaves in a
+// way no built-in one does here can be made at will:
 // - never: it never answers; identity's clock makes the build's deadline
 //   (lib/identity.js BUILD_DEADLINE_MS) fire at once, so nothing waits 90 s;
 // - reloadnever: it answers every read until a reload() applies, and none
 //   after it (a reload's), the deadline firing at once as for never.
 //   The start's read passes under that clock only because the file
 //   provider answers it synchronously, before the 0 ms deadline's timer;
+// - errs: it answers later with an error (a store it can't read);
 // - notalist: it answers later with something that is not a list;
 // - throws: it answers later with an entry whose id has no text (String()
-//   of it throws while the answer is read).
+//   of it throws while the answer is read);
+// - percall: a store that changes with no change signal (CouchDB, written by
+//   another process): every read of an entry -- authenticate's, a grant
+//   read's -- leaves out the device IDs the JSON list in the file
+//   CH_TEST_REVOKED names holds then, with no reload.
 // framework.js's main thread only. Nothing in lib/ reads a test switch, and test/ is not in
 // the package (package.json "files"): only a --require of this path turns it on.
 const Module = require('module');
@@ -43,6 +48,19 @@ if (typeof(kind) === 'string' && kind !== '' && inFramework && require('worker_t
           p.reload = function(cb) { return reload.call(this, (err, result) => { if (err == null) reloaded = true; cb(err, result); }); };
           p.entries = function(cb) { if (!reloaded) return entries.call(this, cb); return undefined; /* never answers */ };
         }
+        if (kind === 'percall' && p._lookup.percall !== true) {
+          const fs = require('fs');
+          const lookup = p._lookup;
+          p._lookup = function(apiKey) {
+            const entry = lookup.call(this, apiKey);
+            let revoked = [];
+            try { revoked = JSON.parse(fs.readFileSync(process.env.CH_TEST_REVOKED, 'utf8')); } catch (e) { revoked = []; }
+            if (entry == null || !Array.isArray(revoked) || revoked.length === 0) return entry;
+            return Object.assign({}, entry, {devices: entry.devices.filter((d) => !revoked.includes(d))});
+          };
+          p._lookup.percall = true;
+        }
+        if (kind === 'errs') p.entries = function(cb) { setImmediate(() => cb(Object.assign(new Error('the test store could not be read'), {code: 'SYSTEM_ERROR_USERDB_NA'}))); };
         if (kind === 'notalist') p.entries = function(cb) { setImmediate(() => cb(null, {not: 'a list'})); };
         if (kind === 'throws') p.entries = function(cb) { setImmediate(() => cb(null, [{apiKey: 'k-throws', userName: 't', id: Object.create(null)}])); };
         return p;

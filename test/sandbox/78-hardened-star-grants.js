@@ -13,6 +13,7 @@ const fs = require('fs');
 const path = require('path');
 const hardened = require('../../lib/hardened-launch');
 const {testPort} = require('../helpers/test-env');
+const {whenHardened} = require('../helpers/hardened-node');
 const tmp = require('../helpers/test-tmp').forFile(['ch-star78-']);
 
 const WIN = process.platform === 'win32';
@@ -38,8 +39,7 @@ describe('sandbox 78: --hardened refuses a granted path that holds a *', functio
       [{deviceConfigPath: '/dev*ices'}, '--deviceConfigPath', r('/dev*ices')],
       [{modulePolicy: '/p*/policy.json'}, '--modulePolicy', r('/p*/policy.json')],
       [{moduleSettings: '/s*/settings.json'}, '--moduleSettings', r('/s*/settings.json')],
-      [{remoteCredentials: '/c*/creds.json'}, '--remoteCredentials', r('/c*/creds.json')],
-      [{authProvider: 'sqlite', authConfigPath: '/q*/auth.sqlite3'}, 'the sqlite auth database\'s folder (--authConfigPath)', r('/q*')]
+      [{remoteCredentials: '/c*/creds.json'}, '--remoteCredentials', r('/c*/creds.json')]
     ];
     for (const [given, what, p] of rows) {
       const said = refusalOf(() => hardened.permissionFlags(Object.assign({}, base, given), '/install', '/'));
@@ -128,7 +128,7 @@ describe('sandbox 78: --hardened refuses a granted path that holds a *', functio
     if (group != null) { try { process.kill(-group, 'SIGKILL'); } catch (e) { /* gone */ } }
     group = null;
   });
-  it('end to end: the start exits 2, naming the option and the path, and makes no folder', async function() {
+  whenHardened(it)('end to end: the start exits 2, naming the option and the path, and makes no folder', async function() {
     if (WIN) return this.skip(); // (no Windows file name holds a *)
     const top = tmp.mkdtemp('ch-star78-');
     const data = path.join(top, 'd*ata');
