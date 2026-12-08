@@ -70,7 +70,7 @@ describe('sandbox 10: thread-flag guard (test suite only)', function() {
     let code = 0, out = '';
     try {
       // thread-flag-check: default on purpose (this test is about the missing flag)
-      execFileSync(process.execPath, [pathMod.join(__dirname, '..', '..', 'framework.js'), '--debug', '--bindAddr', '127.0.0.1', '--port', String(testPort(9624))],
+      execFileSync(process.execPath, [pathMod.join(__dirname, '..', '..', 'framework.js'), '--debug', '--bindAddr', '127.0.0.1', '--port', String(testPort(9895))],
         {env: Object.assign({}, process.env, {COUNTINGHOUSE_TEST_REQUIRE_THREAD_FLAG: '1'}), stdio: 'pipe', timeout: 15000});
     } catch (e) { code = e.status; out = String(e.stderr); }
     assert.strictEqual(code, 3);
@@ -85,7 +85,7 @@ describe('sandbox 10: a --hardened start on a Node it refuses', function() {
     const {spawn} = require('child_process');
     // (detached, its whole group stopped if it runs on: a start that got
     // past the check would relaunch a server)
-    const child = spawn(process.execPath, [pathMod.join(__dirname, '..', '..', 'framework.js'), '--hardened', '--no-workerThread', '--debug', '--bindAddr', '127.0.0.1', '--port', String(testPort(9624))],
+    const child = spawn(process.execPath, [pathMod.join(__dirname, '..', '..', 'framework.js'), '--hardened', '--no-workerThread', '--debug', '--bindAddr', '127.0.0.1', '--port', String(testPort(9895))],
       {stdio: ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32'});
     const stopGroup = () => {
       try { if (process.platform === 'win32') child.kill('SIGKILL'); else process.kill(-child.pid, 'SIGKILL'); } catch (e) { /* gone */ }
