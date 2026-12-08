@@ -20,6 +20,7 @@ const path   = require('path');
 const {ROOT, startServer, stopServer, mcpCall, post, track, stopOn} = require('../helpers/sandbox-server');
 const {testPort} = require('../helpers/test-env');
 const {toolOutput} = require('../helpers/tool-result');
+const {whenHardened} = require('../helpers/hardened-node');
 const {spawn} = require('child_process');
 
 // (outside countinghouse's own tree, as an operator's folders are)
@@ -81,7 +82,7 @@ describe('sandbox 91: a config file the server reads is placed once, by its fold
 
   [['audit', testPort(9890), false], ['enforce', testPort(9891), false], ['enforce', testPort(9892), true]].forEach(([mode, port, hardened]) => {
     const label = `${mode}${hardened ? ', --hardened' : ''}`;
-    describe(label, () => {
+    (hardened ? whenHardened(describe) : describe)(label, () => {
       let w = null;
       let server = null;
       const call = (action, args) => mcpCall(port, KEY, tool(action), args).then(toolOutput);
