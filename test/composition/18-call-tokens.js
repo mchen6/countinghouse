@@ -419,17 +419,28 @@ describe('composition 18: the token store and the peer path\'s checks (unit)', f
   const rootPin = pinRootAuth();
   this.timeout(20000);
   // (the describe's own temp trees, removed even on failure: test-tmp forFile, its hooks the describe's last line)
-  const trees = require('../helpers/test-tmp').forFile(['ch-c18-rebind-']);
+  const trees = require('../helpers/test-tmp').forFile(['ch-c18-rebind-', 'ch-c18-hist-']);
   const cli = require('../../lib/cli-options');
   // (the process's one auth provider, if this file builds it, makes its demo auth.json in the run's own file (root-auth), never the repository root. Built here, before the tests' setOptions, which put
   // authConfigPath back to none; the options put back after)
   let keptOptions = null;
+  // The identity refill throttle's clock, the describe's own: a timer it
+  // arms is held, never fired, so no refill one row queues (the broker's
+  // channel re-checks queue them) starts in a later row
+  let identityKept = null;
+  const heldRefillTimers = [];
   before(() => {
     keptOptions = require('../helpers/options-scope').snapshot();
     cli.authConfigPath = ownAuthConfigPath();
     require('../../lib/auth').getAuthProvider();
+    identityKept = require('../../lib/identity').stateForTests();
+    identityKept.restore();
+    identityKept.setClock({now: () => Date.now(), setTimeout: (fn) => { heldRefillTimers.push(fn); return null; }});
   });
-  after(() => require('../helpers/options-scope').restore(keptOptions));
+  after(() => {
+    require('../helpers/options-scope').restore(keptOptions);
+    identityKept.restore();
+  });
   const CHUtil = require('../../lib/countinghouse-util');
   const LOG = require('../../lib/logger');
   require('../../lib/logger').createLogger();
@@ -559,7 +570,8 @@ describe('composition 18: the token store and the peer path\'s checks (unit)', f
     const served = (msgID) => { const r = replyTo(msgID); return r != null && !refused(r) && typeof(r.token) === 'string'; };
 
     beforeEach(() => {
-      cli.setOptions({workerThread: true, mcpToolCallCost: 1});
+      // (no re-check timer left behind: a broker built here re-checks only when a row asks it)
+      cli.setOptions({workerThread: true, mcpToolCallCost: 1, peerChannelAuthRecheckSeconds: 0});
       savedCi = CHUtil.ci;
       billed = [];
       CHUtil.ci = {recordCall: (key, tool, cost, cb) => { billed.push(key); cb(null, {charged: cost, balance: 99}); }};
@@ -1948,6 +1960,38 @@ describe('composition 18: the token store and the peer path\'s checks (unit)', f
       }
     });
 
+    // a broker these rows build re-checks its grants only when a row asks it:
+    // a timer's re-check would read the identity provider in a later row
+    it('(C-meter-keys-3) a broker built for these rows runs no re-check timer', () => {
+      // the timers a broker arms as it is built, each run once: none re-checks
+      const armed = [];
+      const realSetInterval = global.setInterval;
+      global.setInterval = (fn) => { armed.push(fn); return {unref: () => {}}; };
+      let b = null;
+      try { b = new PeerChannelBroker({deviceMap: {}}); } finally { global.setInterval = realSetInterval; }
+      let rechecked = 0;
+      b.recheckGrants = () => { rechecked++; };
+      for (const fn of armed) fn();
+      assert.ok(armed.length > 0, 'no timer seen: the broker\'s timers are armed elsewhere');
+      assert.strictEqual(rechecked, 0, 'a timer re-checks the grants');
+    });
+
+    // a refill a row queues (the broker's re-checks queue them) waits on the
+    // describe's held clock: never a real timer that starts it in a later row
+    it('(C-meter-keys-3) a refill queued in these rows waits on the held clock, never on a real timer', async () => {
+      const identity = require('../../lib/identity');
+      const saved = identity.stateForTests();
+      try {
+        saved.restore();   // (from a settled queue)
+        const before = heldRefillTimers.length;
+        identity.freshRefill(require('../../lib/auth').getAuthProvider()).catch(() => {});
+        await new Promise((r) => setImmediate(r));
+        assert.strictEqual(heldRefillTimers.length, before + 1, 'its throttle armed a timer of its own');
+      } finally {
+        saved.restore();   // (its queue emptied: the refill held here is no later row's)
+      }
+    });
+
     // C-meter-keys-3 (B-meter-keys (2)'s rule applied to channels): a grant
     // record names the caller by id, so the caller's key is made known to the
     // identity index first -- a key the provider lists but the index doesn't
@@ -1976,6 +2020,18 @@ describe('composition 18: the token store and the peer path\'s checks (unit)', f
       const savedE = LOG.E;
       const until = async (f) => { for (let i = 0; i < 400 && !f(); i++) await sleep(5); return f(); };
       try {
+        // The hazard, made here so the reset below is tested in every run: a
+        // refill still queued behind its throttle, through this same provider
+        // (as an earlier row's re-check left one), its timer held, never fired
+        saved.restore();   // (from a settled queue, so the held clock is the one it arms on)
+        const held = [];
+        saved.setClock({now: () => Date.now(), setTimeout: (fn) => { held.push(fn); return null; }});
+        identity.freshRefill(provider).catch(() => {});
+        await new Promise((r) => setImmediate(r));
+        assert.strictEqual(held.length, 1, 'the earlier refill waits on its throttle');
+        // the state put back as it was taken, its refill queue emptied: no
+        // refill an earlier row left waiting is this row's
+        saved.restore();
         identity.initSync({moduleDataPath: dir});
         // (the refill throttle's waits taken at once; its 10 s deadline kept)
         saved.setClock({now: () => Date.now(), setTimeout: (fn, ms) => setTimeout(fn, ms >= 10000 ? ms : 0)});
@@ -2405,12 +2461,12 @@ describe('composition 18: the token store and the peer path\'s checks (unit)', f
   describe('a job history record\'s owner', () => {
     // (the history's key is this server's: B-j1)
     require('../helpers/server-id').useServerId();
-    it('(#163-2) is the caller\'s opaque id, never the key or a hash of it; the owner still reads the record', (done) => {
+    it('(#163-2) is the caller\'s opaque id, never the key or a hash of it; the owner still reads the record', (finished) => {
       const identity = require('../../lib/identity');
-      if (!identity.ready()) {
-        const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-18-hist-'));
-        identity.initSync({moduleDataPath: dir});
-      }
+      // (the identity state put back when the row ends: none left to later rows)
+      const identityBefore = identity.stateForTests();
+      const done = (e) => { identityBefore.restore(); finished(e); };
+      if (!identity.ready()) identity.initSync({moduleDataPath: trees.mkdtemp('ch-c18-hist-')});
       const common = require('../../lib/job-control-common');
       const redisAPI = require('../../lib/redis-api');
       const saved = redisAPI.client;
@@ -3112,13 +3168,26 @@ describe('composition 18: the token store and the peer path\'s checks (unit)', f
       const dev = proxy('d-h17', sent);
       const dm = manager({'d-h17': dev}, bound, [], {n: 0});
       let gaveUp = false;
-      const before = tokens().size();
-      DeviceManager.prototype.invokeJobs.call(dm, dev, 'd-h17', 'svc', 'act', {}, 'job-h17', (err) => answered.push(err && err.code), {ownerKey: `owner-${hex()}`}, () => gaveUp);
-      gaveUp = true;
-      dm.verificationPass(null);
-      await turns();
-      await turns();
-      assert.deepStrictEqual([sent.length, tokens().size(), answered, DeviceManager.verdictHeldOn(dev)], [0, before, [], 0]);
+      // another row's token, dropped while this run is held (as the store's
+      // sweep drops expired ones, on the real clock)
+      const other = tokens().issue(ENTRY(17));
+      // the tokens issued while the run is held, whoever they are for
+      const issued = [];
+      const issue = tokens().issue;
+      tokens().issue = (...a) => { const t = issue(...a); issued.push(t); return t; };
+      try {
+        DeviceManager.prototype.invokeJobs.call(dm, dev, 'd-h17', 'svc', 'act', {}, 'job-h17', (err) => answered.push(err && err.code), {ownerKey: `owner-${hex()}`}, () => gaveUp);
+        gaveUp = true;
+        tokens().drop(other);
+        dm.verificationPass(null);
+        await turns();
+        await turns();
+      } finally {
+        tokens().issue = issue;
+        tokens().drop(other);   // (a no-op once dropped above; never left to later rows)
+      }
+      // (the tokens this run issued, not the store's size, which moves with other rows')
+      assert.deepStrictEqual([sent.length, issued, answered, DeviceManager.verdictHeldOn(dev)], [0, [], [], 0]);
     });
 
     // a caller that ended while its call was held (answered at its deadline, cancelled) ends the hold then: no longer a call in flight
