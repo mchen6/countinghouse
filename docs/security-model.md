@@ -301,9 +301,13 @@ should be, a folder that can't be searched, or too many links on the way)
 gets the kernel's own answer only when the broker finds the failure inside
 the module's folders, and it looks only there: a file of the module's own
 on the way answers `ENOTDIR`. Anywhere else the path answers as one that
-leads outside: `ENOENT` under `enforce`; under `audit` a read is reported
-and gets the error the system gives that read, looking no further along the
-path than the check did. If that look succeeds, the folder can't be looked
+leads outside: `ENOENT` under `enforce`. Under `audit` a read is reported;
+it is first located by its nearest folder that is there and judged against
+the protected folders and files at that place, and it is refused (`EACCES`)
+there, or where the broker can't tell where it leads (a link to nothing, a
+loop, a folder it can't search, or, on Windows, a drive or share that can't
+be reached). Otherwise it gets the error the system
+gives that read, looking no further along the path than the check did. If that look succeeds, the folder can't be looked
 at, or Node's permission model refuses the check, the check's own answer
 stands. A write is refused `EACCES`. So under `enforce`, whatever lies out there (a file, a folder, a
 loop or nothing), the module gets the same answer. The broker follows links
@@ -323,20 +327,10 @@ link above them counts as outside even if it would lead back in. So does, on
 Windows, a link target with `\`, `:` or a leading `/`, which is the system's
 to resolve. The absolute-target rule holds only where a folder on the way
 isn't there yet. Where the folder that holds the path's last name is there,
-the system resolves the names out there as it finds them, and the broker
-doesn't read a link outside the module's folders. So through an operator's
-link, absolute or relative, that passes such a link (`/data/x` →
-`../side/decl`, with `side` a link to `.`), or a link whose own target has a
-`..`, what that link leads to can decide the answer, and the module can tell
-whether it leads back in.
+the names out there are the system's to resolve.
 
 A folder the operator declared that is later swapped for a link is out of
-place, and every path under it answers as outside. The protected folders
-are checked first, against where that folder now is, read from the text of
-its own link chain: every path under a declared folder swapped for a link
-into a protected folder answers `EACCES`, whatever is below it. Where a link
-on that chain has a `..`, or a name on it isn't there, the answer stays
-outside. A declared folder or file whose declared path leads elsewhere than
+place, and every path under it is refused. A declared folder or file whose declared path leads elsewhere than
 when the module started, or whose folder holding it there has been replaced,
 is out of place too (for a folder not there yet, the folders above it are held
 instead). One deleted and made again in its place keeps working, and so does a
@@ -459,8 +453,12 @@ refuses, and on Windows it falls back to `audit` only where `enforce` is
 not available.
 
 **Only `enforce` hides files.** Under `audit` and `off` reads outside a
-module's namespace pass through to the host, except the always-denied set
-and the protected paths above: under `audit` a module can read any other
+module's namespace pass through to the host, except the always-denied set,
+the protected paths above, and a path the broker can't place (one through a
+link to nothing, a link whose target takes a `..` past a name that isn't
+there, a loop, a folder it can't search, or, on Windows, a drive or share
+that can't be reached), which is refused:
+under `audit` a module can read any other
 file the OS user can -- the operator's project directory, the current
 directory, `~/.npmrc`, `~/.ssh` -- and each read is logged (the first 100
 distinct reports per worker start; then one line says the rest were
@@ -826,8 +824,11 @@ directory of `--settingsFile`: its settings, the daemon's session secret
 under `run/`, the launcher, the pack records) is refused to a module's reads
 and writes through `fs` and the loader under `audit` and `enforce`
 (`EACCES`, recorded; under `audit`, not to a process or thread the module
-starts, above), however it is named: directly, through `..`, a symlink or a hard link to the settings
-files. The policy file and the `--remoteCredentials` file are refused by
+starts, above). Under `audit` that holds however it is named: directly,
+through `..`, a symlink or a hard link to the settings files. Under
+`enforce` it holds directly, through `..` or a hard link to the settings
+files; a symlink that leads there leads outside the module's roots, and
+answers as outside (`ENOENT`, recorded as an escape). The policy file and the `--remoteCredentials` file are refused by
 their paths, not by identity as the settings files and the auth
 configuration are: a hard link to one of them, under a name outside these
 directories, is another path and is not refused. A module cannot make one
