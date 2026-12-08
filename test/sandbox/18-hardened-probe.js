@@ -1176,8 +1176,10 @@ describe('sandbox 18: --hardened grant probe', function() {
         const other = path.join(base, `other-${ino === 0n ? 'zero' : 'ones'}`);
         fs.mkdirSync(other);
         fs.writeFileSync(path.join(other, 'policy.json'), '{}');
-        const mine = (p) => [conf, other].some((d) => path.resolve(p) === d || path.resolve(p).startsWith(d + path.sep));
-        const alike = (p, st) => (mine(p) && st != null && typeof(st.ino) === 'bigint' ? Object.assign(Object.create(Object.getPrototypeOf(st)), st, {dev: 7n, ino}) : st);
+        const under = (p, d) => path.resolve(p) === d || path.resolve(p).startsWith(d + path.sep);
+        const mine = (p) => [conf, other].some((d) => under(p, d));
+        const asked = [];
+        const alike = (p, st) => (mine(p) && st != null && typeof(st.ino) === 'bigint' ? (asked.push(p), Object.assign(Object.create(Object.getPrototypeOf(st)), st, {dev: 7n, ino})) : st);
         const elsewhere = Object.assign({}, fs, {
           statSync: (p, o) => alike(p, fs.statSync(p, o)),
           lstatSync: (p, o) => (path.resolve(p) === conf ? Object.assign(Object.create(fs.Stats.prototype), {isSymbolicLink: () => true}) : alike(p, fs.lstatSync(p, o))),
@@ -1185,6 +1187,8 @@ describe('sandbox 18: --hardened grant probe', function() {
         });
         const said = hardened.readOnlyInWriteFolders(Object.assign({}, options, {modulePolicy: path.join(conf, 'policy.json')}), base, {ceiling: null, fsOps: elsewhere});
         assert.strictEqual(said, `the real path of --modulePolicy (${path.join(other, 'policy.json')}) cannot be read (the way to it, walked name by name, doesn't end at it), so it can't be checked against the folders modules write in: the start is refused`, `ids ${ino}`);
+        // (the way's end and the config both read with that id)
+        assert.ok([conf, other].every((d) => asked.some((p) => under(p, d))), `ids ${ino}: ${asked.join(', ')}`);
       }
     });
 
