@@ -739,16 +739,120 @@ describe('fs-broker 51: a copy onto its own source on a volume with no file ids'
     }
   });
 
-  it('under off a copy stages nothing, to a new name or onto another file', async () => {
-    const o = await setup('off', new Quota({maxBytes: 100, maxEntries: 100, enforce: false, bytes: 10, entries: 1}));
+  it('under off a copy of a file onto its own name leaves it whole, with nothing staged', async () => {
+    const o = await setup('off', null);
     try {
       noStage();
       fs.writeFileSync(path.join(o.dirs.data, 'f'), 'the source');
-      fs.writeFileSync(path.join(o.dirs.data, 'h'), 'something else, longer');
+      await o.broker.handle('copyFile', ['/data/f', '/data/f']);
+      assert.strictEqual(fs.readFileSync(path.join(o.dirs.data, 'f'), 'utf8'), 'the source');
+      assert.deepStrictEqual(leftovers(o.dirs.data), []);
+    } finally {
+      await o.done();
+    }
+  });
+
+  it('under off a copy of a file onto a hard link of it leaves it whole', async () => {
+    const o = await setup('off', null);
+    try {
+      fs.writeFileSync(path.join(o.dirs.data, 'f'), 'the source');
+      fs.linkSync(path.join(o.dirs.data, 'f'), path.join(o.dirs.data, 'g'));
+      await o.broker.handle('copyFile', ['/data/f', '/data/g']);
+      assert.strictEqual(fs.readFileSync(path.join(o.dirs.data, 'f'), 'utf8'), 'the source');
+      assert.deepStrictEqual(leftovers(o.dirs.data), [], 'no staged file left');
+    } finally {
+      await o.done();
+    }
+  });
+
+  it('under off a copy to a new name stages nothing', async () => {
+    const o = await setup('off', null);
+    try {
+      noStage();
+      fs.writeFileSync(path.join(o.dirs.data, 'f'), 'the source');
       await o.broker.handle('copyFile', ['/data/f', '/data/n']);
-      await o.broker.handle('copyFile', ['/data/f', '/data/h']);
       assert.strictEqual(fs.readFileSync(path.join(o.dirs.data, 'n'), 'utf8'), 'the source');
+      assert.strictEqual(fs.readFileSync(path.join(o.dirs.data, 'f'), 'utf8'), 'the source');
+    } finally {
+      await o.done();
+    }
+  });
+
+  it('under off a copy onto another file it can\'t tell from the source stages the source first, and copies', async () => {
+    const o = await setup('off', null);
+    try {
+      const staged = [];
+      fsp.open = (p, ...rest) => {
+        if (path.basename(String(p)).startsWith('.countinghouse-copy-')) staged.push(p);
+        return savedOpen(p, ...rest);
+      };
+      fs.writeFileSync(path.join(o.dirs.data, 'f'), 'the source');
+      fs.writeFileSync(path.join(o.dirs.data, 'h'), 'something else, longer');
+      await o.broker.handle('copyFile', ['/data/f', '/data/h']);
       assert.strictEqual(fs.readFileSync(path.join(o.dirs.data, 'h'), 'utf8'), 'the source');
+      assert.strictEqual(fs.readFileSync(path.join(o.dirs.data, 'f'), 'utf8'), 'the source');
+      assert.strictEqual(staged.length, 1, 'the source staged once');
+      assert.deepStrictEqual(leftovers(o.dirs.data), [], 'the stage removed');
+    } finally {
+      await o.done();
+    }
+  });
+
+  it('under off a copy onto a file outside its folders that it can\'t tell from the source stages the source beside it, and copies', async () => {
+    const o = await setup('off', null);
+    try {
+      const staged = [];
+      fsp.open = (p, ...rest) => {
+        if (path.basename(String(p)).startsWith('.countinghouse-copy-')) staged.push(String(p));
+        return savedOpen(p, ...rest);
+      };
+      const h = path.join(o.dirs.side, 'h');
+      fs.writeFileSync(path.join(o.dirs.data, 'f'), 'the source');
+      fs.writeFileSync(h, 'something else, longer');
+      await o.broker.handle('copyFile', ['/data/f', h]);
+      assert.deepStrictEqual({h: fs.readFileSync(h, 'utf8'), f: fs.readFileSync(path.join(o.dirs.data, 'f'), 'utf8'),
+        stagedIn: staged.map((p) => path.dirname(p)), left: [leftovers(o.dirs.side), leftovers(o.dirs.data)]},
+      {h: 'the source', f: 'the source', stagedIn: [o.dirs.side], left: [[], []]});
+    } finally {
+      await o.done();
+    }
+  });
+
+  it('under off, in a per-session worker, a copy onto a declared file whose two ends can\'t be told apart is refused before anything is staged', async function() {
+    if (WIN) return this.skip(); // (a declared file by its drive-letter path: the namespace's Windows cases)
+    const d = await setup('off', null, true, true);
+    try {
+      fs.writeFileSync(path.join(d.dirs.data, 'f'), 'the source');
+      let staged = 0;
+      fsp.open = (p, ...rest) => {
+        if (path.basename(String(p)).startsWith('.countinghouse-copy-')) staged++;
+        return savedOpen(p, ...rest);
+      };
+      let cut = false;
+      FileHandle.prototype.truncate = function(...a) { cut = true; return own.truncate.apply(this, a); };
+      await assert.rejects(d.broker.handle('copyFile', ['/data/f', d.dirs.file]), (e) => e.code === 'ENOENT' && e.path === '/data/f' && e.dest === d.dirs.file);
+      assert.deepStrictEqual({staged, cut, file: fs.readFileSync(d.dirs.file, 'utf8'),
+        left: [leftovers(d.dirs.data), leftovers(d.dirs.tmp), leftovers(d.dirs.side)]},
+      {staged: 0, cut: false, file: 'the declared file', left: [[], [], []]});
+    } finally {
+      await d.done();
+    }
+  });
+
+  it('under off no room on the disk for the copy back, or a volume that can\'t say, fails the copy before anything is cut', async () => {
+    const o = await setup('off', null);
+    try {
+      fs.writeFileSync(path.join(o.dirs.data, 'f'), 'the source');
+      fs.linkSync(path.join(o.dirs.data, 'f'), path.join(o.dirs.data, 'g'));
+      fs.writeFileSync(path.join(o.dirs.data, 'h'), 'another');
+      fsp.statfs = async(p, opt) => { const st = await savedStatfs(p, opt); st.bavail = 0n; return st; };
+      for (const to of ['g', 'h']) {
+        await assert.rejects(o.broker.handle('copyFile', ['/data/f', `/data/${to}`]), (e) => e.code === 'ENOSPC' && e.path === '/data/f' && e.dest === `/data/${to}`);
+      }
+      fsp.statfs = () => Promise.reject(Object.assign(new Error('no answer'), {code: 'ENOSYS'}));
+      await assert.rejects(o.broker.handle('copyFile', ['/data/f', '/data/h']), (e) => e.code === 'ENOSYS' && e.dest === '/data/h');
+      assert.deepStrictEqual({f: fs.readFileSync(path.join(o.dirs.data, 'f'), 'utf8'), h: fs.readFileSync(path.join(o.dirs.data, 'h'), 'utf8'), left: leftovers(o.dirs.data)},
+        {f: 'the source', h: 'another', left: []});
     } finally {
       await o.done();
     }
