@@ -12,6 +12,7 @@ const hardened = require('../../lib/hardened-launch');
 const {mkdtemp} = require('../helpers/test-tmp');
 const {testPort} = require('../helpers/test-env');
 const {stopServer, track} = require('../helpers/sandbox-server');
+const {READY_LINE} = require('../helpers/wait-for-ready');
 const NO_HOME = '--hardened: no home folder could be found (the account names none, and the environment names none that is there), so the settings file\'s folder can\'t be checked before it is granted write: the start is refused';
 
 describe('sandbox 18: --hardened grant probe', function() {
@@ -943,6 +944,33 @@ describe('sandbox 18: --hardened grant probe', function() {
       }
     });
 
+    it('a config spelled through a link in a folder that can\'t be examined, into a folder modules write in, is refused by its real path', function() {
+      if (process.platform === 'win32') this.skip();
+      const {options} = layout();
+      const data = options.moduleDataPath;
+      const outside = path.join(base, 'outside');
+      fs.mkdirSync(outside);
+      fs.mkdirSync(path.join(data, 'sub'));
+      const policy = path.join(data, 'sub', 'policy.json');
+      fs.writeFileSync(policy, '{}');
+      fs.symlinkSync(path.join(data, 'sub'), path.join(outside, 'lnk'));
+      const denied = Object.assign({}, fs, {
+        lstatSync: (p, o) => {
+          if (path.resolve(p) === outside) throw Object.assign(new Error('denied'), {code: 'ERR_ACCESS_DENIED'});
+          return fs.lstatSync(p, o);
+        },
+        statSync: (p, o) => {
+          if (path.resolve(p) === outside) throw Object.assign(new Error('denied'), {code: 'ERR_ACCESS_DENIED'});
+          return fs.statSync(p, o);
+        }
+      });
+      const o = Object.assign({}, options, {modulePolicy: path.join(outside, 'lnk', 'policy.json')});
+      const line = `the module data folder (--moduleDataPath), ${data}, holds --modulePolicy, ${policy}; move --modulePolicy out of the module data folder`;
+      for (const [h, m] of [[false, false], [true, true]]) {
+        assert.strictEqual(hardened.readOnlyInWriteFolders(o, base, {hardened: h, ceiling: null, fsOps: denied, underModel: m}), `${h ? '--hardened: ' : ''}${line}`);
+      }
+    });
+
     it('a name on the way to a read-only config that can\'t be examined refuses the start, naming the config', () => {
       const {options} = layout();
       const missing = path.join(base, 'conf', 'gone', 'policy.json');
@@ -1040,36 +1068,22 @@ describe('sandbox 18: --hardened grant probe', function() {
     });
 
     // (by hand under the permission model with the operator's own narrow
-    // grants: read on the folders it uses, nothing on /)
+    // grants: read on the install's top folder, which a start by hand needs
+    // to look for the links on its way, write on the module folders, nothing
+    // on /)
     const narrow = (reads, writes) => ['--permission', '--allow-worker', '--allow-child-process']
       .concat(reads.map((p) => `--allow-fs-read=${p}`), writes.map((p) => `--allow-fs-write=${p}`));
-    it('by hand under the permission model with narrow grants, a --hardened start that can\'t examine a path exits 2 naming the ways out', async function() {
+    const install = path.resolve(__dirname, '..', '..');
+    const top = path.join(path.parse(install).root, install.slice(path.parse(install).root.length).split(path.sep)[0]);
+    it('by hand under the permission model with narrow grants, a --hardened start exits 2 before it serves', async function() {
       this.timeout(45000);
       const {options} = layout();
-      const install = path.join(__dirname, '..', '..');
       const r = await startOf(placed(options, path.join(base, 'conf', 'policy.json')).concat(['--moduleSandbox', 'enforce', '--hardened']),
-        {nodeFlags: narrow([base, install], [options.modulePath, options.moduleDataPath, options.storePath])});
+        {nodeFlags: narrow([top], [options.modulePath, options.moduleDataPath, options.storePath]), past: READY_LINE});
       assert.strictEqual(r.status, 2, r.out);
-      assert.ok(/cannot be read \(ERR_ACCESS_DENIED( on [^)]+)?\), so it can't be checked against the folders modules write in: the start is refused; start without Node's permission flags \(--hardened sets them\), or grant read on \//.test(r.out), r.out);
-    });
-
-    it('by hand under the permission model with narrow grants, a config spelled through a link in a folder it can\'t examine, into a folder modules write in: exits 2 naming its real path', async function() {
-      if (process.platform === 'win32') this.skip();
-      this.timeout(45000);
-      const {options} = layout();
-      const install = path.join(__dirname, '..', '..');
-      const outside = fs.realpathSync.native(mkdtemp('ro-outside-'));
-      try {
-        fs.mkdirSync(path.join(options.moduleDataPath, 'sub'));
-        const policy = path.join(options.moduleDataPath, 'sub', 'policy.json');
-        fs.writeFileSync(policy, '{}');
-        fs.symlinkSync(path.join(options.moduleDataPath, 'sub'), path.join(outside, 'lnk'));
-        const spelled = path.join(outside, 'lnk', 'policy.json');
-        const r = await startOf(placed(options, spelled).concat(['--moduleSandbox', 'enforce', '--hardened']),
-          {nodeFlags: narrow([base, install, spelled], [options.modulePath, options.moduleDataPath, options.storePath])});
-        assert.strictEqual(r.status, 2, r.out);
-        assert.ok(r.out.includes(`--hardened: the module data folder (--moduleDataPath), ${options.moduleDataPath}, holds --modulePolicy, ${policy}; move --modulePolicy out of the module data folder`), r.out);
-      } finally { fs.rmSync(outside, {recursive: true, force: true}); }
+      assert.ok(!r.out.includes(READY_LINE), r.out);
+      assert.ok(r.out.includes('countinghouse cannot look for the links on ') ||
+        r.out.includes(', so it can\'t be checked against the folders modules write in: the start is refused; start without Node\'s permission flags (--hardened sets them), or grant read on '), r.out);
     });
   });
 });
