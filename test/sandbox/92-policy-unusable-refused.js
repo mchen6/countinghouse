@@ -214,6 +214,23 @@ describe('sandbox 92: a module stays down while its --modulePolicy can\'t be use
     return JSON.parse(msg.slice(msg.indexOf('permissions ') + 'permissions '.length)).limits.heapMb;
   };
 
+  // what a caller of a crashed module's tool is answered while its restart
+  // waits on the backoff (as sandbox 07 catches it), once it serves again
+  const crashedAnswer = async (port) => {
+    await mcpCall(port, KEY, EXIT, {});
+    let got = null;
+    await until(async () => {
+      const r = await mcpCall(port, KEY, TOOL, {}, {allowUnknownTool: true});
+      if (toolErrorCode(r) === 'MODULE_RESTARTING') got = r;
+      return got != null;
+    }, 10000, 'a crashed module\'s answer');
+    await until(() => answered(port), 30000, 'serving after the crash');
+    return got;
+  };
+  // an answer with its reason and its retry time taken out
+  const shapeOf = (answer, reason) => JSON.stringify(answer).split(reason).join('<reason>').replace(/[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z/g, '<at>');
+  const CRASH = 'exit code 3';
+
   // compose-caller beside compose-callee: which of its calls the main thread
   // enforces once it starts (CTX_CALL_UNDECLARED: one its pin doesn't declare)
   const CALLEE = path.join(ROOT, 'test', 'fixtures', 'compose-callee');
@@ -296,6 +313,7 @@ describe('sandbox 92: a module stays down while its --modulePolicy can\'t be use
       const port = testPort(PORTS[mode]);
       server = await start(mode, w, ['--authoringTools']);
       assert.ok(await answered(port), 'serving at the start');
+      const crashed = await crashedAnswer(port);
       for (const [what, unusable, why] of causes(w.file)) {
         unusable();
         const r = await post(port, KEY, '/restart-module', {name: NAME});
@@ -304,10 +322,12 @@ describe('sandbox 92: a module stays down while its --modulePolicy can\'t be use
         assert.ok(r.body.message.startsWith(said) && r.body.message.endsWith('; the module starts once the file can be used'), `${what}: ${r.body.message}`);
         assert.ok(!r.body.message.includes(MARKER), `${what}: ${r.body.message}`);
         assert.ok(server.output.includes(said), `${what}: logged`);
-        // a caller of its tools: what any down module answers, never the file or why
+        // a caller of its tools: what a crashed module answers, its reason
+        // "load refused", never the file or why
         const down = await mcpCall(port, KEY, TOOL, {}, {allowUnknownTool: true});
         const text = JSON.stringify(down);
-        assert.ok(!(down != null && down.structuredContent != null && down.structuredContent.answered === true), `${what}: down: ${text}`);
+        assert.strictEqual(toolErrorCode(down), 'MODULE_RESTARTING', `${what}: ${text}`);
+        assert.strictEqual(shapeOf(down, 'load refused'), shapeOf(crashed, CRASH), `${what}: ${text}\n${JSON.stringify(crashed)}`);
         assert.ok(!text.includes(w.file) && !text.includes('modulePolicy') && !text.includes(MARKER), `${what}: ${text}`);
         // the validate tool says why
         const v = await mcpCall(port, KEY, 'countinghouse_validate_module', {path: w.module});
@@ -327,6 +347,7 @@ describe('sandbox 92: a module stays down while its --modulePolicy can\'t be use
       const port = testPort(PORTS[mode]);
       server = await start(mode, w);
       assert.ok(await answered(port), 'serving at the start');
+      const crashed = await crashedAnswer(port);
       fs.unlinkSync(w.file);
       await mcpCall(port, KEY, EXIT, {});
       const said = `module sandbox: ${NAME} restart failed: Module load failed: ${NAME} ${reasonOf(w.file, 'can\'t be read (ENOENT)')}; the module starts once the file can be used`;
@@ -334,7 +355,8 @@ describe('sandbox 92: a module stays down while its --modulePolicy can\'t be use
       await until(() => server.output.includes(`module sandbox: ${NAME} could not start yet; trying again in `), 30000, 'tried again');
       const down = await mcpCall(port, KEY, TOOL, {}, {allowUnknownTool: true});
       const text = JSON.stringify(down);
-      assert.ok(!(down != null && down.structuredContent != null && down.structuredContent.answered === true), `down meanwhile: ${text}`);
+      assert.strictEqual(toolErrorCode(down), 'MODULE_RESTARTING', `down meanwhile: ${text}`);
+      assert.strictEqual(shapeOf(down, 'restart refused'), shapeOf(crashed, CRASH), `as a crashed module's: ${text}\n${JSON.stringify(crashed)}`);
       assert.ok(!text.includes(w.file) && !text.includes('modulePolicy'), `a caller is told neither the file nor why: ${text}`);
       fs.writeFileSync(w.file, JSON.stringify(POLICY));
       await until(() => answered(port), 90000, 'serving once the file can be used');
