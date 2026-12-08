@@ -129,6 +129,31 @@ describe('stdio 08: the always-denied set on Windows, and sticky identities (iss
       for (const v of ['C:\\ch\\auth.json.bak', 'E:\\ch\\auth.json', '/ch/other']) assert.strictEqual(await d.matchesOutside(v, false), false, v);
     });
 
+    // (a path whose walk fails at its root: on a drive that isn't there --
+    // its drive letter's root answers ENOENT -- nothing is on its way, so it
+    // is located as given; a share that can't be reached, or a drive root
+    // that fails otherwise, is a check that can't be made: closed)
+    it('a drive that isn\'t there: located as given; a share that can\'t be reached, or a drive root failing otherwise: closed', async () => {
+      const {locateOutside, hostRules} = require('../../lib/fs-broker/denied');
+      const rootFails = Object.assign({}, hostFs, {realpath: async(p) => {
+        if (path.win32.resolve(p).toUpperCase() === 'F:\\') throw Object.assign(new Error('EACCES'), {code: 'EACCES'});
+        return hostFs.realpath(p);
+      }});
+      const rules = hostRules({platform: 'win32', hostFs: rootFails});
+      const got = {};
+      for (const v of ['E:\\ch\\auth.json', '\\\\srv\\share\\ch\\auth.json', 'F:\\ch\\auth.json']) {
+        for (const follow of [false, true]) {
+          const at = await locateOutside(v, follow, rules);
+          got[`${v} ${follow ? 'follow' : 'no follow'}`] = [at.closed, at.loc];
+        }
+      }
+      assert.deepStrictEqual(got, {
+        'E:\\ch\\auth.json no follow': [false, 'E:\\ch\\auth.json'], 'E:\\ch\\auth.json follow': [false, 'E:\\ch\\auth.json'],
+        '\\\\srv\\share\\ch\\auth.json no follow': [true, '\\\\srv\\share\\ch\\auth.json'], '\\\\srv\\share\\ch\\auth.json follow': [true, '\\\\srv\\share\\ch\\auth.json'],
+        'F:\\ch\\auth.json no follow': [true, 'F:\\ch\\auth.json'], 'F:\\ch\\auth.json follow': [true, 'F:\\ch\\auth.json']
+      });
+    });
+
     it('the broker, audit: rename, unlink and lstat by a drive "\\" path are EACCES', async () => {
       const base = tmp.mkdtemp('ch-den-');
       try {

@@ -132,6 +132,32 @@ describe('fs-broker 56: a protected place answers alike whether a name in it is 
       } finally { await t.done(); }
     });
 
+    // (a declared folder reached through a link in a writable folder, whose
+    // way another process re-points after the start: a call into it answers
+    // as outside, one answer never looked at, whether the way now leads to
+    // nothing or to a folder -- the protected places judged or not)
+    it(`${mode}: a declared folder whose way is re-pointed after the start answers as outside (ENOENT), whether it now leads to nothing or to a folder`, async() => {
+      const got = {};
+      for (const leads of ['nothing', 'folder']) {
+        const base = fs.realpathSync(tmp.mkdtemp('protected-alike-'));
+        const at = (...p) => path.join(base, ...p);
+        for (const d of ['app', 'data', 'tmp', 'prot', 'W/real/cache', 'elsewhere/cache']) fs.mkdirSync(at(d), {recursive: true});
+        fs.writeFileSync(at('elsewhere', 'cache', 'f'), 'there');
+        fs.symlinkSync('real', at('W', 'l'));
+        const cache = at('W', 'l', 'cache');
+        const namespace = createNamespace({moduleRoot: at('app'), dataDir: at('data'), tmpDir: at('tmp'), mode,
+          declared: [{path: at('W'), access: 'rw'}, {path: cache, access: 'rw'}], protectedPaths: []});
+        await namespace.prepare();
+        const broker = new FsBroker({name: 'm', mode, namespace, cwd: '/', report: () => {}, deniedTrees: [at('prot')]});
+        try {
+          fs.unlinkSync(at('W', 'l'));
+          fs.symlinkSync(leads === 'nothing' ? at('gone') : at('elsewhere'), at('W', 'l'));
+          got[leads] = {stat: (await answerOf(broker, 'stat', path.join(cache, 'f'))).code, lstat: (await answerOf(broker, 'lstat', path.join(cache, 'f'))).code};
+        } finally { await broker.closeAll(); }
+      }
+      assert.deepStrictEqual(got, {nothing: {stat: 'ENOENT', lstat: 'ENOENT'}, folder: {stat: 'ENOENT', lstat: 'ENOENT'}});
+    });
+
     // (the controls: a folder nothing protects. Under enforce it answers as
     // outside whatever is there, by any way it is named; under audit a look
     // outside is the host's own answer)

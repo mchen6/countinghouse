@@ -229,11 +229,9 @@ describe('sandbox 58: ch-local\'s home is no module\'s', function() {
       });
 
       // (a declared root swapped for a link that applies a ".." to a name
-      // outside: one answer with that name absent and a folder. Under audit,
-      // absent, where the link leads can't be told; a folder, it leads into
-      // the home. Under enforce the root now leads out of the module's
-      // roots, and answers as any such path does)
-      it('a declared root swapped for a link with a ".." past a name outside is refused, the same whatever is at that name (EACCES under audit, ENOENT under enforce)', async () => {
+      // outside: out of place, it answers as outside, never looked at -- one
+      // answer with that name absent and a folder, in both modes)
+      it('a declared root swapped for a link with a ".." past a name outside answers as outside (ENOENT), the same whatever is at that name', async () => {
         if (fs.lstatSync(w.work).isSymbolicLink()) fs.unlinkSync(w.work);
         else { fs.renameSync(w.proj, `${w.proj}.dotdot`); fs.mkdirSync(w.proj); }
         fs.symlinkSync(`x/../${path.relative(w.proj, w.home)}`, w.work);
@@ -244,22 +242,19 @@ describe('sandbox 58: ch-local\'s home is no module\'s', function() {
         await new Promise((r) => setTimeout(r, 1500));
         const present = await call('read', {path: through});
         assert.deepStrictEqual(present, absent, `x a folder, as x absent: ${JSON.stringify(present)}`);
-        assert.deepStrictEqual(absent, {content: null, code: mode === 'enforce' ? 'ENOENT' : 'EACCES'});
+        assert.deepStrictEqual(absent, {content: null, code: 'ENOENT'});
         assert.strictEqual(fs.readFileSync(w.secret, 'utf8'), 'x', 'the secret is untouched');
       });
 
       // (a declared root swapped for the operator's absolute link to a
-      // name in the home that isn't there: a link to nothing. Under audit,
-      // where it leads can't be told, so it is refused as a name in the home
-      // that is there is; under enforce it answers as any path out of the
-      // module's roots does)
-      it('a declared root swapped for a link to a name in the home that isn\'t there is refused (EACCES under audit, ENOENT under enforce)', async () => {
+      // name in the home that isn't there: out of place, it answers as
+      // outside, never looked at, in both modes)
+      it('a declared root swapped for a link to a name in the home that isn\'t there answers as outside (ENOENT)', async () => {
         if (fs.lstatSync(w.work).isSymbolicLink()) fs.unlinkSync(w.work);
         else { fs.renameSync(w.proj, `${w.proj}.nosuch`); fs.mkdirSync(w.proj); }
         fs.symlinkSync(path.join(w.home, 'no-such'), w.work);
         await new Promise((r) => setTimeout(r, 1500));   // past any once-a-second re-read of a root
-        assert.deepStrictEqual(await call('read', {path: path.join(w.work, 'run', 'daemon', 'secret')}),
-          {content: null, code: mode === 'enforce' ? 'ENOENT' : 'EACCES'});
+        assert.deepStrictEqual(await call('read', {path: path.join(w.work, 'run', 'daemon', 'secret')}), {content: null, code: 'ENOENT'});
         assert.ok(!fs.existsSync(path.join(w.home, 'no-such')), 'nothing made in the home');
       });
 
