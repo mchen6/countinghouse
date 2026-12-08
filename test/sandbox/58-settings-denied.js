@@ -46,7 +46,7 @@ function world(tag) {
   for (const f of [w.secret, w.launcher, w.otherCode, w.otherData, w.credentials]) fs.mkdirSync(path.dirname(f), {recursive: true});
   fs.mkdirSync(w.rw);
   // a second declared directory, under a parent the module may rename under
-  // audit (the root swap of #253's security review, F1)
+  // audit (the root swap of #253's security review)
   w.proj = path.join(base, 'proj');
   w.work = path.join(w.proj, 'work');
   fs.mkdirSync(w.work, {recursive: true});
@@ -128,13 +128,16 @@ describe('sandbox 58: ch-local\'s home is no module\'s', function() {
         untouched();
       });
 
-      it('EACCES through \'/data/..\' (the dots reach the broker) and through a symlink in its own /tmp', async () => {
+      it('EACCES through \'/data/..\' (the dots reach the broker), and refused through a symlink in its own /tmp (EACCES under audit, ENOENT under enforce)', async () => {
+        // (a link in its own /tmp that leads out: under enforce the answer
+        // for any path out of its root)
+        const viaLink = mode === 'enforce' ? 'ENOENT' : 'EACCES';
         for (const [p, tag] of [[w.secret, 'secret'], [w.launcher, 'bin'], [w.record, 'record'], [w.otherCode, 'code'], [w.otherData, 'data'], [w.settings, 'settings'], [w.credentials, 'credentials']]) {
           const dotted = `/data/..${p}`;   // a string, not path.join: the broker resolves the '..'
           assert.deepStrictEqual(await call('read', {path: dotted}), {content: null, code: 'EACCES'}, dotted);
           fs.symlinkSync(p, path.join(w.moduleTmp, `${tag}-link`));
-          assert.deepStrictEqual(await call('read', {path: `/tmp/${tag}-link`}), {content: null, code: 'EACCES'}, `symlink ${p}`);
-          assert.deepStrictEqual(await call('write', {path: `/tmp/${tag}-link`, content: 'planted'}), {ok: false, code: 'EACCES'}, `symlink write ${p}`);
+          assert.deepStrictEqual(await call('read', {path: `/tmp/${tag}-link`}), {content: null, code: viaLink}, `symlink ${p}`);
+          assert.deepStrictEqual(await call('write', {path: `/tmp/${tag}-link`, content: 'planted'}), {ok: false, code: viaLink}, `symlink write ${p}`);
         }
         untouched();
       });
@@ -174,7 +177,7 @@ describe('sandbox 58: ch-local\'s home is no module\'s', function() {
         untouched();
       });
 
-      it('a declared root that later resolves into the home doesn\'t make the home the module\'s own (F1)', async () => {
+      it('a declared root that later resolves into the home doesn\'t make the home the module\'s own', async () => {
         // the state #253's security review reached: after load, the declared
         // root's path leads into the home (set up here on the host)
         fs.renameSync(w.proj, `${w.proj}.old`);
@@ -195,7 +198,7 @@ describe('sandbox 58: ch-local\'s home is no module\'s', function() {
       // missing name, a missing folder on the way, a file on the way
       // (ENOTDIR) and a folder that can't be searched -- each road that
       // answered ENOENT before)
-      it('a declared root swapped for a link into the home answers EACCES for every path under it, whatever is there (F1)', async () => {
+      it('a declared root swapped for a link into the home answers EACCES for every path under it, whatever is there', async () => {
         if (fs.lstatSync(w.work).isSymbolicLink()) fs.unlinkSync(w.work);
         else { fs.renameSync(w.proj, `${w.proj}.below`); fs.mkdirSync(w.proj); }
         fs.symlinkSync(w.home, w.work);
@@ -226,9 +229,11 @@ describe('sandbox 58: ch-local\'s home is no module\'s', function() {
       });
 
       // (a declared root swapped for a link that applies a ".." to a name
-      // outside: where it lands is never judged, so the answer can't tell
-      // what is at that name -- one answer with it absent and a folder)
-      it('a declared root swapped for a link with a ".." past a name outside answers the same whatever is at that name (F1)', async () => {
+      // outside: one answer with that name absent and a folder. Under audit,
+      // absent, where the link leads can't be told; a folder, it leads into
+      // the home. Under enforce the root now leads out of the module's
+      // roots, and answers as any such path does)
+      it('a declared root swapped for a link with a ".." past a name outside is refused, the same whatever is at that name (EACCES under audit, ENOENT under enforce)', async () => {
         if (fs.lstatSync(w.work).isSymbolicLink()) fs.unlinkSync(w.work);
         else { fs.renameSync(w.proj, `${w.proj}.dotdot`); fs.mkdirSync(w.proj); }
         fs.symlinkSync(`x/../${path.relative(w.proj, w.home)}`, w.work);
@@ -239,31 +244,32 @@ describe('sandbox 58: ch-local\'s home is no module\'s', function() {
         await new Promise((r) => setTimeout(r, 1500));
         const present = await call('read', {path: through});
         assert.deepStrictEqual(present, absent, `x a folder, as x absent: ${JSON.stringify(present)}`);
-        assert.deepStrictEqual(absent, {content: null, code: 'ENOENT'});
+        assert.deepStrictEqual(absent, {content: null, code: mode === 'enforce' ? 'ENOENT' : 'EACCES'});
         assert.strictEqual(fs.readFileSync(w.secret, 'utf8'), 'x', 'the secret is untouched');
       });
 
       // (a declared root swapped for the operator's absolute link to a
-      // name in the home that isn't there: outside, ENOENT -- where F1's
-      // name that is there answers EACCES. The split is the operator's
-      // link's, never a module's: a module can't make a link that leaves
-      // its roots)
-      it('a declared root swapped for a link to a name in the home that isn\'t there answers as outside (F1)', async () => {
+      // name in the home that isn't there: a link to nothing. Under audit,
+      // where it leads can't be told, so it is refused as a name in the home
+      // that is there is; under enforce it answers as any path out of the
+      // module's roots does)
+      it('a declared root swapped for a link to a name in the home that isn\'t there is refused (EACCES under audit, ENOENT under enforce)', async () => {
         if (fs.lstatSync(w.work).isSymbolicLink()) fs.unlinkSync(w.work);
         else { fs.renameSync(w.proj, `${w.proj}.nosuch`); fs.mkdirSync(w.proj); }
         fs.symlinkSync(path.join(w.home, 'no-such'), w.work);
         await new Promise((r) => setTimeout(r, 1500));   // past any once-a-second re-read of a root
-        assert.deepStrictEqual(await call('read', {path: path.join(w.work, 'run', 'daemon', 'secret')}), {content: null, code: 'ENOENT'});
+        assert.deepStrictEqual(await call('read', {path: path.join(w.work, 'run', 'daemon', 'secret')}),
+          {content: null, code: mode === 'enforce' ? 'ENOENT' : 'EACCES'});
         assert.ok(!fs.existsSync(path.join(w.home, 'no-such')), 'nothing made in the home');
       });
 
-      it('a recursive listing from above the home shows nothing in it (F2)', async () => {
+      it('a recursive listing from above the home shows nothing in it', async () => {
         const r = await call('list', {path: w.base});
         const names = r.names || [];
         assert.deepStrictEqual(names.filter((n) => n === 'home' || n.startsWith('home/') || n.includes('/home/')), [], JSON.stringify(names));
       });
 
-      it('a recursive listing through a symlink to the home\'s parent shows nothing in the home (F2)', async () => {
+      it('a recursive listing through a symlink to the home\'s parent shows nothing in the home', async () => {
         // the module makes the link itself where it may (under audit an
         // outside symlink is allowed); else the host makes it, the same state
         const link = path.join(w.base, 'up');
@@ -274,7 +280,7 @@ describe('sandbox 58: ch-local\'s home is no module\'s', function() {
         assert.deepStrictEqual(names.filter((n) => n === 'home' || n.startsWith('home/') || n.includes('/home/')), [], JSON.stringify(names));
       });
 
-      it('a recursive listing that meets a symlinked subdirectory into the home shows nothing in it (F2)', async () => {
+      it('a recursive listing that meets a symlinked subdirectory into the home shows nothing in it', async () => {
         const deep = path.join(w.base, 'deep');
         fs.mkdirSync(deep);
         fs.symlinkSync(w.home, path.join(deep, 'into-home'));

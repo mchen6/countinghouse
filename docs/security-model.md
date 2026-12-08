@@ -459,8 +459,10 @@ refuses, and on Windows it falls back to `audit` only where `enforce` is
 not available.
 
 **Only `enforce` hides files.** Under `audit` and `off` reads outside a
-module's namespace pass through to the host, except the always-denied set
-and the protected paths above: under `audit` a module can read any other
+module's namespace pass through to the host, except the always-denied set,
+the protected paths above, and a path the broker can't place (one through a
+link to nothing, or a `..` past a name that isn't there), which is refused:
+under `audit` a module can read any other
 file the OS user can -- the operator's project directory, the current
 directory, `~/.npmrc`, `~/.ssh` -- and each read is logged (the first 100
 distinct reports per worker start; then one line says the rest were
