@@ -479,3 +479,57 @@ describe('sandbox 92: a failed reload\'s switch-back refused for the --modulePol
 
   tmp.hooks();
 });
+
+describe('sandbox 92: a per-session module whose load waited for the --modulePolicy is running once its retry loads it', function() {
+  this.timeout(60000);
+  const options = require('../../lib/cli-options');
+  const LOG = require('../../lib/logger');
+  const sessions = require('../../lib/sessions');
+  const validators = require('../../lib/validator-pool');
+  const ModuleManager = require('../../lib/module-manager');
+  const {snapshot, restore} = require('../helpers/options-scope');
+  const tmp = require('../helpers/test-tmp').forFile(['ch-sb92-session-'], {base: os.tmpdir()});
+  let kept = null;
+  before(() => {
+    LOG.createLogger();
+    kept = snapshot();
+  });
+  afterEach(() => sessions.resetForTests());
+  after(() => {
+    restore(kept);
+    validators.closeShared();
+  });
+
+  for (const mode of MODES) {
+    it(`${mode}: its supervisor's record is running once the retry loads it`, async () => {
+      const home = tmp.mkdtemp('ch-sb92-session-');
+      const dir = path.join(home, 'modules', 'load-marker');
+      fs.cpSync(path.join(ROOT, 'test', 'fixtures', 'load-marker'), dir, {recursive: true});
+      const pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'));
+      fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify(Object.assign(pkg, {countinghouse: {state: 'per-session'}})));
+      const policy = path.join(home, 'policy.json');
+      options.setOptions({workerThread: true, moduleSandbox: mode, moduleDataPath: path.join(home, 'store'), modulePolicy: policy});
+      // the shared profile, where a per-session module keeps a worker per session
+      options.sessionSocket = path.join(home, 'session.sock');
+      const mm = new ModuleManager();
+      mm.on('purgedevice', (m, reason, done) => done());
+      try {
+        const err = await new Promise((resolve) => mm.loadModuleByWorker(dir, 'load-marker', '1.0.0', (e) => resolve(e)));
+        assert.strictEqual(err && err.code, 'MODULE_POLICY_UNUSABLE', String(err && err.message));
+        assert.strictEqual(mm.supervisor.status('load-marker').state, 'restarting', 'waiting for the file');
+        fs.writeFileSync(policy, JSON.stringify({}));
+        const end = Date.now() + 30000;
+        while (mm.modules['load-marker'] == null) {
+          assert.ok(Date.now() < end, 'loaded by the retry once the file can be used');
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+        assert.strictEqual(mm.supervisor.status('load-marker').state, 'running');
+      } finally {
+        await new Promise((resolve) => mm.unloadModuleExternal('load-marker', () => resolve(), 'unload'));
+        mm.supervisor.clear('load-marker');
+      }
+    });
+  }
+
+  tmp.hooks();
+});
