@@ -5,7 +5,11 @@
 // refuses the spawn: a load or restart is answered MODULE_POLICY_UNUSABLE and
 // the module waits, as a supervised restart refused for it does, tried again
 // on the backoff and never suspended for it, until the file can be used; the
-// validate tool says why. Under off nothing reads it.
+// validate tool says why. Its callers are answered as a crashed module's are.
+// A refused load, reload or restart, a failed reload's switch-back included,
+// first pins what it names, so the retry starts with those calls; a
+// per-session module the retry loads is running. A module's spawn doesn't
+// read it under off.
 const assert = require('assert');
 const events = require('events');
 const fs = require('fs');
