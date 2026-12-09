@@ -206,12 +206,12 @@ describe('sandbox 92: a module stays down while its --modulePolicy can\'t be use
     return out != null && out.answered === true;
   };
   // true once fn() is, polled every 250 ms for at most ms
-  const until = async (fn, ms, what) => {
+  const until = async (fn, ms, what, step = 250) => {
     const end = Date.now() + ms;
     for (;;) {
       if (await fn()) return;
       assert.ok(Date.now() < end, `${what}: not within ${ms} ms`);
-      await new Promise((resolve) => setTimeout(resolve, 250));
+      await new Promise((resolve) => setTimeout(resolve, step));
     }
   };
   // the heap of the last spawn's effective permissions, as the log says it
@@ -222,16 +222,30 @@ describe('sandbox 92: a module stays down while its --modulePolicy can\'t be use
     return JSON.parse(msg.slice(msg.indexOf('permissions ') + 'permissions '.length)).limits.heapMb;
   };
 
+  // (the supervisor's answer, its reason and time: the first one, before it records the crash, has neither)
+  const supervisorAnswer = async (port, reason, ms, what) => {
+    let got = null;
+    let last = null;
+    try {
+      await until(async () => {
+        const r = await mcpCall(port, KEY, TOOL, {}, {allowUnknownTool: true});
+        last = r;
+        const text = (Array.isArray(r.content) && r.content[0] != null) ? String(r.content[0].text) : '';
+        const at = text.indexOf(`${reason}, retry after `);
+        if (toolErrorCode(r) === 'MODULE_RESTARTING' && at >= 0 && /^[0-9]{4}-[0-9]{2}-[0-9]{2}T/.test(text.slice(at + reason.length + ', retry after '.length))) got = r;
+        return got != null;
+      }, ms, what, 50);
+    } catch (e) {
+      e.message += ` (last answer: ${JSON.stringify(last)})`;
+      throw e;
+    }
+    return got;
+  };
   // what a caller of a crashed module's tool is answered while its restart
   // waits on the backoff (as sandbox 07 catches it), once it serves again
   const crashedAnswer = async (port) => {
     await mcpCall(port, KEY, EXIT, {});
-    let got = null;
-    await until(async () => {
-      const r = await mcpCall(port, KEY, TOOL, {}, {allowUnknownTool: true});
-      if (toolErrorCode(r) === 'MODULE_RESTARTING') got = r;
-      return got != null;
-    }, 10000, 'a crashed module\'s answer');
+    const got = await supervisorAnswer(port, CRASH, 10000, 'a crashed module\'s answer');
     await until(() => answered(port), 30000, 'serving after the crash');
     return got;
   };
