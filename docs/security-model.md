@@ -376,7 +376,7 @@ it doesn't. Before, a link to nothing answered `EROFS`, so the answer told
 a module whether a file outside its folders exists.
 
 **Volumes without file ids.** The broker tells files apart by their volume
-and file id. On a volume that reports no file id (0), as some network
+and file id. On a volume that reports no file id (0, or all ones), as some network
 shares do, it can't, so under `enforce` an open there is refused
 (`ENOENT`, reported as `escape`) rather than guessed at. That covers an
 existing file, and a create too, which is refused after the file is made:
@@ -386,7 +386,7 @@ be checked, not one found to escape. Later ones on that volume that can't
 be checked aren't logged again until the module's worker starts again;
 each session's worker logs its own. It is still refused if the file is
 known to have been replaced, if the name held a file with a known file id
-when checked but opens as one without, if the file opened reports another
+when checked but opens as one without (or one without when checked but opens as one with), if the file opened reports another
 device id than the one checked, or if a link was swapped in at its name (on
 Windows, apart from the race under the accepted limits below). Under plain
 `audit` and under `off`, a `copyFile` onto a file that is there, where the two can't be told
@@ -437,7 +437,7 @@ followed, under `audit` as under `enforce`: the open is refused (`ENOENT`,
 or `ELOOP` to a module's own `O_NOFOLLOW`) and reported as `link-appeared`
 (on Windows, which has no `O_NOFOLLOW`, as `escape` when the broker's
 check had seen a file at that name with a known file id, or without one
-and the file opened reports another device id).
+and the file opened reports a known file id or another device id).
 Under `audit`, an open for reading can still follow such a link,
 unreported.
 
@@ -1179,11 +1179,9 @@ every version it lets the server move a link in from another folder it may
 write. A write through such a link reaches whatever it leads to that the
 system user can write, countinghouse's own code included, since Node follows
 a link wherever it leads. `--hardened` doesn't hold against a module under
-`--moduleSandbox off`. Besides the links above, such a module can use
-Node's built-in `node:sqlite`, which Node's permission model doesn't check
-(Node documents this), to create or rewrite a database file wherever the
-system user can write, countinghouse's key database and module registry
-included. It can also load native addons where the relaunch allows them.
+`--moduleSandbox off`. Besides the links above, such a module can also use
+Node's built-ins that the permission model leaves to it. It can also load
+native addons where the relaunch allows them.
 Under `audit` and `enforce`, with `--hardened`, a module can't start a
 thread the sandbox doesn't hold, and its file calls go through the file
 broker, which makes no link that leads outside the module's own folders.
@@ -2503,9 +2501,9 @@ and the short list of what the in-process sandbox cannot give.
   volume's serial number: two volumes that both report 0 (where the serial
   is unavailable), or the same serial, are taken for one. Under plain `audit`, a
   write checked on a volume that gives no file ids, whose file then opens
-  on the other volume, isn't refused as a write to another volume, whether
-  or not that other volume gives file ids, and the other volume gets no log
-  line of its own.
+  on the other volume, isn't refused as a write to another volume where that
+  other volume gives no file ids either, and the other volume gets no log
+  line of its own; where it gives file ids, the write is refused.
 - **Workers over the same folder take turns.** Two workers whose declared
   folders overlap (the same folder, or one inside the other), where at least
   one of them may write there, never act between each other's check and

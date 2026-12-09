@@ -95,14 +95,130 @@ describe('fs-broker 43: a write open under audit never follows a link the check 
   const unstub = () => { while (stubbed.length > 0) { const [obj, key, was] = stubbed.pop(); obj[key] = was; } };
   afterEach(unstub);
 
-  it('which identities can\'t be told apart: only an unknown one at the check, against a file on its volume', () => {
+  it('which identities can\'t be told apart: only an unknown one at the check, against an unknown one on its volume', () => {
     const u = identity.untoldFile;
     assert.strictEqual(u({dev: 7n, ino: 0n}, {dev: 7n, ino: 0n}), true, 'a volume with no file ids');
-    assert.strictEqual(u({dev: 7n, ino: 0n}, {dev: 7n, ino: 9n}), true, 'unknown at the check');
+    assert.strictEqual(u({dev: 7n, ino: 0n}, {dev: 7n, ino: 9n}), false, 'unknown at the check, known opened: two files');
+    assert.strictEqual(u({dev: 7n, ino: -1n}, {dev: 7n, ino: 9n}), false, 'all ones at the check, known opened: two files');
+    assert.strictEqual(u({dev: 7n, ino: 0n}, {dev: 7n, ino: -1n}), true, 'unknown both: none either');
     assert.strictEqual(u({dev: 7n, ino: 5n}, {dev: 7n, ino: 0n}), false, 'known at the check, unknown opened: a difference');
     assert.strictEqual(u({dev: 7n, ino: 0n}, {dev: 8n, ino: 0n}), false, 'another volume: a difference');
     assert.strictEqual(u(null, {dev: 7n, ino: 0n}), false);
+    assert.strictEqual(u({dev: 7n, ino: -1n}, {dev: 7n, ino: -1n}), true, 'ids all ones: none either');
   });
+
+  // (one file's id doesn't change between two stats: a known id against an
+  // unknown one on the same device is two files, as two known ids that
+  // differ are; unknown both is "cannot tell", neither the same nor two)
+  it('a known file id against an unknown one on the same device is two files: different, never the same or untold', () => {
+    const rows = [];
+    for (const none of [0n, -1n]) {
+      for (const [a, b] of [[{dev: 7n, ino: none}, {dev: 7n, ino: 9n}], [{dev: 7n, ino: 9n}, {dev: 7n, ino: none}]]) {
+        rows.push([`${a.ino}/${b.ino}`, identity.differentKnownFile(a, b), identity.sameKnownFile(a, b)]);
+      }
+      rows.push([`${none}/${none}`, identity.differentKnownFile({dev: 7n, ino: none}, {dev: 7n, ino: none}), identity.sameKnownFile({dev: 7n, ino: none}, {dev: 7n, ino: none})]);
+    }
+    assert.deepStrictEqual(rows, [['0/9', true, false], ['9/0', true, false], ['0/0', false, false], ['-1/9', true, false], ['9/-1', true, false], ['-1/-1', false, false]]);
+  });
+
+  // (a folder held at start whose id was unknown, now giving a known one:
+  // another folder, so a held way and a declared root read as moved)
+  for (const none of [0n, -1n]) {
+    it(`a folder held at start with the file id ${none === 0n ? '0' : 'all ones'}, now giving a known id: its way and its root read as moved`, async() => {
+      const t = await setup('audit', null);
+      try {
+        const dir = fs.realpathSync(t.dirs.data);
+        const st = fs.statSync(dir, {bigint: true});
+        const held = {place: dir, link: false, dir: true, dev: st.dev, ino: none};
+        const root = {host: dir, real: dir, placeId: {dev: st.dev, ino: none, above: null}};
+        assert.deepStrictEqual([await t.broker.heldWayMoved({held: [held]}), await t.broker.rootIdMoved(root)], [true, true]);
+        // (and as it was, the same id: neither moved)
+        held.ino = st.ino;
+        root.placeId.ino = st.ino;
+        assert.deepStrictEqual([await t.broker.heldWayMoved({held: [held]}), await t.broker.rootIdMoved(root)], [false, false]);
+      } finally { await t.done(); }
+    });
+  }
+
+  // (a folder held at start, now at its name on another device: a mount or
+  // a move, whatever either side's file id says, so its way and its root
+  // read as moved -- recorded with an id that names no file, now giving one;
+  // recorded with one, now giving none; or none either time)
+  for (const [mode, none] of [['enforce', 0n], ['enforce', -1n], ['audit', 0n], ['audit', -1n]]) {
+    it(`under ${mode}, a folder held at start, now at its name on another device with the file id ${none === 0n ? '0' : 'all ones'} on either side: its way and its root read as moved`, async() => {
+      const t = await setup(mode, null);
+      try {
+        const dir = fs.realpathSync(t.dirs.data);
+        const st = fs.statSync(dir, {bigint: true});
+        let now = null;
+        let asked = 0;
+        // (the folder's bigint stats, lstat and stat, give now as its id)
+        for (const key of ['lstat', 'stat']) {
+          const was = fsp[key];
+          stub(fsp, key, async(p, o) => {
+            const got = await was.call(fsp, p, o);
+            if (now != null && o != null && o.bigint === true && String(p) === dir) { asked++; got.ino = now; }
+            return got;
+          });
+        }
+        const rows = [];
+        for (const [at, then] of [[none, null], [st.ino, none], [none, none]]) {
+          now = then;
+          asked = 0;
+          const held = {place: dir, link: false, dir: true, dev: st.dev + 1n, ino: at};
+          const root = {host: dir, real: dir, placeId: {dev: st.dev + 1n, ino: at, above: null}};
+          rows.push([`${at}/${then == null ? 'own' : then}`, await t.broker.heldWayMoved({held: [held]}), await t.broker.rootIdMoved(root), then == null || asked >= 2]);
+        }
+        const id = String(st.ino);
+        assert.deepStrictEqual(rows, [[`${none}/own`, true, true, true], [`${id}/${none}`, true, true, true], [`${none}/${none}`, true, true, true]]);
+      } finally { await t.done(); }
+    });
+  }
+
+  // (a declared root with a folder above it, found on another device than
+  // the one its own stat gave at start: a mount over it, or one unmounted
+  // from it, whatever the folder above says -- moved; on its own device
+  // still, not)
+  for (const mode of ['enforce', 'audit']) {
+    it(`under ${mode}, a declared root found on another device than at start, the folder above it unchanged, reads as moved`, async() => {
+      const t = await setup(mode, null);
+      try {
+        const dir = fs.realpathSync(t.dirs.data);
+        const up = path.dirname(dir);
+        const st = fs.statSync(dir, {bigint: true});
+        const ust = fs.statSync(up, {bigint: true});
+        const rootAt = (dev) => ({host: dir, real: dir, placeId: {at: dir, dev, ino: st.ino, missing: false, code: null, real: null,
+          above: {at: up, dev: ust.dev, ino: ust.ino, real: up}}});
+        assert.deepStrictEqual([await t.broker.rootIdMoved(rootAt(st.dev + 1n)), await t.broker.rootIdMoved(rootAt(st.dev))], [true, false]);
+      } finally { await t.done(); }
+    });
+  }
+
+  // (under plain audit, the check's file giving no file id and the opened
+  // one a known id on the same volume: another file was opened, refused as
+  // a known mismatch is, never handed out as untold)
+  for (const none of [0n, -1n]) {
+    it(`under audit, a file whose id at the check is ${none === 0n ? '0' : 'all ones'} and known once opened: refused, nothing written`, async() => {
+      const t = await setup('audit', null);
+      try {
+        const g = path.join(t.dirs.data, 'g');
+        fs.writeFileSync(g, 'abcdef');
+        const real = fs.realpathSync(g);
+        const lstat = fsp.lstat;
+        let asked = 0;
+        stub(fsp, 'lstat', async(p, o) => {
+          const st = await lstat.call(fsp, p, o);
+          if (o != null && o.bigint === true && p === real) { asked++; st.ino = none; }
+          return st;
+        });
+        assert.strictEqual(await answer(t.broker.handle('writeFile', ['/data/g', 'X', 'r+'])), 'ENOENT');
+        assert.ok(asked > 0, 'the check read the stubbed id');
+        assert.strictEqual(fs.readFileSync(g, 'utf8'), 'abcdef', 'nothing written');
+        assert.deepStrictEqual(t.reports, ['escape /data/g']);
+        assert.strictEqual(t.broker.fds.size, 0);
+      } finally { await t.done(); }
+    });
+  }
 
   // (--hardened: audit refuses a write whose file can't be told, as enforce
   // does -- the maintainer's decision; a write that can be told still
