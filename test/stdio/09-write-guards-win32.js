@@ -840,6 +840,36 @@ describe('stdio 09: the protected places\' checks, by text where the answer must
         assert.strictEqual(said.filter((l) => l === 'suppressed ').length, before + 1, said.slice(-2).join(' | '));
       });
     });
+
+    it(`${mode}: an error of the runtime's own keeps its own place in the operator's report`, async function() {
+      // (POSIX paths, by POSIX rules)
+      if (process.platform === 'win32') return this.skip();
+      const v = volume(['/chq/ch/store/.pins'], ownTable);
+      let broken = false;
+      const lstat = v.hostFs.lstat;
+      v.hostFs.lstat = async (p, ...rest) => {
+        if (broken && p === '/chq/ch') throw new TypeError('a check went wrong');
+        return lstat(p, ...rest);
+      };
+      await withBroker(mode, ['/chq/ch/store/.pins'], v, async ({broker, said, guards}) => {
+        const fd = await broker.handle('open', ['/data/a/f', 'w']);
+        const e = broker.fds.get(fd);
+        // (the runtime's own errors, each of another name, past their place)
+        for (let i = 0; i <= 100; i++) {
+          e.fh.sync = async() => { throw Object.assign(new Error('broke'), {name: `Broke${i}`}); };
+          const r = await answer(broker.handle('fsync', [fd]));
+          assert.strictEqual(r && r.code, 'EACCES', String(r));
+        }
+        assert.strictEqual(said.filter((l) => l.startsWith('internal-error ')).length, 100);
+        assert.strictEqual(said.filter((l) => l === 'suppressed ').length, 1);
+        // (a check that fails is still told)
+        broken = true;
+        for (const g of guards) g.rules.now = () => 1e6 + 5000;
+        const r = await answer(broker.handle('stat', ['/elsewhere/x']));
+        assert.strictEqual(r && r.code, 'EACCES', String(r));
+        assert.ok(said.includes('check-failed TypeError: a check went wrong'), said.slice(-3).join(' | '));
+      });
+    });
   }
 
   it('enforce: a moved root answers the same whether a folder where it leads can be looked at or not', async function() {

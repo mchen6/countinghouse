@@ -1250,14 +1250,22 @@ describe('fs-broker 39: a failed resolution tells nothing of what is outside', f
       const s = await setup(mode);
       try {
         const {fd, e} = await opened(s.broker, 'f');
-        e.fh.sync = async() => { throw new Error(`broke at ${s.base}`); };
+        let text = `broke at ${s.base}`;
+        e.fh.sync = async() => { throw new Error(text); };
         const got = await answer(s.broker.handle('fsync', [fd]));
         assert.ok(madeHere(got), String(got));
         assert.strictEqual(got.code, 'EACCES');
         assert.ok(!got.message.includes(s.base), got.message);
-        e.fh.sync = async() => { throw new Error(`broke again at ${s.base}`); };
+        // (from the same place with other text: told once)
+        text = `broke again at ${s.base}`;
         assert.strictEqual((await answer(s.broker.handle('fsync', [fd]))).code, 'EACCES');
         assert.deepStrictEqual(s.reports.filter((r) => r.startsWith('internal-error')), ['internal-error Error']);
+        // (one name from two places: told for each)
+        for (const f of [() => { throw new RangeError('one'); }, () => { throw new RangeError('two'); }]) {
+          e.fh.sync = async() => f();
+          assert.strictEqual((await answer(s.broker.handle('fsync', [fd]))).code, 'EACCES');
+        }
+        assert.deepStrictEqual(s.reports.filter((r) => r === 'internal-error RangeError').length, 2);
       } finally { await s.done(); }
     });
 
