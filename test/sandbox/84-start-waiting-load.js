@@ -19,6 +19,7 @@ describe('sandbox 84: a load refused for a walk still waiting is tried again by 
   const ModuleSupervisor = require('../../lib/module-supervisor');
   const CountinghouseError = require('../../lib/countinghouse-error').CountinghouseError;
   const {snapshot, restore} = require('../helpers/options-scope');
+  const trees = require('../helpers/test-tmp').forFile(['ch-sandbox-84-']);
   let keptOptions;
   before(() => {
     keptOptions = snapshot();
@@ -292,7 +293,6 @@ describe('sandbox 84: a load refused for a walk still waiting is tried again by 
   it('a validate whose walk is cut answers MODULE_START_WAITING, retryable: no verdict on the module', function(done) {
     this.timeout(30000);
     const path = require('path');
-    const trees = require('../helpers/test-tmp').forFile(['ch-sandbox-84-']);
     const base = trees.mkdtemp('ch-sandbox-84-');
     const kept = snapshot();
     cli.setOptions({workerThread: true, moduleSandbox: 'enforce', moduleDataPath: path.join(base, 'store')});
@@ -337,4 +337,6 @@ describe('sandbox 84: a load refused for a walk still waiting is tried again by 
     });
     assert.strictEqual(starts[1].wanted, false, 'the retry spawn is not wanted once the record is gone');
   });
+
+  trees.hooks();
 });
