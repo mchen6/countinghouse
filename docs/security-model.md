@@ -255,7 +255,9 @@ a Windows runner, each failure given its cause):
   suffix and trailing dots and spaces stripped (lib/fs-broker/denied.js), or
   compare the file itself. A path, or a link's target, longer than 32,767
   UTF-16 code units or with a name longer than 255 is refused with
-  `ENAMETOOLONG` by its text, before any other check or any look on the host. On every host they also take names with letter
+  `ENAMETOOLONG` by its text, before any other check or any look on the
+  host; a check of whether it exists answers that it does not. On every
+  host they also take names with letter
   case and Unicode form folded, and where a lookup on the way takes a name in
   another case as the same, they compare a protected folder by its identity
   too, except for a path outside the module's folders under `enforce`, which

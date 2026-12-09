@@ -606,6 +606,21 @@ describe('stdio 09: the protected places\' checks, by text where the answer must
       });
     });
 
+    it(`${mode}: a path past the cap is answered as not there, with nothing looked at`, async function() {
+      // (POSIX paths, by POSIX rules)
+      if (process.platform === 'win32') return this.skip();
+      const v = volume(['/chq/ch/store/.pins'], ownTable);
+      await withBroker(mode, ['/chq/ch/store/.pins'], v, async ({broker, guards}) => {
+        for (const g of guards) await g.refresh();
+        v.calls.length = 0;
+        let got;
+        const calls = await hostCallsDuring(async () => { got = await broker.handle('exists', [`/data/${'n'.repeat(256)}`]); });
+        assert.strictEqual(got, false);
+        assert.deepStrictEqual(calls, [], 'no host call');
+        assert.deepStrictEqual(v.calls, [], 'no look');
+      });
+    });
+
     it(`${mode}: a path past 32,767 UTF-16 units or a name past 255 is refused by its text, before any look`, async function() {
       // (POSIX paths, by POSIX rules)
       if (process.platform === 'win32') return this.skip();
@@ -772,6 +787,73 @@ describe('stdio 09: the protected places\' checks, by text where the answer must
     }
     assert.ok(codes.every((c) => c === codes[0]) && codes[0] != null, codes.join(' '));
     assert.deepStrictEqual(looked, [], 'no look where the root leads');
+  });
+
+  it('every row of the up-front cap table answers a path past the cap as too long, with no host call', async function() {
+    // (POSIX paths, by POSIX rules)
+    if (process.platform === 'win32') return this.skip();
+    const {CAP_PATHS} = require('../../lib/fs-broker/broker');
+    const v = volume(['/chq/ch/store/.pins'], ownTable);
+    const long = `/data/${`${'d'.repeat(250)}/`.repeat(140)}x`;
+    await withBroker('enforce', ['/chq/ch/store/.pins'], v, async ({broker, guards}) => {
+      for (const g of guards) await g.refresh();
+      for (const [op, rows] of Object.entries(CAP_PATHS)) {
+        for (const [at] of rows) {
+          const args = op === 'symlink' ? ['t', '/data/l'] : ['/data/a', '/data/b'];
+          args[at] = long;
+          if (op === 'open' || op === 'readFile') args[1] = 'r';
+          if (op === 'writeFile') args.splice(1, 1, 'x', 'w');
+          v.calls.length = 0;
+          let e;
+          const calls = await hostCallsDuring(async () => { e = await answer(broker.handle(op, args)); });
+          assert.strictEqual(e && e.code, 'ENAMETOOLONG', `${op} [${at}]: ${e && e.code}`);
+          assert.deepStrictEqual(calls, [], `${op} [${at}]: no host call`);
+          assert.deepStrictEqual(v.calls, [], `${op} [${at}]: no look`);
+        }
+      }
+    });
+  });
+
+  it('audit: a moved root that leads into a protected folder by another spelling is refused', async function() {
+    // (POSIX paths, by POSIX rules)
+    if (process.platform === 'win32') return this.skip();
+    const base = tmp.mkdtemp('ch-moved-');
+    try {
+      const dirs = {app: path.join(base, 'app'), data: path.join(base, 'data'), tmp: path.join(base, 'tmp'), decl: path.join(base, 'decl')};
+      Object.values(dirs).forEach((x) => fs.mkdirSync(x));
+      const tree = path.join(base, 'home', 'store', '.pins');
+      const other = path.join(base, 'home', 'støre');
+      fs.mkdirSync(path.join(other, '.pins'), {recursive: true});
+      const v = volume([tree], ownTable);
+      const ns = createNamespace({moduleRoot: dirs.app, dataDir: dirs.data, tmpDir: dirs.tmp, declared: [{path: dirs.decl, access: 'rw'}], protectedPaths: []});
+      await ns.prepare();
+      const broker = new FsBroker({name: 'm', mode: 'audit', namespace: ns, cwd: '/', deniedTrees: [tree], report: () => {}});
+      const guards = [].concat(broker.deniedTrees || [], broker.ancestors != null ? [broker.ancestors] : []);
+      for (const g of guards) Object.assign(g.rules, {hostFs: v.hostFs, now: () => 1e6});
+      try {
+        for (const g of guards) await g.refresh();
+        fs.rmdirSync(dirs.decl);
+        fs.symlinkSync(path.join(other, '.pins'), dirs.decl);
+        const e = await answer(broker.handle('stat', [path.join(dirs.decl, 'x')]));
+        assert.strictEqual(e && e.code, 'EACCES', String(e && e.code));
+      } finally {
+        await broker.closeAll();
+      }
+    } finally {
+      tmp.remove(base);
+    }
+  });
+
+  it('an operation the broker doesn\'t have is refused as invalid, whatever its name', async function() {
+    // (POSIX paths, by POSIX rules)
+    if (process.platform === 'win32') return this.skip();
+    const v = volume(['/chq/ch/store/.pins'], ownTable);
+    await withBroker('enforce', ['/chq/ch/store/.pins'], v, async ({broker}) => {
+      for (const op of ['constructor', 'toString', '__proto__', 'hasOwnProperty']) {
+        const e = await answer(broker.handle(op, ['/data/a']));
+        assert.strictEqual(e && e.code, 'EINVAL', `${op}: ${e && e.code}`);
+      }
+    });
   });
 
   it('every operation that names a path has its row in the up-front cap table', () => {
