@@ -71,8 +71,11 @@ describe('stdio 43: the module form\'s reload on the unit machinery (M4a items 3
   // version), as the real one's recorded/status read them (#397)
   // waits: 'name@version' starts that wait for a folder (MODULE_START_WAITING),
   // filled by a row once its modules are loaded; onWait(name, record, mm): called
-  // as the supervisor takes such a start's record, before its caller hears
-  function runtime({failVersion = null, staleDuringDrain = null, failName = '@t/ch-pack-s', unloadDuring = null, supervised = false, onWait = null} = {}) {
+  // as the supervisor takes such a start's record, before its caller hears;
+  // waitCode: the code such a start answers (MODULE_POLICY_UNUSABLE: one that
+  // waits for the --modulePolicy file to be usable)
+  function runtime({failVersion = null, staleDuringDrain = null, failName = '@t/ch-pack-s', unloadDuring = null, supervised = false, onWait = null,
+    waitCode = 'MODULE_START_WAITING'} = {}) {
     const log = [];
     const waits = new Set();
     const supervisor = !supervised ? null : {records: {},
@@ -116,7 +119,7 @@ describe('stdio 43: the module form\'s reload on the unit machinery (M4a items 3
         supervisor.records[name] = record;
         log.push(`waiting ${name}@${version}`);
         if (onWait != null) onWait(name, record, mm);
-        return setImmediate(() => cb(Object.assign(new Error(`${name} could not start yet`), {code: 'MODULE_START_WAITING'}), undefined, record));
+        return setImmediate(() => cb(Object.assign(new Error(`${name} could not start yet`), {code: waitCode}), undefined, record));
       }
       log.push(`held ${name}: ${mm.isHeld(name)}`);
       // (the branch's load: the operator's unload lands before this load puts
@@ -999,8 +1002,8 @@ describe('stdio 43: the module form\'s reload on the unit machinery (M4a items 3
       mm.supervisor.records[name] = {state: 'restarting', modulePath: wm.modulePath, version: wm.packageInfo.version};
     };
     // the part at 3.0.0, the scenario's switch fails, the part's switch-back waits
-    const putBackWaits = async ({restarting = false, onWait = null} = {}) => {
-      const rt = runtime({supervised: true, failVersion: '2.0.0', failName: S, onWait});
+    const putBackWaits = async ({restarting = false, onWait = null, waitCode = undefined} = {}) => {
+      const rt = runtime({supervised: true, failVersion: '2.0.0', failName: S, onWait, waitCode});
       await loadBoth(rt.mm, rt.dm, '1.0.0');
       if (restarting) crash(rt.mm, P);
       rt.waits.add(`${P}@1.0.0`);
@@ -1023,6 +1026,23 @@ describe('stdio 43: the module form\'s reload on the unit machinery (M4a items 3
         assert.strictEqual(mm.modules[S].packageInfo.version, '1.0.0');
       });
     }
+
+    it('a switch-back whose start is refused for a --modulePolicy that can\'t be used: on its way back the same way, the supervisor\'s at its old version, nothing uncertain, and said so', async () => {
+      const LOG = require('../../lib/logger');
+      const kept = LOG.I;
+      const lines = [];
+      LOG.I = (line) => { lines.push(String(line)); };
+      let rt = null;
+      try { rt = await putBackWaits({waitCode: 'MODULE_POLICY_UNUSABLE'}); } finally { LOG.I = kept; }
+      const {mm, log, err} = rt;
+      assert.ok(err != null && err.code === 'LOAD_MODULE_FAIL', `the reload's own refusal: ${err && err.code}`);
+      assert.ok(log.includes(`waiting ${P}@1.0.0`), log.join('; '));
+      const r = mm.supervisor.records[P];
+      assert.ok(r != null && r.state === 'restarting' && r.version === '1.0.0', JSON.stringify(r));
+      assert.ok(recordOf(mm).uncertain !== true, recordOf(mm).uncertainWhy);
+      assert.ok(lines.includes(`module: ${P} was switched back; its start waits until the --modulePolicy file can be used, and the supervisor starts it then`), JSON.stringify(lines));
+      assert.ok(!lines.some((l) => l.includes('waits for a folder')), JSON.stringify(lines));
+    });
 
     it('a later reload while the put-back waits: at its old version from the same directory, kept on that record; to another version, switched, that record gone', async () => {
       const {mm, dm, log} = await putBackWaits();
