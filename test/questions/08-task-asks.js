@@ -483,7 +483,7 @@ describe('questions 08: a task\'s question, held on the server (M22)', function(
     // hook's, and the asked hook's own when it answers {asked}, as the
     // gateway's closes the call when it writes the question: exactlyOnce
     // asserts each call opened was closed once; ruled M1)
-    const harness = (api, {timeout, answers, okAt, before = null, holdMs = () => 60000, authorize = null, askedMs = 0, startThrowsAt = null, attempts}) => {
+    const harness = (api, {timeout, answers, okAt, before = null, holdMs = () => 60000, authorize = null, askedMs = 0, askedGate = null, startThrowsAt = null, attempts}) => {
       const log = {started: [], ended: [], completed: [], at: [], passes: 0, settled: 0, closes: {}, reruns: [], sessions: [], cancelled: []};
       const closed = (c) => { log.closes[c] = (log.closes[c] || 0) + 1; };
       const ci = {recordCall: (k, t, c, cb) => { if (cb) cb(null); },
@@ -521,7 +521,7 @@ describe('questions 08: a task\'s question, held on the server (M22)', function(
         asked: (data, taskId, state, run) => {
           n += 1;
           const r = answers(n);
-          return new Promise((resolve) => setTimeout(resolve, askedMs)).then(() => {
+          return (askedGate != null ? askedGate : new Promise((resolve) => setTimeout(resolve, askedMs))).then(() => {
             // (a write the store refused)
             if (r instanceof Error) throw r;
             if (r != null && r.asked != null) closed(run.extra.usageCall);
@@ -806,12 +806,15 @@ describe('questions 08: a task\'s question, held on the server (M22)', function(
         const api = getApi();
         try {
           LOG.E = (m) => { logged.push(String(m && m.message != null ? m.message : m)); };
-          const {err, log} = await harness(api, {timeout: 5000, askedMs: 500, answers: () => refused});
+          let release;
+          const askedGate = new Promise((r) => { release = r; });
+          let asking = false;
+          const {err, log} = await harness(api, {timeout: 5000, askedGate, answers: () => { asking = true; return refused; }});
           assert.ifError(err);
-          assert.ok(await until(() => log.passes === 1), JSON.stringify(log));
-          await new Promise((r) => setTimeout(r, 250));
+          assert.ok(await until(() => asking), JSON.stringify(log));
           api.close();
-          await new Promise((r) => setTimeout(r, 700));
+          release();
+          assert.ok(await until(() => logged.some((m) => m.includes(hex)) && log.cancelled.length === 1), JSON.stringify(logged));
           assert.deepStrictEqual([log.started, log.cancelled, log.passes], [[1], [1], 1], JSON.stringify(log));
           const lines = logged.filter((m) => m.includes(hex));
           assert.strictEqual(lines.length, 1, JSON.stringify(logged));
