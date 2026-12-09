@@ -69,9 +69,10 @@ describe('validation 08: every mocha run\'s options (.mocharc.js)', () => {
   it('on Windows every run\'s default timeout is 10 s; elsewhere mocha\'s own; the helpers every run requires are kept', function() {
     // (three children, each bounded at 20 s: above them, whatever the default)
     this.timeout(70000);
-    // (private-home.js last: its afterAll removes the run's home after stop-servers.js's has stopped what leaked)
+    // (private-home.js last: its afterAll removes the run's home after stop-servers.js's has stopped what leaked;
+    // root-auth-guard.js between them, so it looks once those servers are stopped)
     const HELPERS = ['test/helpers/require-thread-flag.js', 'test/helpers/port-guard.js', 'test/helpers/stop-servers.js',
-      'test/helpers/private-home.js'];
+      'test/helpers/root-auth-guard.js', 'test/helpers/private-home.js'];
     assert.deepStrictEqual(mochaOptions('win32'), {timeout: 10000, require: HELPERS});
     for (const platform of ['linux', 'darwin']) assert.deepStrictEqual(mochaOptions(platform), {timeout: 2000, require: HELPERS}, platform);
   });
