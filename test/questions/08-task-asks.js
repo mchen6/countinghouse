@@ -1176,6 +1176,15 @@ describe('questions 08: a task\'s question, held on the server (M22)', function(
       LOG.E = (m) => { logged.push(String(m && m.message != null ? m.message : m)); };
       try { return await fn(logged); } finally { LOG.E = logE; }
     };
+    const closeRunners = async () => {
+      const closing = [];
+      for (const r of runnersMade.splice(0)) {
+        if (r.worker != null) closing.push(r.worker.close(true));
+        if (r.queue != null) closing.push(r.queue.close());
+        if (r.events != null) closing.push(r.events.close());
+      }
+      await Promise.all(closing.map((p) => p.catch(() => undefined)));
+    };
 
     it('a run refused before its handler, by its owner check or its charge, is answered without the refusal\'s own text, to a client and to its module', async () => {
       const savedUrl = options.redisUrl;
@@ -1293,6 +1302,42 @@ describe('questions 08: a task\'s question, held on the server (M22)', function(
         assert.ok(JSON.parse(stored.stacktrace).length === 1 && JSON.parse(stored.stacktrace)[0].includes(coded('RUN_ENDED_UNANSWERED')) && !JSON.stringify(stored).includes(hex));
       } finally {
         release();
+      }
+    });
+
+    it('an attempt BullMQ retries after a refused completion is logged', async () => {
+      await closeRunners();
+      const {Job} = require('bullmq');
+      const moveToCompleted = Job.prototype.moveToCompleted;
+      const savedUrl = options.redisUrl;
+      const hex = crypto.randomBytes(8).toString('hex');
+      let refused = 0;
+      Job.prototype.moveToCompleted = function() {
+        refused += 1;
+        if (refused === 2) Job.prototype.moveToCompleted = moveToCompleted;
+        options.redisUrl = `redis://:${hex}@127.0.0.1:1`;
+        return Promise.reject(new Error(`ERR refused ${hex} ${refused}`));
+      };
+      try {
+        await logging(async (logged) => {
+          const seen = runnerOf();
+          let failedEvents = 0;
+          JobControl.worker.on('failed', () => { failedEvents += 1; });
+          const {err, r} = await addedJob({attempts: 2});
+          assert.ifError(err);
+          const lines = () => logged.filter((m) => m.startsWith(`job ${String(r.id).slice(0, 34)}: the run ended without its handler's answer (`));
+          const record = await failedRecord(r.id);
+          assert.ok(await untilTrue(() => failedEvents === 2 && lines().length >= 2), JSON.stringify(logged));
+          assert.deepStrictEqual([refused, seen.invoked, record.job.attemptsMade], [2, 2, 2]);
+          assert.strictEqual(lines().length, 2, JSON.stringify(logged));
+          assert.deepStrictEqual(lines().map((m) => m.slice(-3)).sort(), [' 1)', ' 2)'], JSON.stringify(logged));
+          assert.ok(logged.every((m) => !m.includes(hex)), JSON.stringify(logged));
+          assert.strictEqual(readers(record).rest, coded('RUN_ENDED_UNANSWERED'));
+          assert.ok(!readers(record).all.includes(hex));
+        });
+      } finally {
+        options.redisUrl = savedUrl;
+        Job.prototype.moveToCompleted = moveToCompleted;
       }
     });
 
