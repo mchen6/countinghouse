@@ -86,6 +86,17 @@ describe('stdio 44: modules loaded and unloaded in place, the module form (M4 Ta
     assert.deepStrictEqual(await listed(), ['t_one']);
   });
 
+  it('a module whose package.json name is not a string is refused, the field named, and is not loaded', async () => {
+    const dir = writeModule(at('@t/ch-pack-num'), {name: '@t/ch-pack-num', role: 'scenario', service: 'numService', actions: {t_num: 'module.exports = async () => ({output: {}});\n'}});
+    const pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'));
+    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify(Object.assign(pkg, {name: 42})));
+    const r = await io.control({type: 'load', name: '@t/ch-pack-num', dirs: {'@t/ch-pack-num': dir}});
+    assert.deepStrictEqual([r.ok, r.code], [false, 'CONTROL_FAILED'], JSON.stringify(r));
+    assert.ok(r.message.includes('@t/ch-pack-num: its package.json\'s "name" is not a string'), r.message);
+    assert.ok(!/42/.test(r.message.split(dir).join('')), r.message);
+    assert.deepStrictEqual(await listed(), ['t_one']);
+  });
+
   it('a part two modules hold is loaded once; unloading the first keeps it, unloading the second unloads it', async () => {
     const r = await load('@t/ch-pack-two', ['@t/ch-step-shared']);
     assert.strictEqual(r.ok, true, JSON.stringify(r));

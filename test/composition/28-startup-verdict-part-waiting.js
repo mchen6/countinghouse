@@ -325,5 +325,30 @@ describe('composition 28: a startup verdict waiting on a part the supervisor is 
       mm.loadModuleByWorker('/m/p', 'p', '1.0.0', () => {});
       assert.deepStrictEqual(told, ['p'], 'a superseded load: the action that superseded it decides');
     });
+
+    it('a load of the part whose spawn throws before it answers: refused by the error\'s kind, and told', () => {
+      const {mm, told} = mmWith();
+      mm.keepRetainedForReload = () => {};
+      mm.spawnModuleWorker = () => { throw new RangeError('sb28-detail'); };
+      const answers = [];
+      assert.doesNotThrow(() => mm.loadModuleByWorker('/m/p', 'p', '1.0.0', (err) => answers.push(err)));
+      assert.strictEqual(answers.length, 1);
+      assert.ok(answers[0] != null && answers[0].code === 'LOAD_MODULE_FAIL' && answers[0].message.includes('RangeError') &&
+        !answers[0].message.includes('sb28-detail'), String(answers[0]));
+      assert.deepStrictEqual(told, ['p']);
+      assert.ok(mm.loadPending('p') !== true && mm.spawnsPending.p === 0, JSON.stringify(mm.spawnsPending));
+    });
+
+    it('a spawn that throws once its own answer is under way: answered once', async () => {
+      const {mm, told} = mmWith();
+      mm.keepRetainedForReload = () => {};
+      mm.spawnModuleWorker = (p, name, version, cb) => { setImmediate(() => cb(null, {})); throw new RangeError('sb28-under-way'); };
+      const answers = [];
+      assert.doesNotThrow(() => mm.loadModuleByWorker('/m/p', 'p', '1.0.0', (err) => answers.push(err)));
+      await new Promise((r) => setImmediate(() => setImmediate(r)));
+      assert.strictEqual(answers.length, 1, answers.map(String).join('\n'));
+      assert.deepStrictEqual(told, ['p']);
+      assert.ok(mm.spawnsPending.p === 0, JSON.stringify(mm.spawnsPending));
+    });
   });
 });
