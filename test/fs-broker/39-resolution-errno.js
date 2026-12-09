@@ -39,7 +39,7 @@ const WIN = process.platform === 'win32';
 const HOPS = process.platform === 'linux' ? 40 : 32;
 const ROOT_USER = typeof process.getuid === 'function' && process.getuid() === 0;
 
-async function setup(mode, withDenied) {
+async function setup(mode, withDenied, withQuota) {
   const base = fs.realpathSync(tmp.mkdtemp('broker-resolve-'));
   const dirs = {app: path.join(base, 'app'), data: path.join(base, 'data'), tmp: path.join(base, 'tmp'), out: path.join(base, 'outside')};
   Object.values(dirs).forEach((d) => fs.mkdirSync(d));
@@ -48,7 +48,9 @@ async function setup(mode, withDenied) {
   const reports = [];
   // (withDenied: a denied set, as a server's broker always has one)
   const denied = withDenied ? new (require('../../lib/fs-broker/denied').DeniedSet)([path.join(base, 'elsewhere', 'secret')]) : undefined;
-  const broker = new FsBroker({name: 'm', mode, namespace, cwd: '/', report: (rule, target) => reports.push(`${rule} ${target}`), denied});
+  // (withQuota: the module's folders counted, as a server's are)
+  const quota = withQuota ? new (require('../../lib/fs-broker/quota').Quota)({maxBytes: 1e6, maxEntries: 1000, enforce: mode === 'enforce', report: () => {}}) : undefined;
+  const broker = new FsBroker({name: 'm', mode, namespace, cwd: '/', report: (rule, target) => reports.push(`${rule} ${target}`), denied, quota});
   return {base, dirs, broker, reports, done: () => broker.closeAll()};
 }
 
@@ -1190,6 +1192,96 @@ describe('fs-broker 39: a failed resolution tells nothing of what is outside', f
         assert.ok(spy.seen.length > 0, 'the walk ran');
         assert.deepStrictEqual(spy.outside(), [], `looked at: ${spy.outside().join(', ')}`);
       } finally { await t.done(); }
+    });
+  }
+
+  // (what a call is answered with: an error the broker made, or one by its
+  // code alone)
+  for (const mode of ['enforce', 'audit']) {
+    const answer = (p) => p.then(() => null, (e) => e);
+    const opened = async(broker, name) => {
+      const fd = await broker.handle('open', [`/data/${name}`, 'w']);
+      return {fd, e: broker.fds.get(fd)};
+    };
+
+    it(`${mode}: an error the broker did not make is answered by its code alone`, async() => {
+      const s = await setup(mode);
+      try {
+        const {fd, e} = await opened(s.broker, 'f');
+        e.fh.sync = async() => { throw Object.assign(new Error(`EIO: i/o error, fsync '${path.join(s.dirs.data, 'f')}'`), {code: 'EIO', errno: -5, syscall: 'fsync', path: path.join(s.dirs.data, 'f')}); };
+        const io = await answer(s.broker.handle('fsync', [fd]));
+        assert.strictEqual(io && io.code, 'EIO');
+        assert.strictEqual(io.path, undefined);
+        assert.strictEqual(io.message, 'EIO: i/o error, fsync');
+        const arg = await answer(s.broker.handle('futimes', [fd, {}, {}]));
+        assert.strictEqual(arg && arg.code, 'ERR_INVALID_ARG_TYPE');
+        assert.strictEqual(arg.message, 'ERR_INVALID_ARG_TYPE');
+        assert.strictEqual(arg.syscall, undefined);
+      } finally { await s.done(); }
+    });
+
+    it(`${mode}: an error with no code is answered as a refusal, and the operator is told`, async() => {
+      const s = await setup(mode);
+      try {
+        const {fd, e} = await opened(s.broker, 'f');
+        e.fh.sync = async() => { throw new Error(`broke at ${s.base}`); };
+        const got = await answer(s.broker.handle('fsync', [fd]));
+        assert.strictEqual(got && got.code, 'EACCES');
+        assert.ok(!got.message.includes(s.base), got.message);
+        assert.ok(s.reports.includes('internal-error Error'), s.reports.join(' | '));
+      } finally { await s.done(); }
+    });
+
+    it(`${mode}: a path that is not text is answered as an invalid argument, by its code alone`, async() => {
+      const s = await setup(mode);
+      try {
+        for (const op of ['stat', 'rename', 'open']) {
+          const got = await answer(s.broker.handle(op, op === 'rename' ? ['/data/a', {}] : [{}]));
+          assert.strictEqual(got && got.code, 'ERR_INVALID_ARG_TYPE', `${op}: ${got && got.code}`);
+          assert.strictEqual(got.message, 'ERR_INVALID_ARG_TYPE', op);
+        }
+      } finally { await s.done(); }
+    });
+
+    it(`${mode}: an answer names no path but the module's own`, async function() {
+      // (a folder it can't search: POSIX modes, as no superuser)
+      if (WIN || ROOT_USER) return this.skip();
+      const s = await setup(mode, false, true);
+      const sub = path.join(s.dirs.data, 'd', 'sub');
+      try {
+        fs.mkdirSync(sub, {recursive: true});
+        fs.writeFileSync(path.join(sub, 'x'), 'y');
+        fs.chmodSync(sub, 0o000);
+        const got = await answer(s.broker.handle('rm', ['/data/d', {recursive: true}]));
+        assert.strictEqual(got && got.code, 'EACCES');
+        assert.strictEqual(got.path, '/data/d/sub');
+        assert.ok(!got.message.includes(s.base), got.message);
+        const {virtualUnder} = require('../../lib/fs-broker/errors');
+        const placed = {host: path.join(s.dirs.data, 'd'), virtual: '/data/d'};
+        assert.strictEqual(virtualUnder(path.join(s.base, 'outside', 'x'), placed), undefined);
+        assert.strictEqual(virtualUnder(`${placed.host}-other/x`, placed), undefined);
+        assert.strictEqual(virtualUnder(`${placed.host}/../outside`, placed), undefined);
+      } finally {
+        fs.chmodSync(sub, 0o755);
+        await s.done();
+      }
+    });
+
+    it(`${mode}: a copy whose writing fails is answered with the system's code`, async() => {
+      const s = await setup(mode);
+      fs.writeFileSync(path.join(s.dirs.data, 'from'), 'y'.repeat(1000));
+      const probe = await fsp.open(path.join(s.dirs.data, 'from'));
+      const FileHandle = probe.constructor;
+      await probe.close();
+      const write = FileHandle.prototype.write;
+      FileHandle.prototype.write = async function() { throw Object.assign(new Error(`ENOSPC: no space left on device, write`), {code: 'ENOSPC', errno: -28, syscall: 'write'}); };
+      try {
+        const got = await answer(s.broker.handle('copyFile', ['/data/from', '/data/to']));
+        assert.strictEqual(got && got.code, 'ENOSPC');
+      } finally {
+        FileHandle.prototype.write = write;
+        await s.done();
+      }
     });
   }
 
