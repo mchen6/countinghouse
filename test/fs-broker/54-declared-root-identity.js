@@ -14,6 +14,10 @@ const {FsBroker} = brokerLib;
 const tmp = require('../helpers/test-tmp').forFile(['root-identity-']);
 
 const WIN = process.platform === 'win32';
+// (a name the broker takes but the volume doesn't: 256 bytes, past the 255
+// a name holds here; a recursive mkdir makes the folders above it, then
+// fails)
+const PAST_VOLUME = '\u00e9'.repeat(128);
 const answer = (pr) => pr.then(() => 'ok', (e) => e.code || String(e));
 
 // base holds app, data, tmp; v1/work (the declared folder's place at start,
@@ -283,7 +287,7 @@ describe('fs-broker 54: a declared folder is where it was found at start', funct
         const t = await setup(this, mode, {make: (d) => fs.mkdirSync(path.join(d.H, 'work'))});
         try {
           ahead = () => repoint(t.dirs, t.dirs.H);
-          const got = await answer(t.broker.handle('mkdir', [`${t.declared}/a/b/${'z'.repeat(300)}`, {recursive: true}]));
+          const got = await answer(t.broker.handle('mkdir', [`${t.declared}/a/b/${PAST_VOLUME}`, {recursive: true}]));
           assert.deepStrictEqual({got, said: t.reports.some((r) => r.startsWith('escape '))}, {got: out, said: true});
         } finally { await t.done(); }
       });
@@ -296,7 +300,7 @@ describe('fs-broker 54: a declared folder is where it was found at start', funct
         }});
         try {
           ahead = () => { fs.unlinkSync(path.join(t.dirs.data, 'lnk')); fs.symlinkSync(path.join(t.dirs.H, 'dir'), path.join(t.dirs.data, 'lnk'), 'dir'); };
-          const got = await answer(t.broker.handle('mkdir', [`/data/lnk/${'z'.repeat(300)}`, {recursive: true}]));
+          const got = await answer(t.broker.handle('mkdir', [`/data/lnk/${PAST_VOLUME}`, {recursive: true}]));
           assert.deepStrictEqual({got, said: t.reports.some((r) => r.startsWith('escape '))}, {got: out, said: true});
         } finally { await t.done(); }
       });
