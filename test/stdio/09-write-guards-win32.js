@@ -611,10 +611,43 @@ describe('stdio 09: the protected places\' checks, by text where the answer must
       if (process.platform === 'win32') return this.skip();
       const v = volume(['/chq/ch/store/.pins'], ownTable);
       await withBroker(mode, ['/chq/ch/store/.pins'], v, async ({broker}) => {
+        const {OPS} = require('../../lib/fs-broker/broker');
         for (const target of [{toString: null}, 7, ['a']]) {
           const e = await answer(broker.handle('symlink', [target, '/data/l']));
           assert.strictEqual(e && e.code, 'EINVAL', `${JSON.stringify(target)}: ${e && e.code}`);
+          const own = await answer(OPS.symlink.run.call(broker, [target, '/data/l']));
+          assert.strictEqual(own && own.code, 'EINVAL', `${JSON.stringify(target)}, the operation's own: ${own && own.code}`);
         }
+        assert.ok(!fs.existsSync(path.join(broker.ns.roots.find((r) => r.name === 'data').host, 'l')), 'no link made');
+      });
+    });
+
+    it(`${mode}: a path the namespace can't take is refused before any other is placed`, async function() {
+      // (POSIX paths, by POSIX rules)
+      if (process.platform === 'win32') return this.skip();
+      const v = volume(['/chq/ch/store/.pins'], ownTable);
+      await withBroker(mode, ['/chq/ch/store/.pins'], v, async ({broker, guards}) => {
+        for (const g of guards) await g.refresh();
+        const data = broker.ns.roots.find((r) => r.name === 'data').host;
+        fs.symlinkSync('x', path.join(data, 'from-link'));
+        v.calls.length = 0;
+        let e;
+        const calls = await hostCallsDuring(async () => { e = await answer(broker.handle('link', ['/data/from-link', `/data/b\0${'x'.repeat(40000)}`])); });
+        assert.strictEqual(e && e.code, 'ERR_INVALID_ARG_VALUE', `${e && e.code}`);
+        assert.deepStrictEqual(calls, [], 'no host call');
+        assert.deepStrictEqual(v.calls, [], 'no look');
+      });
+    });
+
+    it(`${mode}: a link's target that is not text is refused whatever its name holds`, async function() {
+      // (POSIX paths, by POSIX rules)
+      if (process.platform === 'win32') return this.skip();
+      const v = volume(['/chq/ch/store/.pins'], ownTable);
+      await withBroker(mode, ['/chq/ch/store/.pins'], v, async ({broker}) => {
+        let e;
+        const calls = await hostCallsDuring(async () => { e = await answer(broker.handle('symlink', [{}, '/data/l\0x'])); });
+        assert.ok(e instanceof Error && typeof(e.code) === 'string', `refused: ${e && e.code}`);
+        assert.deepStrictEqual(calls, [], 'no host call');
         assert.ok(!fs.existsSync(path.join(broker.ns.roots.find((r) => r.name === 'data').host, 'l')), 'no link made');
       });
     });
