@@ -183,9 +183,12 @@ describe('store 09: the redis blob store answers with Redis down or hung', funct
 
   it('an error Redis answers (a script error) is RESULT_STORE_REFUSED, without its text, never RESULT_STORE_UNAVAILABLE', async () => {
     const c = fakeClient();
-    const b = local(c);
+    // (its client's own URL, the one its log is cut against)
+    const pw = require('crypto').randomBytes(12).toString('hex');
+    const b = blobsRedis.create({client: c, redisUrl: `redis://:${pw}@127.0.0.1:1`, limits: LIMITS, deadlineMs: DEADLINE});
+    opened.push(b);
     let answered = 0;
-    c.next = (cb) => { answered += 1; setImmediate(cb, Object.assign(new Error('ERR user_script:1: boom'), {name: 'ReplyError', code: 'ERR'})); };
+    c.next = (cb) => { answered += 1; setImmediate(cb, Object.assign(new Error(`ERR user_script:1: boom ${pw}`), {name: 'ReplyError', code: 'ERR'})); };
     const LOG = require('../../lib/logger');
     const logged = [];
     const logE = LOG.E;
@@ -196,7 +199,8 @@ describe('store 09: the redis blob store answers with Redis down or hung', funct
       LOG.E = logE;
     }
     assert.strictEqual(answered, 1, 'the store answered the put with its error');
-    assert.ok(logged.some((m) => /^result store call failed \(eval\): .*boom/.test(m)), JSON.stringify(logged));
+    assert.ok(logged.some((m) => /^result store call failed \(eval\): .*boom/.test(m)), JSON.stringify(logged).split(pw).join('<pw>'));
+    assert.ok(logged.every((m) => !m.includes(pw.slice(0, 6))), 'neither the user nor the password is logged');
   });
 
   // the high review of #443, 2: a hung Redis never builds up removes: each

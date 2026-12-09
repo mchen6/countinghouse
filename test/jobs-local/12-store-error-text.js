@@ -103,10 +103,36 @@ describe('jobs-local 12: a job call the store refuses is answered with the runti
     assert.strictEqual(r.called.removeJobScheduler, 1, 'the store was asked');
   });
 
-  it('a list', async () => {
+  it('a list: its count, and its page', async () => {
     const q = queue();
-    refusedAs(await errOf((cb) => runner(q).listJobs({appKey: 'mine-key'}, cb)), 'GET_JOB_ERROR', 'getJobs');
-    assert.ok((q.called.getJobCountByTypes || 0) + (q.called.getJobs || 0) > 0, 'the store was asked');
+    refusedAs(await errOf((cb) => runner(q).listJobs({appKey: 'mine-key'}, cb)), 'GET_JOB_ERROR', 'getJobCountByTypes');
+    assert.strictEqual(q.called.getJobCountByTypes, 1, 'the store was asked');
+    logged = [];
+    const counted = Object.assign(queue(), {getJobCountByTypes: () => Promise.resolve(3)});
+    refusedAs(await errOf((cb) => runner(counted).listJobs({appKey: 'mine-key'}, cb)), 'GET_JOB_ERROR', 'getJobs');
+    assert.strictEqual(counted.called.getJobs, 1, 'the store was asked');
+  });
+
+  it('a remove of a job a worker is running: BullMQ\'s own refusal, answered with the catalogue\'s text and not logged', async () => {
+    // (the refusal as bullmq's Job.remove words it)
+    const source = require('fs').readFileSync(require('path').join(__dirname, '..', '..', 'node_modules', 'bullmq', 'dist', 'cjs', 'classes', 'job.js'), 'utf8');
+    const said = /`(Job \$\{this\.id\} could not be removed because it is locked by another worker)`/.exec(source);
+    assert.ok(said != null, 'bullmq words its refusal as this runner reads it');
+    const identity = require('../../lib/identity');
+    let removes = 0;
+    const job = {id: 'j1', name: 'n', data: {ownerId: identity.idForKey('mine-key')},
+      remove: () => { removes += 1; return Promise.reject(new Error(said[1].replace('${this.id}', 'j1'))); }};
+    const err = await errOf((cb) => runner(Object.assign(queue(), {getJob: () => Promise.resolve(job)})).removeJob({appKey: 'mine-key'}, 'n', 'j1', false, cb));
+    assert.ok(err != null && err.code === 'REMOVE_JOB_ERROR' && err.message === textOf('REMOVE_JOB_ERROR'), `answered ${err != null ? err.code : err}`);
+    assert.strictEqual(removes, 1, 'the store was asked');
+    assert.deepStrictEqual(logged, []);
+  });
+
+  it('a repeating add whose cron pattern can\'t be read is the caller\'s to fix: the store is never asked', async () => {
+    const q = queue();
+    const err = await errOf((cb) => runner(q).addJob({appKey: 'mine-key'}, {name: 'n', repeat: {cron: '61 * * * *'}}, 'd', 's', 'a', {}, cb));
+    assert.ok(err != null && err.code === 'JOB_OPTS_INVALID' && /repeat\.cron is not a cron pattern: /.test(err.message), `answered ${err != null ? err.message : err}`);
+    assert.strictEqual(q.called.upsertJobScheduler, undefined, 'the store was not asked');
   });
 
   it('a run\'s read or write of its task\'s state: its record is the catalogue\'s text, coded', () => {
