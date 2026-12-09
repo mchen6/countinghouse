@@ -31,6 +31,7 @@ const fsp = require('fs/promises');
 const path = require('path');
 const {createNamespace} = require('../../lib/fs-broker/namespace');
 const {FsBroker} = require('../../lib/fs-broker/broker');
+const {madeHere, virtualUnder} = require('../../lib/fs-broker/errors');
 const tmp = require('../helpers/test-tmp').forFile(['broker-resolve-']);
 
 const WIN = process.platform === 'win32';
@@ -1210,13 +1211,30 @@ describe('fs-broker 39: a failed resolution tells nothing of what is outside', f
         const {fd, e} = await opened(s.broker, 'f');
         e.fh.sync = async() => { throw Object.assign(new Error(`EIO: i/o error, fsync '${path.join(s.dirs.data, 'f')}'`), {code: 'EIO', errno: -5, syscall: 'fsync', path: path.join(s.dirs.data, 'f')}); };
         const io = await answer(s.broker.handle('fsync', [fd]));
-        assert.strictEqual(io && io.code, 'EIO');
+        assert.ok(madeHere(io), String(io));
+        assert.strictEqual(io.code, 'EIO');
         assert.strictEqual(io.path, undefined);
         assert.strictEqual(io.message, 'EIO: i/o error, fsync');
         const arg = await answer(s.broker.handle('futimes', [fd, {}, {}]));
-        assert.strictEqual(arg && arg.code, 'ERR_INVALID_ARG_TYPE');
+        assert.ok(madeHere(arg), String(arg));
+        assert.strictEqual(arg.code, 'ERR_INVALID_ARG_TYPE');
         assert.strictEqual(arg.message, 'ERR_INVALID_ARG_TYPE');
         assert.strictEqual(arg.syscall, undefined);
+        // (the call named as the system names it, where that is a call's
+        // name; a system error with no system code, an i/o error, the
+        // operator told nothing)
+        for (const [syscall, said] of [['fdatasync', 'fdatasync'], ['f sync', 'fsync']]) {
+          e.fh.sync = async() => { throw Object.assign(new Error('EIO: i/o error'), {code: 'EIO', errno: -5, syscall}); };
+          const got = await answer(s.broker.handle('fsync', [fd]));
+          assert.ok(madeHere(got), String(got));
+          assert.strictEqual(got.syscall, said);
+        }
+        e.fh.sync = async() => { throw Object.assign(new Error(`UNKNOWN: unknown error, fsync '${path.join(s.dirs.data, 'f')}'`), {code: 'UNKNOWN', errno: -4094, syscall: 'fsync'}); };
+        const unknown = await answer(s.broker.handle('fsync', [fd]));
+        assert.ok(madeHere(unknown), String(unknown));
+        assert.strictEqual(unknown.code, 'EIO');
+        assert.strictEqual(unknown.message, 'EIO: i/o error, fsync');
+        assert.deepStrictEqual(s.reports.filter((r) => r.startsWith('internal-error')), []);
       } finally { await s.done(); }
     });
 
@@ -1226,9 +1244,12 @@ describe('fs-broker 39: a failed resolution tells nothing of what is outside', f
         const {fd, e} = await opened(s.broker, 'f');
         e.fh.sync = async() => { throw new Error(`broke at ${s.base}`); };
         const got = await answer(s.broker.handle('fsync', [fd]));
-        assert.strictEqual(got && got.code, 'EACCES');
+        assert.ok(madeHere(got), String(got));
+        assert.strictEqual(got.code, 'EACCES');
         assert.ok(!got.message.includes(s.base), got.message);
-        assert.ok(s.reports.includes('internal-error Error'), s.reports.join(' | '));
+        e.fh.sync = async() => { throw new Error(`broke again at ${s.base}`); };
+        assert.strictEqual((await answer(s.broker.handle('fsync', [fd]))).code, 'EACCES');
+        assert.deepStrictEqual(s.reports.filter((r) => r.startsWith('internal-error')), ['internal-error Error']);
       } finally { await s.done(); }
     });
 
@@ -1237,7 +1258,8 @@ describe('fs-broker 39: a failed resolution tells nothing of what is outside', f
       try {
         for (const op of ['stat', 'rename', 'open']) {
           const got = await answer(s.broker.handle(op, op === 'rename' ? ['/data/a', {}] : [{}]));
-          assert.strictEqual(got && got.code, 'ERR_INVALID_ARG_TYPE', `${op}: ${got && got.code}`);
+          assert.ok(madeHere(got), `${op}: ${got}`);
+          assert.strictEqual(got.code, 'ERR_INVALID_ARG_TYPE', `${op}: ${got.code}`);
           assert.strictEqual(got.message, 'ERR_INVALID_ARG_TYPE', op);
         }
       } finally { await s.done(); }
@@ -1253,37 +1275,117 @@ describe('fs-broker 39: a failed resolution tells nothing of what is outside', f
         fs.writeFileSync(path.join(sub, 'x'), 'y');
         fs.chmodSync(sub, 0o000);
         const got = await answer(s.broker.handle('rm', ['/data/d', {recursive: true}]));
-        assert.strictEqual(got && got.code, 'EACCES');
+        assert.ok(madeHere(got), String(got));
+        assert.strictEqual(got.code, 'EACCES');
         assert.strictEqual(got.path, '/data/d/sub');
         assert.ok(!got.message.includes(s.base), got.message);
-        const {virtualUnder} = require('../../lib/fs-broker/errors');
         const placed = {host: path.join(s.dirs.data, 'd'), virtual: '/data/d'};
         assert.strictEqual(virtualUnder(path.join(s.base, 'outside', 'x'), placed), undefined);
         assert.strictEqual(virtualUnder(`${placed.host}-other/x`, placed), undefined);
         assert.strictEqual(virtualUnder(`${placed.host}/../outside`, placed), undefined);
       } finally {
-        fs.chmodSync(sub, 0o755);
+        if (fs.existsSync(sub)) fs.chmodSync(sub, 0o755);
         await s.done();
       }
     });
 
     it(`${mode}: a copy whose writing fails is answered with the system's code`, async() => {
       const s = await setup(mode);
-      fs.writeFileSync(path.join(s.dirs.data, 'from'), 'y'.repeat(1000));
-      const probe = await fsp.open(path.join(s.dirs.data, 'from'));
-      const FileHandle = probe.constructor;
-      await probe.close();
-      const write = FileHandle.prototype.write;
-      FileHandle.prototype.write = async function() { throw Object.assign(new Error(`ENOSPC: no space left on device, write`), {code: 'ENOSPC', errno: -28, syscall: 'write'}); };
+      let FileHandle = null;
+      let write = null;
       try {
+        fs.writeFileSync(path.join(s.dirs.data, 'from'), 'y'.repeat(1000));
+        const probe = await fsp.open(path.join(s.dirs.data, 'from'));
+        FileHandle = probe.constructor;
+        await probe.close();
+        write = FileHandle.prototype.write;
+        FileHandle.prototype.write = async function() { throw Object.assign(new Error(`ENOSPC: no space left on device, write`), {code: 'ENOSPC', errno: -28, syscall: 'write'}); };
         const got = await answer(s.broker.handle('copyFile', ['/data/from', '/data/to']));
-        assert.strictEqual(got && got.code, 'ENOSPC');
+        assert.ok(madeHere(got), String(got));
+        assert.strictEqual(got.code, 'ENOSPC');
       } finally {
-        FileHandle.prototype.write = write;
+        if (write != null) FileHandle.prototype.write = write;
+        await s.done();
+      }
+    });
+
+    it(`${mode}: a refusal names no path but the module's own`, async() => {
+      const s = await setup(mode);
+      try {
+        const {fd, e} = await opened(s.broker, 'f');
+        const host = path.join(s.dirs.data, 'f');
+        e.fh.sync = async() => { throw Object.assign(new Error(`Access to this API has been restricted. Use --allow-fs-write to manage permissions. '${host}'`), {code: 'ERR_ACCESS_DENIED', permission: 'FileSystemWrite', resource: host}); };
+        const got = await answer(s.broker.handle('fsync', [fd]));
+        assert.ok(madeHere(got), String(got));
+        assert.ok(['ENOENT', 'EROFS', 'EACCES'].includes(got.code), got.code);
+        assert.strictEqual(got.path, undefined);
+        assert.ok(!got.message.includes(s.base), got.message);
+      } finally { await s.done(); }
+    });
+
+    it(`${mode}: a system error names no path but the module's own`, async() => {
+      const s = await setup(mode, false, true);
+      const checked = require('../../lib/fs-broker/checked-fs');
+      const lstat = checked.lstat;
+      const d = path.join(s.dirs.data, 'd');
+      try {
+        fs.mkdirSync(d);
+        // (the folder a file by the time the walk looks at it)
+        checked.lstat = async(q, ...rest) => (q === d ? Object.assign(await lstat(q, ...rest), {isDirectory: () => false}) : lstat(q, ...rest));
+        const got = await answer(s.broker.handle('rm', ['/data/d', {recursive: true}]));
+        assert.ok(madeHere(got), String(got));
+        assert.strictEqual(got.code, 'ENOTDIR');
+        assert.strictEqual(got.path, '/data/d');
+        assert.ok(!got.message.includes(s.base), got.message);
+      } finally {
+        checked.lstat = lstat;
+        await s.done();
+      }
+    });
+
+    it(`${mode}: a look that fails is answered as not checked, with nothing more`, async function() {
+      // (the target pinned and looked at: Linux's O_PATH)
+      if (process.platform !== 'linux') return this.skip();
+      const s = await setup(mode);
+      let FileHandle = null;
+      let stat = null;
+      try {
+        const sock = path.join(s.dirs.data, 'sock');
+        fs.writeFileSync(sock, '');
+        s.broker.deniedSockets = () => [path.join(s.dirs.data, 'other')];
+        const probe = await fsp.open(sock);
+        FileHandle = probe.constructor;
+        await probe.close();
+        stat = FileHandle.prototype.stat;
+        FileHandle.prototype.stat = async function() { throw Object.assign(new Error(`EIO: i/o error, fstat '${sock}'`), {code: 'EIO', errno: -5, syscall: 'fstat', path: sock}); };
+        const got = await s.broker.handle('connectTarget', [sock]).then((v) => v, (err) => err);
+        assert.strictEqual(got, 'unchecked');
+      } finally {
+        if (stat != null) FileHandle.prototype.stat = stat;
         await s.done();
       }
     });
   }
+
+  it('a path under a placed one is named as the module names it, by the host\'s own separators', () => {
+    const posix = {host: '/h/d', virtual: '/data/d'};
+    assert.strictEqual(virtualUnder('/h/d', posix, path.posix), '/data/d');
+    assert.strictEqual(virtualUnder('/h/d/x/y', posix, path.posix), '/data/d/x/y');
+    assert.strictEqual(virtualUnder('/h/d/a\\b', posix, path.posix), '/data/d/a\\b');
+    assert.strictEqual(virtualUnder('/h/d/x', {host: '/h/d/', virtual: '/data/d'}, path.posix), '/data/d/x');
+    assert.strictEqual(virtualUnder('/h/d/', posix, path.posix), '/data/d');
+    assert.strictEqual(virtualUnder('/h/r/x', {host: '/h/r', virtual: '/'}, path.posix), '/x');
+    assert.strictEqual(virtualUnder('/h/d-other/x', posix, path.posix), undefined);
+    assert.strictEqual(virtualUnder('/h/d/../o', posix, path.posix), undefined);
+    assert.strictEqual(virtualUnder('/h/d/x', {host: '', virtual: '/data/d'}, path.posix), undefined);
+    const win = {host: 'C:\\h\\d', virtual: '/data/d'};
+    assert.strictEqual(virtualUnder('C:\\h\\d', win, path.win32), '/data/d');
+    assert.strictEqual(virtualUnder('C:\\h\\d\\x\\y', win, path.win32), '/data/d/x/y');
+    assert.strictEqual(virtualUnder('C:\\h\\d/x', win, path.win32), '/data/d/x');
+    assert.strictEqual(virtualUnder('C:\\h\\d\\x', {host: 'C:\\h\\d\\', virtual: '/data/d'}, path.win32), '/data/d/x');
+    assert.strictEqual(virtualUnder('C:\\h\\d\\..\\o', win, path.win32), undefined);
+    assert.strictEqual(virtualUnder('C:\\h\\dx', win, path.win32), undefined);
+  });
 
   tmp.hooks();
 });
