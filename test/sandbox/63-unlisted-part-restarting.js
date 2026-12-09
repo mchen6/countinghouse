@@ -73,16 +73,21 @@ const state = async () => {
 describe('sandbox 63: an unlisted part is not listed while it restarts or is suspended (F3-5)', function() {
   const rootPin = pinRootAuth();
   this.timeout(120000);
+  const trees = require('../helpers/test-tmp').forFile(['ch-sb63-'], {base: os.tmpdir()});
   let home = null;
   let server = null;
   before(async () => {
-    home = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-sb63-'));
+    home = trees.mkdtemp('ch-sb63-');
     // (the server works in the test's own tree: no file it makes lands at the repository root)
     server = await startServer(PORT, ['--debug', '--debugKey', KEY, '--workerThread', '--loadModule', fixture(home)], {cwd: home});
   });
+  // (the server's exit waited for, bounded, before its tree goes: on Windows a killed process can hold its files a moment)
   after(() => {
-    if (server != null) stopServer(server);
-    if (home != null) fs.rmSync(home, {recursive: true, force: true});
+    const proc = server;
+    if (proc == null || proc.exitCode != null || proc.signalCode != null) return undefined;
+    const gone = new Promise((resolve) => proc.once('exit', resolve));
+    stopServer(proc);
+    return Promise.race([gone, new Promise((resolve) => setTimeout(resolve, 5000).unref())]);
   });
 
   it('from its load to its suspension, never listed: running, restarting (its spec kept), suspended; a call is MODULE_NOT_LISTED', async () => {
@@ -107,5 +112,6 @@ describe('sandbox 63: an unlisted part is not listed while it restarts or is sus
     const call = await rpc('tools/call', {name: PART_TOOL, arguments: {}});
     assert.strictEqual(call.result != null ? toolErrorCode(call.result) : null, 'MODULE_NOT_LISTED', JSON.stringify(call));
   });
+  trees.hooks();
   rootPin.hooks();
 });

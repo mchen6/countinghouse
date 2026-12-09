@@ -213,7 +213,7 @@ describe('composition 21: a module whose spec names another module\'s device', f
   });
   after(() => {
     stopServer(server);
-    if (base != null) fs.rmSync(base, {recursive: true, force: true});
+    if (base != null) fs.rmSync(base, {recursive: true, force: true, maxRetries: 10, retryDelay: 200});
   });
 
   it('is refused while that module is unloaded, and the module registers its own when loaded back', async () => {
@@ -262,7 +262,7 @@ describe('composition 21: a declaring module under --debug', function() {
   };
   before(() => { base = fs.mkdtempSync(path.join(os.homedir(), '.ch-declared-21d-')); });
   afterEach(() => { stopServer(server); server = null; });
-  after(() => { if (base != null) fs.rmSync(base, {recursive: true, force: true}); });
+  after(() => { if (base != null) fs.rmSync(base, {recursive: true, force: true, maxRetries: 10, retryDelay: 200}); });
 
   it('with no auth file: binds to the debug key, says so, and its declared call works', async () => {
     server = await startServer(PORT, ['--workerThread', '--debug', '--debugKey', KEY, '--moduleSandbox', 'off', '--moduleDataPath', path.join(base, 'store-a')].concat(modules), {cwd: cwdOf('cwd-a')});
@@ -296,7 +296,7 @@ describe('composition 21: a declaring module under --debug', function() {
     const authPath = path.join(base, 'auth.json');
     fs.writeFileSync(authPath, JSON.stringify({[KEY]: {userName: 'debug-tenant', devices: ['*'], admin: true}}), {mode: 0o600});
     server = await startServer(PORT, ['--workerThread', '--debug', '--debugKey', KEY, '--authProvider', 'file', '--authConfigPath', authPath,
-      '--moduleSandbox', 'off', '--moduleDataPath', path.join(base, 'store-b')].concat(modules));
+      '--moduleSandbox', 'off', '--moduleDataPath', path.join(base, 'store-b')].concat(modules), {cwd: cwdOf('cwd-b')});
     await waitFor(async () => /MODULE_COMPOSITION_INVALID|runsModules/.test(server.output), 20000, 'the composition verdict');
     const tools = await TOOLS(KEY);
     assert.ok(!tools.includes(ATTEMPT), `declare-caller stayed loaded: ${tools.join(' ')}`);
@@ -370,7 +370,7 @@ describe('composition 21: validated, then loaded (--moduleSandbox audit)', funct
   });
   after(() => {
     stopServer(server);
-    if (base != null) fs.rmSync(base, {recursive: true, force: true});
+    if (base != null) fs.rmSync(base, {recursive: true, force: true, maxRetries: 10, retryDelay: 200});
   });
 
   it('a call added to package.json after the validation is not taken by the load, and is logged', async () => {
