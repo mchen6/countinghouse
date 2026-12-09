@@ -572,7 +572,116 @@ describe('stdio 09: the protected places\' checks, by text where the answer must
         assert.strictEqual(e && e.code, 'ENOENT');
       });
     });
+
+    it(`${mode}: every path a call names is held to the cap before any of them is placed`, async function() {
+      // (POSIX paths, by POSIX rules)
+      if (process.platform === 'win32') return this.skip();
+      const v = volume(['/chq/ch/store/.pins'], ownTable);
+      const long = `/data/${`${'d'.repeat(250)}/`.repeat(160)}x`;
+      await withBroker(mode, ['/chq/ch/store/.pins'], v, async ({broker, guards}) => {
+        for (const g of guards) await g.refresh();
+        const c = fs.constants;
+        for (const [op, args] of [['rename', ['/chq/ch/store/.pins/a', long]], ['link', ['/chq/ch/store/.pins/a', long]],
+          ['copyFile', ['/chq/ch/store/.pins/a', long]], ['symlink', [long, '/chq/ch/store/.pins/l']],
+          ['open', [long, c.O_CREAT | c.O_EXCL | c.O_WRONLY]], ['readdir', [long]]]) {
+          v.calls.length = 0;
+          const calls = await hostCallsDuring(async () => {
+            const e = await answer(broker.handle(op, args));
+            assert.strictEqual(e && e.code, 'ENAMETOOLONG', `${op}: ${e && e.code}`);
+          });
+          assert.deepStrictEqual(v.calls, [], `${op}: no look by the protected places' checks`);
+          assert.deepStrictEqual(calls, [], `${op}: no host call`);
+        }
+      });
+    });
+
+    it(`${mode}: a folder made from a prefix is held to the cap with the characters the system adds to it`, async function() {
+      // (POSIX paths, by POSIX rules)
+      if (process.platform === 'win32') return this.skip();
+      const v = volume(['/chq/ch/store/.pins'], ownTable);
+      const prefix = `/data/${'n'.repeat(252)}`;
+      await withBroker(mode, ['/chq/ch/store/.pins'], v, async ({broker, guards}) => {
+        for (const g of guards) await g.refresh();
+        v.calls.length = 0;
+        let e;
+        const calls = await hostCallsDuring(async () => {
+          e = await answer(broker.handle('mkdtemp', [prefix]));
+        });
+        assert.strictEqual(e && e.code, 'ENAMETOOLONG', String(e && e.code));
+        assert.strictEqual(e.path, prefix);
+        assert.deepStrictEqual(v.calls, [], 'no look by the protected places\' checks');
+        assert.deepStrictEqual(calls, [], 'no host call');
+      });
+    });
+
+    it(`${mode}: a path past the cap is refused as too long whatever else the call is wrong in, and what the operator is told of a call is bounded`, async function() {
+      // (POSIX paths, by POSIX rules)
+      if (process.platform === 'win32') return this.skip();
+      const v = volume(['/chq/ch/store/.pins'], ownTable);
+      const long = `/data/${`${'d'.repeat(250)}/`.repeat(160)}x`;
+      await withBroker(mode, ['/chq/ch/store/.pins'], v, async ({broker, said}) => {
+        const e = await answer(broker.handle('open', [long, 0x40000000]));
+        assert.strictEqual(e && e.code, 'ENAMETOOLONG', String(e && e.code));
+        assert.deepStrictEqual(said.filter((l) => l.includes('dddd')), [], 'nothing told of a path past the cap');
+        // (a refused path under the cap, long: told, and bounded)
+        const under = `/chq/ch/store/.pins/${`${'p'.repeat(200)}/`.repeat(140)}x`;
+        assert.ok(under.length < 32767);
+        const r = await answer(broker.handle('stat', [under]));
+        assert.strictEqual(r && r.code, 'EACCES', String(r && r.code));
+        const told = said.filter((l) => l.startsWith('denied /chq/ch/store/.pins/pp'));
+        assert.strictEqual(told.length, 1, said.map((l) => l.slice(0, 80)).join(' | '));
+        assert.ok(told[0].length <= 'denied '.length + 4096, `told at ${told[0].length}`);
+      });
+    });
+
+    it(`${mode}: a check that fails keeps its own place in the operator's report`, async function() {
+      // (POSIX paths, by POSIX rules)
+      if (process.platform === 'win32') return this.skip();
+      const v = volume(['/chq/ch/store/.pins'], ownTable);
+      let broken = false;
+      const lstat = v.hostFs.lstat;
+      v.hostFs.lstat = async (p, ...rest) => {
+        if (broken && p === '/chq/ch') throw new TypeError('a check went wrong');
+        return lstat(p, ...rest);
+      };
+      await withBroker(mode, ['/chq/ch/store/.pins'], v, async ({broker, said, guards}) => {
+        // (the operator's report full of other refusals)
+        for (let i = 0; i <= 100; i++) await answer(broker.handle('stat', [`/chq/ch/store/.pins/r${i}`]));
+        assert.ok(said.includes('suppressed '), 'the shared report is full');
+        broken = true;
+        for (const g of guards) g.rules.now = () => 1e6 + 5000;
+        const e = await answer(broker.handle('stat', ['/elsewhere/x']));
+        assert.strictEqual(e && e.code, 'EACCES', String(e));
+        assert.ok(said.includes('check-failed TypeError: a check went wrong'), said.slice(-3).join(' | '));
+        // (and when its own place is full, the operator is told so)
+        const before = said.filter((l) => l === 'suppressed ').length;
+        let n = 0;
+        v.hostFs.lstat = async (p, ...rest) => {
+          if (p === '/chq/ch') throw new TypeError(`a check went wrong ${n}`);
+          return lstat(p, ...rest);
+        };
+        for (; n <= 100; n++) {
+          for (const g of guards) g.rules.now = () => 1e6 + 5000 * (n + 2);
+          await answer(broker.handle('stat', ['/elsewhere/x']));
+        }
+        assert.strictEqual(said.filter((l) => l === 'suppressed ').length, before + 1, said.slice(-2).join(' | '));
+      });
+    });
   }
+
+  it('every operation that names a path has its row in the up-front cap table', () => {
+    const {OPS, CAP_PATHS} = require('../../lib/fs-broker/broker');
+    assert.ok(CAP_PATHS != null && typeof(CAP_PATHS) === 'object', 'the table is there');
+    // (exists answers false, as for any path it can't place, and its place
+    // holds it to the cap before any look; connectTarget and connectDone:
+    // not a namespace path; the rest take a descriptor)
+    const noRow = new Set(['exists', 'connectTarget', 'connectDone', 'close', 'read', 'write', 'fstat', 'ftruncate',
+      'fsync', 'fdatasync', 'fchmod', 'fchown', 'futimes']);
+    const missing = Object.keys(OPS).filter((op) => !noRow.has(op) && CAP_PATHS[op] == null);
+    assert.deepStrictEqual(missing, [], 'an operation with no row');
+    const stale = Object.keys(CAP_PATHS).filter((op) => OPS[op] == null || noRow.has(op));
+    assert.deepStrictEqual(stale, [], 'a row with no operation');
+  });
 
   it('the looks on a protected way are shared between one broker\'s checks, never with another broker\'s, and a check knows no more than one window old', async function() {
     // (POSIX paths, by POSIX rules)
