@@ -1704,6 +1704,21 @@ describe('fs-broker 50: an operator\'s link that comes back by ".." from a name 
           } finally { await t.done(); }
         });
       }
+
+      // (a target rooted at "\", which Windows takes on the link's volume,
+      // one the text doesn't name: the system's to resolve, and a recursive
+      // mkdir past it, whose walk takes the target as text, is refused)
+      it('on Windows, a "\\"-rooted link to the declared folder is the system\'s to resolve, and outside for a recursive mkdir past it', async function() {
+        if (!WIN) return this.skip();
+        const t = await setup(this, mode, (dirs) => fs.symlinkSync(dirs.decl.slice(2), path.join(dirs.data, 'win'), 'dir'));
+        if (t == null) return this.skip();
+        try {
+          const {got, reports} = await through(t, 'win');
+          assert.deepStrictEqual([got.stat, got.readFile, got.readdir, got.writeFile, got['mkdir -p']],
+            ['ok', 'ok', 'ok', 'ok', mode === 'enforce' ? 'ENOENT' : 'EACCES']);
+          assert.deepStrictEqual(reports, mode === 'enforce' ? ['escape'] : ['denied', 'escape']);
+        } finally { await t.done(); }
+      });
     });
   }
 
@@ -1837,7 +1852,7 @@ describe('fs-broker 50: a Windows link target as Windows takes it (winLinkTarget
       // ("\"-rooted: on the link's volume, which the text doesn't name)
       '\\srv\\m\\decl', '\\..\\x', '\\Device\\HarddiskVolume1\\x', '\\SystemRoot\\x',
       // (UNC and device paths)
-      '\\\\server\\share\\decl', '\\\\.\\C:\\decl', '\\\\.\\pipe\\x', '\\\\?\\UNC\\server\\share', '//server/share',
+      '\\\\server.invalid\\share\\decl', '\\\\.\\C:\\decl', '\\\\.\\pipe\\x', '\\\\?\\UNC\\server.invalid\\share', '//server.invalid/share',
       // (a drive with no "\" after it; a stream; names Windows trims or
       // reads as a device, at the end or in the middle)
       'C:decl', '..\\decl:s', 'C:\\srv\\m\\decl:s', '..\\decl.', '..\\decl ', '..\\con', '..\\NUL.txt', '..\\con\\x', '..\\a.\\x',
@@ -1852,11 +1867,11 @@ describe('fs-broker 50: a Windows link target as Windows takes it (winLinkTarget
       '..\\..\\..\\..\\x', '..\\..\\..\\..\\..\\x'
     ]) assert.strictEqual(await wlt(at, link, one), null, link);
     // (a link on a share: its folder has no drive letter)
-    assert.strictEqual(await wlt('\\\\srvA\\share\\m\\data\\l', '..\\decl', one), null, 'a link on a share');
+    assert.strictEqual(await wlt('\\\\srvA.invalid\\share\\m\\data\\l', '..\\decl', one), null, 'a link on a share');
   });
   it('a link in a folder on a network share, by a mapped drive letter too: none', async() => {
-    // (the system gives the folder's real path as \\server\share\...)
-    const share = async(p) => `\\\\server\\share${p.slice(2)}`;
+    // (the system gives the folder's real path as \\server.invalid\share\...)
+    const share = async(p) => `\\\\server.invalid\\share${p.slice(2)}`;
     for (const link of ['..\\decl', 'x\\y', 'C:\\srv\\m\\decl', 'D:\\x']) {
       assert.strictEqual(await wlt('Z:\\srv\\m\\data\\l', link, one, () => true, share), null, link);
     }
@@ -1864,6 +1879,22 @@ describe('fs-broker 50: a Windows link target as Windows takes it (winLinkTarget
     assert.strictEqual(await wlt(at, '..\\decl', one, () => true, async() => null), null, 'no real path');
     // (on this machine: the text's place)
     assert.strictEqual(await wlt(at, '..\\decl', one, () => true, async(p) => p), 'C:\\srv\\m\\decl');
+  });
+  it('on Windows, a target whose climbed folder can\'t be asked for its volume counts as outside', async() => {
+    // (the broker's own look at a volume, refused at the folder a ".."
+    // climbs to, as the permission model refuses one it isn't granted)
+    const checked = require('../../lib/fs-broker/checked-fs');
+    const stat = checked.stat;
+    checked.stat = async(p) => {
+      if (p === 'C:\\srv\\m') throw Object.assign(new Error('refused'), {code: 'ERR_ACCESS_DENIED'});
+      return {dev: 1n};
+    };
+    try {
+      assert.strictEqual(await winLinkTarget(at, '..\\decl', undefined, () => true, async(p) => p), null);
+      assert.strictEqual(await winLinkTarget(at, '.\\x', undefined, () => true, async(p) => p), 'C:\\srv\\m\\data\\x', 'no folder climbed');
+    } finally {
+      checked.stat = stat;
+    }
   });
   it('a ".." that climbs out of the link\'s volume: none', async() => {
     // (the link's folder on a volume mounted at C:\srv\m, every folder above
