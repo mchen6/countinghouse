@@ -972,14 +972,21 @@ describe('stdio 09: the protected places\' checks, by text where the answer must
     }
   });
 
-  it('an error out of the host that is not a system error is answered with its text, path and destination cut to a fixed length', () => {
+  it('a non-system error is answered by its code and the module\'s own path and destination, cut to a fixed length', () => {
     const {rewrite} = require('../../lib/fs-broker/errors');
-    const e = Object.assign(new Error('m'.repeat(10000)), {code: 'ERR_SOMETHING'});
-    const out = rewrite(e, 'open', {virtual: `/data/${'p'.repeat(5000)}`}, {virtual: `/data/${'q'.repeat(5000)}`}, false);
+    const e = Object.assign(new Error(`${'m'.repeat(10000)} /host/own/p`), {code: 'ERR_SOMETHING', path: '/host/own/p', dest: '/host/own/q'});
+    const placed = {host: '/host/own/p', virtual: `/data/${'p'.repeat(5000)}`};
+    const dest = {host: '/host/own/q', virtual: `/data/${'q'.repeat(5000)}`};
+    const out = rewrite(e, 'open', placed, dest, false);
     assert.strictEqual(out.code, 'ERR_SOMETHING');
     assert.ok(out.message.length <= 4096, `message: ${out.message.length}`);
     assert.ok(out.path.length <= 4096, `path: ${out.path.length}`);
     assert.ok(out.dest.length <= 4096, `dest: ${out.dest.length}`);
+    // (the module's own names, cut, and none of the error's own text)
+    assert.ok(placed.virtual.startsWith(out.path), out.path.slice(0, 40));
+    assert.ok(dest.virtual.startsWith(out.dest), out.dest.slice(0, 40));
+    assert.ok(!out.message.includes('mmm') && !out.message.includes('/host/'), out.message.slice(0, 80));
+    assert.ok(out.message.startsWith('ERR_SOMETHING, open \'/data/ppp'), out.message.slice(0, 40));
   });
 
   it('an operation the broker doesn\'t have is refused as invalid, whatever its name', async function() {

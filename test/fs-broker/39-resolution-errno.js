@@ -1368,15 +1368,46 @@ describe('fs-broker 39: a failed resolution tells nothing of what is outside', f
         FileHandle = probe.constructor;
         await probe.close();
         stat = FileHandle.prototype.stat;
-        FileHandle.prototype.stat = async function() { throw Object.assign(new Error(`EIO: i/o error, fstat '${sock}'`), {code: 'EIO', errno: -5, syscall: 'fstat', path: sock}); };
+        let looked = 0;
+        FileHandle.prototype.stat = async function() { looked++; throw Object.assign(new Error(`EIO: i/o error, fstat '${sock}'`), {code: 'EIO', errno: -5, syscall: 'fstat', path: sock}); };
         const got = await s.broker.handle('connectTarget', [sock]).then((v) => v, (err) => err);
         assert.strictEqual(got, 'unchecked');
+        // (the look that failed is the one answered: it ran, once, and left
+        // no pin)
+        assert.strictEqual(looked, 1);
+        assert.strictEqual(s.broker.pins.size, 0);
       } finally {
         if (stat != null) FileHandle.prototype.stat = stat;
         await s.done();
       }
     });
   }
+
+  it('a removal whose count fails is answered by the call that failed, naming the end that failed', async() => {
+    const s = await setup('enforce');
+    try {
+      const at = (name) => ({host: path.join(s.dirs.data, name), virtual: `/data/${name}`});
+      const failing = (e) => () => Promise.reject(Object.assign(new Error(`EACCES: permission denied, ${e.syscall || 'x'} '${e.path}'`), {code: 'EACCES', errno: -13}, e));
+      const removed = [];
+      const remove = async() => { removed.push(1); };
+      const got = async(measure, kind, syscall, other) => s.broker.removing(at('to'), measure, remove, kind, syscall, other).then(() => null, (err) => err);
+      // (a rename's other end, named as its own, by the call that failed)
+      let e = await got(failing({syscall: 'lstat', path: path.join(s.dirs.data, 'from')}), 'rename', 'rename', at('from'));
+      assert.ok(madeHere(e), String(e));
+      assert.deepStrictEqual([e.code, e.syscall, e.path], ['EACCES', 'lstat', '/data/from']);
+      // (a path under this end, as its own; no call named, the op's own)
+      e = await got(failing({path: path.join(s.dirs.data, 'to', 'x')}), undefined, 'rmdir');
+      assert.deepStrictEqual([e.code, e.syscall, e.path], ['EACCES', 'rmdir', '/data/to/x']);
+      // (no path: this place)
+      e = await got(failing({syscall: 'scandir'}), undefined, 'rm');
+      assert.deepStrictEqual([e.code, e.syscall, e.path], ['EACCES', 'scandir', '/data/to']);
+      // (a path under neither end: no path)
+      e = await got(failing({syscall: 'lstat', path: s.dirs.out}), 'rename', 'rename', at('from'));
+      assert.deepStrictEqual([e.code, e.syscall, e.path], ['EACCES', 'lstat', undefined]);
+      assert.ok(!e.message.includes(s.base), e.message);
+      assert.deepStrictEqual(removed, []);
+    } finally { await s.done(); }
+  });
 
   it('a path under a placed one is named as the module names it, by the host\'s own separators', () => {
     const posix = {host: '/h/d', virtual: '/data/d'};
