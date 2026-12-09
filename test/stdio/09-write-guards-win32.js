@@ -775,9 +775,11 @@ describe('stdio 09: the protected places\' checks, by text where the answer must
           fs.rmdirSync(dirs.decl);
           fs.symlinkSync(path.join(other, '.pins'), dirs.decl);
           v.calls.length = 0;
-          const e = await answer(broker.handle('stat', [path.join(dirs.decl, 'x')]));
+          let e;
+          const calls = await hostCallsDuring(async () => { e = await answer(broker.handle('stat', [path.join(dirs.decl, 'x')])); });
           codes.push(e && e.code);
           looked.push(...lstats(v).map((l) => `${failing}: ${l}`));
+          looked.push(...calls.filter((c) => c[0] === 'realpath' && c[1].startsWith(other)).map((c) => `${failing}: ${c.join(' ')}`));
         } finally {
           await broker.closeAll();
         }
@@ -795,7 +797,7 @@ describe('stdio 09: the protected places\' checks, by text where the answer must
     const {CAP_PATHS} = require('../../lib/fs-broker/broker');
     const v = volume(['/chq/ch/store/.pins'], ownTable);
     const long = `/data/${`${'d'.repeat(250)}/`.repeat(140)}x`;
-    await withBroker('enforce', ['/chq/ch/store/.pins'], v, async ({broker, guards}) => {
+    for (const mode of ['enforce', 'audit']) await withBroker(mode, ['/chq/ch/store/.pins'], v, async ({broker, guards}) => {
       for (const g of guards) await g.refresh();
       for (const [op, rows] of Object.entries(CAP_PATHS)) {
         for (const [at] of rows) {
@@ -806,9 +808,9 @@ describe('stdio 09: the protected places\' checks, by text where the answer must
           v.calls.length = 0;
           let e;
           const calls = await hostCallsDuring(async () => { e = await answer(broker.handle(op, args)); });
-          assert.strictEqual(e && e.code, 'ENAMETOOLONG', `${op} [${at}]: ${e && e.code}`);
-          assert.deepStrictEqual(calls, [], `${op} [${at}]: no host call`);
-          assert.deepStrictEqual(v.calls, [], `${op} [${at}]: no look`);
+          assert.strictEqual(e && e.code, 'ENAMETOOLONG', `${mode} ${op} [${at}]: ${e && e.code}`);
+          assert.deepStrictEqual(calls, [], `${mode} ${op} [${at}]: no host call`);
+          assert.deepStrictEqual(v.calls, [], `${mode} ${op} [${at}]: no look`);
         }
       }
     });
@@ -848,10 +850,10 @@ describe('stdio 09: the protected places\' checks, by text where the answer must
     // (POSIX paths, by POSIX rules)
     if (process.platform === 'win32') return this.skip();
     const v = volume(['/chq/ch/store/.pins'], ownTable);
-    await withBroker('enforce', ['/chq/ch/store/.pins'], v, async ({broker}) => {
+    for (const mode of ['enforce', 'audit']) await withBroker(mode, ['/chq/ch/store/.pins'], v, async ({broker}) => {
       for (const op of ['constructor', 'toString', '__proto__', 'hasOwnProperty']) {
         const e = await answer(broker.handle(op, ['/data/a']));
-        assert.strictEqual(e && e.code, 'EINVAL', `${op}: ${e && e.code}`);
+        assert.strictEqual(e && e.code, 'EINVAL', `${mode} ${op}: ${e && e.code}`);
       }
     });
   });
