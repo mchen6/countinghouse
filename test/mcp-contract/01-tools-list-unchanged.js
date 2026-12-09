@@ -31,9 +31,9 @@ const ROOT    = path.join(__dirname, '..', '..');
 const PKG_DIR = path.join(ROOT, 'pre-installed-packages');
 const GOLDEN  = require('./tools-list.golden.json');
 // (the server is given no auth file, so --debug binds the demos' declared
-// calls to the debug key; it makes its demo auth.json in its working
-// directory, so that is a folder of this file's own under test/.tmp, never
-// the repository root)
+// calls to the debug key, and it makes no auth.json; it still works in a
+// folder of this file's own under test/.tmp, never the repository root, so
+// a file it did make would be seen there)
 const ROOT_AUTH = path.join(ROOT, 'auth.json');
 
 // (the root's auth.json by its name, a link not followed: null when absent)
@@ -166,11 +166,13 @@ describe('mcp-contract 01: the spec format change did not move the MCP surface',
     assert.strictEqual(JSON.stringify(actual, null, 2), JSON.stringify(GOLDEN, null, 2));
   });
 
-  // (judged whether or not a checkout already has one in its root: the
-  // server's own is in its folder, and the root's is as it was before the
-  // server started -- still absent, or the same file, not rewritten)
-  it('makes its demo auth file in its own folder, never in the repository root', () => {
-    assert.ok(fs.existsSync(path.join(home, 'auth.json')), 'the server made it in its working directory');
+  // (judged whether or not a checkout already has one in its root: a
+  // --debug server with no auth file makes none in its folder, and the
+  // root's is as it was before the server started -- still absent, or the
+  // same file, not rewritten)
+  it('makes no auth file, in its own folder or in the repository root', () => {
+    // (looked at, never opened)
+    assert.ok(!fs.existsSync(path.join(home, 'auth.json')), 'the server made one in its working directory');
     assert.deepStrictEqual(rootAuth(), rootAuthBefore, `${ROOT_AUTH} was made or changed by this run`);
   });
 
