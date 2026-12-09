@@ -18,6 +18,7 @@ const os     = require('os');
 const path   = require('path');
 const {startServer, stopServer, post, waitFor} = require('../helpers/sandbox-server');
 const {testPort} = require('../helpers/test-env');
+const {pinRootAuth} = require('../helpers/root-auth');
 const {toolErrorCode} = require('../helpers/tool-result');
 
 const KEY  = 'aabbcc';
@@ -70,12 +71,14 @@ const state = async () => {
 };
 
 describe('sandbox 63: an unlisted part is not listed while it restarts or is suspended (F3-5)', function() {
+  const rootPin = pinRootAuth();
   this.timeout(120000);
   let home = null;
   let server = null;
   before(async () => {
     home = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-sb63-'));
-    server = await startServer(PORT, ['--debug', '--debugKey', KEY, '--workerThread', '--loadModule', fixture(home)]);
+    // (the server works in the test's own tree: no file it makes lands at the repository root)
+    server = await startServer(PORT, ['--debug', '--debugKey', KEY, '--workerThread', '--loadModule', fixture(home)], {cwd: home});
   });
   after(() => {
     if (server != null) stopServer(server);
@@ -104,4 +107,5 @@ describe('sandbox 63: an unlisted part is not listed while it restarts or is sus
     const call = await rpc('tools/call', {name: PART_TOOL, arguments: {}});
     assert.strictEqual(call.result != null ? toolErrorCode(call.result) : null, 'MODULE_NOT_LISTED', JSON.stringify(call));
   });
+  rootPin.hooks();
 });
