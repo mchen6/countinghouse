@@ -578,6 +578,34 @@ describe('stdio 09: the protected places\' checks, by text where the answer must
       }
     });
 
+    it(`${mode}: a path refused as too long is answered with its text cut to a fixed length`, async function() {
+      // (POSIX paths, by POSIX rules)
+      if (process.platform === 'win32') return this.skip();
+      const v = volume(['/chq/ch/store/.pins'], ownTable);
+      const long = `/data/${`${'d'.repeat(250)}/`.repeat(400)}x`;
+      await withBroker(mode, ['/chq/ch/store/.pins'], v, async ({broker}) => {
+        for (const [op, args] of [['stat', [long]], ['rename', ['/data/a', long]], ['copyFile', ['/data/a', long]], ['symlink', [long, '/data/l']]]) {
+          const e = await answer(broker.handle(op, args));
+          assert.strictEqual(e && e.code, 'ENAMETOOLONG', `${op}: ${e && e.code}`);
+          for (const k of ['path', 'dest']) if (e[k] != null) assert.ok(e[k].length <= 4096, `${op} ${k}: ${e[k].length}`);
+          assert.ok(e.message.length <= 2 * 4096 + 100, `${op} message: ${e.message.length}`);
+        }
+      });
+    });
+
+    it(`${mode}: a link's target that is not text is refused`, async function() {
+      // (POSIX paths, by POSIX rules)
+      if (process.platform === 'win32') return this.skip();
+      const v = volume(['/chq/ch/store/.pins'], ownTable);
+      await withBroker(mode, ['/chq/ch/store/.pins'], v, async ({broker}) => {
+        for (const target of [{toString: null}, 7, ['a']]) {
+          const e = await answer(broker.handle('symlink', [target, '/data/l']));
+          assert.strictEqual(e && e.code, 'EINVAL', `${JSON.stringify(target)}: ${e && e.code}`);
+        }
+        assert.ok(!fs.existsSync(path.join(broker.ns.roots.find((r) => r.name === 'data').host, 'l')), 'no link made');
+      });
+    });
+
     it(`${mode}: a path past 32,767 UTF-16 units or a name past 255 is refused by its text, before any look`, async function() {
       // (POSIX paths, by POSIX rules)
       if (process.platform === 'win32') return this.skip();
