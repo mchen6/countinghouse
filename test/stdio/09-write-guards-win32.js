@@ -593,12 +593,26 @@ describe('stdio 09: the protected places\' checks, by text where the answer must
       });
     });
 
+    // (the folders on the way made as deep as the system takes them: a look
+    // past them is refused as too long on every system, never answered as
+    // a folder missing on the way -- macOS's realpath refuses a long path
+    // whole, Linux's walks it)
+    const deepFolders = (data) => {
+      let at = data;
+      for (let i = 0; i < 20; i++) {
+        at = path.join(at, 'd'.repeat(250));
+        try { fs.mkdirSync(at); } catch (e) { if (e.code === 'ENAMETOOLONG') return; throw e; }
+      }
+      throw new Error('every folder made: the path is not too long here');
+    };
+
     it(`${mode}: a path under the cap that the system refuses as too long is answered with its text cut to a fixed length`, async function() {
       // (POSIX paths, by POSIX rules: a path past the system's own limit)
       if (process.platform === 'win32') return this.skip();
       const v = volume(['/chq/ch/store/.pins'], ownTable);
       const long = `/data/${`${'d'.repeat(250)}/`.repeat(20)}x`;
       await withBroker(mode, ['/chq/ch/store/.pins'], v, async ({broker}) => {
+        deepFolders(broker.ns.roots.find((r) => r.name === 'data').host);
         const e = await answer(broker.handle('stat', [long]));
         assert.strictEqual(e && e.code, 'ENAMETOOLONG', `${e && e.code}`);
         assert.ok(e.path.length <= 4096, `path: ${e.path.length}`);
@@ -613,6 +627,7 @@ describe('stdio 09: the protected places\' checks, by text where the answer must
       const long = `/data/${`${'d'.repeat(250)}/`.repeat(20)}x`;
       await withBroker(mode, ['/chq/ch/store/.pins'], v, async ({broker}) => {
         fs.writeFileSync(path.join(broker.ns.roots.find((r) => r.name === 'data').host, 'copy-from'), 'y');
+        deepFolders(broker.ns.roots.find((r) => r.name === 'data').host);
         const e = await answer(broker.handle('copyFile', ['/data/copy-from', long]));
         assert.strictEqual(e && e.code, 'ENAMETOOLONG', `${e && e.code}`);
         assert.ok(e.dest != null && e.dest.length <= 4096, `dest: ${e.dest && e.dest.length}`);
