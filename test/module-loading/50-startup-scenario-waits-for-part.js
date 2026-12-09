@@ -18,6 +18,7 @@ const path = require('path');
 const os = require('os');
 const request = require('supertest');
 const {forFile} = require('../helpers/test-tmp');
+const {pinRootAuth} = require('../helpers/root-auth');
 const {testPort} = require('../helpers/test-env');
 const {toolOutput} = require('../helpers/tool-result');
 const PORT = testPort(9867);
@@ -47,6 +48,7 @@ function writeModule(dir, name, {shared, calls}) {
 }
 
 describe('module-loading 50: a scenario whose part waits at the start is listed, and bound once the part starts', function() {
+  const rootPin = pinRootAuth();
   this.timeout(240000);
   const {startServer, stopServer, mcpCall, post, waitFor} = require('../helpers/sandbox-server');
   const KEY = ['module', 'loading', '50'].join('-');
@@ -110,7 +112,7 @@ describe('module-loading 50: a scenario whose part waits at the start is listed,
     };
     server = await startServer(PORT, ['--workerThread', '--debug', '--debugKey', KEY, '--moduleSandbox', 'enforce', '--modulePolicy', policy,
       '--moduleDataPath', path.join(home, 'store')].concat(...dirs.map((d) => ['--loadModule', d])),
-    {onOutput, env: {COUNTINGHOUSE_TEST_STARTUP_LIMIT: '2', COUNTINGHOUSE_TEST_WALK_BOUND_MS: String(WALK_MS),
+    {onOutput, cwd: home, env: {COUNTINGHOUSE_TEST_STARTUP_LIMIT: '2', COUNTINGHOUSE_TEST_WALK_BOUND_MS: String(WALK_MS),
       COUNTINGHOUSE_TEST_WALK_HOLD_MS: String(HOLD_MS), COUNTINGHOUSE_TEST_WALK_HOLD_MODULE: 'wait-b,wait-p', COUNTINGHOUSE_TEST_WALK_HOLD_RELEASE: rel}});
     const before = server.output.slice(0, server.output.indexOf('countinghouse ready'));
     assert.ok(/test hook: wait-b's walk holds its folders until/.test(before), `the hold ran\n${before.slice(-3000)}`);
@@ -183,4 +185,5 @@ describe('module-loading 50: a scenario whose part waits at the start is listed,
     assert.ok(/unknown tool/.test(JSON.stringify(c)), JSON.stringify(c));
   });
   tmp.hooks();
+  rootPin.hooks();
 });

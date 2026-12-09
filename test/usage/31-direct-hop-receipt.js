@@ -206,7 +206,8 @@ describe('usage 31: the broker marks the call once a direct hop is matched (unit
   const replied = (msgID) => callee.replies.find((r) => r.msgID === msgID);
 
   beforeEach(() => {
-    cli.setOptions({workerThread: true, moduleSandbox: 'enforce', mcpToolCallCost: 1});
+    // (no re-check timer: one would build the process's auth provider after this describe, its file at the repository root)
+    cli.setOptions({workerThread: true, moduleSandbox: 'enforce', mcpToolCallCost: 1, peerChannelAuthRecheckSeconds: 0});
     savedCi = CHUtil.ci;
     CHUtil.ci = {recordCall: (key, tool, cost, cb) => cb(null, {charged: cost, balance: 99})};
     const PeerChannelBroker = require('../../lib/peer-channel-broker');

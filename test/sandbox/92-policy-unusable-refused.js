@@ -21,6 +21,7 @@ const path = require('path');
 const {startServer, stopServer, mcpCall, post} = require('../helpers/sandbox-server');
 const {startStdio, INITIALIZE} = require('../helpers/stdio-client');
 const {testPort} = require('../helpers/test-env');
+const {pinRootAuth} = require('../helpers/root-auth');
 const {toolOutput, toolErrorCode} = require('../helpers/tool-result');
 
 const ROOT = path.join(__dirname, '..', '..');
@@ -182,6 +183,7 @@ describe('sandbox 92: a supervised restart refused for the --modulePolicy waits,
 });
 
 describe('sandbox 92: a module stays down while its --modulePolicy can\'t be used, and starts once it can', function() {
+  const rootPin = pinRootAuth();
   this.timeout(240000);
   const trees = require('../helpers/test-tmp').forFile(['.ch-sb92-'], {base: os.homedir()});
   let server = null;
@@ -197,21 +199,22 @@ describe('sandbox 92: a module stays down while its --modulePolicy can\'t be use
     fs.writeFileSync(file, JSON.stringify(POLICY));
     return {base, mods, file, module: path.join(mods, NAME)};
   }
+  // (the server works in the test's own tree: no file it makes lands at the repository root)
   const start = (mode, w, more = []) => startServer(PORTS[mode], ['--workerThread', '--moduleSandbox', mode, '--debug', '--debugKey', KEY,
     ...more, '--store', 'local', '--storePath', path.join(w.base, 'store'), '--modulePath', w.mods, '--moduleDataPath', path.join(w.base, 'data'),
-    '--modulePolicy', w.file, '--loadModule', w.module]);
+    '--modulePolicy', w.file, '--loadModule', w.module], {cwd: w.base});
   const answered = async (port) => {
     const r = await mcpCall(port, KEY, TOOL, {}, {allowUnknownTool: true});
     const out = (r != null && r.structuredContent != null) ? r.structuredContent : r;
     return out != null && out.answered === true;
   };
   // true once fn() is, polled every 250 ms for at most ms
-  const until = async (fn, ms, what) => {
+  const until = async (fn, ms, what, step = 250) => {
     const end = Date.now() + ms;
     for (;;) {
       if (await fn()) return;
       assert.ok(Date.now() < end, `${what}: not within ${ms} ms`);
-      await new Promise((resolve) => setTimeout(resolve, 250));
+      await new Promise((resolve) => setTimeout(resolve, step));
     }
   };
   // the heap of the last spawn's effective permissions, as the log says it
@@ -222,16 +225,30 @@ describe('sandbox 92: a module stays down while its --modulePolicy can\'t be use
     return JSON.parse(msg.slice(msg.indexOf('permissions ') + 'permissions '.length)).limits.heapMb;
   };
 
+  // (the supervisor's answer, its reason and time: the first one, before it records the crash, has neither)
+  const supervisorAnswer = async (port, reason, ms, what) => {
+    let got = null;
+    let last = null;
+    try {
+      await until(async () => {
+        const r = await mcpCall(port, KEY, TOOL, {}, {allowUnknownTool: true});
+        last = r;
+        const text = (Array.isArray(r.content) && r.content[0] != null) ? String(r.content[0].text) : '';
+        const at = text.indexOf(`${reason}, retry after `);
+        if (toolErrorCode(r) === 'MODULE_RESTARTING' && at >= 0 && /^[0-9]{4}-[0-9]{2}-[0-9]{2}T/.test(text.slice(at + reason.length + ', retry after '.length))) got = r;
+        return got != null;
+      }, ms, what, 50);
+    } catch (e) {
+      e.message += ` (last answer: ${JSON.stringify(last)})`;
+      throw e;
+    }
+    return got;
+  };
   // what a caller of a crashed module's tool is answered while its restart
   // waits on the backoff (as sandbox 07 catches it), once it serves again
   const crashedAnswer = async (port) => {
     await mcpCall(port, KEY, EXIT, {});
-    let got = null;
-    await until(async () => {
-      const r = await mcpCall(port, KEY, TOOL, {}, {allowUnknownTool: true});
-      if (toolErrorCode(r) === 'MODULE_RESTARTING') got = r;
-      return got != null;
-    }, 10000, 'a crashed module\'s answer');
+    const got = await supervisorAnswer(port, CRASH, 10000, 'a crashed module\'s answer');
     await until(() => answered(port), 30000, 'serving after the crash');
     return got;
   };
@@ -299,7 +316,7 @@ describe('sandbox 92: a module stays down while its --modulePolicy can\'t be use
     const port = PORTS.setting;
     server = await startServer(port, ['--workerThread', '--moduleSandbox', 'enforce', '--debug', '--debugKey', KEY,
       '--store', 'local', '--storePath', path.join(w.base, 'store'), '--modulePath', w.mods, '--moduleDataPath', path.join(w.base, 'data'),
-      '--modulePolicy', w.file, '--moduleSettings', settings, '--loadModule', dir]);
+      '--modulePolicy', w.file, '--moduleSettings', settings, '--loadModule', dir], {cwd: w.base});
     const serving = async () => {
       const r = await mcpCall(port, KEY, HOST_TOOL, {}, {allowUnknownTool: true});
       const out = (r != null && r.structuredContent != null) ? r.structuredContent : r;
@@ -456,6 +473,7 @@ describe('sandbox 92: a module stays down while its --modulePolicy can\'t be use
   }
 
   trees.hooks();
+  rootPin.hooks();
 });
 
 describe('sandbox 92: a failed reload\'s switch-back refused for the --modulePolicy pins the version it switches back to', function() {

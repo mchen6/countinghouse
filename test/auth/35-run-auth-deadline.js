@@ -9,10 +9,11 @@ const assert = require('assert');
 const path   = require('path');
 const {spawnSync} = require('child_process');
 const {ROOT} = require('../helpers/sandbox-server');
+const {pinRootAuth} = require('../helpers/root-auth');
 
 const LIB = path.join(ROOT, 'lib');
 
-function run(behaviour) {
+function run(behaviour, cwd) {
   const script = `
     require(${JSON.stringify(path.join(LIB, 'cli-options'))}).setOptions({workerThread: true});
     const LOG = require(${JSON.stringify(path.join(LIB, 'logger'))});
@@ -42,17 +43,26 @@ function run(behaviour) {
         process.stdout.write('RESULT ' + JSON.stringify(Object.assign(r, {lines: lines})) + '\\n');
         process.exit(0);
       }, 1000));`;
-  const r = spawnSync(process.execPath, ['-e', script], {encoding: 'utf8', timeout: 20000});
+  const r = spawnSync(process.execPath, ['-e', script], {encoding: 'utf8', timeout: 20000, cwd});
   const line = (r.stdout || '').split('\n').find((l) => l.startsWith('RESULT '));
   assert.ok(line != null, `no result: ${r.stdout} ${r.stderr}`);
   return JSON.parse(line.slice('RESULT '.length));
 }
 
 describe('auth 35: the run-time authorization of a job has a deadline', function() {
+  const rootPin = pinRootAuth();
   this.timeout(60000);
+  // (the child works in the test's own tree, beside an auth file of no one, the owner's only -- writePrivate: on Windows
+  // too, by its ACL -- so a provider its owner check builds writes and prints nothing there, as auth 59's jobs)
+  const trees = require('../helpers/test-tmp').forFile(['ch-auth-35-']);
+  const jobCwd = () => {
+    const dir = trees.mkdtemp('ch-auth-35-');
+    require('../helpers/private-auth').writePrivate(path.join(dir, 'auth.json'), '{}');
+    return dir;
+  };
 
   it('a backend that never answers fails the run as SYSTEM_ERROR_USERDB_NA, retryable, naming the job', () => {
-    const r = run('hang');
+    const r = run('hang', jobCwd());
     assert.strictEqual(r.outcome, 'rejected', JSON.stringify(r));
     assert.notStrictEqual(r.kind, 'UnrecoverableError');
     assert.match(r.message, /^SYSTEM_ERROR_USERDB_NA: /);
@@ -62,13 +72,15 @@ describe('auth 35: the run-time authorization of a job has a deadline', function
   });
 
   it('an answer after the deadline changes nothing', () => {
-    const r = run('late');
+    const r = run('late', jobCwd());
     assert.strictEqual(r.outcome, 'rejected', JSON.stringify(r));
     assert.match(r.message, /^SYSTEM_ERROR_USERDB_NA: /);
   });
 
   it('an answer in time authorizes the run', () => {
-    const r = run('ok');
+    const r = run('ok', jobCwd());
     assert.strictEqual(r.outcome, 'resolved', JSON.stringify(r));
   });
+  trees.hooks();
+  rootPin.hooks();
 });

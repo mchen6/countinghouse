@@ -7,12 +7,16 @@
 // this.timeout() still wins. Every run also has a home of its own
 // (private-home.js), last: root afterAll hooks run in the order they are
 // registered, so its home is removed after stop-servers.js has stopped what
-// a file leaked. Pinned by test/validation/08-test-folders.js.
+// a file leaked. Before it, root-auth-guard.js holds the run to what
+// pinRootAuth() holds a file to: the repository root's auth.json as it was
+// when the run began, once stop-servers.js has stopped what was left
+// running. Pinned by test/validation/08-test-folders.js.
 module.exports = {
   require: [
     'test/helpers/require-thread-flag.js',
     'test/helpers/port-guard.js',
     'test/helpers/stop-servers.js',
+    'test/helpers/root-auth-guard.js',
     'test/helpers/private-home.js'
   ],
   ...(process.platform === 'win32' ? {timeout: 10000} : {})

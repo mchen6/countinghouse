@@ -1,9 +1,6 @@
-// An uninstall with its store down removed the
-// --moduleRegistry row first, then failed at the purge of the module's keys,
-// so the keys and the data directory stayed with no row, and a later module
-// of the same name inherited them. The keys are purged first now: a store
-// that can't be reached removes nothing. The store is taken down for the
-// server only, through a TCP proxy this test owns (as auth 42 does).
+// An uninstall purges the module's keys first: a store that can't be
+// reached removes nothing. The store is taken down for the server only,
+// through a TCP proxy this test owns (as auth 42 does).
 const assert = require('assert');
 const fs = require('fs');
 const net = require('net');
@@ -70,43 +67,28 @@ describe('sandbox 73: an uninstall whose store is down removes nothing', functio
     if (direct != null) { await cmd('del', keys).catch(() => {}); direct.quit(); }
   });
 
-  it('the two texts, word for word', () => {
+  it('the text, word for word', () => {
     assert.strictEqual(CODES.MODULE_KEYS_NOT_PURGED.en,
-      "The module's stored data could not all be deleted ({code}): its registry entry and data directory are kept, and some of its stored data may already be deleted -- try the uninstall again: it deletes what is left");
-    assert.strictEqual(CODES.REMOVE_MODULE_INFO_FAIL.en,
-      "Failed to remove the module's registry entry -- its data directory was kept; its stored data was deleted unless the uninstall was asked to keep it; uninstall again to finish; the server log has the reason");
+      "The module's stored data could not all be deleted ({code}): its data directory is kept, and some of its stored data may already be deleted -- try the uninstall again: it deletes what is left");
   });
 
-  it('registry mode, the store down: MODULE_KEYS_NOT_PURGED, and the registry row, the data and the keys all as they were', async function() {
-    let sqlite3 = null;
-    try { sqlite3 = require('sqlite3'); } catch (e) { return this.skip(); }
+  it('the store down: MODULE_KEYS_NOT_PURGED, and the data and the keys as they were', async () => {
     base = trees.mkdtemp('uninstall-down-');
     const modulesDir = path.join(base, 'modules');
     const store = path.join(base, 'store');
     fs.mkdirSync(modulesDir);
     fs.mkdirSync(path.join(store, NAME, 'data'), {recursive: true});
-    const dbFile = path.join(modulesDir, 'countinghouse-modules.db');
-    const db = new sqlite3.Database(dbFile);
-    await new Promise((resolve, reject) => db.run('CREATE TABLE IF NOT EXISTS module_info(name TEXT PRIMARY KEY, version TEXT, path TEXT, deviceList TEXT)',
-      (e) => (e ? reject(e) : db.run("INSERT INTO module_info(name, version, path, deviceList) VALUES (?, '1.0.0', '/nonexistent', '[]')", [NAME],
-        (e2) => (e2 ? reject(e2) : resolve())))));
-    await new Promise((resolve) => db.close(resolve));
     for (const k of keys) await cmd('set', k, 'kept');
     await proxy.up();
     proxyUp = true;
     server = await startServer(PORT, ['--workerThread', '--debug', '--debugKey', KEY, '--moduleSandbox', 'audit',
-      '--redisUrl', PROXIED_URL, '--modulePath', modulesDir, '--moduleDataPath', store, '--moduleRegistry']);
+      '--redisUrl', PROXIED_URL, '--modulePath', modulesDir, '--moduleDataPath', store]);
     await proxy.down();
     proxyUp = false;
     const r = await post(PORT, KEY, '/uninstall-module', {name: NAME});
     assert.strictEqual(r.body && r.body.code, 'MODULE_KEYS_NOT_PURGED', JSON.stringify(r.body));
     // (the store's error code named, and nothing else of its error)
     assert.ok(/^The module's stored data could not all be deleted \([A-Z][A-Z0-9_]*\): /.test(r.body.message), r.body.message);
-    const rows = await new Promise((resolve, reject) => {
-      const d = new sqlite3.Database(dbFile);
-      d.all('SELECT name FROM module_info WHERE name = ?', [NAME], (e, got) => d.close(() => (e ? reject(e) : resolve(got))));
-    });
-    assert.strictEqual(rows.length, 1, 'the registry row is still there');
     assert.ok(fs.existsSync(path.join(store, NAME, 'data')), 'the data is still there');
     assert.deepStrictEqual(await Promise.all(keys.map((k) => cmd('get', k))), ['kept', 'kept'], 'the keys are still there');
   });

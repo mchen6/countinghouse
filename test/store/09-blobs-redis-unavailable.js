@@ -181,11 +181,55 @@ describe('store 09: the redis blob store answers with Redis down or hung', funct
     assert.deepStrictEqual(c.ran, [`remove ${id}`]);
   });
 
-  it('an error Redis answers (a script error) goes on as it is, never RESULT_STORE_UNAVAILABLE', async () => {
+  it('an error Redis answers (a script error) is RESULT_STORE_REFUSED, without its text, never RESULT_STORE_UNAVAILABLE', async () => {
     const c = fakeClient();
-    const b = local(c);
-    c.next = (cb) => setImmediate(cb, Object.assign(new Error('ERR user_script:1: boom'), {name: 'ReplyError', code: 'ERR'}));
-    await assert.rejects(b.put(item()), (e) => e.code === 'ERR' && /boom/.test(e.message));
+    // (its client's own URL, the one its log is cut against)
+    const pw = require('crypto').randomBytes(12).toString('hex');
+    const b = blobsRedis.create({client: c, redisUrl: `redis://:${pw}@127.0.0.1:1`, limits: LIMITS, deadlineMs: DEADLINE});
+    opened.push(b);
+    let answered = 0;
+    c.next = (cb) => { answered += 1; setImmediate(cb, Object.assign(new Error(`ERR user_script:1: boom ${pw}`), {name: 'ReplyError', code: 'ERR'})); };
+    const LOG = require('../../lib/logger');
+    const logged = [];
+    const logE = LOG.E;
+    LOG.E = (m) => { logged.push(String(m && m.message != null ? m.message : m)); };
+    try {
+      await assert.rejects(b.put(item()), (e) => e.code === 'RESULT_STORE_REFUSED' && !/boom/.test(e.message) && e.cause != null && /boom/.test(e.cause.message));
+    } finally {
+      LOG.E = logE;
+    }
+    assert.strictEqual(answered, 1, 'the store answered the put with its error');
+    assert.ok(logged.some((m) => /^result store call failed \(eval\): .*boom/.test(m)), JSON.stringify(logged).split(pw).join('<pw>'));
+    assert.ok(logged.every((m) => !m.includes(pw.slice(0, 6))), 'neither the user nor the password is logged');
+  });
+
+  it('a reply Redis gives while it loads is RESULT_STORE_UNAVAILABLE, logged once per call cut; one that names it past its first word is RESULT_STORE_REFUSED', async () => {
+    const c = fakeClient();
+    const pw = require('crypto').randomBytes(12).toString('hex');
+    const b = blobsRedis.create({client: c, redisUrl: `redis://:${pw}@127.0.0.1:1`, limits: LIMITS, deadlineMs: DEADLINE});
+    opened.push(b);
+    const LOG = require('../../lib/logger');
+    const logged = [];
+    const logE = LOG.E;
+    LOG.E = (m) => { logged.push(String(m && m.message != null ? m.message : m)); };
+    try {
+      c.next = (cb) => setImmediate(cb, Object.assign(new Error(`LOADING Redis is loading the dataset in memory ${pw}`), {name: 'ReplyError', code: 'LOADING'}));
+      await assert.rejects(b.put(item()), (e) => unavailable(e) && e.cause != null && e.cause.code === 'LOADING');
+      assert.strictEqual(logged.length, 1, JSON.stringify(logged).split(pw).join('<pw>'));
+      assert.ok(/^result store call failed \(eval\): LOADING Redis is loading/.test(logged[0]), JSON.stringify(logged).split(pw).join('<pw>'));
+      // (no code of its own: its text's start is read)
+      c.next = (cb) => setImmediate(cb, Object.assign(new Error('LOADING Redis is loading the dataset in memory'), {name: 'ReplyError'}));
+      await assert.rejects(b.put(item()), (e) => unavailable(e));
+      assert.strictEqual(logged.length, 2, 'logged once for that call');
+      c.next = (cb) => setImmediate(cb, Object.assign(new Error('ERR user_script:1: LOADING'), {name: 'ReplyError', code: 'ERR'}));
+      await assert.rejects(b.put(item()), (e) => e.code === 'RESULT_STORE_REFUSED');
+      // (no code, and the word past its start)
+      c.next = (cb) => setImmediate(cb, Object.assign(new Error('ERR user_script:1: LOADING'), {name: 'ReplyError'}));
+      await assert.rejects(b.put(item()), (e) => e.code === 'RESULT_STORE_REFUSED');
+    } finally {
+      LOG.E = logE;
+    }
+    assert.ok(logged.every((m) => !m.includes(pw.slice(0, 6))), 'neither the user nor the password is logged');
   });
 
   // the high review of #443, 2: a hung Redis never builds up removes: each
