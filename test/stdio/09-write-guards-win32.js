@@ -606,6 +606,20 @@ describe('stdio 09: the protected places\' checks, by text where the answer must
       });
     });
 
+    it(`${mode}: a copy whose destination the system refuses as too long is answered with its destination cut to a fixed length`, async function() {
+      // (POSIX paths, by POSIX rules: a path past the system's own limit)
+      if (process.platform === 'win32') return this.skip();
+      const v = volume(['/chq/ch/store/.pins'], ownTable);
+      const long = `/data/${`${'d'.repeat(250)}/`.repeat(20)}x`;
+      await withBroker(mode, ['/chq/ch/store/.pins'], v, async ({broker}) => {
+        fs.writeFileSync(path.join(broker.ns.roots.find((r) => r.name === 'data').host, 'copy-from'), 'y');
+        const e = await answer(broker.handle('copyFile', ['/data/copy-from', long]));
+        assert.strictEqual(e && e.code, 'ENAMETOOLONG', `${e && e.code}`);
+        assert.ok(e.dest != null && e.dest.length <= 4096, `dest: ${e.dest && e.dest.length}`);
+        assert.ok(e.message.length <= 2 * 4096 + 100, `message: ${e.message.length}`);
+      });
+    });
+
     it(`${mode}: a link's target that is not text is refused`, async function() {
       // (POSIX paths, by POSIX rules)
       if (process.platform === 'win32') return this.skip();
@@ -636,6 +650,22 @@ describe('stdio 09: the protected places\' checks, by text where the answer must
         assert.strictEqual(e && e.code, 'ERR_INVALID_ARG_VALUE', `${e && e.code}`);
         assert.deepStrictEqual(calls, [], 'no host call');
         assert.deepStrictEqual(v.calls, [], 'no look');
+        // (every operation that names more than one path, at each of them)
+        const {CAP_PATHS} = require('../../lib/fs-broker/broker');
+        for (const [op, rows] of Object.entries(CAP_PATHS)) {
+          if (rows.length < 2) continue;
+          for (const [at, , form] of rows) {
+            if (form === 'target') continue;
+            const args = rows.map(([i, , f]) => [i, f === 'target' ? 'x' : '/data/from-link']).sort((p, q) => p[0] - q[0]).map((p) => p[1]);
+            args[at] = `/data/b\0${'x'.repeat(40000)}`;
+            v.calls.length = 0;
+            let got;
+            const seen = await hostCallsDuring(async () => { got = await answer(broker.handle(op, args)); });
+            assert.strictEqual(got && got.code, 'ERR_INVALID_ARG_VALUE', `${op} [${at}]: ${got && got.code}`);
+            assert.deepStrictEqual(seen, [], `${op} [${at}]: no host call`);
+            assert.deepStrictEqual(v.calls, [], `${op} [${at}]: no look`);
+          }
+        }
       });
     });
 
@@ -891,6 +921,48 @@ describe('stdio 09: the protected places\' checks, by text where the answer must
     } finally {
       tmp.remove(base);
     }
+  });
+
+  it('enforce: a moved root that leads into a protected folder is refused, with nothing looked up where it leads', async function() {
+    // (POSIX paths, by POSIX rules)
+    if (process.platform === 'win32') return this.skip();
+    const base = tmp.mkdtemp('ch-moved-');
+    try {
+      const dirs = {app: path.join(base, 'app'), data: path.join(base, 'data'), tmp: path.join(base, 'tmp'), decl: path.join(base, 'decl')};
+      Object.values(dirs).forEach((x) => fs.mkdirSync(x));
+      const tree = path.join(base, 'home', 'store', '.pins');
+      fs.mkdirSync(tree, {recursive: true});
+      const v = volume([tree], ownTable);
+      const ns = createNamespace({moduleRoot: dirs.app, dataDir: dirs.data, tmpDir: dirs.tmp, declared: [{path: dirs.decl, access: 'rw'}], protectedPaths: []});
+      await ns.prepare();
+      const broker = new FsBroker({name: 'm', mode: 'enforce', namespace: ns, cwd: '/', deniedTrees: [tree], report: () => {}});
+      const guards = [].concat(broker.deniedTrees || [], broker.ancestors != null ? [broker.ancestors] : []);
+      for (const g of guards) Object.assign(g.rules, {hostFs: v.hostFs, now: () => 1e6});
+      try {
+        for (const g of guards) await g.refresh();
+        fs.rmdirSync(dirs.decl);
+        fs.symlinkSync(tree, dirs.decl);
+        let e;
+        const calls = await hostCallsDuring(async () => { e = await answer(broker.handle('stat', [path.join(dirs.decl, 'x')])); });
+        assert.strictEqual(e && e.code, 'EACCES', String(e && e.code));
+        const looked = calls.filter((c) => c[0] === 'realpath' && typeof(c[1]) === 'string' && c[1].startsWith(tree));
+        assert.deepStrictEqual(looked, [], 'no look where the root leads');
+      } finally {
+        await broker.closeAll();
+      }
+    } finally {
+      tmp.remove(base);
+    }
+  });
+
+  it('an error out of the host that is not a system error is answered with its text, path and destination cut to a fixed length', () => {
+    const {rewrite} = require('../../lib/fs-broker/errors');
+    const e = Object.assign(new Error('m'.repeat(10000)), {code: 'ERR_SOMETHING'});
+    const out = rewrite(e, 'open', {virtual: `/data/${'p'.repeat(5000)}`}, {virtual: `/data/${'q'.repeat(5000)}`}, null, false);
+    assert.strictEqual(out.code, 'ERR_SOMETHING');
+    assert.ok(out.message.length <= 4096, `message: ${out.message.length}`);
+    assert.ok(out.path.length <= 4096, `path: ${out.path.length}`);
+    assert.ok(out.dest.length <= 4096, `dest: ${out.dest.length}`);
   });
 
   it('an operation the broker doesn\'t have is refused as invalid, whatever its name', async function() {
