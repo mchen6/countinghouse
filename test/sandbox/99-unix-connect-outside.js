@@ -1,0 +1,385 @@
+'use strict';
+// A module's connect to a Unix socket path outside its own folders tells it nothing about what is there. Under
+// enforce every outcome but a real connection is EACCES: nothing there, a folder on the way that is a file, a
+// file or a folder that is no socket, a socket that refuses. The connect asked the kernel before, so a module
+// learned whether any host path existed (a file under ~/.ssh) by the code it got. Under audit the kernel's own
+// answers stand, and the connect is reported, as enforce would refuse it. Its own folders keep the kernel's
+// answers in both modes. Which side of the line a path is on is the main thread's to say, by the file the kernel
+// reaches (a link the module's folder holds to a file outside is outside), and it is asked about every path a
+// module connects to, not only while the Redis socket is denied.
+const assert = require('assert');
+const fs = require('fs');
+const net = require('net');
+const path = require('path');
+const {inWorker, LOCKDOWN} = require('../helpers/lockdown-worker');
+
+const ROOT = path.join(__dirname, '..', '..');
+const LINUX = process.platform === 'linux';
+const PIN = /^\/proc\/self\/fd\/[0-9]+$/;
+
+describe('sandbox 99: a Unix connect outside the module\'s folders answers one code under enforce', function() {
+  this.timeout(60000);
+  const trees = require('../helpers/test-tmp').forFile(['ch-sandbox-99-']);
+  // (outside the checkout, which the hardened launch grants read on as countinghouse's installation)
+  const outsideTrees = require('../helpers/test-tmp').forFile(['ch-sandbox-99h-'], {base: require('os').tmpdir()});
+  const config = require('../../lib/module-sandbox-config');
+  const listenOn = (p) => new Promise((resolve) => {
+    const srv = net.createServer((c) => c.destroy());
+    srv.listen(p, () => resolve(srv));
+  });
+  const closeAll = async(servers) => { for (const s of servers) await new Promise((res) => s.close(res)); };
+
+  // The main thread's answer: the answer it gave before (a pin, false off Linux, a code), marked 'outside:' when
+  // the path is outside the namespace, by the kernel's real path (the file held, or the deepest folder on the way
+  // that is there); in every mode the broker runs, whether or not a Redis socket is denied.
+  describe('the main thread\'s answer', () => {
+    const {createNamespace} = require('../../lib/fs-broker/namespace');
+    const {FsBroker} = require('../../lib/fs-broker/broker');
+    const brokerFor = async(top, mode, denied) => {
+      const dirs = {app: path.join(top, 'app'), data: path.join(top, 'data'), tmp: path.join(top, 'tmp')};
+      Object.values(dirs).forEach((d) => fs.mkdirSync(d));
+      const ns = createNamespace({moduleRoot: dirs.app, dataDir: dirs.data, tmpDir: dirs.tmp, declared: [], protectedPaths: []});
+      await ns.prepare();
+      return {dirs, b: new FsBroker({name: 'connect-outside', mode, namespace: ns, cwd: '/app', report: () => {},
+        schedule: async(fn) => fn(), deniedSockets: () => denied})};
+    };
+    const ask = (b, p) => b.handle('connectTarget', [p]).then((v) => v, (e) => `throws ${e && e.code}`);
+    // (a pin is let go at once; the answer's shape is what is compared)
+    const shape = async(b, p) => {
+      const a = await ask(b, p);
+      const pin = typeof(a) === 'string' ? a.replace(/^outside:/, '') : null;
+      if (pin != null && PIN.test(pin)) {
+        await b.handle('connectDone', [pin]);
+        return a.startsWith('outside:') ? 'outside:pin' : 'pin';
+      }
+      return a;
+    };
+
+    for (const mode of ['audit', 'enforce']) {
+      for (const redis of ['socket', 'tcp']) {
+        it(`${mode}, Redis on ${redis}: outside is marked, by what the path reaches; its own folders are not`, async function() {
+          if (process.platform === 'win32') return this.skip();
+          const top = trees.mkdtemp('ch-sandbox-99-');
+          const out = path.join(top, 'outside');
+          fs.mkdirSync(out);
+          fs.writeFileSync(path.join(out, 'file'), '');
+          fs.mkdirSync(path.join(out, 'folder'));
+          const sock = path.join(top, 'r.sock');
+          const {dirs, b} = await brokerFor(top, mode, redis === 'socket' ? config.deniedEndpoints(sock, null).socketPaths : []);
+          const servers = [await listenOn(path.join(out, 'listening.sock')), await listenOn(path.join(dirs.data, 'own.sock'))];
+          if (redis === 'socket') servers.push(await listenOn(sock));
+          try {
+            fs.writeFileSync(path.join(dirs.data, 'file'), '');
+            // (a link in its own folder -- one a host process made: the broker refuses a module's -- to a file outside)
+            fs.symlinkSync(path.join(out, 'file'), path.join(dirs.data, 'to-outside'));
+            fs.symlinkSync(path.join(dirs.data, 'file'), path.join(out, 'to-own'));
+            // (links to nothing: one to a place outside, one to a place in its own folder)
+            fs.symlinkSync(path.join(out, 'gone', 'x.sock'), path.join(dirs.data, 'dangling-out'));
+            fs.symlinkSync(path.join(dirs.data, 'gone.sock'), path.join(dirs.data, 'dangling-in'));
+            fs.symlinkSync(path.join(out, 'gone'), path.join(dirs.data, 'dangling-out-folder'));
+            // (and one whose target climbs after another link: it leads where the system takes it, not its text)
+            fs.symlinkSync(path.join(out, 'folder'), path.join(dirs.data, 'to-folder'));
+            fs.symlinkSync('to-folder/../gone.sock', path.join(dirs.data, 'dangling-dots'));
+            const pinOr = (w) => (LINUX ? w : (w.startsWith('outside:') ? 'outside:false' : false));
+            const want = {
+              [path.join(out, 'file')]: pinOr('outside:pin'),
+              [path.join(out, 'folder')]: pinOr('outside:pin'),
+              [path.join(out, 'listening.sock')]: pinOr('outside:pin'),
+              [path.join(out, 'none.sock')]: LINUX ? 'outside:ENOENT' : 'outside:false',
+              [path.join(out, 'no-folder', 'deeper', 'x.sock')]: LINUX ? 'outside:ENOENT' : 'outside:false',
+              [path.join(out, 'file', 'x.sock')]: LINUX ? 'outside:ENOTDIR' : 'outside:false',
+              [path.join(dirs.data, 'to-outside')]: pinOr('outside:pin'),
+              [path.join(dirs.data, 'own.sock')]: pinOr('pin'),
+              [path.join(dirs.data, 'file')]: pinOr('pin'),
+              [path.join(out, 'to-own')]: pinOr('pin'),
+              [path.join(dirs.data, 'none.sock')]: LINUX ? 'ENOENT' : false,
+              [path.join(dirs.data, 'no-folder', 'x.sock')]: LINUX ? 'ENOENT' : false,
+              [path.join(dirs.data, 'file', 'x.sock')]: LINUX ? 'ENOTDIR' : false,
+              [path.join(dirs.data, 'dangling-out')]: LINUX ? 'outside:ENOENT' : 'outside:false',
+              [path.join(dirs.data, 'dangling-out-folder', 'x.sock')]: LINUX ? 'outside:ENOENT' : 'outside:false',
+              [path.join(dirs.data, 'dangling-dots')]: LINUX ? 'outside:ENOENT' : 'outside:false',
+              [path.join(dirs.data, 'dangling-in')]: LINUX ? 'ENOENT' : false
+            };
+            if (redis === 'socket') want[sock] = true;
+            const got = {};
+            for (const p of Object.keys(want)) got[p] = await shape(b, p);
+            assert.deepStrictEqual(got, want);
+            assert.strictEqual(await ask(b, 'data/x.sock'), 'throws EINVAL', 'a relative path');
+            assert.strictEqual(b.pins.size, 0, 'a pin was kept');
+          } finally {
+            await closeAll(servers);
+            await b.closeAll();
+          }
+        });
+      }
+    }
+    // Under --hardened the main thread runs under Node's permission model, granted only the module folders (the
+    // hardened launch's own flags): what it can't look at is a check not made, so a path outside the grants, a link in
+    // the module's data folder to a file outside them, and a folder the module declares all answer alike: with Redis
+    // on TCP, no socket denied, the connect goes by its path, judged as outside (while a Redis socket is denied,
+    // refused: sandbox 81's row); its own socket is checked and connects.
+    const hardened = require('../../lib/hardened-launch');
+    for (const mode of ['audit', 'enforce']) {
+      it(`${mode}, under the hardened launch's grants, Redis on TCP: what it can't look at is judged as outside, its own folders are checked`, async function() {
+        if (!LINUX) return this.skip();
+        const top = outsideTrees.mkdtemp('ch-sandbox-99h-');
+        const dirs = {m: path.join(top, 'modules'), d: path.join(top, 'data'), out: path.join(top, 'outside'), decl: path.join(top, 'declared')};
+        Object.values(dirs).forEach((d) => fs.mkdirSync(d));
+        const ns = {app: path.join(dirs.m, 'probe'), data: path.join(dirs.d, 'probe'), tmp: path.join(dirs.d, 'probe-tmp')};
+        Object.values(ns).forEach((d) => fs.mkdirSync(d));
+        const own = path.join(ns.data, 'own.sock');
+        const other = path.join(dirs.out, 'other.sock');
+        const db = path.join(dirs.decl, 'db.sock');
+        const servers = [await listenOn(own), await listenOn(other), await listenOn(db)];
+        fs.writeFileSync(path.join(dirs.out, 'file'), '');
+        fs.symlinkSync(other, path.join(ns.data, 'to-outside'));
+        const flags = hardened.permissionFlags({modulePath: dirs.m, moduleDataPath: dirs.d, debug: true, redisUrl: 'redis://127.0.0.1:1'}, ROOT, top);
+        const LIB = path.join(ROOT, 'lib');
+        const script = `
+          const out = {uncaught: [], answers: {}};
+          process.on('uncaughtException', (e) => { out.uncaught.push(e && e.code); });
+          const {createNamespace} = require(${JSON.stringify(path.join(LIB, 'fs-broker', 'namespace'))});
+          const {FsBroker} = require(${JSON.stringify(path.join(LIB, 'fs-broker', 'broker'))});
+          (async() => {
+            const ask = (b, p) => b.handle('connectTarget', [p]).then((v) => v, (e) => 'throws ' + (e && e.code));
+            const n = createNamespace({moduleRoot: ${JSON.stringify(ns.app)}, dataDir: ${JSON.stringify(ns.data)}, tmpDir: ${JSON.stringify(ns.tmp)}, declared: [], protectedPaths: []});
+            await n.prepare();
+            const b = new FsBroker({name: 'probe', mode: ${JSON.stringify(mode)}, namespace: n, cwd: '/app', report: () => {}, schedule: async(fn) => fn(), deniedSockets: () => []});
+            const targets = ${JSON.stringify({own, 'own, none there': path.join(ns.data, 'none.sock'), outside: other,
+              'outside, none there': path.join(dirs.out, 'none.sock'), 'outside, through a file': path.join(dirs.out, 'file', 'x.sock'),
+              'a link in its data folder to outside': path.join(ns.data, 'to-outside')})};
+            for (const [name, p] of Object.entries(targets)) {
+              const a = await ask(b, p);
+              out.answers[name] = (typeof(a) === 'string' && a.startsWith('/proc/self/fd/')) ? 'pin' : a;
+              if (out.answers[name] === 'pin') await b.handle('connectDone', [a]);
+            }
+            out.pinsKept = b.pins.size;
+            await b.closeAll();
+            await new Promise((res) => setTimeout(res, 300));
+            out.uncaughtByTheChecks = out.uncaught.slice();
+            // (a folder the module declares, outside the grants: declaring it grants the main thread nothing)
+            const d = createNamespace({moduleRoot: ${JSON.stringify(ns.app)}, dataDir: ${JSON.stringify(ns.data)}, tmpDir: ${JSON.stringify(ns.tmp)},
+              declared: [{path: ${JSON.stringify(dirs.decl)}, access: 'r'}], protectedPaths: []});
+            await d.prepare().catch(() => {});
+            const bd = new FsBroker({name: 'probe', mode: ${JSON.stringify(mode)}, namespace: d, cwd: '/app', report: () => {}, schedule: async(fn) => fn(), deniedSockets: () => []});
+            out.answers['in a declared folder'] = await ask(bd, ${JSON.stringify(db)});
+            await bd.closeAll();
+            process.stdout.write(JSON.stringify(out));
+          })().catch((e) => { process.stdout.write(JSON.stringify({failed: String(e && e.stack)})); });`;
+        try {
+          const got = await new Promise((resolve) => {
+            require('child_process').execFile(process.execPath, flags.concat(['-e', script]), {timeout: 30000, killSignal: 'SIGKILL'},
+              (err, stdout, stderr) => resolve({err, stdout, stderr}));
+          });
+          let r;
+          try { r = JSON.parse(got.stdout); } catch (e) { assert.fail(`no answer: ${got.err} ${got.stdout} ${got.stderr}`); }
+          const all = JSON.stringify(r);
+          assert.strictEqual(r.failed, undefined, all);
+          assert.deepStrictEqual(r.uncaughtByTheChecks, [], `no uncaught error: ${all}`);
+          assert.deepStrictEqual(r.answers, {own: 'pin', 'own, none there': 'ENOENT', outside: 'outside:false', 'outside, none there': 'outside:false',
+            'outside, through a file': 'outside:false', 'a link in its data folder to outside': 'outside:false', 'in a declared folder': 'outside:false'}, all);
+          assert.strictEqual(r.pinsKept, 0, all);
+        } finally {
+          await closeAll(servers);
+        }
+      });
+    }
+  });
+
+  // The worker: it asks about every path a module connects to (audit and enforce, a Redis socket denied or not;
+  // never an abstract name). On an answer marked outside it reports 'connect-outside', once for a path; under
+  // enforce every outcome but a connection is EACCES -- a code answered at once, and a failure of the connect it
+  // makes by the pin or the path, rewritten where the connect's request completes, even for a request the module
+  // built itself whose oncomplete it holds -- and under audit the answer is the kernel's.
+  for (const mode of ['audit', 'enforce']) {
+    it(`${mode}: an answer marked outside is reported; under enforce nothing but a connection gets through`, async function() {
+      if (process.platform === 'win32') return this.skip();
+      const top = trees.mkdtemp('ch-sandbox-99-');
+      const file = path.join(top, 'file');
+      fs.writeFileSync(file, '');
+      const listening = path.join(top, 'listening.sock');
+      const servers = [await listenOn(listening)];
+      try {
+        const r = inWorker(`
+          const net = require('net');
+          const fs = require('fs');
+          const {Pipe, PipeConnectWrap, constants} = process.binding('pipe_wrap');
+          const asked = [];
+          let answer = null;
+          const pinOf = (p) => '/proc/self/fd/' + fs.openSync(p, 0o10000000);
+          const answers = {
+            'outside:ENOENT': () => 'outside:ENOENT', 'outside:ENOTDIR': () => 'outside:ENOTDIR',
+            'outside:false, a file': () => 'outside:false', 'outside:false, a socket': () => 'outside:false',
+            'outside:garbage': () => 'outside:garbage', ENOENT: () => 'ENOENT'
+          };
+          if (${LINUX}) {
+            answers['outside:pin, a file'] = (p) => 'outside:' + pinOf(p);
+            answers['outside:pin, a socket'] = (p) => 'outside:' + pinOf(p);
+            answers['outside:pin, a file, its own request'] = (p) => 'outside:' + pinOf(p);
+          }
+          const reports = [];
+          require(${JSON.stringify(LOCKDOWN)}).install({moduleName: 'lockdown-probe', moduleRoot: process.cwd(), mode: ${JSON.stringify(mode)},
+            denied: {endpoints: [], socketPaths: []}}, (rule, target) => reports.push(rule + ' ' + target),
+            {connectTarget: (p) => { asked.push(p); return answers[answer](p); },
+             connectDone: (pin) => { try { fs.closeSync(Number(pin.slice('/proc/self/fd/'.length))); } catch (e) {} }});
+          const connect = (p) => new Promise((resolve) => {
+            let s;
+            try { s = net.connect(p); } catch (e) { return resolve('threw ' + (e.code || e.message)); }
+            s.on('error', (e) => resolve('refused ' + e.code));
+            s.on('connect', () => { s.destroy(); resolve('connected'); });
+          });
+          // (a request of the module's own, its oncomplete an accessor that keeps what it was given)
+          const ownRequest = (p) => new Promise((resolve) => {
+            const h = new Pipe(constants.SOCKET);
+            const req = new PipeConnectWrap();
+            const mine = (status) => { h.close(); resolve(status === 0 ? 'connected' : 'status ' + status); };
+            Object.defineProperty(req, 'oncomplete', {configurable: true, get: () => mine, set: () => {}});
+            const rc = h.connect(req, p);
+            if (rc !== 0) { h.close(); resolve('returned ' + rc); }
+          });
+          const where = {
+            'outside:ENOENT': ${JSON.stringify(path.join(top, 'none.sock'))}, 'outside:ENOTDIR': ${JSON.stringify(path.join(file, 'x.sock'))},
+            'outside:false, a file': ${JSON.stringify(file)}, 'outside:false, a socket': ${JSON.stringify(listening)},
+            'outside:garbage': ${JSON.stringify(file)}, ENOENT: ${JSON.stringify(path.join(top, 'own-none.sock'))},
+            'outside:pin, a file': ${JSON.stringify(file)}, 'outside:pin, a socket': ${JSON.stringify(listening)},
+            'outside:pin, a file, its own request': ${JSON.stringify(file)}
+          };
+          const out = {};
+          for (const a of Object.keys(answers)) {
+            answer = a;
+            out[a] = a.endsWith('its own request') ? await ownRequest(where[a]) : await connect(where[a]);
+          }
+          // (the same path again: one report line for it)
+          answer = 'outside:ENOENT';
+          out.again = await connect(where['outside:ENOENT']);
+          ${LINUX ? "out.abstract = await connect('\\0ch-sandbox-99-abstract');" : ''}
+          out.asked = asked.length;
+          out.outside = reports.filter((l) => l.startsWith('connect-outside '));
+          out.checks = reports.filter((l) => l.startsWith('connect-check ')).length;
+          return out;`);
+        const all = JSON.stringify(r);
+        assert.strictEqual(r.thrown, undefined, all);
+        const enforce = mode === 'enforce';
+        assert.strictEqual(r['outside:ENOENT'], enforce ? 'refused EACCES' : 'refused ENOENT', all);
+        assert.strictEqual(r['outside:ENOTDIR'], enforce ? 'refused EACCES' : 'refused ENOTDIR', all);
+        assert.strictEqual(r['outside:false, a file'], enforce ? 'refused EACCES' : 'refused ECONNREFUSED', all);
+        assert.strictEqual(r['outside:false, a socket'], 'connected', all);
+        assert.strictEqual(r['outside:garbage'], 'refused EACCES', `an answer it doesn't know: refused, a check not made: ${all}`);
+        assert.strictEqual(r.ENOENT, 'refused ENOENT', `its own folders keep the kernel's answer: ${all}`);
+        assert.strictEqual(r.again, r['outside:ENOENT'], all);
+        if (LINUX) {
+          assert.strictEqual(r['outside:pin, a file'], enforce ? 'refused EACCES' : 'refused ECONNREFUSED', all);
+          assert.strictEqual(r['outside:pin, a socket'], 'connected', all);
+          assert.strictEqual(r['outside:pin, a file, its own request'], enforce ? 'status -13' : 'status -111', all);
+          assert.strictEqual(r.abstract.startsWith('refused'), true, all);
+        }
+        // (every path asked about, whatever was denied; the abstract name never)
+        assert.strictEqual(r.asked, (LINUX ? 10 : 7), all);
+        // (one line for each outside path, in both modes; the garbage answer is a check not made)
+        const paths = new Set(r.outside.map((l) => l.slice('connect-outside '.length)));
+        assert.strictEqual(r.outside.length, paths.size, `one line for a path: ${all}`);
+        assert.ok(paths.has(path.join(top, 'none.sock')) && paths.has(file) && paths.has(listening), all);
+        assert.strictEqual(r.checks, 1, all);
+      } finally {
+        await closeAll(servers);
+      }
+    });
+  }
+
+  // fetch connects through the same handle: Node's own undici Agent (the global dispatcher's class) with a
+  // socketPath is asked about and answered as any connect. (A module's own undici package connects through net
+  // the same way.)
+  for (const mode of ['audit', 'enforce']) {
+    it(`${mode}: fetch over a socketPath is asked about and answered as any connect`, async function() {
+      if (process.platform === 'win32') return this.skip();
+      const top = trees.mkdtemp('ch-sandbox-99-');
+      const none = path.join(top, 'none.sock');
+      const r = inWorker(`
+        // (Node's own Agent: the class of the global dispatcher, there once fetch has been used)
+        await fetch('http://127.0.0.1:1/').catch(() => {});
+        const BuiltinAgent = Object.getPrototypeOf(globalThis[Symbol.for('undici.globalDispatcher.1')]).constructor;
+        const asked = [];
+        const reports = [];
+        require(${JSON.stringify(LOCKDOWN)}).install({moduleName: 'lockdown-probe', moduleRoot: process.cwd(), mode: ${JSON.stringify(mode)},
+          denied: {endpoints: [], socketPaths: []}}, (rule, target) => reports.push(rule + ' ' + target),
+          {connectTarget: (p) => { asked.push(p); return 'outside:ENOENT'; }, connectDone: () => {}});
+        const codeOf = (e) => (e && e.cause && e.cause.code) || (e && e.code) || String(e);
+        const out = {};
+        out.builtin = await fetch('http://x.invalid/', {dispatcher: new BuiltinAgent({connect: {socketPath: ${JSON.stringify(none)}}})})
+          .then(() => 'connected', codeOf);
+        out.asked = asked;
+        out.reports = reports;
+        return out;`);
+      const all = JSON.stringify(r);
+      assert.strictEqual(r.thrown, undefined, all);
+      const code = mode === 'enforce' ? 'EACCES' : 'ENOENT';
+      assert.strictEqual(r.builtin, code, all);
+      assert.deepStrictEqual(r.asked, [none], all);
+      assert.ok(r.reports.includes(`connect-outside ${none}`), all);
+    });
+  }
+
+  // End to end: a module (deny-probe's httpSocket, http over a socketPath) on a runtime with Redis on TCP, so no
+  // socket is denied: outside its folders, under enforce, EACCES for all but a socket that answers; under audit
+  // the kernel's answers, each logged.
+  describe('a module, with Redis on TCP', () => {
+    const {startServer, stopServer, mcpCall} = require('../helpers/sandbox-server');
+    const {testPort, redisUrlFor} = require('../helpers/test-env');
+    const {toolOutput} = require('../helpers/tool-result');
+    const ADMIN = 'connect-outside-admin-key';
+    const FIXTURE = path.join(ROOT, 'test', 'fixtures', 'deny-probe');
+    const tool = 'deny_probe_probeservice_httpsocket';
+    for (const [mode, port] of [['audit', testPort(9876)], ['enforce', testPort(9877)]]) {
+      it(`${mode}: outside, ${mode === 'enforce' ? 'one code' : 'the kernel\'s answers, logged'}; a socket that answers connects`, async function() {
+        if (process.platform === 'win32') return this.skip();
+        const top = trees.mkdtemp('ch-sandbox-99-');
+        const out = path.join(top, 'outside');
+        fs.mkdirSync(out);
+        fs.writeFileSync(path.join(out, 'file'), '');
+        fs.mkdirSync(path.join(out, 'folder'));
+        const web = await new Promise((resolve) => {
+          const srv = require('http').createServer((q, s) => s.end('ok'));
+          srv.listen(path.join(out, 'web.sock'), () => resolve(srv));
+        });
+        const store = path.join(top, 'store');
+        fs.mkdirSync(store);
+        const authPath = path.join(top, 'auth.json');
+        require('../helpers/private-auth').writePrivate(authPath, JSON.stringify({[ADMIN]: {userName: 'admin', devices: ['*'], admin: true}}));
+        const fixture = path.join(top, 'deny-probe');
+        fs.cpSync(FIXTURE, fixture, {recursive: true});
+        const pkg = JSON.parse(fs.readFileSync(path.join(fixture, 'package.json'), 'utf8'));
+        pkg.countinghouse.permissions = {fs: []};
+        fs.writeFileSync(path.join(fixture, 'package.json'), JSON.stringify(pkg, null, 2));
+        const policy = path.join(top, 'policy.json');
+        fs.writeFileSync(policy, JSON.stringify({modules: {'deny-probe': {approve: 'as-declared'}}}));
+        const targets = {file: path.join(out, 'file'), folder: path.join(out, 'folder'), nothing: path.join(out, 'none.sock'),
+          'through a file': path.join(out, 'file', 'x.sock'), 'a socket that answers': path.join(out, 'web.sock')};
+        const kernel = {file: 'ECONNREFUSED', folder: 'ECONNREFUSED', nothing: 'ENOENT', 'through a file': 'ENOTDIR', 'a socket that answers': 'connected'};
+        let server = null;
+        try {
+          server = await startServer(port, ['--workerThread', '--authProvider', 'file', '--authConfigPath', authPath, '--moduleDataPath', store,
+            '--moduleSandbox', mode, '--modulePolicy', policy, '--loadModule', fixture, '--redisUrl', redisUrlFor()]);
+          const got = {};
+          for (const [what, at] of Object.entries(targets)) got[what] = toolOutput(await mcpCall(port, ADMIN, tool, {socketPath: at})).code;
+          const want = {};
+          for (const what of Object.keys(targets)) want[what] = (mode === 'enforce' && what !== 'a socket that answers') ? 'EACCES' : kernel[what];
+          assert.deepStrictEqual(got, want);
+          // (each logged once, the connection that went through too: under enforce as answered EACCES unless it connected,
+          // never as blocked)
+          const outcome = mode === 'enforce' ? 'answered EACCES unless it connected' : 'allowed, audit';
+          for (const what of Object.keys(targets)) {
+            const line = `module sandbox: deny-probe violation connect-outside ${targets[what]} (${outcome})`;
+            assert.strictEqual(server.output.split(line).length - 1, 1,
+              `${what} logged once: ${server.output.split('\n').filter((l) => l.includes('module sandbox')).slice(-8).join(' | ')}`);
+          }
+        } finally {
+          stopServer(server);
+          await new Promise((res) => web.close(res));
+        }
+      });
+    }
+  });
+
+  outsideTrees.hooks();
+  trees.hooks();
+});

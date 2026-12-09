@@ -711,10 +711,11 @@ any module code). Stops:
   path to the same socket is refused too: a link to it or to a folder on
   its way (one the system has, such as `/var/run` → `/run`, or one the
   module makes), a hard link, or a `/proc/self/root/…` spelling. Before a
-  module connects to a Unix socket path, the main thread opens that path as
-  the connect would resolve it and compares the file with the Redis socket;
-  the connect is refused when it is the socket, or when the check can't be
-  made. On Linux the connect is then made to the very file checked, so a
+  module connects to any Unix socket path, the main thread opens that path
+  as the connect would resolve it, compares the file with the Redis socket,
+  and tells by the file's real path whether it is outside the module's
+  folders; while Redis is on a Unix socket, the connect is refused when it
+  is the socket, or when the check can't be made. On Linux the connect is then made to the very file checked, so a
   link or file the module changes after the check changes nothing. On other
   systems the connect goes by its path, and a module that changes a link or
   file of its own between the check and the connect can still reach the
@@ -723,8 +724,9 @@ any module code). Stops:
   `redis`, and one refused because the check couldn't be made under
   `connect-check`; both are refused under `audit` too, and logged as
   blocked. Under `--hardened` the main thread may look only at what it is
-  granted (see `--hardened`): a module's connect to a socket outside the
-  granted folders can't be checked, and is refused. A socket inside them,
+  granted (see `--hardened`): while Redis is on a Unix socket, a module's
+  connect to a socket outside the granted folders can't be checked, and is
+  refused. A socket inside them,
   such as one in the module's own data folder (under `--moduleDataPath`),
   is checked as above. Declaring a folder for a module grants the main thread
   nothing. The
@@ -2430,9 +2432,13 @@ and the short list of what the in-process sandbox cannot give.
   root-level privileges); ssh-agent's, through which it can sign with the
   user's SSH keys; the desktop session's D-Bus; any countinghouse runtime's
   session socket or pipe, this one's included, guarded only by its
-  handshake. By connecting to a path it can also learn whether any file or
-  folder exists there, under `enforce` too. Apart from that exception, a
-  connection made with `fetch` or `WebSocket` isn't reported at all; the
+  handshake. Under `enforce`, a connect to a path outside the module's
+  folders fails with one code, `EACCES`, whatever is or isn't at that path;
+  a socket there that accepts the connection is connected to. Each such
+  connect is reported once for its path under the rule `connect-outside`;
+  under `audit` it is reported, and the system's own answer stands. Apart
+  from the Redis socket and those connects, a connection made with `fetch`
+  or `WebSocket` isn't reported at all; the
   others show at most the "uses" notice for the network module it loads
   (`net`, `http`, …). `--hardened` doesn't change this, except that while
   Redis is on a Unix socket, a connect to a socket outside the folders it
@@ -2449,8 +2455,9 @@ and the short list of what the in-process sandbox cannot give.
   module may read outside paths (under `audit` it may not write them), the
   loader's lookups answer truthfully, and a module may learn whether a host
   path exists, and its type. Under `enforce` those lookups answer missing,
-  except that connecting to a path still shows whether something exists
-  there (see "No network permission is enforced yet").
+  and a connect to a path outside the module's folders answers `EACCES`
+  unless a socket there accepts it (see "No network permission is enforced
+  yet").
 - **Host processes can race the checks.** A process outside countinghouse
   writing inside a module's data directory or a declared path at the same
   moment can swap a path between the broker's check and the operation. Under
@@ -2465,7 +2472,12 @@ and the short list of what the in-process sandbox cannot give.
   likewise remembers that answer for up to 1 s, but only when the path leads outside or finds a folder missing (never
   for another errno), so a change there can also go unseen for up to 1 s.
   A link a host process made, or one made before 8.0.0, is not covered by
-  that.
+  that. The check of a connect to a Unix socket path: outside Linux, the
+  connect goes by its path after the check, so a link a host process changes
+  between the two can lead the connect elsewhere, and its answer is then the
+  system's own. On Linux the connect is made to the file the check opened. A
+  module can't make such a link: the links it may make stay inside its
+  folders. The time a check takes can differ with what is at the path.
   An open whose parent directory did not exist when the broker checked it,
   and appeared before the open, is decided on where it really landed, under
   `enforce`, and under `audit` for an open for writing; a name there that is

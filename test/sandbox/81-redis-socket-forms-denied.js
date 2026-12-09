@@ -146,7 +146,13 @@ describe('sandbox 81: the Redis socket a --redisUrl names is denied, in every fo
       return new FsBroker({name: 'socket-ask', mode: 'enforce', namespace: ns, cwd: '/app', report: (rule, target) => { if (reports != null) reports.push(`${rule} ${target}`); },
         schedule: async(fn) => fn(), deniedSockets: () => denied, now});
     };
-    const ask = (b, p) => b.handle('connectTarget', [p]).then((v) => v, (e) => `throws ${e && e.code}`);
+    // (these rows are about the Redis socket, and the paths they ask about are outside the module's folders: an
+    // answer that comes marked so, sandbox 99's row, is compared without its mark)
+    const unmarked = (a) => {
+      if (typeof(a) !== 'string' || !a.startsWith('outside:')) return a;
+      return a === 'outside:false' ? false : a.slice('outside:'.length);
+    };
+    const ask = (b, p) => b.handle('connectTarget', [p]).then(unmarked, (e) => `throws ${e && e.code}`);
     const done = (b, pin) => b.handle('connectDone', [pin]);
     // (the answer that lets a connect go on: a pin on Linux, false elsewhere; a pin is let go at once)
     const goesOn = async(b, p, what) => {
@@ -202,9 +208,10 @@ describe('sandbox 81: the Redis socket a --redisUrl names is denied, in every fo
         assert.strictEqual(await ask(b, 'run/r.sock'), 'throws EINVAL', 'a relative path');
         assert.strictEqual(await ask(b, ''), 'throws EINVAL', 'an empty path');
         assert.strictEqual(b.pins.size, 0, 'a pin was kept');
-        // (no Redis socket denied: nothing is, and nothing is pinned)
+        // (no Redis socket denied: asked all the same, and the connect goes on, by a pin on Linux)
         const none = await brokerFor(trees.mkdtemp('ch-sandbox-81-'), []);
-        assert.strictEqual(await ask(none, sock), false, 'nothing denied');
+        await goesOn(none, sock, 'nothing denied');
+        assert.strictEqual(none.pins.size, 0, 'a pin was kept');
       } finally {
         await closeAllOf(servers);
       }
@@ -339,11 +346,8 @@ describe('sandbox 81: the Redis socket a --redisUrl names is denied, in every fo
         assert.strictEqual(hits.sock, 1);
         const b = await brokerFor(top, config.deniedEndpoints(sock, null).socketPaths);
         const viaOwn = await ask(b, `/proc/self/fd/${own._handle.fd}`);
-        if (viaOwn !== true) {
-          assert.ok(PIN.test(viaOwn), String(viaOwn));
-          assert.notStrictEqual(await connectTo(viaOwn), 'connected', 'the runtime\'s own connection reached');
-          await done(b, viaOwn);
-        }
+        // (refused as a check not made: a connection's /proc/self/fd entry has no real path)
+        assert.strictEqual(viaOwn, 'unchecked');
         const pin = await ask(b, other);
         const viaPin = await ask(b, pin);
         assert.ok(PIN.test(viaPin), String(viaPin));
