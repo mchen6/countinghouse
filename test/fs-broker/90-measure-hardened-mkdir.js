@@ -22,9 +22,11 @@ describe('fs-broker 90: a throwaway measurement', function() {
 
   it('measure: a recursive mkdir past an operator\'s link to a sibling folder, under --hardened on Windows', async function() {
     if (process.platform !== 'win32') return this.skip();
-    // (under the home folder, as fs-broker 55's: a declared path under /tmp
-    // names the module's own /tmp)
-    base = fs.realpathSync(fs.mkdtempSync(path.join(os.homedir(), '.ch-measure-')));
+    // (in the checkout, on the working folder's drive: a declared path is
+    // written there without its drive, with "/" -- fs-broker 50's
+    // declaredAs; and not under /tmp, which names the module's own /tmp)
+    fs.mkdirSync(path.join(ROOT, 'test', '.tmp'), {recursive: true});
+    base = fs.realpathSync(fs.mkdtempSync(path.join(ROOT, 'test', '.tmp', 'ch-measure-')));
     const at = (...p) => path.join(base, ...p);
     const fixture = at('modules', 'deny-probe');
     fs.cpSync(path.join(ROOT, 'test', 'fixtures', 'deny-probe'), fixture, {recursive: true});
@@ -42,7 +44,7 @@ describe('fs-broker 90: a throwaway measurement', function() {
     const pkg = JSON.parse(fs.readFileSync(path.join(fixture, 'package.json'), 'utf8'));
     // (the declared folder outside the store: one in the module's own root
     // is refused at load)
-    pkg.countinghouse.permissions = {fs: [{path: at('decl'), access: 'rw'}]};
+    pkg.countinghouse.permissions = {fs: [{path: at('decl').slice(2).split(path.sep).join('/'), access: 'rw'}]};
     fs.writeFileSync(path.join(fixture, 'package.json'), JSON.stringify(pkg, null, 2));
     fs.mkdirSync(path.join(root, 'data'), {recursive: true});
     fs.mkdirSync(at('decl'));
