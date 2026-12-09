@@ -646,7 +646,8 @@ describe('stdio 09: the protected places\' checks, by text where the answer must
       await withBroker(mode, ['/chq/ch/store/.pins'], v, async ({broker}) => {
         let e;
         const calls = await hostCallsDuring(async () => { e = await answer(broker.handle('symlink', [{}, '/data/l\0x'])); });
-        assert.ok(e instanceof Error && typeof(e.code) === 'string', `refused: ${e && e.code}`);
+        assert.strictEqual(e && e.code, 'EINVAL', `${e && e.code}`);
+        assert.strictEqual(e.syscall, 'symlink');
         assert.deepStrictEqual(calls, [], 'no host call');
         assert.ok(!fs.existsSync(path.join(broker.ns.roots.find((r) => r.name === 'data').host, 'l')), 'no link made');
       });
@@ -825,7 +826,7 @@ describe('stdio 09: the protected places\' checks, by text where the answer must
           const calls = await hostCallsDuring(async () => { e = await answer(broker.handle('stat', [path.join(dirs.decl, 'x')])); });
           codes.push(e && e.code);
           looked.push(...lstats(v).map((l) => `${failing}: ${l}`));
-          looked.push(...calls.filter((c) => c[0] === 'realpath' && c[1].startsWith(other)).map((c) => `${failing}: ${c.join(' ')}`));
+          looked.push(...calls.filter((c) => c[0] === 'realpath' && typeof(c[1]) === 'string' && c[1].startsWith(other)).map((c) => `${failing}: ${c.join(' ')}`));
         } finally {
           await broker.closeAll();
         }
