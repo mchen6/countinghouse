@@ -21,6 +21,7 @@ const path = require('path');
 const {startServer, stopServer, mcpCall, post} = require('../helpers/sandbox-server');
 const {startStdio, INITIALIZE} = require('../helpers/stdio-client');
 const {testPort} = require('../helpers/test-env');
+const {pinRootAuth} = require('../helpers/root-auth');
 const {toolOutput, toolErrorCode} = require('../helpers/tool-result');
 
 const ROOT = path.join(__dirname, '..', '..');
@@ -182,6 +183,7 @@ describe('sandbox 92: a supervised restart refused for the --modulePolicy waits,
 });
 
 describe('sandbox 92: a module stays down while its --modulePolicy can\'t be used, and starts once it can', function() {
+  const rootPin = pinRootAuth();
   this.timeout(240000);
   const trees = require('../helpers/test-tmp').forFile(['.ch-sb92-'], {base: os.homedir()});
   let server = null;
@@ -197,9 +199,10 @@ describe('sandbox 92: a module stays down while its --modulePolicy can\'t be use
     fs.writeFileSync(file, JSON.stringify(POLICY));
     return {base, mods, file, module: path.join(mods, NAME)};
   }
+  // (the server works in the test's own tree: no file it makes lands at the repository root)
   const start = (mode, w, more = []) => startServer(PORTS[mode], ['--workerThread', '--moduleSandbox', mode, '--debug', '--debugKey', KEY,
     ...more, '--store', 'local', '--storePath', path.join(w.base, 'store'), '--modulePath', w.mods, '--moduleDataPath', path.join(w.base, 'data'),
-    '--modulePolicy', w.file, '--loadModule', w.module]);
+    '--modulePolicy', w.file, '--loadModule', w.module], {cwd: w.base});
   const answered = async (port) => {
     const r = await mcpCall(port, KEY, TOOL, {}, {allowUnknownTool: true});
     const out = (r != null && r.structuredContent != null) ? r.structuredContent : r;
@@ -313,7 +316,7 @@ describe('sandbox 92: a module stays down while its --modulePolicy can\'t be use
     const port = PORTS.setting;
     server = await startServer(port, ['--workerThread', '--moduleSandbox', 'enforce', '--debug', '--debugKey', KEY,
       '--store', 'local', '--storePath', path.join(w.base, 'store'), '--modulePath', w.mods, '--moduleDataPath', path.join(w.base, 'data'),
-      '--modulePolicy', w.file, '--moduleSettings', settings, '--loadModule', dir]);
+      '--modulePolicy', w.file, '--moduleSettings', settings, '--loadModule', dir], {cwd: w.base});
     const serving = async () => {
       const r = await mcpCall(port, KEY, HOST_TOOL, {}, {allowUnknownTool: true});
       const out = (r != null && r.structuredContent != null) ? r.structuredContent : r;
@@ -470,6 +473,7 @@ describe('sandbox 92: a module stays down while its --modulePolicy can\'t be use
   }
 
   trees.hooks();
+  rootPin.hooks();
 });
 
 describe('sandbox 92: a failed reload\'s switch-back refused for the --modulePolicy pins the version it switches back to', function() {
