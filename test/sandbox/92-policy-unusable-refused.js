@@ -48,9 +48,10 @@ const reasonOf = (file, why) => `the --modulePolicy file ${file} ${why}`;
 
 // a module with two tools (one answers, one ends its worker after
 // answering), declaring a folder and a heap the policy narrows
-function writeModule(dir) {
+function writeModule(dir, settings) {
   fs.mkdirSync(path.join(dir, 'handlers', 'packService'), {recursive: true});
-  fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({name: NAME, version: '1.0.0', license: 'Apache-2.0', countinghouse: {permissions: DECLARED}}));
+  const countinghouse = Object.assign({permissions: DECLARED}, (settings != null) ? {settings} : {});
+  fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({name: NAME, version: '1.0.0', license: 'Apache-2.0', countinghouse}));
   const action = (name) => ({name, description: 'answers', input: {schema: `/packService/${name}/input`}, output: {schema: `/packService/${name}/output`}});
   fs.writeFileSync(path.join(dir, 'api.json'), JSON.stringify({device: {friendlyName: NAME, manufacturer: 'countinghouse-test', modelDescription: NAME,
     serviceList: {[SVC]: {actionList: [action('noop'), action('exit')]}}}}));
@@ -183,10 +184,10 @@ describe('sandbox 92: a module stays down while its --modulePolicy can\'t be use
   let server = null;
   afterEach(() => { stopServer(server); server = null; });
 
-  function world(mode) {
+  function world(mode, settings) {
     const base = trees.mkdtemp(`.ch-sb92-${mode}-`);
     const mods = path.join(base, 'mods');
-    writeModule(path.join(mods, NAME));
+    writeModule(path.join(mods, NAME), settings);
     fs.mkdirSync(path.join(base, 'conf'));
     fs.mkdirSync(path.join(base, 'data'));
     const file = path.join(base, 'conf', 'policy.json');
@@ -366,6 +367,28 @@ describe('sandbox 92: a module stays down while its --modulePolicy can\'t be use
       await until(() => answered(port), 90000, 'serving once the file can be used');
       assert.ok(!/suspended/.test(server.output), 'never suspended');
       assert.strictEqual(lastHeap(server.output), 64);
+    });
+
+    it(`${mode}: a restart refused for the policy leaves its retry no earlier settings: a required setting unset since then refuses the start`, async () => {
+      const w = world(mode, {api: {type: 'string', required: true}});
+      const port = testPort(PORTS[mode]);
+      const settings = path.join(w.base, 'conf', 'module-settings.json');
+      fs.writeFileSync(settings, JSON.stringify({[NAME]: {api: 'one'}}));
+      server = await start(mode, w, ['--moduleSettings', settings]);
+      assert.ok(await answered(port), 'serving at the start');
+      fs.unlinkSync(w.file);
+      await mcpCall(port, KEY, EXIT, {});
+      const refusedNow = `module sandbox: ${NAME} restart failed: Module load failed: ${NAME} ${reasonOf(w.file, 'can\'t be read (ENOENT)')}`;
+      await until(() => server.output.includes(refusedNow), 30000, 'the crashed module\'s restart refused');
+      fs.writeFileSync(settings, JSON.stringify({[NAME]: {}}));
+      const r = await post(port, KEY, '/restart-module', {name: NAME});
+      assert.strictEqual(r.body && r.body.code, 'MODULE_POLICY_UNUSABLE', JSON.stringify(r));
+      const from = server.output.length;
+      fs.writeFileSync(w.file, JSON.stringify(POLICY));
+      const unset = `restart failed: Module load failed: ${NAME}: its settings: required setting api unset in --moduleSettings`;
+      await until(async () => server.output.slice(from).includes(unset) || await answered(port), 90000, 'the retry once the file can be used');
+      assert.ok(!(await answered(port)), 'not started on the earlier value');
+      assert.ok(server.output.slice(from).includes(unset), 'refused for the setting unset since');
     });
 
     it(`${mode}: a reload to another version refused for the policy pins that version's calls: once it starts, they are the ones enforced`, async () => {
