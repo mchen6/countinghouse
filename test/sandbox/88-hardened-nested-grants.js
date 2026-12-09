@@ -33,6 +33,11 @@ const folders = () => true;
 
 describe('sandbox 88: --hardened drops a grant inside another of its kind', function() {
   this.timeout(60000);
+  // (COUNTINGHOUSE_API_KEY unset while these rows run, so the runner's own
+  // shell can't change them; restored after)
+  let envKey;
+  before(() => { envKey = process.env.COUNTINGHOUSE_API_KEY; delete process.env.COUNTINGHOUSE_API_KEY; });
+  after(() => { if (envKey !== undefined) process.env.COUNTINGHOUSE_API_KEY = envKey; });
 
   describe('outermostGrants', () => {
     it('drops a grant inside another, whichever comes first, and keeps the rest in their order', () => {

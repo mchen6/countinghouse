@@ -18,6 +18,11 @@ const NO_HOME = '--hardened: no home folder could be found (the account names no
 
 describe('sandbox 18: --hardened grant probe', function() {
   this.timeout(30000);
+  // (COUNTINGHOUSE_API_KEY unset while these rows run, so the runner's own
+  // shell can't change them; restored after)
+  let envKey;
+  before(() => { envKey = process.env.COUNTINGHOUSE_API_KEY; delete process.env.COUNTINGHOUSE_API_KEY; });
+  after(() => { if (envKey !== undefined) process.env.COUNTINGHOUSE_API_KEY = envKey; });
   let base = null;
   afterEach(() => { if (base) fs.rmSync(base, {recursive: true, force: true}); base = null; });
 
@@ -111,6 +116,22 @@ describe('sandbox 18: --hardened grant probe', function() {
     // pinned by value, and the relaunch gives them all)
     assert.deepStrictEqual(hardened.readerFlags(), ['--allow-worker'].concat(process.allowedNodeEnvironmentFlags.has('--allow-net') ? ['--allow-net'] : []));
     for (const f of hardened.readerFlags()) assert.ok(flags.includes(f), `${f}: ${flags.join(' ')}`);
+  });
+
+  // The file the start's provider reads under --debug: read granted, never
+  // inside a write grant, and none with no auth file.
+  it('under --debug, grants read on the file --authConfigPath names, never write, and none with no auth file', () => {
+    base = mkdtemp('probe-');
+    const keys = path.join(base, 'keys', 'keys.json');
+    const layout = {modulePath: path.join(base, 'm'), moduleDataPath: path.join(base, 'd'), debug: true};
+    const flags = hardened.permissionFlags(Object.assign({authConfigPath: keys}, layout), '/install', base);
+    const reads = flags.filter((f) => f.startsWith('--allow-fs-read=')).map((f) => f.slice('--allow-fs-read='.length));
+    const writes = flags.filter((f) => f.startsWith('--allow-fs-write=')).map((f) => f.slice('--allow-fs-write='.length));
+    const holds = (grant) => { const r = path.relative(grant, keys); return r === '' || (!r.startsWith('..') && !path.isAbsolute(r)); };
+    assert.ok(reads.some(holds), flags.join(' '));
+    assert.ok(!writes.some(holds), flags.join(' '));
+    const none = hardened.permissionFlags(layout, '/install', base);
+    assert.ok(!none.some((f) => /auth\.json|keys\.json/.test(f)), none.join(' '));
   });
 
   it('a probe that cannot run refuses, saying so', () => {
@@ -1382,16 +1403,17 @@ describe('sandbox 18: --hardened grant probe', function() {
       assert.strictEqual(hardened.readOnlyInWriteFolders(Object.assign({}, options, {debug: true, authProvider: 'couchdb', authConfigPath: auth}), base, {ceiling: null}), null);
     });
 
-    // (elsewhere the key file's folder is refused first; under --debug that
-    // row doesn't count, and the auth file --authConfigPath names does)
-    it('refuses the auth file in the settings file\'s folder under --debug: naming it', () => {
+    // (the key file's folder is refused first, under --debug with
+    // --authConfigPath as elsewhere: the start reads that file, and the
+    // parent makes it when missing)
+    it('refuses the auth file in the settings file\'s folder under --debug: as the key file\'s folder', () => {
       const {options, install} = layout();
       const conf = fs.realpathSync.native(path.join(base, 'conf'));
       const auth = path.join(conf, 'auth.json');
       fs.writeFileSync(auth, '{}');
       const r = hardened.settingsFolder(Object.assign({}, options, {settingsFile: path.join(conf, 's.json'), debug: true, authConfigPath: auth}), install, base,
         fs.realpathSync.native, {homedirs: () => [path.join(base, 'no-home')], ceiling: null});
-      assert.ok(r.dir == null && typeof(r.refusal) === 'string' && r.refusal.startsWith(`--hardened: the settings file's folder, ${conf}, holds the auth file (--authConfigPath), ${auth}; `), JSON.stringify(r));
+      assert.ok(r.dir == null && typeof(r.refusal) === 'string' && r.refusal.startsWith(`--hardened: the settings file's folder, ${conf}, is the key file's folder; `), JSON.stringify(r));
     });
 
     // A start, detached and its group killed on every path (a start past the
