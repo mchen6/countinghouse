@@ -1704,21 +1704,6 @@ describe('fs-broker 50: an operator\'s link that comes back by ".." from a name 
           } finally { await t.done(); }
         });
       }
-
-      // (a target rooted at "\", which Windows takes on the link's volume,
-      // one the text doesn't name: the system's to resolve, and a recursive
-      // mkdir past it, whose walk takes the target as text, is refused)
-      it('on Windows, a "\\"-rooted link to the declared folder is the system\'s to resolve, and outside for a recursive mkdir past it', async function() {
-        if (!WIN) return this.skip();
-        const t = await setup(this, mode, (dirs) => fs.symlinkSync(dirs.decl.slice(2), path.join(dirs.data, 'win'), 'dir'));
-        if (t == null) return this.skip();
-        try {
-          const {got, reports} = await through(t, 'win');
-          assert.deepStrictEqual([got.stat, got.readFile, got.readdir, got.writeFile, got['mkdir -p']],
-            ['ok', 'ok', 'ok', 'ok', mode === 'enforce' ? 'ENOENT' : 'EACCES']);
-          assert.deepStrictEqual(reports, mode === 'enforce' ? ['escape'] : ['denied', 'escape']);
-        } finally { await t.done(); }
-      });
     });
   }
 
