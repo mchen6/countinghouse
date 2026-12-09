@@ -7,14 +7,15 @@
 // it. A ".." applied to a name entered outside every root is an escape,
 // whatever is there. The forms with no such ".." are untouched: an absolute
 // link, one through a system link (macOS's /tmp, emulated), and on Windows
-// the drive-letter and "\" forms, which are the system's to resolve.
+// the drive-letter and "\" forms, which Windows takes as text -- followed,
+// a recursive mkdir past them included, where that text lands in a root.
 
 const assert = require('assert');
 const fs = require('fs');
 const fsp = require('fs/promises');
 const path = require('path');
 const {createNamespace} = require('../../lib/fs-broker/namespace');
-const {FsBroker} = require('../../lib/fs-broker/broker');
+const {FsBroker, winLinkTarget} = require('../../lib/fs-broker/broker');
 const {PinRegistry} = require('../../lib/fs-broker/pin-registry');
 const tmp = require('../helpers/test-tmp').forFile(['via-outside-']);
 // (a spawn's declared folders, outside countinghouse's own)
@@ -91,14 +92,6 @@ describe('fs-broker 50: an operator\'s link that comes back by ".." from a name 
 
   for (const mode of ['enforce', 'audit']) {
     describe(mode, () => {
-      // (on Windows a recursive mkdir past an operator's link, its parent
-      // not there yet, is refused, as it was before this change: the walk
-      // that judges a path that fails to resolve (failsWhere) takes a link
-      // target with a "\" or a ":", or a leading "/", as outside, and
-      // Windows gives every link it makes such a target. The answer and the
-      // reports are a refused write's)
-      const madePast = WIN ? (mode === 'enforce' ? 'ENOENT' : 'EACCES') : 'ok';
-      const madePastReports = !WIN ? [] : mode === 'enforce' ? ['escape'] : ['denied', 'escape'];
       // (the answers through ../side/../decl, by side's state)
       const via = async(ctx, state) => {
         const t = await setup(ctx, mode, (dirs) => {
@@ -144,8 +137,11 @@ describe('fs-broker 50: an operator\'s link that comes back by ".." from a name 
             if (there == null) return this.skip();
             const absent = await via(this, 'absent');
             assert.deepStrictEqual(there, absent, 'the same answers whatever side is');
-            // (and the link works, as before)
-            assert.deepStrictEqual([there.got.stat, there.got.readFile, there.got.readdir, there.got.writeFile], ['ok', 'ok', 'ok', 'ok']);
+            // (and the link works, a recursive mkdir past it included: the
+            // walk for a path that fails to resolve takes the target as
+            // Windows does, as text -- winLinkTarget)
+            assert.deepStrictEqual([there.got.stat, there.got.readFile, there.got.readdir, there.got.writeFile, there.got['mkdir -p']],
+              ['ok', 'ok', 'ok', 'ok', 'ok']);
             return;
           }
           const seen = await via(this, state);
@@ -183,9 +179,9 @@ describe('fs-broker 50: an operator\'s link that comes back by ".." from a name 
         if (t == null) return this.skip();
         try {
           const {got, reports} = await through(t, 'abs');
-          assert.deepStrictEqual(got, {'stat': 'ok', 'readFile': 'ok', 'readdir': 'ok', 'writeFile': 'ok', 'mkdir -p': madePast, 'symlink': 'EPERM'});
-          assert.deepStrictEqual(reports, madePastReports);
-          assert.deepStrictEqual(fs.readdirSync(t.dirs.decl).sort(), WIN ? ['w', 'x'] : ['n', 'w', 'x']);
+          assert.deepStrictEqual(got, {'stat': 'ok', 'readFile': 'ok', 'readdir': 'ok', 'writeFile': 'ok', 'mkdir -p': 'ok', 'symlink': 'EPERM'});
+          assert.deepStrictEqual(reports, []);
+          assert.deepStrictEqual(fs.readdirSync(t.dirs.decl).sort(), ['n', 'w', 'x']);
         } finally { await t.done(); }
       });
 
@@ -1672,19 +1668,37 @@ describe('fs-broker 50: an operator\'s link that comes back by ".." from a name 
         });
       });
 
+      // (a target whose text lands outside every root: a recursive mkdir
+      // past it is refused, as a write outside is, and nothing is made there)
+      it('on Windows, a link whose text lands outside every root is outside for a recursive mkdir', async function() {
+        if (!WIN) return this.skip();
+        const t = await setup(this, mode, (dirs) => {
+          fs.mkdirSync(path.join(dirs.base, 'side'));
+          fs.symlinkSync('..\\side', path.join(dirs.data, 'win'), 'dir');
+        });
+        if (t == null) return this.skip();
+        try {
+          const got = await answer(t.broker.handle('mkdir', ['/data/win/n/m', {recursive: true}]));
+          assert.strictEqual(got, mode === 'enforce' ? 'ENOENT' : 'EACCES');
+          assert.deepStrictEqual(t.said, mode === 'enforce' ? ['escape /data/win/n/m'] : ['escape /data/win/n/m', 'denied /data/win/n/m']);
+          assert.deepStrictEqual(fs.readdirSync(path.join(t.dirs.base, 'side')), [], 'nothing made outside');
+        } finally { await t.done(); }
+      });
+
       for (const [form, target] of [
         ['a drive-letter', (dirs) => dirs.decl],
         ['a "\\"-rooted', (dirs) => dirs.decl.slice(2)],
         ['a relative "\\"', () => '..\\decl']
       ]) {
-        it(`on Windows, ${form} link to the declared folder is the system's to resolve, as before`, async function() {
+        it(`on Windows, ${form} link to the declared folder is followed, a recursive mkdir past it included`, async function() {
           if (!WIN) return this.skip();
           const t = await setup(this, mode, (dirs) => fs.symlinkSync(target(dirs), path.join(dirs.data, 'win'), 'dir'));
           if (t == null) return this.skip();
           try {
             const {got, reports} = await through(t, 'win');
-            assert.deepStrictEqual([got.stat, got.readFile, got.readdir, got.writeFile, got['mkdir -p']], ['ok', 'ok', 'ok', 'ok', madePast]);
-            assert.deepStrictEqual(reports, madePastReports);
+            assert.deepStrictEqual([got.stat, got.readFile, got.readdir, got.writeFile, got['mkdir -p']], ['ok', 'ok', 'ok', 'ok', 'ok']);
+            assert.deepStrictEqual(reports, []);
+            assert.deepStrictEqual(fs.readdirSync(t.dirs.decl).sort(), ['n', 'w', 'x']);
           } finally { await t.done(); }
         });
       }
@@ -1742,6 +1756,48 @@ describe('fs-broker 50: a root\'s own way read as text, by platform (rootChain)'
   it('on Windows, any other absolute or drive-relative form is a way that can\'t be read: outside', async () => {
     for (const link of ['\\real', '\\\\?\\UNC\\server\\share', '\\\\server\\share\\real', '\\\\.\\C:\\real', 'D:real', 'real\\x:y']) {
       assert.deepStrictEqual(await chain(true, 'C:\\W\\l\\cache', {'C:\\W\\l': link}), outside, link);
+    }
+  });
+});
+
+// (a Windows link's target as Windows takes it: text, its ".." included,
+// from the folder holding the link; null for a form it reads by more than
+// its text -- pure, so every platform runs it)
+describe('fs-broker 50: a Windows link target as Windows takes it (winLinkTarget)', () => {
+  const at = 'C:\\srv\\m\\data\\l';
+  const cwd = 'C:\\work';
+  it('a drive-letter, a relative and a "\\"-rooted target: the absolute path the text gives', () => {
+    for (const [link, want] of [
+      ['C:\\srv\\m\\decl', 'C:\\srv\\m\\decl'],
+      ['c:/srv/m/decl/', 'c:\\srv\\m\\decl'],
+      ['..\\decl', 'C:\\srv\\m\\decl'],
+      ['..\\..\\decl', 'C:\\srv\\decl'],
+      ['..\\..\\m\\decl', 'C:\\srv\\m\\decl'],
+      ['..\\side\\..\\decl', 'C:\\srv\\m\\decl'],
+      ['../decl', 'C:\\srv\\m\\decl'],
+      ['\\srv\\m\\decl', 'C:\\srv\\m\\decl'],
+      ['\\\\?\\C:\\srv\\m\\decl', 'C:\\srv\\m\\decl'],
+      ['D:\\x', 'D:\\x'],
+      // (a ".." past the drive's root stays at the root, as Windows takes it)
+      ['C:\\..\\..\\x', 'C:\\x'],
+      ['..\\..\\..\\..\\..\\x', 'C:\\x'],
+      ['\\..\\x', 'C:\\x'],
+      // (both separators in one target)
+      ['..\\side/../decl', 'C:\\srv\\m\\decl']
+    ]) assert.strictEqual(winLinkTarget(at, link, cwd), want, link);
+  });
+  it('a form the system reads by more than its text: none', () => {
+    for (const link of ['\\\\server\\share\\decl', '\\\\.\\C:\\decl', '\\\\?\\UNC\\server\\share', '//server/share', 'C:decl',
+      '..\\decl:s', 'C:\\srv\\m\\decl:s', '..\\decl.', '..\\decl ', '..\\con', '..\\NUL.txt']) {
+      assert.strictEqual(winLinkTarget(at, link, cwd), null, link);
+    }
+    assert.strictEqual(winLinkTarget(at, '\\srv\\m\\decl', 'D:\\work'), null, 'a "\\"-rooted target, the process on another drive');
+    assert.strictEqual(winLinkTarget(at, '\\srv\\m\\decl', ''), null, 'a "\\"-rooted target, no current folder');
+    for (const here of ['\\\\srvB\\x', '\\\\srvA\\share\\w']) {
+      assert.strictEqual(winLinkTarget('\\\\srvA\\share\\m\\data\\l', '\\m\\decl', here), null, `a "\\"-rooted target from a link on a share (${here})`);
+    }
+    for (const link of ['\\\\?\\C:\\srv\\m\\data\\..\\decl', '\\\\?\\C:\\srv\\.\\m\\decl', '\\\\?\\C:\\srv\\\\m\\decl']) {
+      assert.strictEqual(winLinkTarget(at, link, cwd), null, `a \\\\?\\ path Windows doesn't normalize: ${link}`);
     }
   });
 });
