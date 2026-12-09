@@ -28,6 +28,7 @@ const crypto = require('crypto');
 const net = require('net');
 const {testPort} = require('../helpers/test-env');
 const {startServer, stopServer} = require('../helpers/sandbox-server');
+const {pinRootAuth} = require('../helpers/root-auth');
 
 // A Redis stand-in: while counts.accepting, AUTH and the handshake answered
 // as a Redis would (anything else an error); otherwise -WRONGPASS to AUTH
@@ -99,7 +100,10 @@ const waitFor = async(check, ms) => {
 };
 
 describe('store 13: a Redis password the Redis rejects is never printed', function() {
+  const rootPin = pinRootAuth();
   this.timeout(120000);
+  // (the server works in the test's own tree: no file it makes lands at the repository root)
+  const trees = require('../helpers/test-tmp').forFile(['ch-store-13-']);
   let redis = null;
   before(async() => { redis = await rejectingRedis(testPort(9855)); });
   after(() => { if (redis != null) redis.server.close(); });
@@ -127,7 +131,7 @@ describe('store 13: a Redis password the Redis rejects is never printed', functi
       let server = null;
       try {
         server = await startServer(testPort(9856), ['--workerThread', '--moduleSandbox', 'enforce', '--store', 'redis', '--redisUrl', url],
-          {env: {COUNTINGHOUSE_TEST_REQUIRE_THREAD_FLAG: '0'}});
+          {cwd: trees.mkdtemp('ch-store-13-'), env: {COUNTINGHOUSE_TEST_REQUIRE_THREAD_FLAG: '0'}});
         if (takenFirst) {
           // served with the password taken (the store's clients, the claim's and BullMQ's each logged in); then the
           // Redis refuses it, and drops every connection: each of those clients is refused on its reconnect
@@ -157,4 +161,6 @@ describe('store 13: a Redis password the Redis rejects is never printed', functi
       }
     });
   }
+  trees.hooks();
+  rootPin.hooks();
 });

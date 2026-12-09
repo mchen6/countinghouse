@@ -78,4 +78,4 @@ function ownAuthConfigPath() {
   return ownAuth;
 }
 
-module.exports = {ROOT_AUTH, rootAuth, pinRootAuth, ownAuthConfigPath};
+module.exports = {ROOT_AUTH, rootAuth, change, pinRootAuth, ownAuthConfigPath};

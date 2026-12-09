@@ -11,10 +11,11 @@
 const assert = require('assert');
 const path = require('path');
 const {spawnSync} = require('child_process');
+const {pinRootAuth} = require('../helpers/root-auth');
 
 const LIB = path.join(__dirname, '..', '..', 'lib');
 
-function run(scenario, attempts) {
+function run(scenario, attempts, cwd) {
   const script = `
     const options = require(${JSON.stringify(path.join(LIB, 'cli-options'))});
     options.workerThread = true;
@@ -49,17 +50,20 @@ function run(scenario, attempts) {
       });
       poll();
     });`;
-  const r = spawnSync(process.execPath, ['-e', script], {cwd: path.join(__dirname, '..', '..'), encoding: 'utf8', timeout: 30000});
+  const r = spawnSync(process.execPath, ['-e', script], {cwd, encoding: 'utf8', timeout: 30000});
   const line = (r.stdout || '').split('\n').find((l) => l.startsWith('OUT '));
   assert.ok(line != null, `no output: ${r.stdout} ${r.stderr}`);
   return JSON.parse(line.slice(4));
 }
 
 describe('jobs-local 04: the local runner\'s owner check before each run, and its deadline (#15, #24)', function() {
+  const rootPin = pinRootAuth();
   this.timeout(60000);
+  // (the child works in the test's own tree: the demo auth.json its owner check's provider makes lands there, never at the repository root)
+  const trees = require('../helpers/test-tmp').forFile(['ch-jl04-']);
 
   it('a refused check fails the run with its code, final, and the action is never invoked', () => {
-    const o = run('refused', 3);
+    const o = run('refused', 3, trees.mkdtemp('ch-jl04-'));
     assert.strictEqual(o.state, 'failed', JSON.stringify(o));
     assert.match(String(o.reason), /^USER_HAS_NO_DEVICE: /);
     assert.strictEqual(o.attempts, 1, 'final: not retried though attempts remain');
@@ -68,7 +72,7 @@ describe('jobs-local 04: the local runner\'s owner check before each run, and it
   });
 
   it('a check that never answers fails the run at authorizeRunMs with SYSTEM_ERROR_USERDB_NA, retried while attempts remain; the action is never invoked', () => {
-    const o = run('deadline', 2);
+    const o = run('deadline', 2, trees.mkdtemp('ch-jl04-'));
     assert.strictEqual(o.state, 'failed', JSON.stringify(o));
     assert.match(String(o.reason), /^SYSTEM_ERROR_USERDB_NA: /);
     assert.strictEqual(o.attempts, 2, 'retried once (not final)');
@@ -76,4 +80,6 @@ describe('jobs-local 04: the local runner\'s owner check before each run, and it
     assert.strictEqual(o.invoked, 0);
     assert.ok(o.ms < 5000, `answered in ${o.ms} ms`);
   });
+  trees.hooks();
+  rootPin.hooks();
 });

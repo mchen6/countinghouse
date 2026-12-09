@@ -22,6 +22,7 @@ const {ROOT, startServer, stopServer, waitFor, mcpCall, post} = require('../help
 const {toolOutput} = require('../helpers/tool-result');
 const {deviceIDForName} = require('../../lib/call-address');
 const {testPort} = require('../helpers/test-env');
+const {pinRootAuth} = require('../helpers/root-auth');
 
 const hex = () => crypto.randomBytes(6).toString('hex');
 const ATTEMPT = 'declare_caller_declareservice_attempt';
@@ -200,6 +201,7 @@ describe('composition 21: a device that claims another module\'s friendlyName', 
 // ID is the other module's: its api.json declares it, and it owned it), and
 // the other module registers its own again when it is loaded back.
 describe('composition 21: a module whose spec names another module\'s device', function() {
+  const rootPin = pinRootAuth();
   this.timeout(120000);
   let base = null;
   let server = null;
@@ -207,11 +209,11 @@ describe('composition 21: a module whose spec names another module\'s device', f
     base = fs.mkdtempSync(path.join(os.homedir(), '.ch-declared-21q-'));
     server = await startServer(PORT, ['--workerThread', '--debug', '--debugKey', 'k', '--authoringTools', '--moduleSandbox', 'off',
       '--moduleDataPath', path.join(base, 'store'),
-      '--loadModule', path.join(ROOT, 'test', 'fixtures', 'token-callee')]);
+      '--loadModule', path.join(ROOT, 'test', 'fixtures', 'token-callee')], {cwd: base});
   });
   after(() => {
     stopServer(server);
-    if (base != null) fs.rmSync(base, {recursive: true, force: true});
+    if (base != null) fs.rmSync(base, {recursive: true, force: true, maxRetries: 10, retryDelay: 200});
   });
 
   it('is refused while that module is unloaded, and the module registers its own when loaded back', async () => {
@@ -235,6 +237,7 @@ describe('composition 21: a module whose spec names another module\'s device', f
     }, 20000, 'token-callee to answer', async () => server.output.slice(-3000));
     assert.ok(r != null);
   });
+  rootPin.hooks();
 });
 
 // Under --debug with no auth file a declaring module no identity claims
@@ -242,6 +245,7 @@ describe('composition 21: a module whose spec names another module\'s device', f
 // unbound declaration is the error it is everywhere else, and the module
 // is purged (the reviewer's narrowing, 2026-11-13).
 describe('composition 21: a declaring module under --debug', function() {
+  const rootPin = pinRootAuth();
   this.timeout(120000);
   const KEY = `debug-key-${hex()}`;
   const TOOLS = (key) => request(URL).post('/mcp').set('X-CH-Key', key).set('Accept', 'application/json, text/event-stream')
@@ -249,12 +253,19 @@ describe('composition 21: a declaring module under --debug', function() {
   let base = null;
   let server = null;
   const modules = ['token-callee', 'compose-callee', 'declare-caller'].flatMap((m) => ['--loadModule', path.join(ROOT, 'test', 'fixtures', m)]);
+  // (the server works in the test's own tree: no file it makes lands at the repository root;
+  // each start in a folder of its own, so none finds a file an earlier one made)
+  const cwdOf = (name) => {
+    const dir = path.join(base, name);
+    fs.mkdirSync(dir, {recursive: true});
+    return dir;
+  };
   before(() => { base = fs.mkdtempSync(path.join(os.homedir(), '.ch-declared-21d-')); });
   afterEach(() => { stopServer(server); server = null; });
-  after(() => { if (base != null) fs.rmSync(base, {recursive: true, force: true}); });
+  after(() => { if (base != null) fs.rmSync(base, {recursive: true, force: true, maxRetries: 10, retryDelay: 200}); });
 
   it('with no auth file: binds to the debug key, says so, and its declared call works', async () => {
-    server = await startServer(PORT, ['--workerThread', '--debug', '--debugKey', KEY, '--moduleSandbox', 'off', '--moduleDataPath', path.join(base, 'store-a')].concat(modules));
+    server = await startServer(PORT, ['--workerThread', '--debug', '--debugKey', KEY, '--moduleSandbox', 'off', '--moduleDataPath', path.join(base, 'store-a')].concat(modules), {cwd: cwdOf('cwd-a')});
     assert.ok((await TOOLS(KEY)).includes(ATTEMPT), 'declare-caller was not loaded');
     const r = await request(URL).post('/mcp').set('X-CH-Key', KEY).set('Accept', 'application/json, text/event-stream')
       .send({jsonrpc: '2.0', id: 2, method: 'tools/call', params: {name: ATTEMPT, arguments: Object.assign({route: 'declared', as: KEY}, IDS)}}).then((x) => x.body);
@@ -277,7 +288,7 @@ describe('composition 21: a declaring module under --debug', function() {
   });
 
   it('with no auth file and no --debugKey: still binds, so a declaring module loads', async () => {
-    server = await startServer(PORT, ['--workerThread', '--debug', '--moduleSandbox', 'off', '--moduleDataPath', path.join(base, 'store-c')].concat(modules));
+    server = await startServer(PORT, ['--workerThread', '--debug', '--moduleSandbox', 'off', '--moduleDataPath', path.join(base, 'store-c')].concat(modules), {cwd: cwdOf('cwd-c')});
     assert.ok((await TOOLS('any-key')).includes(ATTEMPT), `declare-caller was not loaded: ${server.output.slice(-1500)}`);
   });
 
@@ -285,12 +296,13 @@ describe('composition 21: a declaring module under --debug', function() {
     const authPath = path.join(base, 'auth.json');
     fs.writeFileSync(authPath, JSON.stringify({[KEY]: {userName: 'debug-tenant', devices: ['*'], admin: true}}), {mode: 0o600});
     server = await startServer(PORT, ['--workerThread', '--debug', '--debugKey', KEY, '--authProvider', 'file', '--authConfigPath', authPath,
-      '--moduleSandbox', 'off', '--moduleDataPath', path.join(base, 'store-b')].concat(modules));
+      '--moduleSandbox', 'off', '--moduleDataPath', path.join(base, 'store-b')].concat(modules), {cwd: cwdOf('cwd-b')});
     await waitFor(async () => /MODULE_COMPOSITION_INVALID|runsModules/.test(server.output), 20000, 'the composition verdict');
     const tools = await TOOLS(KEY);
     assert.ok(!tools.includes(ATTEMPT), `declare-caller stayed loaded: ${tools.join(' ')}`);
     assert.ok(!/authorize as the debug key/.test(server.output), 'bound to the debug key with an auth file present');
   });
+  rootPin.hooks();
 });
 
 // R2-1 Task 4's review: a module that rewrites its own package.json at load,
@@ -342,6 +354,7 @@ describe('composition 21: a declaring module under --debug', function() {
 // by a route the file broker does not see under audit -- is not taken, and
 // is logged.
 describe('composition 21: validated, then loaded (--moduleSandbox audit)', function() {
+  const rootPin = pinRootAuth();
   this.timeout(120000);
   const KEY = `vl-key-${hex()}`;
   const ADDED = 'compose-callee/calleeService.double';
@@ -353,11 +366,11 @@ describe('composition 21: validated, then loaded (--moduleSandbox audit)', funct
     server = await startServer(PORT, ['--workerThread', '--debug', '--debugKey', KEY, '--authoringTools', '--moduleSandbox', 'audit',
       '--mcpToolCallCost', '1', '--moduleDataPath', path.join(base, 'store'),
       '--loadModule', path.join(ROOT, 'test', 'fixtures', 'token-callee'),
-      '--loadModule', path.join(ROOT, 'test', 'fixtures', 'compose-callee')]);
+      '--loadModule', path.join(ROOT, 'test', 'fixtures', 'compose-callee')], {cwd: base});
   });
   after(() => {
     stopServer(server);
-    if (base != null) fs.rmSync(base, {recursive: true, force: true});
+    if (base != null) fs.rmSync(base, {recursive: true, force: true, maxRetries: 10, retryDelay: 200});
   });
 
   it('a call added to package.json after the validation is not taken by the load, and is logged', async () => {
@@ -379,6 +392,7 @@ describe('composition 21: validated, then loaded (--moduleSandbox audit)', funct
     await waitFor(() => /declare-rewriter declared call added since its last pin: [^\n]*compose-callee\/calleeService\.double[^\n]*not adopted/.test(server.output),
       5000, 'the added call in the log', async () => server.output.slice(-3000));
   });
+  rootPin.hooks();
 });
 
 // R2-1 Task 4's review, spec section 8: in single-thread mode the hop is

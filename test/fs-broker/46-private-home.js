@@ -19,6 +19,7 @@ const privateHome = require('../helpers/private-home');
 const {ROOT, startServer, stopServer} = require('../helpers/sandbox-server');
 const {testPort} = require('../helpers/test-env');
 const {forFile} = require('../helpers/test-tmp');
+const {pinRootAuth} = require('../helpers/root-auth');
 
 const FIXTURE = path.join(ROOT, 'test', 'fixtures', 'write-position-probe');
 const PORT = testPort(9860);
@@ -27,6 +28,7 @@ const PORT = testPort(9860);
 const under = (p, dir) => { const r = path.relative(dir, p); return r === '' || (!r.startsWith('..') && !path.isAbsolute(r)); };
 
 describe('fs-broker 46: every mocha run writes into a home of its own', function() {
+  const rootPin = pinRootAuth();
   this.timeout(60000);
   // (the module's tree outside the repository, as a module a runtime loads is: test-tmp's os.tmpdir() base)
   const tmp = forFile(['ph46-'], {base: os.tmpdir()});
@@ -95,7 +97,8 @@ made.left = require('fs').existsSync(made.home); console.log(JSON.stringify(made
       }
 
       // (where a module's data folder is made is main's, alike under either mode: the default's, named)
-      server = await startServer(PORT, ['--workerThread', '--moduleSandbox', 'enforce', '--loadModule', dir]);
+      // (the server works in the test's own tree: no file it makes lands at the repository root)
+      server = await startServer(PORT, ['--workerThread', '--moduleSandbox', 'enforce', '--loadModule', dir], {cwd: tree});
       // (the folder is made after the load is said: the folder asserted is waited for, bounded)
       const mine = path.join(home, '.countinghouse', 'module_data', name, 'data');
       const until = Date.now() + 20000;
@@ -107,4 +110,5 @@ made.left = require('fs').existsSync(made.home); console.log(JSON.stringify(made
   });
 
   tmp.hooks();
+  rootPin.hooks();
 });
