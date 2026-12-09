@@ -292,6 +292,79 @@ module.exports = async (input) => {
     assert.deepStrictEqual({served, errs}, {served: 'served', errs: []}, server.output.slice(-3000));
   });
 
+  // (the audit load's failure, split: the copy's first handler marks its
+  // top line, a plain require of a sibling outside handlers/, and the
+  // require of fs, each with its stack where it throws; then every warning
+  // and error the server wrote, whole, and any line naming a file URL)
+  // (the log is public: a path is kept only inside the checkout's folder or
+  // the runner's temp folder, any other becomes <path outside>; an
+  // environment value becomes <env>, but for a path kept by that rule)
+  const scrub = (() => {
+    const os = require('os');
+    const long = (p) => {
+      try {
+        return fs.realpathSync.native(p);
+      } catch (e) {
+        return p;
+      }
+    };
+    const roots = [path.dirname(ROOT), os.tmpdir(), long(path.dirname(ROOT)), long(os.tmpdir())]
+      .map((r) => r.replace(/[\\/]+$/, '').toLowerCase());
+    const bare = roots.map((r) => r.replace(/^[a-z]:/, '').replace(/\\/g, '/'));
+    const keptWin = (p) => {
+      const n = p.replace(/\\\\/g, '\\').replace(/\//g, '\\').toLowerCase();
+      return roots.some((r) => n === r || n.startsWith(`${r}\\`));
+    };
+    const keptPosix = (p) => /^\/(app|data|tmp)(\/|$)/.test(p) || bare.some((b) => p.toLowerCase() === b || p.toLowerCase().startsWith(`${b}/`));
+    const envs = Object.values(process.env).filter((v) => typeof(v) === 'string' && v.length >= 4 && !keptWin(v))
+      .sort((a, b) => b.length - a.length);
+    return (line) => {
+      let out = line;
+      for (const v of envs) out = out.split(v).join('<env>');
+      out = out.replace(/"hostname":"[^"]*"/g, '"hostname":"<env>"');
+      // (a file: URL by the path it names: with a drive, by the drive's
+      // rule; without one, by the POSIX rule)
+      out = out.replace(/file:\/\/\/?([^\s"'<>|,;)]*)/gi, (m, rest) => {
+        const kept = /^[A-Za-z]:/.test(rest) ? keptWin(rest) : keptPosix(`/${rest.replace(/^\/+/, '')}`);
+        return kept ? m : 'file:<path outside>';
+      });
+      out = out.replace(/(?<![A-Za-z])[A-Za-z]:(?:\\\\|\\|\/)[^\s"'<>|,;)]*/g, (m) => (keptWin(m) ? m : '<path outside>'));
+      out = out.replace(/(^|[\s"'(=])(\/[A-Za-z0-9._~-][^\s"'<>|,;)]*)/g, (m, pre, p) => (keptPosix(p) ? m : `${pre}<path outside>`));
+      return out;
+    };
+  })();
+
+  const splitRow = async(mode) => {
+    await setup(null, {mode, pre: (at) => {
+      const fixture = at('modules', 'deny-probe');
+      fs.mkdirSync(path.join(fixture, 'lib-e'), {recursive: true});
+      fs.writeFileSync(path.join(fixture, 'lib-e', 'sib.js'), "module.exports = 'sib';\n");
+      fs.writeFileSync(path.join(fixture, 'handlers', 'probeService', 'chmod.js'), `console.log('measure-E: top ' + __filename);
+try { console.log('measure-E: sibling ' + require('../../lib-e/sib.js')); } catch (e) { console.log('measure-E: sibling threw ' + String(e.code) + ' ' + String(e.stack)); }
+try { require('fs'); console.log('measure-E: fs'); } catch (e) { console.log('measure-E: fs threw ' + String(e.code) + ' ' + String(e.stack)); }
+module.exports = async () => ({output: {ok: true}});
+`);
+    }});
+    const served = await mcpCall(PORT, 'k', 'deny_probe_probeservice_options', {has: {}}, {allowUnknownTool: true})
+      .then((res) => (JSON.stringify(res).includes('unknown tool') ? 'not served' : 'served'), (e) => `not served: ${e.message}`);
+    const lines = server.output.split('\n');
+    const marks = lines.filter((l) => l.includes('measure-E:')).map((l) => scrub(l).slice(0, 3000));
+    const loud = lines.filter((l) => /"level":(40|50)/.test(l) && !l.includes('ECONNREFUSED')).map((l) => scrub(l).slice(0, 6000));
+    const urls = lines.filter((l) => /File URL|ERR_INVALID_FILE_URL_PATH/.test(l) && !/"level":(40|50)/.test(l)).map((l) => scrub(l).slice(0, 3000));
+    console.log(`measure: (E) ${process.version} ${mode} --hardened: ${served}\n  marks ${JSON.stringify(marks)}\n  warnings and errors ${JSON.stringify(loud)}\n  file URL lines ${JSON.stringify(urls)}`);
+    return served;
+  };
+
+  it('measure: (E1) the audit load under --hardened on Windows, split: a handler\'s top line, a sibling\'s require, the require of fs, the server\'s whole warnings and errors', async function() {
+    if (process.platform !== 'win32') return this.skip();
+    assert.strictEqual(await splitRow('audit'), 'served');
+  });
+
+  it('measure: (E2) the same under enforce and --hardened on Windows, the control', async function() {
+    if (process.platform !== 'win32') return this.skip();
+    assert.strictEqual(await splitRow('enforce'), 'served');
+  });
+
   it('measure: (M) a recursive mkdir in a declared folder inside --modulePath, outside every module\'s folder, under --hardened on Windows', async function() {
     if (process.platform !== 'win32') return this.skip();
     const {got, made, said} = await layout(null, (at, declared) => `${declared}/x/y`, {decl: (at) => at('modules', 'shared-data', 'decl')});
