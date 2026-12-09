@@ -10,7 +10,7 @@
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
-const {DeniedSet, DeniedTree, TopLevelNames, AncestorGuard, hostRules, REFRESH_MS} = require('../../lib/fs-broker/denied');
+const {DeniedSet, DeniedTree, TopLevelNames, AncestorGuard, hostRules} = require('../../lib/fs-broker/denied');
 const {installSecretOf} = require('../../lib/fs-broker/index');
 const {createNamespace} = require('../../lib/fs-broker/namespace');
 const {FsBroker} = require('../../lib/fs-broker/broker');
@@ -364,8 +364,8 @@ describe('stdio 09: the write guards with the host\'s path rules (issue #40, rou
 });
 
 // The protected places' checks where the answer must not depend on the host:
-// an outside path under enforce judged by its text alone, and a path or a
-// name too long for the supported systems refused by its text; the looks on
+// an outside path under enforce judged by its text alone, and a path past
+// 32,767 UTF-16 units or a name past 255 refused by its text; the looks on
 // the protected ways shared between one broker's checks; a check that fails
 // answered as a refusal; and the identity compares, the Windows rules'
 // among them.
@@ -389,7 +389,7 @@ describe('stdio 09: the protected places\' checks, by text where the answer must
     const calls = [];
     const look = (p) => {
       const code = refuse(p);
-      if (code) throw Object.assign(new Error(`${code}: ${p}`), {code});
+      if (code) throw Object.assign(new Error(`${code}: ${p}`), {code, errno: -1});
       const ino = ids.get(keyOf(p));
       if (ino == null) throw Object.assign(new Error(`ENOENT: ${p}`), {code: 'ENOENT'});
       return {dev: 7n, ino, isDirectory: () => true, isSymbolicLink: () => false};
@@ -514,15 +514,33 @@ describe('stdio 09: the protected places\' checks, by text where the answer must
         const told = said.filter((l) => l.startsWith('check-failed '));
         assert.deepStrictEqual(told, ['check-failed TypeError: a check went wrong']);
         assert.ok(!told[0].includes('/elsewhere'), 'no path the module gave');
-        // (a window later, the check looks again)
+        // (the look that failed is kept by no one: the next call looks again)
         broken = false;
-        for (const g of broker.deniedTrees) g.rules.now = () => 1e6 + REFRESH_MS;
-        const next = await answer(broker.handle('stat', ['/data/a']));
-        assert.strictEqual(next, null, String(next));
+        v.calls.length = 0;
+        const next = await answer(broker.handle('stat', ['/elsewhere/x']));
+        assert.strictEqual(next && next.code, 'ENOENT', String(next));
+        assert.ok(lstats(v).includes('lstat /chq/ch'), v.calls.join(' | '));
       });
     });
 
-    it(`${mode}: a path or a name too long for the supported systems is refused by its text, before any look`, async function() {
+    it(`${mode}: a check that fails in a recursive listing refuses the listing, and leaves no entry out`, async function() {
+      // (POSIX paths, by POSIX rules)
+      if (process.platform === 'win32') return this.skip();
+      const v = volume(['/chq/ch/store/.pins'], ownTable);
+      await withBroker(mode, ['/chq/ch/store/.pins'], v, async ({broker, said}) => {
+        const t = broker.deniedTrees[0];
+        const matches = t.matches.bind(t);
+        t.matches = async (p, ...rest) => {
+          if (p.endsWith(`${path.sep}a`)) throw Object.assign(new Error('EIO: a look'), {code: 'EIO', errno: -5});
+          return matches(p, ...rest);
+        };
+        const e = await answer(broker.handle('readdir', ['/data', {recursive: true}]));
+        assert.strictEqual(e && e.code, 'EACCES', String(e));
+        assert.ok(said.includes('denied /data'), said.join(' | '));
+      });
+    });
+
+    it(`${mode}: a path past 32,767 UTF-16 units or a name past 255 is refused by its text, before any look`, async function() {
       // (POSIX paths, by POSIX rules)
       if (process.platform === 'win32') return this.skip();
       const v = volume(['/chq/ch/store/.pins'], ownTable);
@@ -549,7 +567,7 @@ describe('stdio 09: the protected places\' checks, by text where the answer must
         assert.deepStrictEqual(long, [], 'no host call with the path');
         assert.deepStrictEqual(v.calls.filter((c) => c.includes(target)), [], 'no look at the target');
         assert.ok(!fs.existsSync(path.join(broker.ns.roots.find((r) => r.name === 'data').host, 'l')), 'no link made');
-        // (the longest name the supported systems take: a name like any other)
+        // (a name of 255 units: a name like any other)
         const e = await answer(broker.handle('stat', [`/data/${'n'.repeat(255)}`]));
         assert.strictEqual(e && e.code, 'ENOENT');
       });
