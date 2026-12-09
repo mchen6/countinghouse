@@ -362,3 +362,86 @@ describe('stdio 09: the write guards with the host\'s path rules (issue #40, rou
     }
   });
 });
+
+// The protected places' checks where the answer must not depend on the host:
+// an outside path under enforce judged by its text alone.
+describe('stdio 09: the protected places\' checks, by text where the answer must not depend on the host', () => {
+  // (a made-up volume whose folders fold a name as `fold` says: each call
+  // said by its kind and path; `refuse` fails a look at a path with a code)
+  function volume(folders, fold, refuse = () => false, pathMod = path.posix) {
+    const ids = new Map();
+    const keyOf = (p) => p.split(/[\\/]/).map(fold).join('/');
+    let next = 1n;
+    for (const f of folders) {
+      const root = pathMod.parse(f).root;
+      let at = root;
+      for (const n of f.slice(root.length).split(/[\\/]/).filter((x) => x !== '')) {
+        at = pathMod.join(at, n);
+        if (!ids.has(keyOf(at))) ids.set(keyOf(at), next++);
+      }
+    }
+    const calls = [];
+    const look = (p) => {
+      const code = refuse(p);
+      if (code) throw Object.assign(new Error(`${code}: ${p}`), {code});
+      const ino = ids.get(keyOf(p));
+      if (ino == null) throw Object.assign(new Error(`ENOENT: ${p}`), {code: 'ENOENT'});
+      return {dev: 7n, ino, isDirectory: () => true, isSymbolicLink: () => false};
+    };
+    return {calls, hostFs: {
+      realpath: async (p) => { calls.push(`realpath ${p}`); look(p); return p; },
+      stat: async (p) => { calls.push(`stat ${p}`); return look(p); },
+      lstat: async (p) => { calls.push(`lstat ${p}`); return look(p); }}};
+  }
+  // (a volume's own table: one the text key doesn't make, "\u00f8" taken as "o")
+  const ownTable = (n) => n.toLowerCase().replace(/\u00f8/g, 'o');
+  const lstats = (v) => v.calls.filter((c) => c.startsWith('lstat '));
+
+  // A broker over made-up folders whose protected places' checks look at the
+  // volume v, on a clock that stays put once they have looked.
+  async function withBroker(mode, trees, v, body) {
+    const base = tmp.mkdtemp('ch-guard-');
+    try {
+      const dirs = {app: path.join(base, 'app'), data: path.join(base, 'data'), tmp: path.join(base, 'tmp')};
+      Object.values(dirs).forEach((x) => fs.mkdirSync(x));
+      fs.mkdirSync(path.join(dirs.data, 'a'));
+      const ns = createNamespace({moduleRoot: dirs.app, dataDir: dirs.data, tmpDir: dirs.tmp, declared: [], protectedPaths: []});
+      await ns.prepare();
+      const said = [];
+      const broker = new FsBroker({name: 'm', mode, namespace: ns, cwd: '/', deniedTrees: trees, report: (rule, target) => said.push(`${rule} ${target}`)});
+      const guards = [].concat(broker.deniedTrees || [], broker.ancestors != null ? [broker.ancestors] : []);
+      for (const g of guards) Object.assign(g.rules, {hostFs: v.hostFs, now: () => 1e6});
+      try {
+        await body({broker, said, guards});
+      } finally {
+        await broker.closeAll();
+      }
+    } finally {
+      tmp.remove(base);
+    }
+  }
+  const answer = (p) => p.then(() => null, (e) => e);
+
+
+  it('enforce: an outside path by another spelling of a protected folder is answered by its text alone, the same whatever a look there would find, and is never looked at', async function() {
+    // (POSIX paths, by POSIX rules)
+    if (process.platform === 'win32') return this.skip();
+    const there = '/chq/ch/st\u00f8re/.pins';
+    for (const failed of [false, 'EACCES', 'ELOOP', 'EIO', 'ENOENT']) {
+      const v = volume(['/chq/ch/store/.pins'], ownTable, (p) => p === there && failed);
+      await withBroker('enforce', ['/chq/ch/store/.pins'], v, async ({broker, said, guards}) => {
+        for (const g of guards) await g.refresh();
+        assert.ok(lstats(v).length > 0, 'the protected way looked at, at refresh');
+        assert.ok(guards[0].fold.ident != null, 'a lookup on the way folds');
+        v.calls.length = 0;
+        for (const [op, args] of [['stat', [`${there}/x.json`]], ['readFile', [`${there}/x.json`]], ['writeFile', [`${there}/x.json`, '{}']],
+          ['mkdir', [there]], ['mkdir', ['/chq/ch/st\u00f8re']]]) {
+          const e = await answer(broker.handle(op, args));
+          assert.strictEqual(e && e.code, 'ENOENT', `${failed} ${op} ${args[0]}: ${e && e.code}`);
+        }
+        assert.deepStrictEqual(v.calls, [], `${failed}: no look at the module's path`);
+        assert.ok(said.length > 0 && said.every((x) => !x.startsWith('denied ')), `${failed}: ${said.join(' | ')}`);
+      });
+    }
+  });
+});
