@@ -311,8 +311,13 @@ module.exports = async (input) => {
     const roots = [path.dirname(ROOT), os.tmpdir(), long(path.dirname(ROOT)), long(os.tmpdir())]
       .map((r) => r.replace(/[\\/]+$/, '').toLowerCase());
     const bare = roots.map((r) => r.replace(/^[a-z]:/, '').replace(/\\/g, '/'));
+    // (and a module's own virtual path, on a drive no kept root is on:
+    // M:\app, M:\data, M:\tmp name no host path)
+    const rootDrives = roots.map((r) => r[0]);
     const keptWin = (p) => {
       const n = p.replace(/\\\\/g, '\\').replace(/\//g, '\\').toLowerCase();
+      const v = /^([a-z]):\\(app|data|tmp)(\\|$)/.exec(n);
+      if (v != null && !rootDrives.includes(v[1])) return true;
       return roots.some((r) => n === r || n.startsWith(`${r}\\`));
     };
     const keptPosix = (p) => /^\/(app|data|tmp)(\/|$)/.test(p) || bare.some((b) => p.toLowerCase() === b || p.toLowerCase().startsWith(`${b}/`));
