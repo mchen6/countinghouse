@@ -5,9 +5,12 @@
 // refuses the spawn: a load or restart is answered MODULE_POLICY_UNUSABLE and
 // the module waits, as a supervised restart refused for it does, tried again
 // on the backoff and never suspended for it, until the file can be used; the
-// validate tool says why. Its callers are answered as a crashed module's are.
+// validate tool says why. Its callers get a crashed module's answer,
+// MODULE_RESTARTING, with its own reason, never the file or why.
 // A refused load, reload or restart, a failed reload's switch-back included,
-// first pins what it names, so the retry starts with those calls; a
+// first pins what it names, so the retry starts with those calls; it leaves
+// the retry no earlier settings state, and keeps the copy read before a
+// validation for the next operator action until a start goes ahead. A
 // per-session module the retry loads is running. A module's spawn doesn't
 // read it under off.
 const assert = require('assert');
@@ -407,7 +410,7 @@ describe('sandbox 92: a module stays down while its --modulePolicy can\'t be use
       assert.strictEqual(got, 'CTX_CALL_UNDECLARED', 'the call 2.0.0 doesn\'t declare is refused');
     });
 
-    it(`${mode}: a first load refused for the policy pins the copy read before its validation: once it starts, that copy's calls are the ones enforced`, async () => {
+    it(`${mode}: a first load refused for the policy pins the copy read before its validation: once it starts, that copy's calls are the ones enforced, and the next restart takes the file`, async () => {
       const w = world(mode);
       const port = testPort(PORTS[mode]);
       const dir = callerCopy(w, 'mods', [BOOM]);
@@ -424,6 +427,31 @@ describe('sandbox 92: a module stays down while its --modulePolicy can\'t be use
       let got = null;
       await until(async () => (got = await viaCall(port)) != null, 90000, 'compose-caller up once the file can be used');
       assert.strictEqual(got, 'CTX_CALL_UNDECLARED', 'the call added after its validation is refused');
+      const rs = await post(port, KEY, '/restart-module', {name: 'compose-caller'});
+      assert.strictEqual(rs.status, 200, JSON.stringify(rs));
+      assert.strictEqual(await viaCall(port), 'answered', 'the restart takes the file');
+    });
+
+    it(`${mode}: a load refused for the policy keeps the copy read before its validation for the next load: a call added since is not adopted`, async () => {
+      const w = world(mode);
+      const port = testPort(PORTS[mode]);
+      const dir = callerCopy(w, 'mods', [BOOM]);
+      server = await start(mode, w, ['--authoringTools', '--loadModule', CALLEE]);
+      const v = await mcpCall(port, KEY, 'countinghouse_validate_module', {path: dir});
+      const out = v.structuredContent != null ? v.structuredContent : v;
+      assert.strictEqual(out.ok, true, JSON.stringify(out));
+      declare(dir, [DOUBLE, BOOM], '1.0.0');
+      fs.unlinkSync(w.file);
+      const r = await post(port, KEY, '/load-module', {path: dir, name: 'compose-caller'});
+      assert.strictEqual(r.body && r.body.code, 'MODULE_POLICY_UNUSABLE', JSON.stringify(r));
+      const u = await post(port, KEY, '/unload-module', {name: 'compose-caller'});
+      assert.ok(u.body != null && u.body.unloaded === true, JSON.stringify(u));
+      fs.writeFileSync(w.file, JSON.stringify(POLICY));
+      const again = await post(port, KEY, '/load-module', {path: dir, name: 'compose-caller'});
+      assert.strictEqual(again.status, 200, JSON.stringify(again));
+      let got = null;
+      await until(async () => (got = await viaCall(port)) != null, 30000, 'compose-caller up after the load');
+      assert.strictEqual(got, 'CTX_CALL_UNDECLARED', 'the call added after its validation is not adopted');
     });
   }
 
