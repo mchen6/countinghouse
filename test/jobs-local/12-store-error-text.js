@@ -143,7 +143,7 @@ describe('jobs-local 12: a job call the store refuses is answered with the runti
     const CRON = 'repeat.cron is not a cron pattern this runtime can schedule';
     // (a field out of range, an H field read anew at each parse, a date that
     // never comes, none at all)
-    for (const cron of ['61 * * * *', 'H * * * *', 'H(0-29) 3 * * *', '0 0 * * H#2', '0-H * * * *', '1-H(2-5) * * * *', 'h * * * *', '0 0 * * SAT-THU', '0 0 31 2,4 *', '', '   ']) {
+    for (const cron of ['61 * * * *', 'H * * * *', 'H(0-29) 3 * * *', '0 0 * * H#2', '0-H * * * *', '1-H(2-5) * * * *', '1-H/2 * * * *', '@hourly H', '@ H * * * *', '@HOURLY', ' @hourly', 'h * * * *', '0 0 * * SAT-THU', '0 0 31 2,4 *', '', '   ']) {
       const q = queue();
       const bull = await errOf((cb) => runner(q).addJob({appKey: 'mine-key'}, {name: 'n', repeat: {cron}}, 'd', 's', 'a', {}, cb));
       const mine = local();
@@ -158,6 +158,10 @@ describe('jobs-local 12: a job call the store refuses is answered with the runti
     for (const cron of ['0 * * * *', '0 0 * * THU', '0 0 * * mon-thu', '0 0 * * THU#2', '@hourly', '@monthly']) {
       const q = queue();
       refusedAs(await errOf((cb) => runner(q).addJob({appKey: 'mine-key'}, {name: 'n', repeat: {cron}}, 'd', 's', 'a', {}, cb)), 'ADD_JOB_ERROR', 'upsertJobScheduler');
+      const mine = local();
+      const own = await errOf((cb) => mine.addJob({appKey: 'mine-key'}, {name: 'n', repeat: {cron}}, 'd', 's', 'a', {}, cb));
+      mine.close();
+      assert.ok(own == null, `${JSON.stringify(cron)}: answered ${own != null ? own.message : own}`);
     }
   });
 
