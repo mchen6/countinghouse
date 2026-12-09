@@ -1138,7 +1138,7 @@ nothing. One that needs more declares it in `package.json`, beside
 |---|---|
 | `fs` | Paths outside the module only. Absolute, normalized, no `..`. `access` is `r` or `rw`. `/`, `/app`, `/data`, `/tmp` and anything under them are reserved and cannot be declared. |
 | `net` | `host` is a hostname or a `*.`-prefixed wildcard (one leading label only); `ports` is optional, integers 1-65535. |
-| `env` | Environment variable names (`[A-Z_][A-Z0-9_]*`). |
+| `env` | Environment variable names (`[A-Z_][A-Z0-9_]*`). A variable whose name starts with `NODE_` (such as `NODE_OPTIONS`), other than `NODE_ENV`, and any `COUNTINGHOUSE_*` variable are never handed to a module under `audit` or `enforce`; under `off` a module shares the runtime's environment. |
 | `limits` | What the module asks for; all optional: `heapMb` (JS heap), `externalMb` (Buffers and typed arrays), `maxBlockMs` (how long the event loop may be blocked), `diskMb` and `diskEntries` (`/data` and `/tmp` together). The operator's ceiling applies; the default ceilings are 256, 256, 10000, 1024 and 100000. |
 
 A declaration is a request. The operator's `--modulePolicy` file can grant it
