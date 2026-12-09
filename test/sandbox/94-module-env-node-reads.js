@@ -189,6 +189,23 @@ describe('sandbox 94: the variables Node reads at a thread start are never hande
         }
       });
     }
+
+    for (const mode of MODES) {
+      it(`${mode}: a NODE_OPTIONS in a validation's worker env is dropped as it spawns`, async () => {
+        const w = world(null);
+        // (its handler fails its load if its worker was given NODE_OPTIONS, or not SB94_KEPT)
+        fs.writeFileSync(path.join(w.dir, 'handlers', 'packService', 'look.js'), `if (process.env.NODE_OPTIONS != null) throw new Error('sb94: NODE_OPTIONS given');
+if (process.env.SB94_KEPT !== 'yes') throw new Error('sb94: SB94_KEPT not given');
+module.exports = async () => ({output: {}});
+`);
+        let asked = 0;
+        perms.resolveEnv = () => { asked += 1; return {NODE_OPTIONS: GIVEN, SB94_KEPT: 'yes'}; };
+        options.setOptions({workerThread: true, moduleSandbox: mode, moduleDataPath: w.data, modulePolicy: null});
+        const result = await new Promise((resolve, reject) => new ModuleManager().validateModuleSandboxed(w.dir, 20000, (err, r) => (err != null ? reject(err) : resolve(r))));
+        assert.ok(asked > 0, 'the env was given past resolveEnv');
+        assert.ok(result != null && result.ok === true, JSON.stringify(result != null ? result.problems : result));
+      });
+    }
   });
 
   tmp.hooks();
