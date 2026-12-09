@@ -52,4 +52,45 @@ describe('fs-broker 90: a throwaway measurement', function() {
     assert.deepStrictEqual({got, made}, {got: {ok: true, code: null}, made: true},
       `${process.version}: ${JSON.stringify(got)}; decl\\x\\y made: ${made}\n${server.output.slice(-3000)}`);
   });
+
+  it('measure: a backslash-rooted link made by mklink: the text read back, and a recursive mkdir past it', async function() {
+    if (process.platform !== 'win32') return this.skip();
+    const {spawnSync} = require('child_process');
+    const {createNamespace} = require('../../lib/fs-broker/namespace');
+    const {FsBroker} = require('../../lib/fs-broker/broker');
+    // (on the drive of the working folder: a declared path is given without
+    // its drive)
+    fs.mkdirSync(path.join(ROOT, 'test', '.tmp'), {recursive: true});
+    const b = fs.realpathSync(fs.mkdtempSync(path.join(ROOT, 'test', '.tmp', 'ch-measure-mk-')));
+    try {
+      const dirs = {app: path.join(b, 'app'), data: path.join(b, 'data'), tmp: path.join(b, 'tmp'), decl: path.join(b, 'decl')};
+      for (const d of Object.values(dirs)) fs.mkdirSync(d);
+      const link = path.join(dirs.data, 'l');
+      // (made by the system's own mklink, which stores the text as given)
+      const made = spawnSync('cmd', ['/c', 'mklink', '/D', link, dirs.decl.slice(2)], {encoding: 'utf8'});
+      if (made.status !== 0) {
+        console.log(`measure: mklink refused (${made.status}): ${String(made.stdout).trim()} ${String(made.stderr).trim()}`);
+        return this.skip();
+      }
+      const text = fs.readlinkSync(link);
+      console.log(`measure: readlink gives ${JSON.stringify(text)} for ${JSON.stringify(dirs.decl.slice(2))}`);
+      const ns = createNamespace({moduleRoot: dirs.app, dataDir: dirs.data, tmpDir: dirs.tmp, mode: 'enforce',
+        declared: [{path: dirs.decl.slice(2).split(path.sep).join('/'), access: 'rw'}], protectedPaths: []});
+      await ns.prepare();
+      const reports = [];
+      const broker = new FsBroker({name: 'm', mode: 'enforce', namespace: ns, cwd: '/', report: (rule, target) => reports.push(`${rule} ${target}`)});
+      let got = null;
+      try {
+        got = await broker.handle('mkdir', ['/data/l/x/y', {recursive: true}]).then(() => 'ok', (e) => `${e.code} errno ${e.errno}`);
+      } finally {
+        await broker.closeAll();
+      }
+      const there = fs.existsSync(path.join(dirs.decl, 'x', 'y'));
+      console.log(`measure: mkdir -p answers ${got}; decl\\x\\y made: ${there}; reports ${JSON.stringify(reports)}`);
+      assert.strictEqual(String(got).split(' ')[0], 'ENOENT',
+        `${process.version}: readlink ${JSON.stringify(text)}; mkdir -p ${got}; decl\\x\\y made: ${there}; reports ${JSON.stringify(reports)}`);
+    } finally {
+      fs.rmSync(b, {recursive: true, force: true});
+    }
+  });
 });
