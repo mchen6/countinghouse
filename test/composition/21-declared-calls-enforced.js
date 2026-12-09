@@ -287,9 +287,31 @@ describe('composition 21: a declaring module under --debug', function() {
     assert.strictEqual(lines.length, 1, `logged ${lines.length} times`);
   });
 
-  it('with no auth file and no --debugKey: still binds, so a declaring module loads', async () => {
-    server = await startServer(PORT, ['--workerThread', '--debug', '--moduleSandbox', 'off', '--moduleDataPath', path.join(base, 'store-c')].concat(modules), {cwd: cwdOf('cwd-c')});
+  it('with no auth file and no --debugKey: still binds, so a declaring module loads, and no auth file is made where it works', async () => {
+    const cwd = cwdOf('cwd-c');
+    server = await startServer(PORT, ['--workerThread', '--debug', '--moduleSandbox', 'off', '--moduleDataPath', path.join(base, 'store-c')].concat(modules), {cwd});
     assert.ok((await TOOLS('any-key')).includes(ATTEMPT), `declare-caller was not loaded: ${server.output.slice(-1500)}`);
+    // (looked at, never opened)
+    assert.ok(!fs.existsSync(path.join(cwd, 'auth.json')), 'an auth file was made in the working directory');
+  });
+
+  it('with an auth.json in its working directory but none named: that file is not read, and it binds to the debug key', async () => {
+    const cwd = cwdOf('cwd-d');
+    // (a file there that claims the module for another identity: were it read, the module would bind to that one)
+    require('../helpers/private-auth').writePrivate(path.join(cwd, 'auth.json'),
+      JSON.stringify({[`other-key-${hex()}`]: {userName: 'other-tenant', devices: ['*'], runsModules: ['declare-caller']}}));
+    server = await startServer(PORT, ['--workerThread', '--debug', '--debugKey', KEY, '--moduleSandbox', 'off', '--moduleDataPath', path.join(base, 'store-d')].concat(modules), {cwd});
+    assert.ok((await TOOLS(KEY)).includes(ATTEMPT), `declare-caller was not loaded: ${server.output.slice(-1500)}`);
+    await waitFor(async () => /declare-caller: its declared calls authorize as the debug key \(--debug, no auth file\)/.test(server.output), 20000, 'the debug-key binding');
+  });
+
+  it('with COUNTINGHOUSE_API_KEY set but empty, as unset: it binds to the debug key, and no auth file is made where it works', async () => {
+    const cwd = cwdOf('cwd-e');
+    server = await startServer(PORT, ['--workerThread', '--debug', '--debugKey', KEY, '--moduleSandbox', 'off', '--moduleDataPath', path.join(base, 'store-e')].concat(modules),
+      {cwd, env: {COUNTINGHOUSE_API_KEY: ''}});
+    assert.ok((await TOOLS(KEY)).includes(ATTEMPT), `declare-caller was not loaded: ${server.output.slice(-1500)}`);
+    await waitFor(async () => /declare-caller: its declared calls authorize as the debug key \(--debug, no auth file\)/.test(server.output), 20000, 'the debug-key binding');
+    assert.ok(!fs.existsSync(path.join(cwd, 'auth.json')), 'an auth file was made in the working directory');
   });
 
   it('with an auth file that claims it for no identity: purged as unbound, as anywhere else', async () => {

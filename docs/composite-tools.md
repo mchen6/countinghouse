@@ -350,10 +350,12 @@ node -e "var f='auth.json',fs=require('fs');
 ```
 
 Under `--debug` with no auth file (the file provider with no
-`--authConfigPath` and no `COUNTINGHOUSE_API_KEY`: single-tenant, admin), a
-declaring module that no identity runs is bound to the debug key instead
-(to the session identity `debug` when there is no `--debugKey`), so it
-loads. The module is not handed the key: its worker sees a placeholder,
+`--authConfigPath` and no `COUNTINGHOUSE_API_KEY`, an empty one counting as
+unset: single-tenant, admin), a declaring module is bound to the debug key
+instead (to the session identity `debug` when there is no `--debugKey`), so
+it loads. No auth file is read or made for that binding, and an `auth.json`
+already in the working directory is not used for it. The module is not
+handed the key: its worker sees a placeholder,
 which the main thread reads as the call's own identity. The log says so
 once per module: "`<module>`: its declared calls authorize as
 the debug key (--debug, no auth file)". Its hops still authorize as the
