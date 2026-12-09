@@ -22,11 +22,12 @@ describe('fs-broker 90: a throwaway measurement', function() {
 
   it('measure: a recursive mkdir past an operator\'s link to a sibling folder, under --hardened on Windows', async function() {
     if (process.platform !== 'win32') return this.skip();
-    // (in the checkout, on the working folder's drive: a declared path is
-    // written there without its drive, with "/" -- fs-broker 50's
-    // declaredAs; and not under /tmp, which names the module's own /tmp)
-    fs.mkdirSync(path.join(ROOT, 'test', '.tmp'), {recursive: true});
-    base = fs.realpathSync(fs.mkdtempSync(path.join(ROOT, 'test', '.tmp', 'ch-measure-')));
+    // (beside the checkout, on the working folder's drive: a declared path
+    // is written there without its drive, with "/" -- fs-broker 50's
+    // declaredAs; not in the checkout, countinghouse's own folder, where a
+    // declaration is dropped; and not under /tmp, which names the module's
+    // own /tmp)
+    base = fs.realpathSync(fs.mkdtempSync(path.join(path.dirname(ROOT), '.ch-measure-')));
     const at = (...p) => path.join(base, ...p);
     const fixture = at('modules', 'deny-probe');
     fs.cpSync(path.join(ROOT, 'test', 'fixtures', 'deny-probe'), fixture, {recursive: true});
