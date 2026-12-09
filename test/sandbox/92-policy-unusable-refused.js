@@ -30,7 +30,7 @@ const TOOL = 'needs_things_packservice_noop';
 const EXIT = 'needs_things_packservice_exit';
 const SVC = 'urn:countinghouse-test:serviceID:packService';
 const KEY = 'k';
-const PORTS = {off: 9900, audit: 9901, enforce: 9902, setting: 9903};
+const PORTS = {off: testPort(9900), audit: testPort(9901), enforce: testPort(9902), setting: testPort(9903)};
 const POLICY = {limits: {heapMb: 64}, modules: {[NAME]: {fs: [{path: '/var/log/myapp/one', access: 'r'}]}}};
 const DECLARED = {fs: [{path: '/var/log/myapp', access: 'r'}], limits: {heapMb: 512}};
 // (a value in the file that no answer may quote)
@@ -197,7 +197,7 @@ describe('sandbox 92: a module stays down while its --modulePolicy can\'t be use
     fs.writeFileSync(file, JSON.stringify(POLICY));
     return {base, mods, file, module: path.join(mods, NAME)};
   }
-  const start = (mode, w, more = []) => startServer(testPort(PORTS[mode]), ['--workerThread', '--moduleSandbox', mode, '--debug', '--debugKey', KEY,
+  const start = (mode, w, more = []) => startServer(PORTS[mode], ['--workerThread', '--moduleSandbox', mode, '--debug', '--debugKey', KEY,
     ...more, '--store', 'local', '--storePath', path.join(w.base, 'store'), '--modulePath', w.mods, '--moduleDataPath', path.join(w.base, 'data'),
     '--modulePolicy', w.file, '--loadModule', w.module]);
   const answered = async (port) => {
@@ -266,7 +266,7 @@ describe('sandbox 92: a module stays down while its --modulePolicy can\'t be use
 
   it('off: a restart doesn\'t read the policy, and goes ahead while it can\'t be used', async () => {
     const w = world('off');
-    const port = testPort(PORTS.off);
+    const port = PORTS.off;
     server = await start('off', w);
     assert.ok(await answered(port), 'serving at the start');
     fs.unlinkSync(w.file);
@@ -296,7 +296,7 @@ describe('sandbox 92: a module stays down while its --modulePolicy can\'t be use
     fs.writeFileSync(w.file, policy);
     const settings = path.join(w.base, 'conf', 'module-settings.json');
     fs.writeFileSync(settings, JSON.stringify({[HOST_NAME]: {api: HOST}}));
-    const port = testPort(PORTS.setting);
+    const port = PORTS.setting;
     server = await startServer(port, ['--workerThread', '--moduleSandbox', 'enforce', '--debug', '--debugKey', KEY,
       '--store', 'local', '--storePath', path.join(w.base, 'store'), '--modulePath', w.mods, '--moduleDataPath', path.join(w.base, 'data'),
       '--modulePolicy', w.file, '--moduleSettings', settings, '--loadModule', dir]);
@@ -318,7 +318,7 @@ describe('sandbox 92: a module stays down while its --modulePolicy can\'t be use
   for (const mode of MODES) {
     it(`${mode}: a restart while the policy can't be used is refused and the module waits, its tools answering as a down module's; it starts once the file can be used, with no other restart`, async () => {
       const w = world(mode);
-      const port = testPort(PORTS[mode]);
+      const port = PORTS[mode];
       server = await start(mode, w, ['--authoringTools']);
       assert.ok(await answered(port), 'serving at the start');
       const crashed = await crashedAnswer(port);
@@ -352,7 +352,7 @@ describe('sandbox 92: a module stays down while its --modulePolicy can\'t be use
 
     it(`${mode}: a worker that ends while the policy can't be used is tried again, never suspended, and starts once the file can be used, with no restart call`, async () => {
       const w = world(mode);
-      const port = testPort(PORTS[mode]);
+      const port = PORTS[mode];
       server = await start(mode, w);
       assert.ok(await answered(port), 'serving at the start');
       const crashed = await crashedAnswer(port);
@@ -374,7 +374,7 @@ describe('sandbox 92: a module stays down while its --modulePolicy can\'t be use
 
     it(`${mode}: a restart refused for the policy leaves its retry no earlier settings: a required setting unset since then refuses the start`, async () => {
       const w = world(mode, {api: {type: 'string', required: true}});
-      const port = testPort(PORTS[mode]);
+      const port = PORTS[mode];
       const settings = path.join(w.base, 'conf', 'module-settings.json');
       fs.writeFileSync(settings, JSON.stringify({[NAME]: {api: 'one'}}));
       server = await start(mode, w, ['--moduleSettings', settings]);
@@ -396,7 +396,7 @@ describe('sandbox 92: a module stays down while its --modulePolicy can\'t be use
 
     it(`${mode}: a reload to another version refused for the policy pins that version's calls: once it starts, they are the ones enforced`, async () => {
       const w = world(mode);
-      const port = testPort(PORTS[mode]);
+      const port = PORTS[mode];
       const v1 = callerCopy(w, 'mods', [DOUBLE, BOOM]);
       const v2 = callerCopy(w, 'v2', [BOOM], '2.0.0');
       server = await start(mode, w, ['--loadModule', CALLEE, '--loadModule', v1]);
@@ -412,7 +412,7 @@ describe('sandbox 92: a module stays down while its --modulePolicy can\'t be use
 
     it(`${mode}: a first load refused for the policy pins the copy read before its validation: once it starts, that copy's calls are the ones enforced, and the next restart takes the file`, async () => {
       const w = world(mode);
-      const port = testPort(PORTS[mode]);
+      const port = PORTS[mode];
       const dir = callerCopy(w, 'mods', [BOOM]);
       server = await start(mode, w, ['--authoringTools', '--loadModule', CALLEE]);
       const v = await mcpCall(port, KEY, 'countinghouse_validate_module', {path: dir});
@@ -434,7 +434,7 @@ describe('sandbox 92: a module stays down while its --modulePolicy can\'t be use
 
     it(`${mode}: a load refused for the policy keeps the copy read before its validation for the next load: a call added since is not adopted`, async () => {
       const w = world(mode);
-      const port = testPort(PORTS[mode]);
+      const port = PORTS[mode];
       const dir = callerCopy(w, 'mods', [BOOM]);
       server = await start(mode, w, ['--authoringTools', '--loadModule', CALLEE]);
       const v = await mcpCall(port, KEY, 'countinghouse_validate_module', {path: dir});
