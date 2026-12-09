@@ -83,6 +83,12 @@ describe('fs-broker 90: a throwaway measurement', function() {
     assert.deepStrictEqual({got, made}, {got: {ok: true, code: null}, made: true}, said);
   });
 
+  it('measure: a recursive mkdir in the declared folder by its declared path, no link, under --hardened on Windows', async function() {
+    if (process.platform !== 'win32') return this.skip();
+    const {got, made, said} = await layout(null, (at, declared) => `${declared}/x/y`);
+    assert.deepStrictEqual({got, made}, {got: {ok: true, code: null}, made: true}, said);
+  });
+
   it('measure: a backslash-rooted link made by mklink: the text read back, and a recursive mkdir past it', async function() {
     if (process.platform !== 'win32') return this.skip();
     const {spawnSync} = require('child_process');
