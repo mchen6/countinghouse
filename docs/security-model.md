@@ -253,7 +253,10 @@ a Windows runner, each failure given its cause):
   at a spawn; `audit` reports it and lets it through. The broker's checks of a protected file at each
   operation compare a Windows name with its case folded and its `:stream`
   suffix and trailing dots and spaces stripped (lib/fs-broker/denied.js), or
-  compare the file itself. The namespace's start-time check that a declared
+  compare the file itself. On every host they also take names with letter
+  case and Unicode form folded, and where a lookup on the way takes a name in
+  another case as the same, they compare a protected folder by its identity
+  too. The namespace's start-time check that a declared
   root doesn't overlap a protected path compares case-sensitively past the
   drive letter; a root it misses is still refused at each operation.
 - **A link a module makes inside its roots** is refused on Windows when a
