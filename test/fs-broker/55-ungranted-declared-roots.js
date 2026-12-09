@@ -109,7 +109,7 @@ const CHILD = `const uncaught = [];
     if (spec.rewrite != null) {
       const {rewrite} = require(${LIB('errors')});
       out.rewritten = spec.rewrite.map(([fields, syscall, enforce]) => {
-        const e = rewrite(Object.assign(new Error('refused'), fields), syscall, {virtual: '/v'}, null, null, enforce);
+        const e = rewrite(Object.assign(new Error('refused'), fields), syscall, {virtual: '/v'}, null, enforce);
         return [e.code, e.syscall, e.path].join(' ');
       });
     }
