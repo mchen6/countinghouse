@@ -51,6 +51,15 @@ describe('sandbox 02: permission declarations', () => {
     assert.strictEqual(r.problems.length, 7, r.problems.join('\n'));
   });
 
+  it('an env entry or an fs access that is not a string is refused by its field, never its value', () => {
+    const r = perms.parseDeclaration(pkg({fs: [{path: '/var/log/app', access: ['r']}], env: [42, 'OK_NAME']}));
+    assert.deepStrictEqual(r.declared.fs, []);
+    assert.deepStrictEqual(r.declared.env, ['OK_NAME']);
+    assert.ok(r.problems.includes('countinghouse.permissions.fs[0].access must be "r" or "rw"'), r.problems.join('\n'));
+    assert.ok(r.problems.includes('countinghouse.permissions.env[0] is not a string'), r.problems.join('\n'));
+    assert.ok(!r.problems.some((p) => p.includes('42')), r.problems.join('\n'));
+  });
+
   it('rejects prototype-polluting access values like "constructor"', () => {
     const r = perms.parseDeclaration(pkg({
       fs: [{path: '/var/log/app', access: 'constructor'}]
