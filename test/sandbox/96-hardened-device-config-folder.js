@@ -2,8 +2,8 @@
 // --hardened and a device config folder that is not there when the server
 // starts (config/devices in the working directory, or --deviceConfigPath):
 // a module's device config is read as empty, as without --hardened. A
-// folder made after the start is refused with an error that names it
-// (the reader's decision: test/device-config/04).
+// folder made after the start, or a path that is not a folder, is refused
+// with an error that names it (the reader's decision: test/device-config/04).
 // Every tree is outside the installation, whose whole folder --hardened
 // grants read: a tree inside it would be readable whatever the grant.
 const assert = require('assert');
@@ -44,32 +44,46 @@ whenHardened(describe)('sandbox 96: --hardened and a device config folder that i
     assert.ok(r.isError === false, `${JSON.stringify(r)} ${server.output.slice(-1500)}`);
   };
 
+  const said = () => {
+    // (the logger's JSON line: its message as written, path separators and all)
+    const line = server.output.split('\n').find((l) => NOT_READ.test(l));
+    return line == null ? null : JSON.parse(line).e;
+  };
+  // No config read and no error, under the permission model; then the folder
+  // made, and a restart of the module refused with an error that names it:
+  // proof the read went through the refused path, not another grant.
+  const absentThenMade = async (devices) => {
+    await counted();
+    assert.ok(server.output.includes('module sandbox: hardened -- running under --permission'), server.output.slice(-1500));
+    assert.ok(said() === null, said());
+    fs.mkdirSync(devices, {recursive: true});
+    fs.writeFileSync(path.join(devices, 'token-callee.json'), JSON.stringify({sb96: true}));
+    const r = await post(PORT, KEY, '/restart-module', {name: 'token-callee'});
+    assert.ok(r.status === 200, JSON.stringify(r.body));
+    await waitFor(async () => said() !== null, 30000, 'the device config refused in the log', () => server.output.slice(-1500));
+    assert.ok(said().includes(devices) && /made after the server started/.test(said()), said());
+    await counted();
+  };
+
   for (const mode of ['enforce', 'audit']) {
-    it(`${mode}: no config/devices in the working directory: the module loads with no error`, async () => {
+    it(`${mode}: no config/devices in the working directory: the module loads with no error; one made after the start is named on a restart of the module`, async () => {
       server = await startServer(PORT, ['--moduleSandbox', mode].concat(args([])), {cwd: t.cwd});
-      await counted();
-      assert.ok(!NOT_READ.test(server.output), server.output.split('\n').filter((l) => NOT_READ.test(l)).join('\n'));
+      await absentThenMade(path.join(t.cwd, 'config', 'devices'));
     });
 
-    it(`${mode}: a --deviceConfigPath folder that is not there: the module loads with no error`, async () => {
-      server = await startServer(PORT, ['--moduleSandbox', mode].concat(args(['--deviceConfigPath', path.join(t.base, 'none', 'devices')])), {cwd: t.cwd});
-      await counted();
-      assert.ok(!NOT_READ.test(server.output), server.output.split('\n').filter((l) => NOT_READ.test(l)).join('\n'));
+    it(`${mode}: a --deviceConfigPath folder that is not there: the module loads with no error; one made after the start is named on a restart of the module`, async () => {
+      const devices = path.join(t.base, 'none', 'devices');
+      server = await startServer(PORT, ['--moduleSandbox', mode].concat(args(['--deviceConfigPath', devices])), {cwd: t.cwd});
+      await absentThenMade(devices);
     });
 
-    it(`${mode}: a config/devices made after the start: a restart of the module says so, naming the folder`, async () => {
-      server = await startServer(PORT, ['--moduleSandbox', mode].concat(args([])), {cwd: t.cwd});
+    it(`${mode}: a --deviceConfigPath that is a file: the error says it is not a folder`, async () => {
+      const devices = path.join(t.base, 'devices.json');
+      fs.writeFileSync(devices, '{}');
+      server = await startServer(PORT, ['--moduleSandbox', mode].concat(args(['--deviceConfigPath', devices])), {cwd: t.cwd});
       await counted();
-      const devices = path.join(t.cwd, 'config', 'devices');
-      fs.mkdirSync(devices, {recursive: true});
-      fs.writeFileSync(path.join(devices, 'token-callee.json'), JSON.stringify({sb96: true}));
-      const r = await post(PORT, KEY, '/restart-module', {name: 'token-callee'});
-      assert.ok(r.status === 200, JSON.stringify(r.body));
-      await waitFor(async () => NOT_READ.test(server.output), 30000, 'the device config refused in the log', () => server.output.slice(-1500));
-      // (the logger's JSON line: its message as written, path separators and all)
-      const said = JSON.parse(server.output.split('\n').find((l) => NOT_READ.test(l))).e;
-      assert.ok(said.includes(devices) && /made after the server started/.test(said), said);
-      await counted();
+      await waitFor(async () => said() !== null, 30000, 'the device config refused in the log', () => server.output.slice(-1500));
+      assert.ok(said().includes(devices) && /is not a folder/.test(said()), said());
     });
   }
 
