@@ -45,8 +45,8 @@ node scripts/run-in-docker.js            # CI's suite: scripts/run-tests.js --ci
 - The image (`test/docker/Dockerfile`) is built on every call, or reused from
   Docker's build cache. Only a change to `package.json` or
   `package-lock.json` reinstalls the dependencies; any other change copies
-  the tree again in seconds. The first build of each Node version pulls two
-  base images and compiles sqlite3, a few minutes.
+  the tree again in seconds. The first build of each Node version pulls its
+  base image, a few minutes.
 - Each run builds under a tag of its own, so runs from two worktrees at once
   never test each other's tree. The container and the tag are removed when
   the run ends, however it ends, Ctrl-C included; the build cache keeps the

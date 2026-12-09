@@ -94,6 +94,22 @@ What works differently on `auth.json`:
 - A module moved to another identity in `runsModules` takes the new binding
   at its next load or reload, as with `bind-module`.
 
+### The module registry
+
+`--moduleRegistry`, the module registry it read (`countinghouse-modules.db`
+in `--modulePath`) and the optional `sqlite3` dependency are removed. A
+start given `--moduleRegistry` is refused. Give each module's folder with
+`--loadModule <path>`, once per module. To list the modules a registry
+held, run this with Node 22.16 or later; it opens the database read-only
+and needs no countinghouse install:
+
+```sh
+node -e "const {DatabaseSync} = require('node:sqlite'); const db = new DatabaseSync(process.argv[1], {readOnly: true}); for (const r of db.prepare('SELECT name, version, path FROM module_info').all()) console.log(r.name, r.version, r.path)" countinghouse-modules.db
+```
+
+Each line is a module's name, its version and its folder: give that folder
+to `--loadModule`.
+
 ### Also breaking for operators
 
 - Breaking for operators: a start is now refused where `--modulePath`, `--moduleDataPath` or `--storePath` (with `--store local`) is or holds a file countinghouse only reads, whether it is there yet or not, or is inside the device config folder. The files are: the device config folder (by default `config/devices` in the working folder), the `--remoteCredentials`, `--moduleSettings` or `--modulePolicy` file, the auth file while the file provider reads it (by default `auth.json` in the working folder), and the operator's ceiling. This holds under `--moduleSandbox` `enforce` and `audit`. Under `--hardened` it holds in every mode, and the Redis socket (`--redisUrl` a path) is held to the same. A file reached through a link or a folder that sits in a folder modules write in counts as held there, as does the auth file `--authConfigPath` names under `--debug`. A link whose target isn't UTF-8 anywhere on the way to one of those files refuses the start. Where `--hardened` sets Node's permission flags itself, the settings file's folder may not hold the auth file, the operator's ceiling or the Redis socket either. Move the file, or the folder, so that neither holds the other.

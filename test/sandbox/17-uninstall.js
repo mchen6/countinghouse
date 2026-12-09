@@ -1,5 +1,5 @@
 // POST /uninstall-module {name, keepData} (part 2 spec, section 7): a module's
-// data and registry entry, never its code; refused while the module is
+// data and its keys, never its code; refused while the module is
 // loaded, restarting or suspended; deletion under the module's lifecycle lock.
 const assert = require('assert');
 const fs = require('fs');
@@ -53,7 +53,7 @@ describe('sandbox 17: POST /uninstall-module', function() {
     assert.strictEqual(fs.existsSync(path.join(store(), 'fs-probe', 'data', 'x')), true);
     const gone = await uninstall({name: 'fs-probe'});
     assert.strictEqual(gone.status, 200, JSON.stringify(gone.body));
-    assert.deepStrictEqual({deleted: gone.body.dataDeleted, registry: gone.body.registryEntryRemoved, kept: gone.body.kept}, {deleted: true, registry: false, kept: []});
+    assert.deepStrictEqual({deleted: gone.body.dataDeleted, kept: gone.body.kept}, {deleted: true, kept: []});
     assert.strictEqual(fs.existsSync(path.join(store(), 'fs-probe')), false);
     assert.strictEqual(fs.existsSync(path.join(PROBE, 'package.json')), true);
   });
@@ -183,64 +183,43 @@ describe('sandbox 17: POST /uninstall-module', function() {
     assert.deepStrictEqual(toolOutput(r), expected, JSON.stringify({un: un.body, r}));
   });
 
-  // Registry mode (no --loadModule): the entry is removed, and reported only
-  // when there was one (plan 4 follow-up; carried to plan 5).
-  it('registry mode: removes the registry entry and says whether there was one', async function() {
-    let sqlite3 = null;
-    try { sqlite3 = require('sqlite3'); } catch (e) { return this.skip(); }
+  // A module this server never loaded: its data directory goes, and a second
+  // uninstall says nothing was deleted.
+  it('a module not loaded: its data directory goes; a second uninstall deletes nothing', async () => {
     base = mkdtemp('uninstall-');
     const modulesDir = path.join(base, 'modules');
     fs.mkdirSync(modulesDir);
-    // the registry is opt-in (--moduleRegistry): this case tests it on purpose
     server = await startServer(PORT, ['--workerThread', '--debug', '--debugKey', KEY, '--moduleSandbox', 'audit',
-      '--modulePath', modulesDir, '--moduleDataPath', store(), '--moduleRegistry']);
-    const db = new sqlite3.Database(path.join(modulesDir, 'countinghouse-modules.db'));
-    await new Promise((resolve, reject) => db.run("CREATE TABLE IF NOT EXISTS module_info(name TEXT PRIMARY KEY, version TEXT, path TEXT, deviceList TEXT)",
-      (e) => (e ? reject(e) : db.run("INSERT INTO module_info(name, version, path, deviceList) VALUES ('ghost-mod', '1.0.0', '/nonexistent', '[]')",
-        (e2) => (e2 ? reject(e2) : resolve())))));
-    await new Promise((resolve) => db.close(resolve));
+      '--modulePath', modulesDir, '--moduleDataPath', store()]);
     // (by hand, as an install before ownership marks left it: adopted by the
     // uninstall, no module's code being in or around it -- A-overlap-rm)
     fs.mkdirSync(path.join(store(), 'ghost-mod', 'data'), {recursive: true});
     const first = await uninstall({name: 'ghost-mod'});
     assert.strictEqual(first.status, 200, JSON.stringify(first.body));
-    assert.deepStrictEqual({removed: first.body.registryEntryRemoved, deleted: first.body.dataDeleted}, {removed: true, deleted: true});
+    assert.strictEqual(first.body.dataDeleted, true, JSON.stringify(first.body));
     const second = await uninstall({name: 'ghost-mod'});
     assert.strictEqual(second.status, 200, JSON.stringify(second.body));
-    assert.deepStrictEqual({removed: second.body.registryEntryRemoved, deleted: second.body.dataDeleted}, {removed: false, deleted: false});
+    assert.strictEqual(second.body.dataDeleted, false, JSON.stringify(second.body));
   });
 
   // (R-store-aside-locked) a local kv.json this process never saw whole: its
   // keys can't be purged, so the uninstall is refused before anything is
-  // removed -- the registry row, the data and the file stay
-  it('registry mode, a corrupt kv.json this runtime never saw whole: refused with MODULE_STORE_CORRUPT (not retryable), the registry row, the data and the file as they were', async function() {
-    let sqlite3 = null;
-    try { sqlite3 = require('sqlite3'); } catch (e) { return this.skip(); }
+  // removed -- the data and the file stay
+  it('a corrupt kv.json this runtime never saw whole: refused with MODULE_STORE_CORRUPT (not retryable), the data and the file as they were', async () => {
     base = mkdtemp('uninstall-');
     const modulesDir = path.join(base, 'modules');
     fs.mkdirSync(modulesDir);
     const kvDir = path.join(base, 'kvstore');
     fs.mkdirSync(kvDir);
     fs.writeFileSync(path.join(kvDir, 'kv.json'), '{"broken": ');
-    const dbFile = path.join(modulesDir, 'countinghouse-modules.db');
-    const db = new sqlite3.Database(dbFile);
-    await new Promise((resolve, reject) => db.run("CREATE TABLE IF NOT EXISTS module_info(name TEXT PRIMARY KEY, version TEXT, path TEXT, deviceList TEXT)",
-      (e) => (e ? reject(e) : db.run("INSERT INTO module_info(name, version, path, deviceList) VALUES ('ghost-mod', '1.0.0', '/nonexistent', '[]')",
-        (e2) => (e2 ? reject(e2) : resolve())))));
-    await new Promise((resolve) => db.close(resolve));
     fs.mkdirSync(path.join(store(), 'ghost-mod', 'data'), {recursive: true});
     server = await startServer(PORT, ['--workerThread', '--debug', '--debugKey', KEY, '--moduleSandbox', 'audit', '--store', 'local', '--storePath', kvDir,
-      '--modulePath', modulesDir, '--moduleDataPath', store(), '--moduleRegistry']);
+      '--modulePath', modulesDir, '--moduleDataPath', store()]);
     const r = await uninstall({name: 'ghost-mod'});
     const {CODES} = require('../../lib/error-catalogue');
     assert.deepStrictEqual([r.status, CODES.MODULE_STORE_CORRUPT.retryable], [500, false], 'not retryable, 500');
     assert.deepStrictEqual(r.body && [r.body.code, r.body.kind, r.body.message], ['MODULE_STORE_CORRUPT', 'operator',
       'The module was not uninstalled: the store file that holds its data is corrupt, and this runtime holds no copy of it, so nothing was removed -- repair the store (the runtime\'s log says how), then uninstall again'], JSON.stringify(r.body));
-    const rows = await new Promise((resolve, reject) => {
-      const d = new sqlite3.Database(dbFile);
-      d.all("SELECT name FROM module_info WHERE name = 'ghost-mod'", (e, got) => d.close(() => (e ? reject(e) : resolve(got))));
-    });
-    assert.strictEqual(rows.length, 1, 'the registry row is still there');
     assert.ok(fs.existsSync(path.join(store(), 'ghost-mod', 'data')), 'the data is still there');
     assert.strictEqual(fs.readFileSync(path.join(kvDir, 'kv.json'), 'utf8'), '{"broken": ');
   });
