@@ -522,6 +522,8 @@ describe('questions 08: a task\'s question, held on the server (M22)', function(
           n += 1;
           const r = answers(n);
           return new Promise((resolve) => setTimeout(resolve, askedMs)).then(() => {
+            // (a write the store refused)
+            if (r instanceof Error) throw r;
             if (r != null && r.asked != null) closed(run.extra.usageCall);
             return r;
           });
@@ -529,7 +531,7 @@ describe('questions 08: a task\'s question, held on the server (M22)', function(
         settled: () => { log.settled += 1; return Promise.resolve(); },
         holdMs
       });
-      return new Promise((resolve) => api.addJob({appKey: 'k', session: SESSION}, Object.assign({name: 'n', taskId: id(), era: 'modern', asks: true, timeout}, attempts != null ? {attempts} : {}), 'd', 's', 'a', {}, (err) => resolve({err, log})));
+      return new Promise((resolve) => api.addJob({appKey: 'k', session: SESSION}, Object.assign({name: 'n', taskId: id(), era: 'modern', asks: true, timeout}, attempts != null ? {attempts} : {}), 'd', 's', 'a', {}, (err, r) => resolve({err, log, r})));
     };
     const until = async (check, ms = 10000) => {
       for (const end = Date.now() + ms; Date.now() < end;) { if (await check()) return true; await new Promise((r) => setTimeout(r, 20)); }
@@ -561,21 +563,34 @@ describe('questions 08: a task\'s question, held on the server (M22)', function(
       } finally { done(api); }
     });
     if (label === 'BullMQ') {
-      it(`${label}: a question's mark the store refuses to write fails the run with the catalogue's text; each call closed once`, async () => {
+      it(`${label}: a question's mark the store refuses to write fails the run with the catalogue's text, the store's own logged once; each call closed once`, async () => {
         const {Job} = require('bullmq');
         const updateData = Job.prototype.updateData;
-        const said = `ERR refused ${require('crypto').randomBytes(8).toString('hex')}`;
+        const hex = require('crypto').randomBytes(8).toString('hex');
+        const said = `ERR refused ${hex}`;
         let refused = 0;
         Job.prototype.updateData = function() { refused += 1; return Promise.reject(new Error(said)); };
+        const LOG = require('../../lib/logger');
+        const logE = LOG.E;
+        const logged = [];
         const api = getApi();
         try {
-          const {err, log} = await harness(api, {timeout: 5000, answers: () => ({rerun: true})});
+          LOG.E = (m) => { logged.push(String(m && m.message != null ? m.message : m)); };
+          const {err, log, r} = await harness(api, {timeout: 5000, answers: () => ({rerun: true})});
           assert.ifError(err);
           assert.ok(await until(() => log.completed.length === 1), JSON.stringify(log));
           assert.ok(refused >= 1, 'the store was asked');
           assert.deepStrictEqual([log.passes, log.completed[0][1]], [1, 'TASK_STATE_UNAVAILABLE'], JSON.stringify(log));
           exactlyOnce(log);
+          // (its record holds the catalogue's text, never the store's)
+          let job = null;
+          assert.ok(await until(async () => { job = await api.jobQueue.getJob(r.id); return job != null && job.failedReason != null; }), 'the run was failed');
+          assert.ok(!String(job.failedReason).includes(hex) && !JSON.stringify(job.stacktrace).includes(hex), 'the record holds none of the store\'s text');
+          const lines = logged.filter((m) => m.includes(hex));
+          assert.strictEqual(lines.length, 1, JSON.stringify(logged));
+          assert.ok(/^job store call failed \(updateData\): /.test(lines[0]), lines[0]);
         } finally {
+          LOG.E = logE;
           Job.prototype.updateData = updateData;
           done(api);
         }
@@ -781,6 +796,31 @@ describe('questions 08: a task\'s question, held on the server (M22)', function(
           assert.deepStrictEqual([log.started, log.cancelled, log.passes, log.ended], [[1], [1], 1, []], JSON.stringify(log));
           exactlyOnce(log);
         } finally { done(api); }
+      });
+      it(`${label}: a stop while the question is written, whose write the store then refuses: the store's own text logged once`, async () => {
+        const hex = require('crypto').randomBytes(8).toString('hex');
+        const refused = require('../../lib/job-control-common').stateRefused('task state put', new Error(`ERR refused ${hex}`));
+        const LOG = require('../../lib/logger');
+        const logE = LOG.E;
+        const logged = [];
+        const api = getApi();
+        try {
+          LOG.E = (m) => { logged.push(String(m && m.message != null ? m.message : m)); };
+          const {err, log} = await harness(api, {timeout: 5000, askedMs: 500, answers: () => refused});
+          assert.ifError(err);
+          assert.ok(await until(() => log.passes === 1), JSON.stringify(log));
+          await new Promise((r) => setTimeout(r, 250));
+          api.close();
+          await new Promise((r) => setTimeout(r, 700));
+          assert.deepStrictEqual([log.started, log.cancelled, log.passes], [[1], [1], 1], JSON.stringify(log));
+          const lines = logged.filter((m) => m.includes(hex));
+          assert.strictEqual(lines.length, 1, JSON.stringify(logged));
+          assert.ok(/^job store call failed \(task state put\): /.test(lines[0]), lines[0]);
+          assert.ok(!logged.some((m) => m.startsWith('TASK_STATE_UNAVAILABLE')), JSON.stringify(logged));
+        } finally {
+          LOG.E = logE;
+          done(api);
+        }
       });
       it(`${label}: a stop between two passes closes no call again`, async () => {
         const api = getApi();

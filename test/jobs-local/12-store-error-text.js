@@ -19,17 +19,22 @@ describe('jobs-local 12: a job call the store refuses is answered with the runti
   const said = () => `ERR the store refused it (${user} ${password})`;
   let saved = null;
   let logE = null;
+  let logI = null;
   let logged = [];
+  let infos = [];
   before(() => {
     saved = {workerThread: options.workerThread, redisUrl: options.redisUrl};
     options.workerThread = true;
     options.redisUrl = `redis://${user}:${password}@127.0.0.1:1`;
     logE = LOG.E;
+    logI = LOG.I;
     LOG.E = (m) => { logged.push(String(m != null && m.message != null ? m.message : m)); };
+    LOG.I = (m) => { infos.push(String(m != null && m.message != null ? m.message : m)); };
   });
-  beforeEach(() => { logged = []; });
+  beforeEach(() => { logged = []; infos = []; });
   after(() => {
     LOG.E = logE;
+    LOG.I = logI;
     options.workerThread = saved.workerThread;
     options.redisUrl = saved.redisUrl;
   });
@@ -128,11 +133,59 @@ describe('jobs-local 12: a job call the store refuses is answered with the runti
     assert.deepStrictEqual(logged, []);
   });
 
-  it('a repeating add whose cron pattern can\'t be read is the caller\'s to fix: the store is never asked', async () => {
+  // (both runners: BullMQ's, over the stub queue, and the local one)
+  const local = () => {
+    const r = require('../../lib/job-control-local').createRunner({jobTimeoutMs: 0});
+    r.authorizeRun = require('../helpers/identity-scope').authorizedRun;
+    return r;
+  };
+  it('a repeating add whose cron pattern this runtime can\'t schedule is the caller\'s to fix, in both runners: the store is never asked, and no part of it is said', async () => {
+    const CRON = 'repeat.cron is not a cron pattern this runtime can schedule';
+    // (a field out of range, an H field read anew at each parse, a date that
+    // never comes, none at all)
+    for (const cron of ['61 * * * *', 'H * * * *', 'H(0-29) 3 * * *', '0 0 31 2,4 *', '', '   ']) {
+      const q = queue();
+      const bull = await errOf((cb) => runner(q).addJob({appKey: 'mine-key'}, {name: 'n', repeat: {cron}}, 'd', 's', 'a', {}, cb));
+      const mine = local();
+      const own = await errOf((cb) => mine.addJob({appKey: 'mine-key'}, {name: 'n', repeat: {cron}}, 'd', 's', 'a', {}, cb));
+      mine.close();
+      for (const err of [bull, own]) {
+        assert.ok(err != null && err.code === 'JOB_OPTS_INVALID' && err.message === `${textOf('JOB_OPTS_INVALID')}: ${CRON}`, `${JSON.stringify(cron)}: answered ${err != null ? err.message : err}`);
+      }
+      assert.strictEqual(q.called.upsertJobScheduler, undefined, 'the store was not asked');
+    }
+    // (one it can: the store is asked)
     const q = queue();
-    const err = await errOf((cb) => runner(q).addJob({appKey: 'mine-key'}, {name: 'n', repeat: {cron: '61 * * * *'}}, 'd', 's', 'a', {}, cb));
-    assert.ok(err != null && err.code === 'JOB_OPTS_INVALID' && /repeat\.cron is not a cron pattern: /.test(err.message), `answered ${err != null ? err.message : err}`);
+    refusedAs(await errOf((cb) => runner(q).addJob({appKey: 'mine-key'}, {name: 'n', repeat: {cron: '0 * * * *'}}, 'd', 's', 'a', {}, cb)), 'ADD_JOB_ERROR', 'upsertJobScheduler');
+  });
+
+  it('a repeating add whose limit is given as null is the caller\'s to fix, in both runners', async () => {
+    const q = queue();
+    const opts = {name: 'n', repeat: {every: 60000, limit: null}};
+    const bull = await errOf((cb) => runner(q).addJob({appKey: 'mine-key'}, opts, 'd', 's', 'a', {}, cb));
+    const mine = local();
+    const own = await errOf((cb) => mine.addJob({appKey: 'mine-key'}, opts, 'd', 's', 'a', {}, cb));
+    mine.close();
+    for (const err of [bull, own]) {
+      assert.ok(err != null && err.code === 'JOB_OPTS_INVALID' && /repeat\.limit must be a whole number/.test(err.message), `answered ${err != null ? err.message : err}`);
+    }
     assert.strictEqual(q.called.upsertJobScheduler, undefined, 'the store was not asked');
+  });
+
+  it('a task run again whose job the store refuses to read is not run, and its log line is cut', async () => {
+    const q = queue();
+    assert.strictEqual(await runner(q).rerunTask('t1'), false);
+    assert.strictEqual(q.called.getJob, 1, 'the store was asked');
+    const line = infos.find((m) => m.startsWith('task t1: not run again ('));
+    assert.ok(line != null && /the store refused it/.test(line), JSON.stringify(infos.map((m) => m.split(password).join('<pw>').split(user).join('<user>'))));
+    assert.ok(infos.every((m) => !m.includes(password.slice(0, 6)) && !m.includes(user)), 'neither the user nor the password is logged');
+  });
+
+  it('a cancelled task\'s tombstone the store refuses to write: its log line is cut', () => {
+    require('../../lib/mcp/gateway').tombstoneRefusedFor(new Error(said()));
+    assert.strictEqual(logged.length, 1, 'logged');
+    assert.ok(/^task tombstone not written: .*the store refused it/.test(logged[0]), logged[0].split(password).join('<pw>').split(user).join('<user>'));
+    assert.ok(logged.every((m) => !m.includes(password.slice(0, 6)) && !m.includes(user)), 'neither the user nor the password is logged');
   });
 
   it('a run\'s read or write of its task\'s state: its record is the catalogue\'s text, coded, and logged once where it fails a run', () => {
@@ -148,5 +201,36 @@ describe('jobs-local 12: a job call the store refuses is answered with the runti
     assert.strictEqual(logged.length, 1, 'logged once');
     assert.ok(logged[0].startsWith('job store call failed (task state read): ') && /the store refused it/.test(logged[0]));
     assert.ok(logged.every((m) => !m.includes(password.slice(0, 6)) && !m.includes(user)), 'neither the user nor the password is logged');
+  });
+
+  it('a run failed by its task\'s state the store refused: its record is the catalogue\'s text, and the store\'s is logged once, cut', async () => {
+    const {stateRefused, INTERNAL} = require('../../lib/job-control-common');
+    const mine = local();
+    try {
+      let invoked = 0;
+      mine.initJobProcess({recordCall: (k, t, c, cb) => { if (cb) cb(null); },
+        invokeJobs: (deviceID, serviceID, actionName, input, jobID, callback) => { invoked += 1; setImmediate(callback, null, {ok: 1}); }});
+      // (its task's state read before the run, as a 2026-07-28 task's is: refused)
+      mine.setAskHooks({before: () => Promise.reject(stateRefused('task state read', new Error(said()))),
+        asked: () => Promise.resolve(null), settled: () => Promise.resolve(), holdMs: () => 60000});
+      const added = await new Promise((resolve) => mine.addJob(INTERNAL, {name: 'n', era: 'modern', asks: true}, 'd', 's', 'a', {}, (err, r) => resolve({err, r})));
+      assert.ifError(added.err);
+      let record = null;
+      for (const end = Date.now() + 5000; Date.now() < end; await new Promise((r) => setTimeout(r, 20))) {
+        record = await new Promise((resolve) => mine.getJob(INTERNAL, added.r.id, (err, r) => resolve(r)));
+        if (record != null && record.state === 'failed') break;
+      }
+      assert.ok(record != null && record.state === 'failed', `the run failed: ${record != null ? record.state : record}`);
+      assert.strictEqual(invoked, 0, 'nothing ran');
+      const kept = JSON.stringify(record);
+      assert.ok(kept.includes('TASK_STATE_UNAVAILABLE') && !kept.includes(password.slice(0, 6)) && !kept.includes(user) && !/the store refused it/.test(kept), 'the record holds the code, none of the store\'s text');
+      const lines = logged.filter((m) => /the store refused it/.test(m));
+      assert.strictEqual(lines.length, 1, JSON.stringify(logged.map((m) => m.split(password).join('<pw>').split(user).join('<user>'))));
+      assert.ok(lines[0].startsWith('job store call failed (task state read): '), 'labelled with its call');
+      assert.ok(!logged.some((m) => m.startsWith('TASK_STATE_UNAVAILABLE')), 'no line of the catalogue\'s text');
+      assert.ok(logged.every((m) => !m.includes(password.slice(0, 6)) && !m.includes(user)), 'neither the user nor the password is logged');
+    } finally {
+      mine.close();
+    }
   });
 });
