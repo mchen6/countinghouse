@@ -334,10 +334,15 @@ of the module's folders, and counts as outside anywhere else. Any other
 target counts as outside there too: a `\`-rooted, UNC or device path; a
 drive with no `\` after it; a `/` or an empty name anywhere; a `.` or `..`
 in an absolute path; a `..` past the drive's root; a target that climbs out
-of the link's volume; and a name with a `:` or one Windows trims or reads as
-a device. The absolute-target rule holds only where a folder on the way
-isn't there yet. Where the folder that holds the path's last name is there,
-the names out there are the system's to resolve.
+of the link's volume (each folder it climbs through is asked for its volume;
+see Volumes that report the same device id, below, for volumes the system
+can't tell apart); a name below the folder it lands in that may be a short
+(8.3) name, with `~` and a digit; a name with a `:` or one Windows trims or
+reads as a device; and any target of a link on a network share, whether
+reached by a mapped drive letter or a `\\server\share` path. The
+absolute-target rule holds only where a folder on the way isn't there yet.
+Where the folder that holds the path's last name is there, the names out
+there are the system's to resolve.
 
 A folder the operator declared that is later swapped for a link is out of
 place, and every path under it is refused. A declared folder or file whose declared path leads elsewhere than
