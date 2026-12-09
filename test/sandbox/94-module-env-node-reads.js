@@ -122,6 +122,17 @@ describe('sandbox 94: the variables Node reads at a thread start are never hande
     }
 
     for (const mode of MODES) {
+      it(`${mode}: a declared NODE_OPTIONS the policy does not approve is noted at the load too`, async () => {
+        // (an entry that lists only the other name)
+        const w = world({env: {SB94_KEPT: 'yes'}});
+        server = await startServer(PORT, ['--moduleSandbox', mode].concat(w.args), {cwd: w.home});
+        const got = looked(await mcpCall(PORT, KEY, TOOL, {}));
+        assert.ok(got != null && got.kept === 'yes' && got.nodeOptions === null, `the module answered: ${JSON.stringify(got)}`);
+        assert.ok(/module sandbox: node-reads: env NODE_OPTIONS denied/.test(server.output), 'the load notes it');
+      });
+    }
+
+    for (const mode of MODES) {
       it(`${mode}: the server's own NODE_OPTIONS is not given to a module that declares the name`, async () => {
         // (enforce: the policy approves the names and sets no value)
         const w = world(mode === 'enforce' ? {approve: 'as-declared'} : null);

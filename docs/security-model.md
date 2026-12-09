@@ -2589,10 +2589,12 @@ and the short list of what the in-process sandbox cannot give.
   from that call can land in the new worker's fresh `/tmp`, or leave the
   quota count a little off.
 - **The worker's environment holds only approved variables** (in `audit`
-  and `enforce`). That includes no `NODE_PATH`, so a module cannot reach
-  countinghouse's `lib/` by bare name. Under `enforce` `/proc/self/environ`
-  is outside the namespace too; under `audit` and `off` a module can still
-  read the process's whole environment there, unless `--hardened` is on.
+  and `enforce`), and never one whose name starts with `NODE_` (other than
+  `NODE_ENV`) or `COUNTINGHOUSE_`, approved or not. That includes no
+  `NODE_PATH`, so a module cannot reach countinghouse's `lib/` by bare name.
+  Under `enforce` `/proc/self/environ` is outside the namespace too; under
+  `audit` and `off` a module can still read the process's whole environment
+  there, unless `--hardened` is on.
 - **HTTP proxies are not supported in this release.** A remote MCP server
   is reached with the runtime's own agent, which reads no proxy variable
   (`lib/remote/fetch.js`). Under `enforce` the lockdown sets `proxy: null`
