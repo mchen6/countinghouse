@@ -803,11 +803,11 @@ describe('questions 08: a task\'s question, held on the server (M22)', function(
         const LOG = require('../../lib/logger');
         const logE = LOG.E;
         const logged = [];
+        let release;
+        const askedGate = new Promise((r) => { release = r; });
         const api = getApi();
         try {
           LOG.E = (m) => { logged.push(String(m && m.message != null ? m.message : m)); };
-          let release;
-          const askedGate = new Promise((r) => { release = r; });
           let asking = false;
           const {err, log} = await harness(api, {timeout: 5000, askedGate, answers: () => { asking = true; return refused; }});
           assert.ifError(err);
@@ -821,6 +821,7 @@ describe('questions 08: a task\'s question, held on the server (M22)', function(
           assert.ok(/^job store call failed \(task state put\): /.test(lines[0]), lines[0]);
           assert.ok(!logged.some((m) => m.startsWith('TASK_STATE_UNAVAILABLE')), JSON.stringify(logged));
         } finally {
+          release();
           LOG.E = logE;
           done(api);
         }
