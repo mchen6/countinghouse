@@ -25,7 +25,7 @@ const vjoin = (...parts) => path.posix.join(...parts);
 // (a link read or a look refused by the test: the stubs are the file's,
 // installed and restored in its hooks; a test only says which paths they
 // refuse, or that file ids are none, cleared after it)
-const refuse = {readlink: null, readlinkTo: null, lstat: null, ids: false, realpath: null, realpathTo: null, stat: null, fold: null, code: 'EACCES'};
+const refuse = {readlink: null, readlinkTo: null, lstat: null, ids: false, realpath: null, realpathTo: null, stat: null, fold: null, ino: null, code: 'EACCES'};
 // (refuse.fold: a volume that folds names, emulated -- the path a name in
 // another case is looked at by, or null)
 const folded = (p) => {
@@ -91,7 +91,10 @@ describe('fs-broker 48: a read-only root inside a writable root is pinned there'
     };
     fsp.lstat = async(p, ...rest) => {
       if (refuse.lstat != null && refuse.lstat(String(p))) throw Object.assign(new Error(`refused by the test: ${p}`), {code: refuse.code});
-      return real.lstat.call(fsp, folded(p), ...rest);
+      const st = await real.lstat.call(fsp, folded(p), ...rest);
+      // (refuse.ino: the file id a path's bigint stat gives instead, or null)
+      const ino = refuse.ino != null && rest[0] != null && rest[0].bigint === true ? refuse.ino(String(p)) : null;
+      return ino != null ? Object.assign(Object.create(Object.getPrototypeOf(st)), st, {ino}) : st;
     };
   });
   afterEach(() => {
@@ -103,6 +106,7 @@ describe('fs-broker 48: a read-only root inside a writable root is pinned there'
     refuse.realpathTo = null;
     refuse.stat = null;
     refuse.fold = null;
+    refuse.ino = null;
     refuse.code = 'EACCES';
     reached.length = 0;
   });
@@ -887,6 +891,143 @@ describe('fs-broker 48: a read-only root inside a writable root is pinned there'
           refuse.realpathTo = null;
           assert.deepStrictEqual(ns.refusedAtStart, [{path: declared,
             reason: `is inside ${t.V}, which the module can write, and its path can't be checked`}]);
+        } finally { await t.done(); }
+      });
+
+      // (the same where the two folders' file ids can't tell them apart: 0,
+      // or all ones, as a bigint stat reads an id of -1; then by their paths)
+      for (const [ino, ids] of [[0n, '0'], [-1n, 'all ones']]) {
+        it(`an inner root whose walk ends elsewhere than its real path, both giving file id ${ids}, is refused`, async function() {
+          if (WIN) return this.skip(); // (a realpath answered by a stub)
+          const t = await setup(this, mode, [], (W) => {
+            fs.mkdirSync(path.join(W, 'x', 'vendor'), {recursive: true});
+            fs.mkdirSync(path.join(W, 'other'));
+            fs.symlinkSync('x', path.join(W, 'ln'));
+          });
+          if (t == null) return;
+          try {
+            const declared = path.join(t.W, 'ln', 'vendor');
+            const alike = [path.join(t.W, 'x', 'vendor'), path.join(t.W, 'other')];
+            refuse.realpathTo = (p) => (p === declared ? path.join(t.W, 'other') : null);
+            const asked = new Set();
+            refuse.ino = (p) => (alike.includes(p) ? (asked.add(p), ino) : null);
+            const ns = createNamespace({moduleRoot: t.dirs.app, dataDir: t.dirs.data, tmpDir: t.dirs.tmp, mode,
+              declared: [{path: t.V, access: 'rw'}, {path: declared, access: 'r'}], protectedPaths: []});
+            await ns.prepare();
+            refuse.realpathTo = null;
+            refuse.ino = null;
+            assert.deepStrictEqual(ns.refusedAtStart, [{path: declared,
+              reason: `is inside ${t.V}, which the module can write, and its path can't be checked`}]);
+            assert.deepStrictEqual([...asked].sort(), [...alike].sort(), 'both folders\' ids read as given');
+          } finally { await t.done(); }
+        });
+      }
+
+      // (a writable root whose walk ends elsewhere than the system's look
+      // found it holds nothing; where the two folders' file ids can't tell
+      // them apart, by their paths)
+      for (const [ino, ids] of [[null, 'their own'], [0n, '0'], [-1n, 'all ones']]) {
+        it(`a writable root whose walk ends elsewhere than its real path, both giving file id ${ids}, holds nothing`, async function() {
+          if (WIN) return this.skip(); // (a realpath answered by a stub)
+          // (declared through an operator's link, W itself not declared)
+          const t = await setup(this, mode, [], (W) => {
+            fs.mkdirSync(path.join(W, 'x', 'w'), {recursive: true});
+            fs.mkdirSync(path.join(W, 'other'));
+            fs.symlinkSync('x', path.join(W, 'ln'));
+          });
+          if (t == null) return;
+          try {
+            const declared = path.join(t.W, 'ln', 'w');
+            const alike = [path.join(t.W, 'x', 'w'), path.join(t.W, 'other')];
+            refuse.realpathTo = (p) => (p === declared ? path.join(t.W, 'other') : null);
+            const asked = new Set();
+            refuse.ino = (p) => (ino != null && alike.includes(p) ? (asked.add(p), ino) : null);
+            const ns = createNamespace({moduleRoot: t.dirs.app, dataDir: t.dirs.data, tmpDir: t.dirs.tmp, mode,
+              declared: [{path: declared, access: 'rw'}], protectedPaths: []});
+            await ns.prepare();
+            refuse.realpathTo = null;
+            refuse.ino = null;
+            const r = ns.roots.find((x) => x.host === declared);
+            assert.strictEqual(r.closed, true, JSON.stringify({real: r.real, written: r.written, closed: r.closed}));
+            assert.deepStrictEqual([...asked].sort(), ino == null ? [] : [...alike].sort(), 'both folders\' ids read as given');
+          } finally { await t.done(); }
+        });
+      }
+
+      // (a walk that ends at the root's real path, the two stats of it there
+      // giving one a known file id and the other not -- 0, or all ones: two
+      // files, as the broker takes them, never the same by that path. The
+      // two are the only stats of that path made together, so a first start
+      // finds them; then only one of them is changed. With both known or both
+      // not, the same: by its id, or by its path)
+      const startCounted = async(t, declared, at) => {
+        const lstat = fsp.lstat;
+        let pair = null;
+        const start = async(idAt) => {
+          let entered = 0;
+          let inFlight = 0;
+          const together = [];
+          // (each stat of that path by the order it was made in, and its id
+          // changed by that same number)
+          fsp.lstat = async(p, ...rest) => {
+            if (String(p) !== at || rest[0] == null || rest[0].bigint !== true) return lstat.call(fsp, p, ...rest);
+            const k = ++entered;
+            if (inFlight > 0) together.push(k);
+            inFlight++;
+            let st = null;
+            try { st = await lstat.call(fsp, p, ...rest); } finally { inFlight--; }
+            const ino = idAt(k);
+            return ino != null ? Object.assign(Object.create(Object.getPrototypeOf(st)), st, {ino}) : st;
+          };
+          try {
+            const ns = createNamespace({moduleRoot: t.dirs.app, dataDir: t.dirs.data, tmpDir: t.dirs.tmp, mode, declared, protectedPaths: []});
+            await ns.prepare();
+            return {ns, together, n: entered};
+          } finally {
+            fsp.lstat = lstat;
+          }
+        };
+        const first = await start(() => null);
+        assert.strictEqual(first.together.length, 1, `one pair of stats of ${at} made together: ${first.together}`);
+        pair = first.together[0];
+        const starts = [];
+        for (const none of [0n, -1n]) {
+          for (const [row, idAt] of [['known both', () => null], ['unknown both', () => none],
+            ['the first of the two unknown', (i) => (i === pair - 1 ? none : null)], ['the second of the two unknown', (i) => (i === pair ? none : null)]]) {
+            const got = await start(idAt);
+            // (the same pair, both made; a root closed there isn't walked
+            // again for its held names, so fewer may follow)
+            assert.deepStrictEqual([got.together, got.n >= pair], [[pair], true], `${row}: the same pair of stats as the first start`);
+            starts.push([`${none} ${row}`, got.ns]);
+          }
+        }
+        return starts;
+      };
+
+      it('a writable root whose walk ends at its real path, one stat there giving a known file id and the other 0 or all ones, holds nothing', async function() {
+        if (WIN) return this.skip(); // (paths as the start stats them)
+        const t = await setup(this, mode, [], (W) => { fs.mkdirSync(path.join(W, 'x', 'w'), {recursive: true}); });
+        if (t == null) return;
+        try {
+          const declared = path.join(t.W, 'x', 'w');
+          const starts = await startCounted(t, [{path: declared, access: 'rw'}], declared);
+          const rows = starts.map(([row, ns]) => [row, ns.roots.find((x) => x.host === declared).closed === true]);
+          assert.deepStrictEqual(rows, [['0 known both', false], ['0 unknown both', false], ['0 the first of the two unknown', true], ['0 the second of the two unknown', true],
+            ['-1 known both', false], ['-1 unknown both', false], ['-1 the first of the two unknown', true], ['-1 the second of the two unknown', true]]);
+        } finally { await t.done(); }
+      });
+
+      it('an inner root whose walk ends at its real path, one stat there giving a known file id and the other 0 or all ones, is refused', async function() {
+        if (WIN) return this.skip(); // (paths as the start stats them)
+        const t = await setup(this, mode, [], (W) => { fs.mkdirSync(path.join(W, 'x', 'vendor'), {recursive: true}); });
+        if (t == null) return;
+        try {
+          const declared = path.join(t.W, 'x', 'vendor');
+          const starts = await startCounted(t, [{path: t.V, access: 'rw'}, {path: declared, access: 'r'}], declared);
+          const refused = [{path: declared, reason: `is inside ${t.V}, which the module can write, and its path can't be checked`}];
+          const rows = starts.map(([row, ns]) => [row, ns.refusedAtStart.length === 0 ? 'started' : JSON.stringify(ns.refusedAtStart) === JSON.stringify(refused) ? 'refused' : JSON.stringify(ns.refusedAtStart)]);
+          assert.deepStrictEqual(rows, [['0 known both', 'started'], ['0 unknown both', 'started'], ['0 the first of the two unknown', 'refused'], ['0 the second of the two unknown', 'refused'],
+            ['-1 known both', 'started'], ['-1 unknown both', 'started'], ['-1 the first of the two unknown', 'refused'], ['-1 the second of the two unknown', 'refused']]);
         } finally { await t.done(); }
       });
 

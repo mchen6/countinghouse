@@ -533,6 +533,28 @@ describe('sandbox 18: --hardened grant probe', function() {
       assert.ok(String(r.refusal).startsWith(`--hardened: the settings file's folder, ${conf}, holds a file with more than one name whose identity can't be read, ${conf}${path.sep}`), r.refusal);
     });
 
+    // (two files in the folder, each with a name outside it, both giving
+    // the file id 0, or all ones, as a bigint stat reads an id of -1: where
+    // their other names are can't be told)
+    it('the settings folder\'s files, where the file ids are all ones: the start is refused, as where they are 0', () => {
+      const {options, install} = layout();
+      const conf = fs.realpathSync.native(path.join(base, 'conf'));
+      for (const f of ['a', 'b']) {
+        fs.writeFileSync(path.join(base, `out-${f}`), '');
+        fs.linkSync(path.join(base, `out-${f}`), path.join(conf, f));
+      }
+      const inConf = (p) => path.dirname(path.resolve(p)) === conf;
+      for (const ino of [0n, -1n]) {
+        const ids = Object.assign({}, fs, {
+          lstatSync: (p, o) => { const st = fs.lstatSync(p, o); return inConf(p) && st.isFile() ? Object.assign(Object.create(Object.getPrototypeOf(st)), st, {ino}) : st; }
+        });
+        const r = hardened.settingsFolder(Object.assign({}, options, {settingsFile: path.join(conf, 's.json')}), install, base, fs.realpathSync.native,
+          {homedirs: () => [path.join(base, 'no-home')], fsOps: ids});
+        assert.strictEqual(r.dir, null, JSON.stringify(r));
+        assert.ok(String(r.refusal).startsWith(`--hardened: the settings file's folder, ${conf}, holds a file with more than one name whose identity can't be read, ${conf}${path.sep}`), `ids ${ino}: ${r.refusal}`);
+      }
+    });
+
     // (what the start's walk for links leans on afterwards: Node's permission
     // model, under the relaunch's flags, refuses the server a symbolic link
     // to a target outside its grant and a hard link to a file it may only
@@ -572,6 +594,23 @@ describe('sandbox 18: --hardened grant probe', function() {
       const r = hardened.settingsFolder(Object.assign({}, options, {store: 'local', storePath: store, settingsFile: path.join(conf, 's.json')}), install, base, fs.realpathSync.native,
         {homedirs: () => [path.join(base, 'no-home')], fsOps: noInode});
       assert.deepStrictEqual(r, granted(conf));
+    });
+
+    // (an id of all ones, -1n as a bigint stat reads -1, is a key like any
+    // other: every folder giving it compares alike, and equal keys refuse)
+    it('a file system whose every folder gives the file id all ones takes the settings folder for the installation: the start is refused', () => {
+      const {options, install} = layout();
+      const conf = fs.realpathSync.native(path.join(base, 'conf'));
+      const store = path.join(base, 'store');
+      fs.mkdirSync(store, {recursive: true});
+      const allOnes = Object.assign({}, fs, {
+        statSync: (p, o) => Object.assign(Object.create(fs.Stats.prototype), fs.statSync(p, o), {dev: 7n, ino: -1n}),
+        lstatSync: (p, o) => { const st = fs.lstatSync(p, o); return Object.assign(Object.create(Object.getPrototypeOf(st)), st, {dev: 7n, ino: -1n}); }
+      });
+      const r = hardened.settingsFolder(Object.assign({}, options, {store: 'local', storePath: store, settingsFile: path.join(conf, 's.json')}), install, base, fs.realpathSync.native,
+        {homedirs: () => [path.join(base, 'no-home')], fsOps: allOnes});
+      assert.strictEqual(r.dir, null, JSON.stringify(r));
+      assert.ok(String(r.refusal).startsWith(`--hardened: the settings file's folder, ${conf}, is the countinghouse installation;`), r.refusal);
     });
 
     it('a folder above it that can\'t be examined refuses the start, naming that folder', () => {
@@ -1120,6 +1159,33 @@ describe('sandbox 18: --hardened grant probe', function() {
       });
       const said = hardened.readOnlyInWriteFolders(Object.assign({}, options, {modulePolicy: path.join(conf, 'policy.json')}), base, {ceiling: null, fsOps: elsewhere});
       assert.strictEqual(said, `the real path of --modulePolicy (${path.join(other, 'policy.json')}) cannot be read (the way to it, walked name by name, doesn't end at it), so it can't be checked against the folders modules write in: the start is refused`);
+    });
+
+    // (the same with the config's folder and the other on one volume of
+    // their own, both giving the file id 0, or all ones, as a bigint stat
+    // reads an id of -1: the walk's end is told from the config by name)
+    it('a read-only config the kernel reads, where the file ids are all ones: the start is refused, as where they are 0', () => {
+      const {options} = layout();
+      const conf = path.join(base, 'conf');
+      fs.writeFileSync(path.join(conf, 'policy.json'), '{}');
+      for (const ino of [0n, -1n]) {
+        const other = path.join(base, `other-${ino === 0n ? 'zero' : 'ones'}`);
+        fs.mkdirSync(other);
+        fs.writeFileSync(path.join(other, 'policy.json'), '{}');
+        const under = (p, d) => path.resolve(p) === d || path.resolve(p).startsWith(d + path.sep);
+        const mine = (p) => [conf, other].some((d) => under(p, d));
+        const asked = [];
+        const alike = (p, st) => (mine(p) && st != null && typeof(st.ino) === 'bigint' ? (asked.push(p), Object.assign(Object.create(Object.getPrototypeOf(st)), st, {dev: 7n, ino})) : st);
+        const elsewhere = Object.assign({}, fs, {
+          statSync: (p, o) => alike(p, fs.statSync(p, o)),
+          lstatSync: (p, o) => (path.resolve(p) === conf ? Object.assign(Object.create(fs.Stats.prototype), {isSymbolicLink: () => true}) : alike(p, fs.lstatSync(p, o))),
+          readlinkSync: (p, o) => (path.resolve(p) === conf ? (o != null && o.encoding === 'buffer' ? Buffer.from(path.basename(other)) : path.basename(other)) : fs.readlinkSync(p, o))
+        });
+        const said = hardened.readOnlyInWriteFolders(Object.assign({}, options, {modulePolicy: path.join(conf, 'policy.json')}), base, {ceiling: null, fsOps: elsewhere});
+        assert.strictEqual(said, `the real path of --modulePolicy (${path.join(other, 'policy.json')}) cannot be read (the way to it, walked name by name, doesn't end at it), so it can't be checked against the folders modules write in: the start is refused`, `ids ${ino}`);
+        // (the way's end and the config both read with that id)
+        assert.ok([conf, other].every((d) => asked.some((p) => under(p, d))), `ids ${ino}: ${asked.join(', ')}`);
+      }
     });
 
     it('a read-only config whose walk ends at a name the kernel can\'t read can\'t be read: the start is refused, naming that name', () => {

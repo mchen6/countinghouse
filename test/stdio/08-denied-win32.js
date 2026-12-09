@@ -112,6 +112,24 @@ describe('stdio 08: the always-denied set on Windows, and sticky identities (iss
       assert.strictEqual(await d.matches('C:\\other', {dev: 9n, ino: 44n, birthtimeMs: 1}), false, 'a zero-birthtime id, no longer current');
     });
 
+    // An id of all ones (-1n, as a bigint stat reads -1) is kept like any
+    // other: a later file with that dev and id, and that birthtime, is
+    // refused too -- equal keys refuse, which only refuses more.
+    it('an identity whose id is all ones is kept: a later file with that id and birthtime is refused', async () => {
+      const files = {'C:\\ch\\settings.json': {dev: 9n, ino: -1n, birthtimeMs: 5n}};
+      const fake = {realpath: async(p) => p, stat: async(p) => {
+        if (!files[p]) throw new Error('ENOENT');
+        return files[p];
+      }};
+      fake.lstat = fake.stat;
+      const d = new DeniedSet(Object.keys(files), {platform: 'win32', hostFs: fake});
+      assert.strictEqual(await d.matches('C:\\other', {dev: 9n, ino: -1n, birthtimeMs: 5}), true, 'current');
+      assert.deepStrictEqual(Array.from(d.sticky.keys()), ['C:\\ch\\settings.json']);
+      delete files['C:\\ch\\settings.json'];
+      d.at = 0;
+      assert.strictEqual(await d.matches('C:\\later', {dev: 9n, ino: -1n, birthtimeMs: 5}), true, 'kept');
+    });
+
     // A refresh that throws (a stat with no ino, say) fails the call that
     // waited on it, and the next refresh runs again.
     it('a refresh that throws is not kept: the next one runs', async () => {
