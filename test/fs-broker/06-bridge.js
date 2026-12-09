@@ -147,6 +147,30 @@ describe('fs-broker 06: the bridge', function() {
     } finally { await h.done(); }
   });
 
+  it('an answer that can\'t be sent is answered as an i/o error', async () => {
+    const h = await harness();
+    const handle = h.broker.handle.bind(h.broker);
+    h.broker.handle = (op, args, signal) => {
+      if (op === 'stat') return Promise.resolve({f: () => {}});
+      if (op === 'lstat') return Promise.reject(Object.assign(new Error(`broke at ${h.base}`), {code: 'EIO', path: h.base}));
+      return handle(op, args, signal);
+    };
+    try {
+      const m = await h.run(`
+        const one = (op) => client.async(op, ['/data']).then(() => null, (e) => ({code: e.code, syscall: e.syscall, message: e.message, path: e.path}));
+        return {stat: await one('stat'), lstat: await one('lstat')};`);
+      assert.ok(m.ok, JSON.stringify(m));
+      for (const op of ['stat', 'lstat']) {
+        const got = m.r[op];
+        assert.ok(got != null, op);
+        assert.strictEqual(got.code, 'EIO', op);
+        assert.strictEqual(got.syscall, 'call', op);
+        assert.strictEqual(got.path, undefined, op);
+        assert.ok(!got.message.includes(h.base), got.message);
+      }
+    } finally { await h.done(); }
+  });
+
   it('an error made for an operation that is not text names the call by a fixed word', () => {
     const {nodeError} = require('../../lib/fs-broker/errors');
     for (const op of [{toString: null}, 7, ['stat', 'x']]) {
