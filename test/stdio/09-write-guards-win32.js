@@ -123,16 +123,20 @@ describe('stdio 09: the write guards with the host\'s path rules (issue #40, rou
   // volume here, whose folders fold a name as it likes
   describe('every host: a protected place by another spelling of its names', () => {
     const LINUX = {platform: 'linux'};
+    // (a host where no name is there, for the rows read by their text
+    // alone: no lookup reaches the machine's own folders)
+    const gone = () => Promise.reject(Object.assign(new Error('ENOENT'), {code: 'ENOENT'}));
+    const TEXT = Object.assign({hostFs: {realpath: gone, stat: gone, lstat: gone}}, LINUX);
     it('by text: the pin records, the folders above the protected files, a protected file not there yet', async function() {
       // (POSIX paths, by POSIX rules: the Windows rules' rows are above)
       if (process.platform === 'win32') return this.skip();
-      const t = new DeniedTree('/srv/ch/.pins', LINUX);
+      const t = new DeniedTree('/srv/ch/.pins', TEXT);
       for (const v of ['/srv/ch/.pins/x', '/srv/ch/.PINS/x', '/srv/CH/.Pins/', '/srv/ch/.pi\u00adns/x', '/srv/\uff43h/.pins/x']) assert.strictEqual(await t.matches(v), true, v);
       for (const v of ['/srv/ch/.pinsx/a', '/srv/chx/.pins', '/srv/ch']) assert.strictEqual(await t.matches(v), false, v);
-      const g = new AncestorGuard(['/srv/ch/moddata/.identity-secret'], LINUX);
+      const g = new AncestorGuard(['/srv/ch/moddata/.identity-secret'], TEXT);
       for (const v of ['/srv/ch/moddata', '/srv/ch/MODDATA', '/SRV', '/srv/c\u200bh']) assert.strictEqual(await g.matches(v), true, v);
       for (const v of ['/srv/ch/moddata/sub', '/srv/chx']) assert.strictEqual(await g.matches(v), false, v);
-      const d = new DeniedSet(['/srv/ch/moddata/.identity-secret'], LINUX);
+      const d = new DeniedSet(['/srv/ch/moddata/.identity-secret'], TEXT);
       for (const v of ['/srv/ch/moddata/.identity-secret', '/srv/ch/moddata/.IDENTITY-SECRET', '/srv/ch/ModData/.Identity-Secret']) assert.strictEqual(await d.matches(v), true, v);
       assert.strictEqual(await d.matches('/srv/ch/moddata/.identity-secrets'), false);
     });
@@ -177,15 +181,15 @@ describe('stdio 09: the write guards with the host\'s path rules (issue #40, rou
       // capital sharp s, and \u03f4, the capital theta symbol: each its own
       // capital, but "ss" and "\u03b8" in lower case, as Unicode's case
       // folding takes them)
-      const t = new DeniedTree('/srv/ch/keep/.pins', LINUX);
+      const t = new DeniedTree('/srv/ch/keep/.pins', TEXT);
       for (const v of ['/srv/ch/\u212aeep/.pins/x', '/srv/ch/KEEP/.pins/x']) assert.strictEqual(await t.matches(v), true, v);
-      const ss = new DeniedTree('/srv/ch/moss/.pins', LINUX);
+      const ss = new DeniedTree('/srv/ch/moss/.pins', TEXT);
       for (const v of ['/srv/ch/mo\u1e9e/.pins/x', '/srv/ch/MOSS/.pins/x']) assert.strictEqual(await ss.matches(v), true, v);
-      const th = new DeniedTree('/srv/ch/\u03b8/.pins', LINUX);
+      const th = new DeniedTree('/srv/ch/\u03b8/.pins', TEXT);
       assert.strictEqual(await th.matches('/srv/ch/\u03f4/.pins/x'), true);
-      const g = new AncestorGuard(['/srv/ch/keys/.identity-secret'], LINUX);
+      const g = new AncestorGuard(['/srv/ch/keys/.identity-secret'], TEXT);
       assert.strictEqual(await g.matches('/srv/ch/\u212aeys'), true);
-      const d = new DeniedSet(['/srv/ch/keys/.identity-secret'], LINUX);
+      const d = new DeniedSet(['/srv/ch/keys/.identity-secret'], TEXT);
       assert.strictEqual(await d.matches('/srv/ch/\u212aeys/.identity-secret'), true);
       assert.strictEqual(await d.matches('/srv/ch/\u212aeyz/.identity-secret'), false);
     });
@@ -295,7 +299,7 @@ describe('stdio 09: the write guards with the host\'s path rules (issue #40, rou
       await assert.rejects(new AncestorGuard(['/srv/ch/moddata/.identity-secret'], Object.assign({hostFs: failing.hostFs}, LINUX)).matches('/srv/other'), {code: 'EIO'});
       // (the folders above a grant: the model refuses a look at them)
       const above = volume(FOLDERS, ownTable, (p) => (p === '/srv' || p === '/srv/ch') && 'ERR_ACCESS_DENIED');
-      const t = new DeniedTree('/srv/ch/store/.pins', Object.assign({hostFs: above.hostFs, canWrite: () => false}, LINUX));
+      const t = new DeniedTree('/srv/ch/store/.pins', Object.assign({hostFs: above.hostFs}, LINUX));
       assert.strictEqual(await t.matches('/srv/other/x'), false);
       assert.strictEqual(await t.matches('/srv/ch/st\u00f8re/.pins/x.json'), true);
       assert.strictEqual(await t.matches('/srv/ch/st\u00f8re/x.json'), false);
