@@ -63,6 +63,39 @@ describe('validation 41: every mocha run\'s root auth.json guard', function() {
     assert.match(r.message, /auth\.json could not be looked at during this run \(EACCES\)$/);
   });
 
+  it('a look that fails at the run\'s start: no later look is compared with it, and the run fails naming the code alone', () => {
+    const r = guard([{throws: 'EACCES'}, FILE]);
+    assert.strictEqual(r.threw, true, JSON.stringify(r));
+    assert.match(r.message, /^[^;]*auth\.json could not be looked at during this run \(EACCES\)$/);
+  });
+
+  it('a look that fails at the run\'s end alone fails the run, naming the code', () => {
+    const r = guard([null, null, null, {throws: 'EPERM'}]);
+    assert.strictEqual(r.threw, true, JSON.stringify(r));
+    assert.match(r.message, /^[^;]*auth\.json could not be looked at during this run \(EPERM\)$/);
+  });
+
+  it('after a look that fails, the looks go on: a later change is named, and so is the code', () => {
+    const r = guard([null, {throws: 'EBUSY'}, FILE]);
+    assert.strictEqual(r.threw, true, JSON.stringify(r));
+    assert.match(r.message, /auth\.json appeared during this run, first seen after "test\/validation\/x-01-writer\.js: x 01: a test after it"/);
+    assert.match(r.message, /could not be looked at during this run \(EBUSY\)$/);
+  });
+
+  it('a change seen, then a look at the end that fails: both are named', () => {
+    // (after the change is seen no test's look is made: the third is the end's)
+    const r = guard([null, FILE, {throws: 'EPERM'}]);
+    assert.strictEqual(r.threw, true, JSON.stringify(r));
+    assert.match(r.message, /auth\.json appeared during this run, first seen after "test\/validation\/x-01-writer\.js: x 01: a test that leaves it"/);
+    assert.match(r.message, /could not be looked at during this run \(EPERM\)$/);
+  });
+
+  it('a change no test was followed by: said to be after the run\'s last test', () => {
+    const r = guard([null, null, null, FILE]);
+    assert.strictEqual(r.threw, true, JSON.stringify(r));
+    assert.match(r.message, /auth\.json appeared during this run, after the run's last test \(by a hook after it, or at the run's end\)/);
+  });
+
   it('a run in which it is rewritten or removed fails, saying which', () => {
     assert.match(guard([FILE, Object.assign({}, FILE, {size: 140})]).message, /auth\.json was rewritten \(size 120 -> 140/);
     assert.match(guard([FILE, null]).message, /auth\.json was removed during this run/);

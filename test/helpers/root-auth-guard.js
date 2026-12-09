@@ -14,10 +14,14 @@ const {ROOT_AUTH, rootAuth, change} = require('./root-auth');
 
 const ROOT = path.join(__dirname, '..', '..');
 let was = null;
-// (the first test after which the file was seen changed: the answer names it)
+// (the first test after which the file was seen changed: the answer names it; and what was seen then)
 let first = null;
-// (a look that failed, other than the file being absent: the answer names its code alone)
+let seen = null;
+// (the first look that failed, other than the file being absent: the answer names its code alone, and
+// the looks go on)
 let failedLook = null;
+// (whether the run's first look was made: where it failed, no later look is compared with it)
+let known = false;
 
 // rootAuth(), or the code of a look that failed
 function look() {
@@ -33,27 +37,36 @@ exports.mochaHooks = {
     const l = look();
     was = l.at === undefined ? null : l.at;
     first = null;
+    seen = null;
     failedLook = l.code === undefined ? null : l.code;
+    known = l.code === undefined;
   },
   afterEach() {
-    if (first != null || failedLook != null) return;
+    if (first != null || !known) return;
     const l = look();
     if (l.code !== undefined) {
-      failedLook = l.code;
+      if (failedLook == null) failedLook = l.code;
       return;
     }
     if (JSON.stringify(l.at) === JSON.stringify(was)) return;
     const t = this.currentTest;
     const where = (t != null && t.file != null) ? `${path.relative(ROOT, t.file)}: ` : '';
     first = (t != null) ? `${where}${t.fullTitle()}` : 'a hook';
+    seen = l.at;
   },
   afterAll() {
-    if (failedLook != null) throw new Error(`${ROOT_AUTH} could not be looked at during this run (${failedLook})`);
     const l = look();
-    if (l.code !== undefined) throw new Error(`${ROOT_AUTH} could not be looked at during this run (${l.code})`);
-    if (JSON.stringify(l.at) === JSON.stringify(was)) return;
-    throw new Error(`${ROOT_AUTH} ${change(was, l.at)} during this run, first seen after ${first != null ? JSON.stringify(first) : 'its last test'} ` +
-      '(by that test or a hook before it): a server or a child process a test started works at the repository root, or another run is using this checkout; ' +
-      'give a test\'s server a working directory in the test\'s own tree (test-tmp)');
+    if (l.code !== undefined && failedLook == null) failedLook = l.code;
+    const said = [];
+    // (the end's look, or, where it failed, the look that first saw the change)
+    const now = l.code === undefined ? l.at : seen;
+    if (known && (first != null || l.code === undefined) && JSON.stringify(now) !== JSON.stringify(was)) {
+      const when = first != null ? `first seen after ${JSON.stringify(first)} (by that test or a hook before it)` :
+        'after the run\'s last test (by a hook after it, or at the run\'s end)';
+      said.push(`${ROOT_AUTH} ${change(was, now)} during this run, ${when}: a server or a child process a test started works at the repository root, ` +
+        'or another run is using this checkout; give a test\'s server a working directory in the test\'s own tree (test-tmp)');
+    }
+    if (failedLook != null) said.push(`${ROOT_AUTH} could not be looked at during this run (${failedLook})`);
+    if (said.length > 0) throw new Error(said.join('; '));
   }
 };
