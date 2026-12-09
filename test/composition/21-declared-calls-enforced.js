@@ -253,13 +253,19 @@ describe('composition 21: a declaring module under --debug', function() {
   let base = null;
   let server = null;
   const modules = ['token-callee', 'compose-callee', 'declare-caller'].flatMap((m) => ['--loadModule', path.join(ROOT, 'test', 'fixtures', m)]);
-  // (the server works in the test's own tree: no file it makes lands at the repository root)
+  // (the server works in the test's own tree: no file it makes lands at the repository root;
+  // each start in a folder of its own, so none finds a file an earlier one made)
+  const cwdOf = (name) => {
+    const dir = path.join(base, name);
+    fs.mkdirSync(dir, {recursive: true});
+    return dir;
+  };
   before(() => { base = fs.mkdtempSync(path.join(os.homedir(), '.ch-declared-21d-')); });
   afterEach(() => { stopServer(server); server = null; });
   after(() => { if (base != null) fs.rmSync(base, {recursive: true, force: true}); });
 
   it('with no auth file: binds to the debug key, says so, and its declared call works', async () => {
-    server = await startServer(PORT, ['--workerThread', '--debug', '--debugKey', KEY, '--moduleSandbox', 'off', '--moduleDataPath', path.join(base, 'store-a')].concat(modules), {cwd: base});
+    server = await startServer(PORT, ['--workerThread', '--debug', '--debugKey', KEY, '--moduleSandbox', 'off', '--moduleDataPath', path.join(base, 'store-a')].concat(modules), {cwd: cwdOf('cwd-a')});
     assert.ok((await TOOLS(KEY)).includes(ATTEMPT), 'declare-caller was not loaded');
     const r = await request(URL).post('/mcp').set('X-CH-Key', KEY).set('Accept', 'application/json, text/event-stream')
       .send({jsonrpc: '2.0', id: 2, method: 'tools/call', params: {name: ATTEMPT, arguments: Object.assign({route: 'declared', as: KEY}, IDS)}}).then((x) => x.body);
@@ -282,7 +288,7 @@ describe('composition 21: a declaring module under --debug', function() {
   });
 
   it('with no auth file and no --debugKey: still binds, so a declaring module loads', async () => {
-    server = await startServer(PORT, ['--workerThread', '--debug', '--moduleSandbox', 'off', '--moduleDataPath', path.join(base, 'store-c')].concat(modules), {cwd: base});
+    server = await startServer(PORT, ['--workerThread', '--debug', '--moduleSandbox', 'off', '--moduleDataPath', path.join(base, 'store-c')].concat(modules), {cwd: cwdOf('cwd-c')});
     assert.ok((await TOOLS('any-key')).includes(ATTEMPT), `declare-caller was not loaded: ${server.output.slice(-1500)}`);
   });
 
