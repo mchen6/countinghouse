@@ -10,7 +10,7 @@
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
-const {DeniedSet, DeniedTree, AncestorGuard, hostRules} = require('../../lib/fs-broker/denied');
+const {DeniedSet, DeniedTree, TopLevelNames, AncestorGuard, hostRules, REFRESH_MS} = require('../../lib/fs-broker/denied');
 const {installSecretOf} = require('../../lib/fs-broker/index');
 const {createNamespace} = require('../../lib/fs-broker/namespace');
 const {FsBroker} = require('../../lib/fs-broker/broker');
@@ -167,7 +167,7 @@ describe('stdio 09: the write guards with the host\'s path rules (issue #40, rou
     it('a data folder the install\'s dot-folder rule refuses is refused at start, by the same key', () => {
       const inst = process.platform === 'win32' ? 'C:\\inst' : '/inst';
       const at = (...n) => path.join(inst, ...n);
-      for (const first of ['.cache', '\u00ad.cache', '\uff0ecache', 'auth.json', 'AUTH.JSON']) {
+      for (const first of ['.cache', '\u00ad.cache', '\uff0ecache', 'auth.json', 'AUTH.JSON', '...']) {
         assert.ok(installSecretOf(at(first, 'data'), at(first, 'data'), inst) != null, JSON.stringify(first));
       }
       for (const first of ['cache', 'auth.jsonx']) assert.strictEqual(installSecretOf(at(first, 'data'), at(first, 'data'), inst), null, first);
@@ -365,9 +365,12 @@ describe('stdio 09: the write guards with the host\'s path rules (issue #40, rou
 
 // The protected places' checks where the answer must not depend on the host:
 // an outside path under enforce judged by its text alone, and a path or a
-// name too long for the supported systems refused by its text; and the
-// Windows key.
+// name too long for the supported systems refused by its text; the looks on
+// the protected ways shared between one broker's checks; a check that fails
+// answered as a refusal; and the identity compares, the Windows rules'
+// among them.
 describe('stdio 09: the protected places\' checks, by text where the answer must not depend on the host', () => {
+  const LINUX = {platform: 'linux'};
   const W = {platform: 'win32'};
   // (a made-up volume whose folders fold a name as `fold` says: each call
   // said by its kind and path; `refuse` fails a look at a path with a code)
@@ -469,7 +472,56 @@ describe('stdio 09: the protected places\' checks, by text where the answer must
     }
   });
 
+  it('audit: an outside read by another spelling of a protected folder is refused by the folder\'s identity', async function() {
+    // (POSIX paths, by POSIX rules)
+    if (process.platform === 'win32') return this.skip();
+    const v = volume(['/chq/ch/store/.pins'], ownTable);
+    await withBroker('audit', ['/chq/ch/store/.pins'], v, async ({broker, said}) => {
+      const e = await answer(broker.handle('stat', ['/chq/ch/st\u00f8re/.pins/x.json']));
+      assert.strictEqual(e && e.code, 'EACCES');
+      assert.ok(said.includes('denied /chq/ch/st\u00f8re/.pins/x.json'), said.join(' | '));
+    });
+  });
+
   for (const mode of ['enforce', 'audit']) {
+    it(`${mode}: a look on a protected folder's own way that fails refuses the call as any refusal`, async function() {
+      // (POSIX paths, by POSIX rules)
+      if (process.platform === 'win32') return this.skip();
+      const v = volume(['/chq/ch/store/.pins'], ownTable, (p) => p === '/chq/ch' && 'EIO');
+      await withBroker(mode, ['/chq/ch/store/.pins'], v, async ({broker, said}) => {
+        const e = await answer(broker.handle('stat', ['/elsewhere/x']));
+        assert.strictEqual(e && e.code, 'EACCES', String(e));
+        assert.ok(!String(e.message).includes('/chq'), e.message);
+        assert.ok(said.includes('denied /elsewhere/x'), said.join(' | '));
+      });
+    });
+
+    it(`${mode}: a check that fails on the runtime's side refuses the call as any refusal, tells the operator the error alone, and the next call is answered`, async function() {
+      // (POSIX paths, by POSIX rules)
+      if (process.platform === 'win32') return this.skip();
+      const v = volume(['/chq/ch/store/.pins'], ownTable);
+      let broken = true;
+      const lstat = v.hostFs.lstat;
+      v.hostFs.lstat = async (p, ...rest) => {
+        if (broken && p === '/chq/ch') throw new TypeError('a check went wrong');
+        return lstat(p, ...rest);
+      };
+      await withBroker(mode, ['/chq/ch/store/.pins'], v, async ({broker, said}) => {
+        const e = await answer(broker.handle('stat', ['/elsewhere/x']));
+        assert.strictEqual(e && e.code, 'EACCES', String(e));
+        assert.ok(!String(e.message).includes('TypeError') && !String(e.message).includes('went wrong'), e.message);
+        assert.ok(said.includes('denied /elsewhere/x'), said.join(' | '));
+        const told = said.filter((l) => l.startsWith('check-failed '));
+        assert.deepStrictEqual(told, ['check-failed TypeError: a check went wrong']);
+        assert.ok(!told[0].includes('/elsewhere'), 'no path the module gave');
+        // (a window later, the check looks again)
+        broken = false;
+        for (const g of broker.deniedTrees) g.rules.now = () => 1e6 + REFRESH_MS;
+        const next = await answer(broker.handle('stat', ['/data/a']));
+        assert.strictEqual(next, null, String(next));
+      });
+    });
+
     it(`${mode}: a path or a name too long for the supported systems is refused by its text, before any look`, async function() {
       // (POSIX paths, by POSIX rules)
       if (process.platform === 'win32') return this.skip();
@@ -503,6 +555,78 @@ describe('stdio 09: the protected places\' checks, by text where the answer must
       });
     });
   }
+
+  it('the looks on a protected way are shared between one broker\'s checks, never with another broker\'s, and a check knows no more than one window old', async function() {
+    // (POSIX paths, by POSIX rules)
+    if (process.platform === 'win32') return this.skip();
+    let t = 1e6;
+    const v = volume(['/chq/ch/store/.pins'], ownTable);
+    const one = Object.assign({hostFs: v.hostFs, now: () => t, looks: new Map()}, LINUX);
+    await new DeniedTree('/chq/ch/store/.pins', one).refresh();
+    assert.ok(lstats(v).length > 0);
+    v.calls.length = 0;
+    t += 500;
+    const b = new DeniedTree('/chq/ch/store/.pins', one);
+    const g = new AncestorGuard(['/chq/ch/store/.pins/.guarded'], one);
+    await b.refresh();
+    await g.refresh();
+    assert.deepStrictEqual(lstats(v), [], 'the first check\'s looks, half a window old');
+    assert.strictEqual(await b.matches('/chq/ch/st\u00f8re/.pins/x'), true);
+    // (another broker's checks: their own looks)
+    await new DeniedTree('/chq/ch/store/.pins', Object.assign({}, one, {looks: new Map()})).refresh();
+    assert.ok(lstats(v).length > 0, 'another broker looks for itself');
+    // (a window after the first looks: looked at again)
+    t += 600;
+    v.calls.length = 0;
+    await b.refresh();
+    assert.ok(lstats(v).length > 0, 'looked at again');
+  });
+
+  it('a broker\'s checks share one map of the looks on the protected ways, its own', async function() {
+    if (process.platform === 'win32') return this.skip();
+    const v = volume(['/chq/ch/store/.pins', '/chq/ch/keys'], ownTable);
+    const looks = [];
+    for (const mode of ['enforce', 'audit']) {
+      await withBroker(mode, ['/chq/ch/store/.pins', '/chq/ch/keys'], v, async ({guards}) => {
+        assert.ok(guards.length > 1);
+        assert.ok(guards.every((g) => g.rules.looks === guards[0].rules.looks));
+        looks.push(guards[0].rules.looks);
+      });
+    }
+    assert.notStrictEqual(looks[0], looks[1]);
+  });
+
+  it('by identity: an install\'s top-level entry by another spelling of the install folder; by text alone, no look', async function() {
+    // (POSIX paths, by POSIX rules)
+    if (process.platform === 'win32') return this.skip();
+    const v = volume(['/chq/store/.env'], ownTable);
+    const n = new TopLevelNames('/chq/store', (name) => name.startsWith('.'), Object.assign({hostFs: v.hostFs, now: () => 1e6}, LINUX));
+    assert.strictEqual(await n.matches('/chq/st\u00f8re/.env'), true);
+    assert.strictEqual(await n.matches('/chq/st\u00f8re/plain'), false);
+    v.calls.length = 0;
+    assert.strictEqual(await n.matches('/chq/st\u00f8re/.env', new Map(), true), false);
+    assert.deepStrictEqual(v.calls, []);
+  });
+
+  it('the Windows rules: a protected folder by a spelling the volume takes as it -- a short name, a folder above in another case -- on a drive and on a share; by text alone, no look', async () => {
+    const short = (n) => ({'PINS~1': '.PINS', 'MODDA~1': 'MODDATA'})[n.toUpperCase()] || n.toUpperCase();
+    for (const pins of ['C:\\ch\\moddata\\.pins', '\\\\srv\\share\\ch\\moddata\\.pins']) {
+      const v = volume([pins], short, () => false, path.win32);
+      const o = Object.assign({hostFs: v.hostFs, now: () => 1e6}, W);
+      const parent = path.win32.dirname(pins);
+      const t = new DeniedTree(pins, o);
+      assert.strictEqual(await t.matches(path.win32.join(parent, 'PINS~1', 'x.json')), true, pins);
+      assert.strictEqual(await t.matches(path.win32.join(parent, 'pins~1')), true, pins);
+      assert.strictEqual(await t.matches(path.win32.join(parent, 'OTHER~1', 'x.json')), false, pins);
+      const g = new AncestorGuard([path.win32.join(pins, '.identity-secret')], o);
+      const above = path.win32.join(path.win32.dirname(parent), 'MODDA~1');
+      assert.strictEqual(await g.matches(above), true, above);
+      v.calls.length = 0;
+      assert.strictEqual(await t.matches(path.win32.join(parent, 'PINS~1', 'x.json'), new Map(), true), false, pins);
+      assert.strictEqual(await g.matches(above, new Map(), true), false, above);
+      assert.deepStrictEqual(v.calls, [], pins);
+    }
+  });
 
   it('the Windows key trims a name\'s trailing dots and spaces, its stream and its case', () => {
     const {key} = hostRules(W);
