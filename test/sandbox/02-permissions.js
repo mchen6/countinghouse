@@ -293,6 +293,8 @@ describe('sandbox 02: unapproved declarations under enforce are said', () => {
     assert.strictEqual(build('audit').warning, null);
     assert.strictEqual(build('enforce', policyOf({approve: 'as-declared'})).warning, null);
   });
+
+  trees.hooks();
 });
 
 // (the re-check of the round) the load's wiring: under enforce, a module
@@ -323,4 +325,6 @@ describe('sandbox 02: the load says the unapproved-declarations warning once', f
     assert.strictEqual(said().length, 1, said().join('\n') || server.output.slice(-2000));
     assert.match(said()[0], /declares the host allowed\.example\.test, the env var PROBE_FROM_POLICY, the env var PROBE_FROM_SERVER, the env var PROBE_UNAPPROVED but its --modulePolicy entry doesn't approve it/);
   });
+
+  trees.hooks();
 });
