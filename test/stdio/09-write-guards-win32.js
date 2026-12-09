@@ -364,8 +364,11 @@ describe('stdio 09: the write guards with the host\'s path rules (issue #40, rou
 });
 
 // The protected places' checks where the answer must not depend on the host:
-// an outside path under enforce judged by its text alone.
+// an outside path under enforce judged by its text alone, and a path or a
+// name too long for the supported systems refused by its text; and the
+// Windows key.
 describe('stdio 09: the protected places\' checks, by text where the answer must not depend on the host', () => {
+  const W = {platform: 'win32'};
   // (a made-up volume whose folders fold a name as `fold` says: each call
   // said by its kind and path; `refuse` fails a look at a path with a code)
   function volume(folders, fold, refuse = () => false, pathMod = path.posix) {
@@ -422,6 +425,27 @@ describe('stdio 09: the protected places\' checks, by text where the answer must
   }
   const answer = (p) => p.then(() => null, (e) => e);
 
+  // The broker's own calls on the host (checked-fs), each with its path
+  // arguments, while `body` runs.
+  async function hostCallsDuring(body) {
+    const cfs = require('../../lib/fs-broker/checked-fs');
+    const calls = [];
+    const saved = {};
+    for (const [k, f] of Object.entries(cfs)) {
+      if (typeof(f) !== 'function') continue;
+      saved[k] = f;
+      cfs[k] = function(...a) {
+        calls.push([k].concat(a.filter((x) => typeof(x) === 'string' || Buffer.isBuffer(x)).map(String)));
+        return f.apply(this, a);
+      };
+    }
+    try {
+      await body();
+    } finally {
+      Object.assign(cfs, saved);
+    }
+    return calls;
+  }
 
   it('enforce: an outside path by another spelling of a protected folder is answered by its text alone, the same whatever a look there would find, and is never looked at', async function() {
     // (POSIX paths, by POSIX rules)
@@ -442,6 +466,49 @@ describe('stdio 09: the protected places\' checks, by text where the answer must
         assert.deepStrictEqual(v.calls, [], `${failed}: no look at the module's path`);
         assert.ok(said.length > 0 && said.every((x) => !x.startsWith('denied ')), `${failed}: ${said.join(' | ')}`);
       });
+    }
+  });
+
+  for (const mode of ['enforce', 'audit']) {
+    it(`${mode}: a path or a name too long for the supported systems is refused by its text, before any look`, async function() {
+      // (POSIX paths, by POSIX rules)
+      if (process.platform === 'win32') return this.skip();
+      const v = volume(['/chq/ch/store/.pins'], ownTable);
+      const name = 'n'.repeat(256);
+      const dots = '.'.repeat(256);
+      const target = 't'.repeat(256);
+      const whole = `/data/${`${'d'.repeat(250)}/`.repeat(131)}x`;
+      await withBroker(mode, ['/chq/ch/store/.pins'], v, async ({broker, guards}) => {
+        for (const g of guards) await g.refresh();
+        v.calls.length = 0;
+        const calls = await hostCallsDuring(async () => {
+          for (const [op, args] of [['stat', [`/data/${name}`]], ['stat', [`/chq/ch/${name}`]], ['stat', [whole]], ['mkdir', [`/data/a/${dots}`]],
+            ['readFile', [Buffer.from(`/chq/ch/st\u00f8re/.pins/${name}`)]], ['rename', [`/data/${name}`, '/data/b']], ['mkdtemp', [`/data/${name}`]]]) {
+            const e = await answer(broker.handle(op, args));
+            assert.strictEqual(e && e.code, 'ENAMETOOLONG', `${op} ${String(args[0]).slice(0, 40)}: ${e && e.code}`);
+          }
+          assert.deepStrictEqual(v.calls, [], 'no look by the protected places\' checks');
+          // (a link's target: the link's own name, in the module's folder,
+          // is placed as any; the target is never walked)
+          const e = await answer(broker.handle('symlink', [target, '/data/l']));
+          assert.strictEqual(e && e.code, 'ENAMETOOLONG', `symlink: ${e && e.code}`);
+        });
+        const long = calls.filter((c) => c.slice(1).some((x) => x.includes(name) || x.includes(dots) || x.includes(target) || x.length > 32767));
+        assert.deepStrictEqual(long, [], 'no host call with the path');
+        assert.deepStrictEqual(v.calls.filter((c) => c.includes(target)), [], 'no look at the target');
+        assert.ok(!fs.existsSync(path.join(broker.ns.roots.find((r) => r.name === 'data').host, 'l')), 'no link made');
+        // (the longest name the supported systems take: a name like any other)
+        const e = await answer(broker.handle('stat', [`/data/${'n'.repeat(255)}`]));
+        assert.strictEqual(e && e.code, 'ENOENT');
+      });
+    });
+  }
+
+  it('the Windows key trims a name\'s trailing dots and spaces, its stream and its case', () => {
+    const {key} = hostRules(W);
+    for (const [p, k] of [['C:\\a. . .', 'C:\\A'], ['C:\\a...\\b  ', 'C:\\A\\B'], ['C:\\........x', 'C:\\........X'],
+      ['C:\\x. . . . \\y', 'C:\\X\\Y'], ['C:\\x:alt. ', 'C:\\X']]) {
+      assert.strictEqual(key(p), k, p);
     }
   });
 });
