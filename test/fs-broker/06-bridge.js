@@ -38,6 +38,22 @@ async function harness(opts) {
   };
 }
 
+// (waits on what a row looks for, bounded at 10 s)
+async function until(done) {
+  const end = Date.now() + 10000;
+  while (!done() && Date.now() < end) await new Promise((r) => setTimeout(r, 10));
+}
+
+async function repliesUntil(port, wanted) {
+  const got = [];
+  await until(() => {
+    let msg;
+    while ((msg = receiveMessageOnPort(port)) !== undefined) got.push(msg.message);
+    return got.some(wanted);
+  });
+  return got;
+}
+
 describe('fs-broker 06: the bridge', function() {
   this.timeout(20000);
 
@@ -95,6 +111,49 @@ describe('fs-broker 06: the bridge', function() {
       assert.deepStrictEqual(got.find((x) => x.id === 2).error.code, 'EIO', JSON.stringify(got));
       assert.strictEqual(got.find((x) => x.id === 1).error.code, 'ENOENT');
     } finally { await h.done(); }
+  });
+
+  it('a second sync call in flight whose operation is not text is answered EIO', async () => {
+    const h = await harness({hooks: {afterCheck: (syscall, host) => (host.replace(/\\/g, '/').endsWith('/wait') ? new Promise((r) => setTimeout(r, 300)) : null)}});
+    try {
+      const port = h.bridge.transfer.syncPort;
+      const send = (m) => { const w = envelope.wrap(m, envelope.BRIDGE_CAP); port.postMessage(w.envelope, w.transfer); };
+      send({id: 1, op: 'stat', args: ['/data/wait']});
+      send({id: 2, op: {toString: null}, args: ['/data']});
+      const got = await repliesUntil(port, (x) => x.id === 2);
+      const second = got.find((x) => x.id === 2);
+      assert.ok(second != null, JSON.stringify(got));
+      assert.strictEqual(second.error.code, 'EIO');
+      assert.strictEqual(second.error.syscall, 'call');
+    } finally { await h.done(); }
+  });
+
+  it('an operation that is not text, from a worker whose calls are stuck, is answered EIO', async () => {
+    const h = await harness({key: 'stuck', deadlineMs: 100, maxStuck: 2,
+      hooks: {afterCheck: (syscall, host) => (host.replace(/\\/g, '/').endsWith('/hang') ? new Promise(() => {}) : null)}});
+    try {
+      const port = h.bridge.transfer.asyncPort;
+      const send = (m) => { const w = envelope.wrap(m, envelope.BRIDGE_CAP); port.postMessage(w.envelope, w.transfer); };
+      send({id: 1, op: 'stat', args: ['/data/hang']});
+      send({id: 2, op: 'stat', args: ['/data/hang']});
+      await until(() => h.bridge.stuck() === 2);
+      assert.strictEqual(h.bridge.stuck(), 2);
+      send({id: 3, op: {toString: null}, args: ['/data']});
+      const got = await repliesUntil(port, (x) => x.id === 3);
+      const third = got.find((x) => x.id === 3);
+      assert.ok(third != null, JSON.stringify(got));
+      assert.strictEqual(third.error.code, 'EIO');
+      assert.strictEqual(third.error.syscall, 'call');
+    } finally { await h.done(); }
+  });
+
+  it('an error made for an operation that is not text names the call by a fixed word', () => {
+    const {nodeError} = require('../../lib/fs-broker/errors');
+    for (const op of [{toString: null}, 7, ['stat', 'x']]) {
+      const e = nodeError('EINVAL', op);
+      assert.strictEqual(e.syscall, 'call');
+      assert.strictEqual(e.message, 'EINVAL: invalid argument, call');
+    }
   });
 
   // #170: every call is an envelope of bounded bytes
