@@ -480,6 +480,51 @@ describe('store 12: a --redisUrl is read one way, and what node_redis would send
       assert.ok(!withoutCredentials(`proxy refused: AUTH x ${long.slice(0, 8)}`, userUrl).includes(long.slice(0, 8)));
     });
 
+    // Every form the credentials can take in a text is cut.
+    describe('every form of the credentials in a text', () => {
+      const crypto = require('crypto');
+      const hex = (n) => crypto.randomBytes(n).toString('hex').slice(0, n);
+      const runsOf = (text, secret) => {
+        const found = [];
+        for (let i = 0; i + 6 <= secret.length; i++) if (text.includes(secret.slice(i, i + 6))) found.push(i);
+        return found;
+      };
+      // (the forms a text may give it in)
+      const wrappings = (s) => [`refused: ${s}.`, JSON.stringify({password: s}), `'${s.replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/"/g, '\\"')}'`,
+        `"${s.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/ /g, '\\x20')}"`];
+      const cutIn = (url, secret, label) => {
+        const {withoutCredentials} = require('../../lib/redis-url');
+        for (const text of wrappings(secret)) {
+          const out = withoutCredentials(text, url);
+          assert.deepStrictEqual(runsOf(out, secret), [], `${label}: ${out.split(secret).join('<secret>')}`);
+        }
+      };
+
+      it('every form of a password in a text is cut', () => {
+        const {withoutCredentials} = require('../../lib/redis-url');
+        // (a)
+        const u = `u${hex(11)}`;
+        const pw = hex(24);
+        const url = `redis://${u}:${pw}@127.0.0.1:1`;
+        cutIn(url, `${u} ${pw}`, 'a: the pair');
+        cutIn(url, pw, 'a: the password');
+        assert.ok(!withoutCredentials(`AUTH ${u} x`, url).includes(u), 'a: the user');
+        // (b)
+        for (const odd of ['@', ':', '/', ' ', '%', '#', '?', '@:/ %#?']) {
+          const b = `${hex(6)}${odd}${hex(12)}`;
+          cutIn(`redis://:${encodeURIComponent(b)}@127.0.0.1:1`, b, `b: with ${JSON.stringify(odd)}`);
+        }
+        // (c)
+        const long = hex(200);
+        const longUrl = `redis://:${long}@127.0.0.1:1`;
+        for (const n of [120, 40, 7]) cutIn(longUrl, long.slice(0, n), `c: its first ${n}`);
+        cutIn(longUrl, long.slice(50, 90), 'c: its middle');
+        // (d)
+        const ds = [`a"${hex(30)}`, `ab c${hex(30)}`, `a\\b${hex(30)}`, `${hex(12)}'${hex(20)}`, `${hex(8)}"${hex(8)}\\${hex(8)} ${hex(8)}`];
+        ds.forEach((d, i) => cutIn(`redis://:${encodeURIComponent(d)}@127.0.0.1:1`, d, `d: ${i}`));
+      });
+    });
+
     it('what is left of the old shared prefix, when it could not be counted, is said with no part of the user or password', async() => {
       const jobControl = require('../../lib/job-control');
       const refusing = () => ({cmd: () => Promise.reject(echoed()), end: () => {}});

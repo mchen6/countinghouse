@@ -243,8 +243,8 @@ describe('questions 08: a task\'s question, held on the server (M22)', function(
     const t = id();
     taskAsks.configure({kv: () => broken});
     try {
-      await assert.rejects(taskAsks.forRun(t, {asks: true, asking: true, owner: 'owner-r', shownAs: 'm', rerun: true}), /store down/);
-      await assert.rejects(taskAsks.asked(t, asking(), {owner: 'owner-r', session: null, ofAsker}), /store down/);
+      await assert.rejects(taskAsks.forRun(t, {asks: true, asking: true, owner: 'owner-r', shownAs: 'm', rerun: true}), (e) => e.code === 'TASK_STATE_UNAVAILABLE' && !/store down/.test(e.message));
+      await assert.rejects(taskAsks.asked(t, asking(), {owner: 'owner-r', session: null, ofAsker}), (e) => e.code === 'TASK_STATE_UNAVAILABLE' && !/store down/.test(e.message));
       // (a task that can never ask -- not asking, or questions off -- reads
       // nothing: the store's failure never fails it; #487's high, round 2)
       assert.deepStrictEqual(await taskAsks.forRun(t, {asks: false, asking: false, owner: 'owner-r', shownAs: 'm'}), {state: null});
@@ -464,7 +464,7 @@ describe('questions 08: a task\'s question, held on the server (M22)', function(
       tombstones.get = () => Promise.resolve(null);
       taskAsks.configure({kv: () => ({get: (k, cb) => setImmediate(cb, new Error('store down'))})});
       try {
-        await assert.rejects(beforeOf(jobData, t, {rerun: true}), /store down/);
+        await assert.rejects(beforeOf(jobData, t, {rerun: true}), (e) => e.code === 'TASK_STATE_UNAVAILABLE' && !/store down/.test(e.message));
       } finally {
         taskAsks.configure({kv: () => kv});
       }
@@ -560,6 +560,27 @@ describe('questions 08: a task\'s question, held on the server (M22)', function(
         exactlyOnce(log);
       } finally { done(api); }
     });
+    if (label === 'BullMQ') {
+      it(`${label}: a question's mark the store refuses to write fails the run with the catalogue's text; each call closed once`, async () => {
+        const {Job} = require('bullmq');
+        const updateData = Job.prototype.updateData;
+        const said = `ERR refused ${require('crypto').randomBytes(8).toString('hex')}`;
+        let refused = 0;
+        Job.prototype.updateData = function() { refused += 1; return Promise.reject(new Error(said)); };
+        const api = getApi();
+        try {
+          const {err, log} = await harness(api, {timeout: 5000, answers: () => ({rerun: true})});
+          assert.ifError(err);
+          assert.ok(await until(() => log.completed.length === 1), JSON.stringify(log));
+          assert.ok(refused >= 1, 'the store was asked');
+          assert.deepStrictEqual([log.passes, log.completed[0][1]], [1, 'TASK_STATE_UNAVAILABLE'], JSON.stringify(log));
+          exactlyOnce(log);
+        } finally {
+          Job.prototype.updateData = updateData;
+          done(api);
+        }
+      });
+    }
     it(`${label}: the run's limit -- JOB_TIMEOUT, counted from the first pass of the run started again, its failure a call of its own`, async () => {
       const api = getApi();
       try {
