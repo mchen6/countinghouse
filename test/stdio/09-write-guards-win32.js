@@ -540,6 +540,44 @@ describe('stdio 09: the protected places\' checks, by text where the answer must
       });
     });
 
+    it(`${mode}: a recursive listing's checks look at each place once per folder`, async function() {
+      // (POSIX paths, by POSIX rules)
+      if (process.platform === 'win32') return this.skip();
+      const base = tmp.mkdtemp('ch-walk-');
+      try {
+        const dirs = {app: path.join(base, 'app'), data: path.join(base, 'data'), tmp: path.join(base, 'tmp')};
+        Object.values(dirs).forEach((x) => fs.mkdirSync(x));
+        const tree = path.join(base, 'home', 'store', '.pins');
+        // (the protected folder by another spelling, which only a look tells)
+        const other = path.join(base, 'home', 'støre', '.pins');
+        fs.mkdirSync(other, {recursive: true});
+        fs.mkdirSync(path.join(dirs.data, 'l'));
+        for (let i = 0; i < 6; i++) {
+          fs.writeFileSync(path.join(other, `x${i}`), '');
+          fs.symlinkSync(path.join(other, `x${i}`), path.join(dirs.data, 'l', `x${i}`));
+        }
+        const v = volume([tree], ownTable);
+        const ns = createNamespace({moduleRoot: dirs.app, dataDir: dirs.data, tmpDir: dirs.tmp, declared: [], protectedPaths: []});
+        await ns.prepare();
+        const broker = new FsBroker({name: 'm', mode, namespace: ns, cwd: '/', deniedTrees: [tree], report: () => {}});
+        const guards = [].concat(broker.deniedTrees || [], broker.ancestors != null ? [broker.ancestors] : []);
+        for (const g of guards) Object.assign(g.rules, {hostFs: v.hostFs, now: () => 1e6});
+        try {
+          for (const g of guards) await g.refresh();
+          v.calls.length = 0;
+          const listed = await broker.handle('readdir', ['/data', {recursive: true}]);
+          assert.ok(Array.isArray(listed) && listed.includes('l'), String(listed));
+          const looks = lstats(v).filter((l) => l === `lstat ${other}`);
+          assert.ok(looks.length >= 1, 'the folder where the links lead is looked at');
+          assert.strictEqual(looks.length, 1, `looked at ${looks.length} times for one folder`);
+        } finally {
+          await broker.closeAll();
+        }
+      } finally {
+        tmp.remove(base);
+      }
+    });
+
     it(`${mode}: a path past 32,767 UTF-16 units or a name past 255 is refused by its text, before any look`, async function() {
       // (POSIX paths, by POSIX rules)
       if (process.platform === 'win32') return this.skip();
