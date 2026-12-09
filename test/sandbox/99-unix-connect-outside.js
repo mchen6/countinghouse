@@ -286,6 +286,77 @@ describe('sandbox 99: a Unix connect outside the module\'s folders answers one c
     });
   }
 
+  // Windows: every connect is one outside the module's folders, whatever its path's form, and the main thread isn't
+  // asked. On every system, the worker told it is on Windows, over this system's own sockets; and on Windows itself,
+  // by every form of a path and a named pipe.
+  for (const mode of ['audit', 'enforce']) {
+    const connects = (targets, platform) => inWorker(`
+      const net = require('net');
+      ${platform == null ? '' : `Object.defineProperty(process, 'platform', {value: ${JSON.stringify(platform)}});`}
+      let asked = 0;
+      const reports = [];
+      require(${JSON.stringify(LOCKDOWN)}).install({moduleName: 'lockdown-probe', moduleRoot: process.cwd(), mode: ${JSON.stringify(mode)},
+        denied: {endpoints: [], socketPaths: []}}, (rule, target) => reports.push(rule + ' ' + target),
+        {connectTarget: () => { asked++; return false; }, connectDone: () => {}});
+      const connect = (p) => new Promise((resolve) => {
+        let s;
+        try { s = net.connect({path: p}); } catch (e) { return resolve('threw ' + (e.code || e.message)); }
+        s.on('error', (e) => resolve(e.code));
+        s.on('connect', () => { s.destroy(); resolve('connected'); });
+      });
+      const out = {answers: {}};
+      for (const [what, p] of Object.entries(${JSON.stringify(targets)})) out.answers[what] = await connect(p);
+      out.asked = asked;
+      out.outside = reports.filter((l) => l.startsWith('connect-outside ')).length;
+      return out;`);
+    const held = (r, targets) => {
+      const all = JSON.stringify(r);
+      assert.strictEqual(r.thrown, undefined, all);
+      assert.strictEqual(r.asked, 0, all);
+      assert.strictEqual(r.answers['one that answers'], 'connected', all);
+      for (const what of Object.keys(targets)) {
+        if (what === 'one that answers') continue;
+        if (mode === 'enforce') assert.strictEqual(r.answers[what], 'EACCES', `${what}: ${all}`);
+        else assert.notStrictEqual(r.answers[what], 'EACCES', `${what}, not refused: ${all}`);
+      }
+      assert.strictEqual(r.outside, new Set(Object.values(targets)).size, `one line for each path: ${all}`);
+    };
+
+    it(`${mode}: as on Windows, every connect is one outside the module's folders, with nothing asked`, async function() {
+      if (process.platform === 'win32') return this.skip();
+      const top = trees.mkdtemp('ch-sandbox-99-');
+      fs.writeFileSync(path.join(top, 'file'), '');
+      fs.mkdirSync(path.join(top, 'folder'));
+      const targets = {'a file': path.join(top, 'file'), 'a folder': path.join(top, 'folder'), nothing: path.join(top, 'none.sock'),
+        'nothing, in no folder': path.join(top, 'no-folder', 'none.sock'), 'one that answers': path.join(top, 'on.sock')};
+      const servers = [await listenOn(targets['one that answers'])];
+      try {
+        held(connects(targets, 'win32'), targets);
+      } finally {
+        await closeAll(servers);
+      }
+    });
+
+    it(`${mode}: on Windows, a connect by any form of path or a named pipe is one outside the module's folders`, async function() {
+      if (process.platform !== 'win32') return this.skip();
+      const top = trees.mkdtemp('ch-sandbox-99-');
+      const file = path.join(top, 'file');
+      fs.writeFileSync(file, '');
+      fs.mkdirSync(path.join(top, 'folder'));
+      const pipe = (name) => `\\\\.\\pipe\\ch-99-${mode}-${name}-${process.pid}`;
+      const targets = {'a file': file, 'a folder': path.join(top, 'folder'), nothing: path.join(top, 'none'),
+        'nothing, in no folder': path.join(top, 'no-folder', 'none'), 'through a file': path.join(file, 'x'),
+        'a file, verbatim': `\\\\?\\${file}`, 'nothing, verbatim': `\\\\?\\${path.join(top, 'none')}`,
+        'a file, as a device': `\\\\.\\${file}`, 'no such pipe': pipe('none'), 'one that answers': pipe('on')};
+      const servers = [await listenOn(targets['one that answers'])];
+      try {
+        held(connects(targets, null), targets);
+      } finally {
+        await closeAll(servers);
+      }
+    });
+  }
+
   // fetch connects through the same handle: Node's own undici Agent (the global dispatcher's class) with a
   // socketPath is asked about and answered as any connect. (A module's own undici package connects through net
   // the same way.)

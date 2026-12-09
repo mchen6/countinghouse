@@ -2436,7 +2436,8 @@ and the short list of what the in-process sandbox cannot give.
   folders fails with one code, `EACCES`, whatever is or isn't at that path;
   a socket there that accepts the connection is connected to. Each such
   connect is reported once for its path under the rule `connect-outside`;
-  under `audit` it is reported, and the system's own answer stands. Apart
+  under `audit` it is reported, and the system's own answer stands. On
+  Windows this holds for every path and named pipe. Apart
   from the Redis socket and those connects, a connection made with `fetch`
   or `WebSocket` isn't reported at all; the
   others show at most the "uses" notice for the network module it loads
@@ -2472,8 +2473,8 @@ and the short list of what the in-process sandbox cannot give.
   likewise remembers that answer for up to 1 s, but only when the path leads outside or finds a folder missing (never
   for another errno), so a change there can also go unseen for up to 1 s.
   A link a host process made, or one made before 8.0.0, is not covered by
-  that. The check of a connect to a Unix socket path: outside Linux, the
-  connect goes by its path after the check, so a link a host process changes
+  that. The check of a connect to a Unix socket path: outside Linux and
+  Windows, the connect goes by its path after the check, so a link a host process changes
   between the two can lead the connect elsewhere, and its answer is then the
   system's own. On Linux the connect is made to the file the check opened. A
   module can't make such a link: the links it may make stay inside its

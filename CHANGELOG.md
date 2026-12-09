@@ -10,7 +10,7 @@ the auth config.
 
 ## Unreleased
 
-- Under `--moduleSandbox enforce`, a module's connect to a Unix socket path outside its folders answers `EACCES` unless a socket there accepts the connection; such a connect is reported as `connect-outside` under `audit` and `enforce`.
+- Under `--moduleSandbox enforce`, a module's connect to a Unix socket path outside its folders, or on Windows to any named pipe or other path, answers `EACCES` unless something there accepts the connection; such a connect is reported as `connect-outside` under `audit` and `enforce`.
 - Under `--hardened`, a module whose device config folder (`config/devices`, or `--deviceConfigPath`) is not there loads with an empty device config and no error; a folder made after the server started is named in an error and read once the server restarts, and a path that is not a folder is named in an error.
 - Under `--debug` with no auth file (the file auth provider, no `--authConfigPath` and no `COUNTINGHOUSE_API_KEY`, outside the single-identity profile), a module that declares calls is bound to the debug key with no `auth.json` read or made for it, and an `auth.json` already in the working directory is not used for it. An empty `COUNTINGHOUSE_API_KEY` counts as unset there, as it does for the file auth provider.
 - Under `audit` and `enforce`, a module's worker is never given an environment variable whose name starts with `NODE_` (such as `NODE_OPTIONS`), other than `NODE_ENV`, whether the `--modulePolicy` sets a value for it or the server has one, as with `COUNTINGHOUSE_*` variables. The validator warns about a module that declares one, and its load notes it.
