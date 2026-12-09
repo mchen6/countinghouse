@@ -124,6 +124,8 @@ for (const variant of VARIANTS) {
       assert.match(text, new RegExp(variant.tasks ? "refused by the module: 2 calls; the module said each request couldn't be answered as asked \\(not an error\\)"
         : "refused by the module: 1 call; the module said the request couldn't be answered as asked \\(not an error\\)"));
     });
+
+    tmpTrees.hooks();
   });
 }
 
@@ -236,4 +238,6 @@ describe('usage 29: under --meter and a per-key limit, a refusal is billed, limi
       assert.ok(limited, `${pair}: never limited in five tries`);
     }
   });
+
+  tmpTrees.hooks();
 });

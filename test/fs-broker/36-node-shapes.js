@@ -49,6 +49,37 @@ const code = (c) => (e) => e.code === c;
 describe('fs-broker 36: Node\'s own answers, through the broker (the final pass, functional)', function() {
   this.timeout(60000);
 
+  // (mkdtemp's answer is the prefix as the module gave it, then the six
+  // characters made, as Node's is: relative or absolute, its "." and ".."
+  // and a doubled "/" kept, never the path the namespace resolves it to. The
+  // folder is made where that prefix names it, and a disposable's remove
+  // takes it away)
+  const AS_GIVEN = path.join(__dirname, 'scripts', 'mkdtemp-as-given.js');
+  const DISPOSABLE = typeof(fs.mkdtempDisposableSync) === 'function';
+  for (const mode of ['audit', 'enforce', 'off']) {
+    it(`${mode}: mkdtemp answers the prefix as given, relative or absolute, then six made characters, and makes the folder there`, async function() {
+      // (POSIX paths throughout; win32's spellings: fs-broker 33)
+      if (WIN) return this.skip();
+      const extra = {disposable: DISPOSABLE};
+      const real = await runBrokered(AS_GIVEN, {patch: false, extra});
+      const brokered = await runBrokered(AS_GIVEN, {patch: true, mode, extra});
+      const relative = await runBrokered(AS_GIVEN, {patch: true, mode, cwd: '/data', extra: Object.assign({relative: true}, extra)});
+      for (const m of [real, brokered, relative]) assert.strictEqual(m.ok, true, JSON.stringify(m));
+      const rows = (n) => n * 3 + 5 + (DISPOSABLE ? 2 : 0);
+      assert.strictEqual(real.r.length, rows(5));
+      assert.strictEqual(relative.r.length, rows(6));
+      // (the relative run's answers, then Node's own, pinned as Node answers;
+      // the patched absolute run's against Node's)
+      for (const [form, given, type, answer, there, left] of relative.r.concat(real.r)) {
+        assert.strictEqual(answer, `${given}XXXXXX`, `${form}: ${given}`);
+        assert.strictEqual(type, form === 'encoding buffer' ? 'buffer' : 'string', `${form}: ${given}`);
+        assert.strictEqual(there, true, `${form}: ${given}: the folder made there`);
+        if (form.endsWith('disposable')) assert.strictEqual(left, false, `${form}: removed`);
+      }
+      assert.deepStrictEqual(brokered.r, real.r);
+    });
+  }
+
   for (const mode of ['audit', 'enforce']) {
     it(`${mode}: patched fs answers as Node does (promisify, appendFile's flag, copyFile onto itself, rmdir recursive, cp's parent, throwIfNoEntry, mkdtemp's separator)`, async () => {
       const real = await runBrokered(SCRIPT, {patch: false});

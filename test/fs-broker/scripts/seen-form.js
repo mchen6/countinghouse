@@ -55,7 +55,7 @@ module.exports = async (fsGiven, root, ctx) => {
         if (at.endsWith('/application')) return '/application/x';
         if (at.endsWith('/unc')) return '\\\\server\\share\\x';
         return '/app/handlers/probe';
-      case 'mkdtemp': return '/tmp/ch-abc';
+      case 'mkdtemp': return '/tmp/ch-abcdef';
       case 'mkdir': return args[1] && args[1].recursive ? '/app/cache' : undefined;
       case 'readlink':
         if (at.endsWith('/abs')) return '/app/vendor/x';

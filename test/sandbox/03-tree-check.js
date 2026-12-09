@@ -351,4 +351,6 @@ describe('sandbox 03: the validator reports them', () => {
       done();
     });
   });
+
+  linkTrees.hooks();
 });
