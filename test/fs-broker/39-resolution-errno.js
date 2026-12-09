@@ -1307,20 +1307,23 @@ describe('fs-broker 39: a failed resolution tells nothing of what is outside', f
 
     it(`${mode}: a copy whose writing fails is answered with the system's code`, async() => {
       const s = await setup(mode);
-      let FileHandle = null;
-      let write = null;
+      const checked = require('../../lib/fs-broker/checked-fs');
+      const open = checked.open;
       try {
         fs.writeFileSync(path.join(s.dirs.data, 'from'), 'y'.repeat(1000));
-        const probe = await fsp.open(path.join(s.dirs.data, 'from'));
-        FileHandle = probe.constructor;
-        await probe.close();
-        write = FileHandle.prototype.write;
-        FileHandle.prototype.write = async function() { throw Object.assign(new Error(`ENOSPC: no space left on device, write`), {code: 'ENOSPC', errno: -28, syscall: 'write'}); };
+        let wrote = 0;
+        // (the copy's own destination handle fails its writes; no other)
+        checked.open = async(q, ...rest) => {
+          const fh = await open(q, ...rest);
+          if (path.basename(String(q)) === 'to') fh.write = async function() { wrote++; throw Object.assign(new Error(`ENOSPC: no space left on device, write`), {code: 'ENOSPC', errno: -28, syscall: 'write'}); };
+          return fh;
+        };
         const got = await answer(s.broker.handle('copyFile', ['/data/from', '/data/to']));
+        assert.ok(wrote > 0);
         assert.ok(madeHere(got), String(got));
         assert.strictEqual(got.code, 'ENOSPC');
       } finally {
-        if (write != null) FileHandle.prototype.write = write;
+        checked.open = open;
         await s.done();
       }
     });
@@ -1356,6 +1359,21 @@ describe('fs-broker 39: a failed resolution tells nothing of what is outside', f
         assert.strictEqual(got.code, 'ENOTDIR');
         assert.strictEqual(got.path, '/data/d');
         assert.ok(!got.message.includes(s.base), got.message);
+        // (and an entry inside it that fails its look, named as the module
+        // names that entry, not the folder)
+        const e = path.join(d, 'e');
+        fs.mkdirSync(e);
+        checked.lstat = async(q, ...rest) => {
+          if (q === e) throw Object.assign(new Error(`EIO: i/o error, lstat '${e}'`), {code: 'EIO', errno: -5, syscall: 'lstat', path: e});
+          return lstat(q, ...rest);
+        };
+        const inner = await answer(s.broker.handle('rm', ['/data/d', {recursive: true}]));
+        assert.ok(madeHere(inner), String(inner));
+        assert.strictEqual(inner.code, 'EIO');
+        assert.strictEqual(inner.syscall, 'lstat');
+        assert.strictEqual(inner.path, '/data/d/e');
+        assert.ok(!inner.message.includes(s.base), inner.message);
+        assert.ok(fs.existsSync(e));
       } finally {
         checked.lstat = lstat;
         await s.done();
@@ -1366,18 +1384,19 @@ describe('fs-broker 39: a failed resolution tells nothing of what is outside', f
       // (the target pinned and looked at: Linux's O_PATH)
       if (process.platform !== 'linux') return this.skip();
       const s = await setup(mode);
-      let FileHandle = null;
-      let stat = null;
+      const checked = require('../../lib/fs-broker/checked-fs');
+      const open = checked.open;
       try {
         const sock = path.join(s.dirs.data, 'sock');
         fs.writeFileSync(sock, '');
         s.broker.deniedSockets = () => [path.join(s.dirs.data, 'other')];
-        const probe = await fsp.open(sock);
-        FileHandle = probe.constructor;
-        await probe.close();
-        stat = FileHandle.prototype.stat;
         let looked = 0;
-        FileHandle.prototype.stat = async function() { looked++; throw Object.assign(new Error(`EIO: i/o error, fstat '${sock}'`), {code: 'EIO', errno: -5, syscall: 'fstat', path: sock}); };
+        // (the look on the broker's own handle on the target fails; no other)
+        checked.open = async(q, ...rest) => {
+          const fh = await open(q, ...rest);
+          if (q === sock) fh.stat = async function() { looked++; throw Object.assign(new Error(`EIO: i/o error, fstat '${sock}'`), {code: 'EIO', errno: -5, syscall: 'fstat', path: sock}); };
+          return fh;
+        };
         const got = await s.broker.handle('connectTarget', [sock]).then((v) => v, (err) => err);
         assert.strictEqual(got, 'unchecked');
         // (the look that failed is the one answered: it ran, once, and left
@@ -1385,7 +1404,7 @@ describe('fs-broker 39: a failed resolution tells nothing of what is outside', f
         assert.strictEqual(looked, 1);
         assert.strictEqual(s.broker.pins.size, 0);
       } finally {
-        if (stat != null) FileHandle.prototype.stat = stat;
+        checked.open = open;
         await s.done();
       }
     });

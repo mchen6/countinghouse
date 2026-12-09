@@ -588,7 +588,7 @@ describe('stdio 09: the protected places\' checks, by text where the answer must
           const e = await answer(broker.handle(op, args));
           assert.strictEqual(e && e.code, 'ENAMETOOLONG', `${op}: ${e && e.code}`);
           for (const k of ['path', 'dest']) if (e[k] != null) assert.ok(e[k].length <= 4096, `${op} ${k}: ${e[k].length}`);
-          assert.ok(e.message.length <= 2 * 4096 + 100, `${op} message: ${e.message.length}`);
+          assert.ok(e.message.length <= 4096, `${op} message: ${e.message.length}`);
         }
       });
     });
@@ -616,7 +616,7 @@ describe('stdio 09: the protected places\' checks, by text where the answer must
         const e = await answer(broker.handle('stat', [long]));
         assert.strictEqual(e && e.code, 'ENAMETOOLONG', `${e && e.code}`);
         assert.ok(e.path.length <= 4096, `path: ${e.path.length}`);
-        assert.ok(e.message.length <= 4096 + 100, `message: ${e.message.length}`);
+        assert.ok(e.message.length <= 4096, `message: ${e.message.length}`);
       });
     });
 
@@ -631,7 +631,7 @@ describe('stdio 09: the protected places\' checks, by text where the answer must
         const e = await answer(broker.handle('copyFile', ['/data/copy-from', long]));
         assert.strictEqual(e && e.code, 'ENAMETOOLONG', `${e && e.code}`);
         assert.ok(e.dest != null && e.dest.length <= 4096, `dest: ${e.dest && e.dest.length}`);
-        assert.ok(e.message.length <= 2 * 4096 + 100, `message: ${e.message.length}`);
+        assert.ok(e.message.length <= 4096, `message: ${e.message.length}`);
       });
     });
 
@@ -1019,6 +1019,15 @@ describe('stdio 09: the protected places\' checks, by text where the answer must
     assert.ok(out.message.startsWith('ERR_SOMETHING, open \'/data/ppp'), out.message.slice(0, 40));
   });
 
+  it('a system error is answered with its whole text cut to a fixed length', () => {
+    const {nodeError} = require('../../lib/fs-broker/errors');
+    const out = nodeError('EACCES', 's'.repeat(5000), `/data/${'p'.repeat(5000)}`, `/data/${'q'.repeat(5000)}`);
+    assert.strictEqual(out.code, 'EACCES');
+    assert.ok(out.message.length <= 4096, `message: ${out.message.length}`);
+    assert.ok(out.message.startsWith('EACCES: permission denied, sss'), out.message.slice(0, 40));
+    assert.ok(out.syscall.length <= 4096 && out.path.length <= 4096 && out.dest.length <= 4096);
+  });
+
   it('an operation the broker doesn\'t have is refused as invalid, whatever its name', async function() {
     // (POSIX paths, by POSIX rules)
     if (process.platform === 'win32') return this.skip();
@@ -1044,7 +1053,7 @@ describe('stdio 09: the protected places\' checks, by text where the answer must
       const e = await answer(broker.handle('o'.repeat(10000), ['/data/a']));
       assert.strictEqual(e && e.code, 'EINVAL', `${mode}: ${e && e.code}`);
       assert.ok(e.syscall.length <= 4096, `${mode} syscall: ${e.syscall.length}`);
-      assert.ok(e.message.length <= 4096 + 100, `${mode} message: ${e.message.length}`);
+      assert.ok(e.message.length <= 4096, `${mode} message: ${e.message.length}`);
     });
   });
 
