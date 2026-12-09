@@ -45,7 +45,6 @@ const leftovers = (dir) => fs.readdirSync(dir).filter((n) => n.startsWith('.coun
 
 describe('fs-broker 51: a copy onto its own source on a volume with no file ids', function() {
   this.timeout(30000);
-  outTmp.hooks();
   let saved;
   let savedOpen;
   let savedStatfs;
@@ -913,4 +912,7 @@ describe('fs-broker 51: a copy onto its own source on a volume with no file ids'
       assert.deepStrictEqual([quota.bytes, quota.entries], counted, 'nothing given back');
     });
   }
+
+  tmp.hooks();
+  outTmp.hooks();
 });

@@ -730,8 +730,6 @@ describe('store 04: the persisted maps (LM1 B2)', function() {
     assert.ok(fs.lstatSync(path.join(dir, `.write-probe-${process.pid}`)).isSymbolicLink(), 'the link left as it was');
   });
 
-  permDirs.hooks();
-
   it('round-trips, and leaves no temp file', () => {
     const dir = tmpStore();
     const file = path.join(dir, 'm.json');
@@ -886,6 +884,8 @@ describe('store 04: the persisted maps (LM1 B2)', function() {
     assert.strictEqual(fs.existsSync(path.join(dir, '.lock')), false);
     void child;
   });
+
+  permDirs.hooks();
 });
 
 // The review of fa3e93f (B2): the lock's takeover and staleness, the event

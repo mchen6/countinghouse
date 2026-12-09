@@ -173,4 +173,6 @@ describe('stdio 55: countinghouse_settings, the user\'s own modules\' on/off', (
     const pack = rows.find((r) => r.module === SC);
     assert.deepStrictEqual([own.own, own.changes], [true, pack.changes]);
   });
+
+  tmpDirs.hooks();
 });

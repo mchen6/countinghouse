@@ -1800,4 +1800,6 @@ describe('fs-broker 42: a descriptor gives back only what is still counted', fun
       assert.strictEqual(q.shareOf('s1').bytes, 50, 'the share keeps what was reserved');
     }
   });
+
+  tmp.hooks();
 });

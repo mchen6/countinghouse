@@ -31,7 +31,8 @@ async function runBrokered(script, opts) {
     const ns = createNamespace({moduleRoot: dirs.app, dataDir: dirs.data, tmpDir: dirs.tmp, declared: opts.declared ? opts.declared(base) : [], protectedPaths: []});
     await ns.prepare();
     const scheduler = new FsScheduler({globalCap: 3});
-    const broker = new FsBroker({name: 't', mode: opts.mode || 'audit', namespace: ns, cwd: process.cwd(), report: () => {},
+    // (opts.cwd: the module's cwd, a namespace path; else this process's)
+    const broker = new FsBroker({name: 't', mode: opts.mode || 'audit', namespace: ns, cwd: opts.cwd || process.cwd(), report: () => {},
       schedule: (fn) => scheduler.submit('t', fn)});
     // countOps: how many broker operations of each kind the script caused
     if (opts.countOps) {
