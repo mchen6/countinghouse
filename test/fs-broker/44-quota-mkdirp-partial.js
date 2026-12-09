@@ -31,14 +31,19 @@ function entriesUnder(dir) {
   return n;
 }
 
-// (one name longer than any filesystem here takes: ENAMETOOLONG at the leaf)
-const LONG = 'x'.repeat(300);
+// (one name the broker takes -- 128 UTF-16 units -- but the volume doesn't:
+// 256 bytes, past the 255 a name holds on ext4: ENAMETOOLONG at the leaf,
+// after the folders above it are made. NTFS holds it: those rows run
+// elsewhere)
+const LONG = '\u00e9'.repeat(128);
+const WIN = process.platform === 'win32';
 
 describe('fs-broker 44: a recursive mkdir that fails part-way keeps what it made counted', function() {
   this.timeout(20000);
 
   for (const mode of ['enforce', 'audit']) {
-    it(`a mkdir -p refused at its leaf counts the folders it made (${mode})`, async() => {
+    it(`a mkdir -p refused at its leaf counts the folders it made (${mode})`, async function() {
+      if (WIN) this.skip();
       const t = await setup(mode);
       try {
         await assert.rejects(t.h('mkdir', [`/data/a/b/${LONG}`, {recursive: true}]), {code: 'ENAMETOOLONG'});
@@ -48,7 +53,8 @@ describe('fs-broker 44: a recursive mkdir that fails part-way keeps what it made
       } finally { await t.done(); }
     });
 
-    it(`repeated, it never frees an entry: the count stays at what is there (${mode})`, async() => {
+    it(`repeated, it never frees an entry: the count stays at what is there (${mode})`, async function() {
+      if (WIN) this.skip();
       const t = await setup(mode);
       try {
         for (let i = 0; i < 5; i++) {
@@ -59,7 +65,8 @@ describe('fs-broker 44: a recursive mkdir that fails part-way keeps what it made
       } finally { await t.done(); }
     });
 
-    it(`the folders a failed mkdir -p made count against diskEntries: the next new name past it is refused under enforce (${mode})`, async() => {
+    it(`the folders a failed mkdir -p made count against diskEntries: the next new name past it is refused under enforce (${mode})`, async function() {
+      if (WIN) this.skip();
       const t = await setup(mode, 3);
       try {
         await assert.rejects(t.h('mkdir', [`/data/a/b/${LONG}`, {recursive: true}]), {code: 'ENAMETOOLONG'});
@@ -108,7 +115,8 @@ describe('fs-broker 44: a recursive mkdir that fails part-way keeps what it made
       } finally { fs.promises.mkdir = mkdir; await t.done(); }
     });
 
-    it(`a folder whose status can't be read counts, with every one past it: over, never under (${mode})`, async() => {
+    it(`a folder whose status can't be read counts, with every one past it: over, never under (${mode})`, async function() {
+      if (WIN) this.skip();
       const t = await setup(mode);
       const lstat = fs.promises.lstat;
       const x = path.join(t.dirs.data, 'q', 'x');
@@ -126,7 +134,8 @@ describe('fs-broker 44: a recursive mkdir that fails part-way keeps what it made
       } finally { fs.promises.lstat = lstat; await t.done(); }
     });
 
-    it(`a folder in the middle whose status can't be read counts those past it, which it made (${mode})`, async() => {
+    it(`a folder in the middle whose status can't be read counts those past it, which it made (${mode})`, async function() {
+      if (WIN) this.skip();
       const t = await setup(mode);
       const lstat = fs.promises.lstat;
       const x = path.join(t.dirs.data, 'q', 'x');
