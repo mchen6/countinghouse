@@ -460,9 +460,10 @@ describe('mcp-contract 27: a task\'s status mirrors the inline answer, the modul
 // tasks/get's own builder.
 describe('mcp-contract 27: a failed task\'s statusMessage is only ever a catalogued code', () => {
   const {detailedTask} = require('../../lib/mcp/gateway');
+  const {runFailure, handlerAnswer} = require('../../lib/job-control-common');
   // (as a runner writes a failure: with its job's mark)
   const failedTask = (failedReason) => detailedTask({taskId: 't-clamp', record: {state: 'failed',
-    job: {id: 't-clamp', timestamp: Date.now(), failedReason: require('../../lib/job-control-common').runMarked(failedReason, 't-clamp'), data: {}}}}, null, null);
+    job: {id: 't-clamp', timestamp: Date.now(), failedReason: runFailure(handlerAnswer(new Error(failedReason)), 't-clamp', true), data: {}}}}, null, null);
   it('a catalogued code is shown; a code of anyone else\'s choosing, or none, is "failed", in the error\'s data too', async () => {
     const timedOut = await failedTask('JOB_TIMEOUT: the job did not finish in time');
     assert.strictEqual(timedOut.statusMessage, 'JOB_TIMEOUT');

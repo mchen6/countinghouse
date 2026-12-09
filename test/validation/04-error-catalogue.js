@@ -73,6 +73,11 @@ describe('validation 04: the error catalogue (logger-design §5.3)', () => {
       en: 'The run ended without its handler\'s answer, and the handler may have run; the operator\'s log says why.'});
   });
 
+  it('RUN_FAILED_BEFORE_HANDLER is catalogued as a runtime failure a caller may retry', () => {
+    assert.deepStrictEqual(CODES.RUN_FAILED_BEFORE_HANDLER, {kind: 'runtime', retryable: true, httpStatus: 500, mcpCode: null,
+      en: 'The run failed before its handler started, so nothing ran; the operator\'s log says why.'});
+  });
+
   it('has every code lib/ constructs an error with', () => {
     const raised = new Set();
     const re = /new CountinghouseError\(\s*['"]([A-Z][A-Z0-9_]+)['"]|CountinghouseError\.create\(\s*['"]([A-Z][A-Z0-9_]+)['"]/g;

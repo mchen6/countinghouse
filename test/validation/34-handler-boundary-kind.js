@@ -153,12 +153,12 @@ describe('validation 34: what leaves a module handler is the module\'s answer (#
     assert.deepStrictEqual(shape(crossed), ['DEVICE_NOT_FOUND', 500, 'module'], 'across a reply');
     assert.deepStrictEqual([statusOf(CountinghouseError.fromReply(crossed)), kindOf(CountinghouseError.fromReply(crossed))], [500, 'module'], 'a copy of it');
     const common = require('../../lib/job-control-common');
-    const text = common.runMarked(common.failureText(a.err, {era: 'modern'}), 'j1');
+    const text = common.runFailure(common.handlerAnswer(new Error(common.failureText(a.err, {era: 'modern'}))), 'j1', true);
     const task = require('../../lib/mcp/gateway').taskFailureFor({job: {id: 'j1', failedReason: text}});
     assert.deepStrictEqual(shape(task), ['DEVICE_NOT_FOUND', 500, 'module'], 'a task\'s failure');
-    const reason = common.runMarked(common.failureText(a.err), 'j1');
-    // (BullMQ keeps the rejected error's stack, whose first line repeats the
-    // reason; no stacktrace is answered)
+    const reason = common.runFailure(common.handlerAnswer(new Error(common.failureText(a.err))), 'j1', true);
+    // (BullMQ keeps the stack the runner stores, its head the stored text; no
+    // stacktrace is answered)
     const record = common.publicRecord({job: {id: 'j1', failedReason: reason, stacktrace: [`UnrecoverableError: ${reason}\n    at x (y.js:1:1)`]}});
     assert.strictEqual(record.job.failedKind, 'module');
     assert.ok(!record.job.failedReason.includes('\u001f'), 'no runner mark in the public record');
@@ -174,11 +174,11 @@ describe('validation 34: what leaves a module handler is the module\'s answer (#
   it('a SETTING_REQUIRED\'s names are read back for a task, and never reach a job\'s public record', () => {
     const common = require('../../lib/job-control-common');
     const err = CountinghouseError.withFields('SETTING_REQUIRED', {missingSettings: ['apiToken', 'region']});
-    const reason = common.runMarked(common.failureText(err, {era: 'modern'}), 'j2');
+    const reason = common.runFailure(common.handlerAnswer(new Error(common.failureText(err, {era: 'modern'}))), 'j2', true);
     assert.deepStrictEqual(common.decodeFailedReason(reason, 'j2').missingSettings, ['apiToken', 'region']);
     const task = require('../../lib/mcp/gateway').taskFailureFor({job: {id: 'j2', failedReason: reason}});
     assert.deepStrictEqual([task.code, task.fields.missingSettings], ['SETTING_REQUIRED', ['apiToken', 'region']]);
-    const record = common.publicRecord({job: {id: 'j2', failedReason: common.runMarked(common.failureText(err), 'j2')}});
+    const record = common.publicRecord({job: {id: 'j2', failedReason: common.runFailure(common.handlerAnswer(new Error(common.failureText(err))), 'j2', true)}});
     assert.ok(!record.job.failedReason.includes('\u001f') && !record.job.failedReason.includes('missingSettings'), record.job.failedReason);
     assert.strictEqual(record.job.failedKind, undefined);
   });

@@ -1,9 +1,9 @@
 'use strict';
 // A job call the store refuses is answered with the catalogue's own text for
 // its code, never with the store's text, and the log says which call failed
-// with no part of --redisUrl's user or password. Server-free:
+// with no part of --redisUrl's user or password. No server:
 // lib/job-control.js over a stub queue whose every call rejects with an
-// error made at run time.
+// error made at run time; a run's stored job is read raw from the test Redis.
 const assert = require('assert');
 const crypto = require('crypto');
 const options = require('../../lib/cli-options');
@@ -14,6 +14,7 @@ const {useIdentity} = require('../helpers/identity-scope');
 describe('jobs-local 12: a job call the store refuses is answered with the runtime\'s own text', function() {
   this.timeout(20000);
   useIdentity(['mine-key']);
+  require('../helpers/server-id').useServerId();
   const user = `u${crypto.randomBytes(6).toString('hex')}`;
   const password = crypto.randomBytes(16).toString('hex');
   const said = () => `ERR the store refused it (${user} ${password})`;
@@ -239,7 +240,7 @@ describe('jobs-local 12: a job call the store refuses is answered with the runti
       assert.ok(clean(record), shown);
     }
     // (this job's own mark: the runner's text)
-    const own = {id: 'j1', failedReason: common.runMarked('MODULE_UNLOADED: gone', 'j1'), stacktrace: [], timestamp: 0, opts: {}, data: {}};
+    const own = {id: 'j1', failedReason: common.runFailure(common.handlerAnswer(new Error('MODULE_UNLOADED: gone')), 'j1', true), stacktrace: [], timestamp: 0, opts: {}, data: {}};
     assert.strictEqual(common.publicRecord({job: own, state: 'failed'}).job.failedReason, 'MODULE_UNLOADED: gone');
     assert.strictEqual(gateway.taskFailureFor({job: own}).code, 'MODULE_UNLOADED');
   });
@@ -250,22 +251,129 @@ describe('jobs-local 12: a job call the store refuses is answered with the runti
     const made = [() => new Error('MODULE_UNLOADED: gone'), () => new UnrecoverableError('MODULE_UNLOADED: gone'),
       () => Object.assign(new Error('JOB_TIMEOUT: late'), {code: 'JOB_TIMEOUT', retry: false})];
     for (const make of made) {
-      const e = make();
+      const e = common.handlerAnswer(make());
       const text = e.message;
+      const before = e.stack;
+      const frames = before.slice(before.indexOf('\n    at '));
       const one = common.markRun(e, 'j1');
       const two = common.markRun(e, 'j2');
       assert.strictEqual(e.message, text, 'the caller\'s error');
+      assert.ok(e.stack === before);
       for (const [marked, id] of [[one, 'j1'], [two, 'j2']]) {
         assert.ok(marked !== e && Object.getPrototypeOf(marked) === Object.getPrototypeOf(e), `${text} ${id}: a copy of its class`);
         assert.deepStrictEqual([marked.name, marked.code, marked.retry], [e.name, e.code, e.retry], `${text} ${id}`);
         const read = common.decodeFailedReason(marked.message, id);
         assert.deepStrictEqual([read.unmarked, read.text], [false, text], `${text} ${id}`);
+        assert.ok(marked.stack.startsWith(`${e.name}: ${read.text}\n    at `));
+        assert.ok(frames.startsWith('\n    at ') && marked.stack.endsWith(frames));
       }
+    }
+    const hex = crypto.randomBytes(8).toString('hex');
+    const head = `Error: RUN_ENDED_UNANSWERED: ${textOf('RUN_ENDED_UNANSWERED')}`;
+    const framesAlone = (stack) => stack.split('\n').length > 1 && stack.split('\n').slice(1).every((line) => /^    at /.test(line));
+    const embedded = common.markRun(new Error(`refused\n    at x (y:1:1)\n${hex}`), 'j1', true).stack;
+    assert.ok(embedded.startsWith(`${head}\n`) && framesAlone(embedded) && !embedded.includes(hex) && !embedded.includes('at x (y:1:1)'));
+    const changed = new Error(`refused ${hex}`);
+    assert.ok(changed.stack.includes(hex));
+    changed.message = 'refused';
+    assert.ok(common.markRun(changed, 'j1', true).stack === head);
+    const caused = new Error('refused');
+    caused.stack = `${caused.stack}\nCaused by: ${hex}`;
+    const kept = common.markRun(caused, 'j1', true).stack;
+    assert.ok(kept.startsWith(`${head}\n`) && framesAlone(kept) && !kept.includes(hex));
+  });
+
+  const answeredLine = (id) => `job ${String(id).slice(0, 34)}: the run's failure is answered with the runtime's text; the error said (`;
+  const coded = (code) => `${code}: ${textOf(code)}`;
+  const failedRun = async (mine, auth, opts = {}) => {
+    const {INTERNAL} = require('../../lib/job-control-common');
+    const added = await new Promise((resolve) => mine.addJob(auth, Object.assign({name: 'n'}, opts), 'd', 's', 'a', {}, (err, r) => resolve({err, r})));
+    assert.ifError(added.err);
+    let record = null;
+    for (const end = Date.now() + 5000; Date.now() < end; await new Promise((r) => setTimeout(r, 20))) {
+      record = await new Promise((resolve) => mine.getJob(INTERNAL, added.r.id, (err, r) => resolve(r)));
+      if (record != null && record.state === 'failed' && record.job.failedReason != null) break;
+    }
+    assert.ok(record != null && record.state === 'failed' && record.job.failedReason != null, `the run failed: ${record != null ? record.state : record}`);
+    return record;
+  };
+  const readers = (record) => {
+    const shown = require('../../lib/job-control-common').publicRecord(record);
+    const task = require('../../lib/mcp/gateway').taskFailureFor(record);
+    const own = require('../../lib/device-manager').forWorker(record);
+    return {rest: shown.job.failedReason, taskCode: task.code, module: own.job.failedReason,
+      all: JSON.stringify([shown, {code: task.code, message: task.message}, own])};
+  };
+
+  it('a run refused before its handler, by its owner check or its charge, is answered without the refusal\'s own text, to a client and to its module', async () => {
+    const {INTERNAL} = require('../../lib/job-control-common');
+    const token = crypto.randomBytes(12).toString('hex');
+    const own = `${said()} token=${token}`;
+    const refusals = [
+      {code: 'RUN_FAILED_BEFORE_HANDLER', authorize: () => Promise.reject(new Error(`X_REFUSED: ${own}`))},
+      {code: 'SYSTEM_ERROR_UNKNOWN_USER', authorize: () => Promise.reject(Object.assign(new Error(`${coded('SYSTEM_ERROR_UNKNOWN_USER')} (${own})`), {final: true}))},
+      {code: 'RUN_FAILED_BEFORE_HANDLER', chargeable: (key, cb) => setImmediate(cb, Object.assign(new Error(own), {code: 'X_REFUSED'}))},
+      {code: 'LEDGER_UNREACHABLE', chargeable: (key, cb) => setImmediate(cb, new CountinghouseError('LEDGER_UNREACHABLE', own))}
+    ];
+    const redisAPI = require('../../lib/redis-api');
+    const kv = require('redis').createClient(require('../helpers/test-env').redisUrlFor(), {db: require('../../lib/store').KV_REDIS_DB});
+    const savedKv = redisAPI.client;
+    redisAPI.client = kv;
+    try {
+      for (const [i, refusal] of refusals.entries()) {
+        logged = [];
+        const mine = local();
+        try {
+          let invoked = 0;
+          const ci = {recordCall: (k, t, c, cb) => { if (cb) cb(null); },
+            invokeJobs: (deviceID, serviceID, actionName, input, jobID, callback) => { invoked += 1; setImmediate(callback, null, {ok: 1}); }};
+          if (refusal.chargeable != null) ci.chargeable = refusal.chargeable;
+          if (refusal.authorize != null) mine.authorizeRun = refusal.authorize;
+          mine.initJobProcess(ci);
+          const record = await failedRun(mine, refusal.chargeable != null ? {appKey: 'mine-key'} : INTERNAL, {name: `raw-${i}`});
+          assert.strictEqual(invoked, 0, `${i}: nothing ran`);
+          const read = readers(record);
+          assert.deepStrictEqual([read.rest, read.taskCode, read.module], [coded(refusal.code), refusal.code, coded(refusal.code)], `${i}`);
+          assert.ok(!read.all.includes(token) && !read.all.includes(password.slice(0, 6)) && !read.all.includes(user) && !/the store refused it/.test(read.all), `${i}`);
+          const history = await new Promise((resolve, reject) => kv.lrange(`jobinfo:${require('../../lib/job-control-common').jobQueuePrefix()}:raw-${i}`, 0, -1,
+            (err, list) => (err != null ? reject(err) : resolve(list))));
+          assert.ok(history.some((h) => JSON.parse(h).state === 'failed') && record.job.stacktrace.length === 1 && record.job.stacktrace[0].includes(coded(refusal.code)), `${i}`);
+          const raw = JSON.stringify(record) + history.join('');
+          assert.ok(!raw.includes(token) && !raw.includes(password.slice(0, 6)) && !raw.includes(user) && !/the store refused it/.test(raw), `${i}`);
+          const line = logged.find((m) => m.startsWith(answeredLine(record.job.id)));
+          assert.ok(line != null, `${i}: ${JSON.stringify(logged.map((m) => m.split(password).join('<pw>').split(user).join('<user>')))}`);
+          assert.ok(line.length <= answeredLine(record.job.id).length + 201, `${i}: ${line.length}`);
+          if (refusal.code === 'RUN_FAILED_BEFORE_HANDLER') assert.ok(/the store refused it/.test(line), `${i}: the log keeps the store's own words`);
+          assert.ok(logged.every((m) => !m.includes(password.slice(0, 6)) && !m.includes(user)), `${i}: neither the user nor the password is logged`);
+        } finally {
+          mine.close();
+        }
+      }
+    } finally {
+      redisAPI.client = savedKv;
+      kv.quit();
     }
   });
 
-
-  const coded = (code) => `${code}: ${textOf(code)}`;
+  it('each of the charge check\'s refusals is answered as before', async () => {
+    const common = require('../../lib/job-control-common');
+    for (const code of ['LEDGER_UNREACHABLE', 'LEDGER_UNWRITABLE', 'LEDGER_UNREADABLE', 'LEDGER_CORRUPT', 'LEDGER_RECORD_INVALID']) {
+      logged = [];
+      const mine = local();
+      try {
+        let invoked = 0;
+        mine.initJobProcess({recordCall: (k, t, c, cb) => { if (cb) cb(null); },
+          chargeable: (key, cb) => setImmediate(cb, new CountinghouseError(code)),
+          invokeJobs: (deviceID, serviceID, actionName, input, jobID, callback) => { invoked += 1; setImmediate(callback, null, {ok: 1}); }});
+        const record = await failedRun(mine, {appKey: 'mine-key'});
+        assert.strictEqual(invoked, 0, `${code}: nothing ran`);
+        assert.strictEqual(common.publicRecord(record).job.failedReason, `${code}: ${new CountinghouseError(code).message}`);
+        assert.ok(!logged.some((m) => m.startsWith(answeredLine(record.job.id))), `${code}: ${JSON.stringify(logged)}`);
+      } finally {
+        mine.close();
+      }
+    }
+  });
 
   it('a module reading its own job is answered its failure as a client is', () => {
     const {forWorker} = require('../../lib/device-manager');
@@ -282,6 +390,98 @@ describe('jobs-local 12: a job call the store refuses is answered with the runti
     const answered = forWorker({state: 'failed', job: {id: 'j1', failedReason: `PROBE_BAD_INPUT: no row\u001ffromHandler\u001frun=j1`, stacktrace: [], data: {}, opts: {}}});
     assert.strictEqual(answered.job.failedReason, 'PROBE_BAD_INPUT: no row');
     assert.ok(!Object.keys(answered.job).includes('failedKind'));
+  });
+
+  it('a handler\'s answer is answered as the handler\'s, its marks kept, whichever path stores it', async () => {
+    const common = require('../../lib/job-control-common');
+    const {markFromHandler} = require('../../lib/countinghouse-error');
+    const hex = crypto.randomBytes(8).toString('hex');
+    const answers = [
+      {err: markFromHandler(Object.assign(new Error(`no such row ${hex}`), {code: 'PROBE_BAD_INPUT'})), text: `PROBE_BAD_INPUT: no such row ${hex}`, fromHandler: true, missingSettings: null},
+      {err: CountinghouseError.withFields('SETTING_REQUIRED', {missingSettings: ['apiToken', 'region']}), text: null, fromHandler: false, missingSettings: ['apiToken', 'region']},
+      {err: Object.assign(new Error(`gone ${hex}`), {code: 'MODULE_UNLOADED'}), text: `MODULE_UNLOADED: gone ${hex}`, fromHandler: false, missingSettings: null}
+    ];
+    for (const answer of answers) {
+      logged = [];
+      const mine = local();
+      try {
+        let invoked = 0;
+        mine.initJobProcess({recordCall: (k, t, c, cb) => { if (cb) cb(null); },
+          invokeJobs: (deviceID, serviceID, actionName, input, jobID, callback) => { invoked += 1; setImmediate(callback, answer.err, null); }});
+        const record = await failedRun(mine, require('../../lib/job-control-common').INTERNAL);
+        assert.strictEqual(invoked, 1, String(answer.err.code));
+        const read = common.decodeFailedReason(record.job.failedReason, record.job.id);
+        assert.deepStrictEqual([read.unmarked, read.fromHandler, read.missingSettings], [false, answer.fromHandler, answer.missingSettings], String(answer.err.code));
+        assert.strictEqual(read.text, answer.text != null ? answer.text : `SETTING_REQUIRED: ${answer.err.message}`);
+        assert.strictEqual(common.publicRecord(record).job.failedKind, answer.fromHandler ? 'module' : undefined);
+        assert.ok(!logged.some((m) => m.startsWith(answeredLine(record.job.id))), JSON.stringify(logged));
+      } finally {
+        mine.close();
+      }
+    }
+  });
+
+  it('a run\'s timeout is answered with its seconds, and with the catalogue\'s text alone when its seconds aren\'t a number', () => {
+    const common = require('../../lib/job-control-common');
+    const answerOf = (err) => common.decodeFailedReason(common.runFailure(err, 'j1', true), 'j1');
+    const timed = answerOf(Object.assign(new Error('JOB_TIMEOUT: late'), {code: 'JOB_TIMEOUT', fields: {seconds: '5'}}));
+    assert.deepStrictEqual([timed.unmarked, timed.text], [false, `JOB_TIMEOUT: ${CountinghouseError.withFields('JOB_TIMEOUT', {seconds: '5'}).message}`]);
+    assert.ok(timed.text.includes('(5 s)'), timed.text);
+    const odd = `${crypto.randomBytes(8).toString('hex')}x`;
+    const other = answerOf(Object.assign(new Error('JOB_TIMEOUT: late'), {code: 'JOB_TIMEOUT', fields: {seconds: odd}}));
+    assert.deepStrictEqual([other.unmarked, other.text], [false, coded('JOB_TIMEOUT')]);
+    assert.ok(!other.text.includes(odd));
+    const real = common.timeoutError(5000);
+    assert.deepStrictEqual([real.fields, Object.keys(real).includes('fields'), answerOf(real).text], [{seconds: '5'}, false, real.message]);
+  });
+
+  it('a run refused before its handler, on its first start, is answered RUN_FAILED_BEFORE_HANDLER', async () => {
+    const hex = crypto.randomBytes(8).toString('hex');
+    const mine = local();
+    try {
+      let invoked = 0;
+      mine.authorizeRun = () => Promise.reject(new Error(`refused ${hex}`));
+      mine.initJobProcess({recordCall: (k, t, c, cb) => { if (cb) cb(null); },
+        invokeJobs: (deviceID, serviceID, actionName, input, jobID, callback) => { invoked += 1; setImmediate(callback, null, {ok: 1}); }});
+      const record = await failedRun(mine, require('../../lib/job-control-common').INTERNAL);
+      assert.deepStrictEqual([invoked, record.job.attemptsMade, readers(record).rest], [0, 1, coded('RUN_FAILED_BEFORE_HANDLER')]);
+      assert.ok(!readers(record).all.includes(hex));
+    } finally {
+      mine.close();
+    }
+  });
+
+  it('a run whose dispatch throws is answered RUN_ENDED_UNANSWERED', async () => {
+    const hex = crypto.randomBytes(8).toString('hex');
+    const mine = local();
+    try {
+      let invoked = 0;
+      mine.initJobProcess({recordCall: (k, t, c, cb) => { if (cb) cb(null); },
+        invokeJobs: () => { invoked += 1; throw new Error(`module state bug ${hex}`); }});
+      const record = await failedRun(mine, require('../../lib/job-control-common').INTERNAL);
+      assert.deepStrictEqual([invoked, record.job.attemptsMade, readers(record).rest], [1, 1, coded('RUN_ENDED_UNANSWERED')]);
+      assert.ok(!readers(record).all.includes(hex));
+    } finally {
+      mine.close();
+    }
+  });
+
+  it('a run\'s second attempt, refused before its handler, is answered RUN_ENDED_UNANSWERED', async () => {
+    const hex = crypto.randomBytes(8).toString('hex');
+    const mine = local();
+    try {
+      let invoked = 0;
+      let asked = 0;
+      mine.authorizeRun = () => { asked += 1; return Promise.reject(new Error(`refused ${hex}`)); };
+      mine.initJobProcess({recordCall: (k, t, c, cb) => { if (cb) cb(null); },
+        invokeJobs: (deviceID, serviceID, actionName, input, jobID, callback) => { invoked += 1; setImmediate(callback, null, {ok: 1}); }});
+      const record = await failedRun(mine, require('../../lib/job-control-common').INTERNAL, {attempts: 2});
+      assert.deepStrictEqual([invoked, asked, record.job.attemptsMade, readers(record).rest], [0, 2, 2, coded('RUN_ENDED_UNANSWERED')]);
+      assert.ok(!readers(record).all.includes(hex));
+      assert.strictEqual(logged.filter((m) => m.startsWith(answeredLine(record.job.id))).length, 2, JSON.stringify(logged));
+    } finally {
+      mine.close();
+    }
   });
 
   it('a run\'s read or write of its task\'s state: its record is the catalogue\'s text, coded, and logged once where it fails a run', () => {

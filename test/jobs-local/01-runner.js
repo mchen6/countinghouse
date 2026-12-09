@@ -325,7 +325,7 @@ describe('jobs-local 01: the review of B5', function() {
     const {runner} = runnerWith(() => { throw new Error('module state bug'); });
     const {r} = await call(runner, 'addJob', INTERNAL, {name: 'throw'}, 'd', 's', 'a', {});
     assert.ok(await until(async () => (await state(runner, r.id)).state === 'failed'));
-    assert.strictEqual(reasonOf(await state(runner, r.id)), 'module state bug');
+    assert.strictEqual(reasonOf(await state(runner, r.id)), `RUN_ENDED_UNANSWERED: ${new (require('../../lib/countinghouse-error').CountinghouseError)('RUN_ENDED_UNANSWERED').message}`);
     runner.close();
   });
 

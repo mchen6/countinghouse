@@ -622,9 +622,9 @@ describe('questions 08: a task\'s question, held on the server (M22)', function(
           let record = null;
           // (its record as the runner answers getJob with it)
           assert.ok(await until(async () => {
-            const job = await api.jobQueue.getJob(r.id);
-            const state = (job != null) ? await job.getState() : null;
-            record = (state === 'failed') ? {job: require('../../lib/job-control-common').jobRecord(job), state} : null;
+            const state = await api.jobQueue.getJobState(r.id);
+            const job = (state === 'failed') ? await api.jobQueue.getJob(r.id) : null;
+            record = (job != null) ? {job: require('../../lib/job-control-common').jobRecord(job), state} : null;
             return record != null;
           }), 'the run was failed');
           assert.strictEqual(refused, 1, 'the store refused the run\'s end');
@@ -1132,6 +1132,213 @@ describe('questions 08: a task\'s question, held on the server (M22)', function(
       // and its slot: three more of that owner's may wait (the cap is 3)
       for (const m of [id(), id(), id()]) assert.ok((await ask(m, {owner: 'owner-t'})).asked != null);
     });
+
+    const untilTrue = async (check, ms = 10000) => {
+      for (const end = Date.now() + ms; Date.now() < end;) { if (await check()) return true; await new Promise((r) => setTimeout(r, 25)); }
+      return false;
+    };
+    const coded = (code) => `${code}: ${new CountinghouseError(code).message}`;
+    const answeredLine = (jobId) => `job ${String(jobId).slice(0, 34)}: the run's failure is answered with the runtime's text; the error said (`;
+    const recordOf = (jobId) => new Promise((resolve) => JobControl.getJob(require('../../lib/job-control-common').INTERNAL, jobId, (err, r) => resolve(err != null ? null : r)));
+    const failedRecord = async (jobId) => {
+      let record = null;
+      assert.ok(await untilTrue(async () => { record = await recordOf(jobId); return record != null && record.state === 'failed' && record.job.failedReason != null; }), 'the run was failed');
+      return record;
+    };
+    const rawJob = async (jobId) => (await JobControl.jobQueue.getBackend().client).hgetall(JobControl.jobQueue.toKey(jobId));
+    const readers = (record) => {
+      const shown = JobControl.publicRecord(record);
+      const task = require('../../lib/mcp/gateway').taskFailureFor(record);
+      const own = require('../../lib/device-manager').forWorker(record);
+      return {rest: shown.job.failedReason, taskCode: task.code, module: own.job.failedReason,
+        all: JSON.stringify([shown, {code: task.code, message: task.message}, own])};
+    };
+    const runnerOf = ({authorize = null, chargeable = null, invoke = null} = {}) => {
+      const seen = {authorized: 0, invoked: 0};
+      const ci = {recordCall: (k, t, c, cb) => { if (cb) cb(null); },
+        invokeJobs: (deviceID, serviceID, actionName, input, jobID, callback, cancelled, extraArgs) => {
+          seen.invoked += 1;
+          return invoke != null ? invoke(seen.invoked, callback, extraArgs) : setImmediate(callback, null, {output: {done: true}});
+        }};
+      if (chargeable != null) ci.chargeable = chargeable;
+      JobControl.authorizeRun = (job) => {
+        seen.authorized += 1;
+        return Promise.resolve().then(() => (authorize != null ? authorize(seen.authorized, job) : null)).then(() => require('../helpers/identity-scope').authorizedRun(job));
+      };
+      JobControl.initJobProcess(ci);
+      return seen;
+    };
+    const addedJob = (opts = {}, auth = {appKey: 'k'}) => new Promise((resolve) => JobControl.addJob(auth, Object.assign({name: 'n'}, opts), 'd', 's', 'a', {}, (err, r) => resolve({err, r})));
+    const logging = async (fn) => {
+      const LOG = require('../../lib/logger');
+      const logE = LOG.E;
+      const logged = [];
+      LOG.E = (m) => { logged.push(String(m && m.message != null ? m.message : m)); };
+      try { return await fn(logged); } finally { LOG.E = logE; }
+    };
+
+    it('a run refused before its handler, by its owner check or its charge, is answered without the refusal\'s own text, to a client and to its module', async () => {
+      const savedUrl = options.redisUrl;
+      const token = crypto.randomBytes(12).toString('hex');
+      const password = crypto.randomBytes(16).toString('hex');
+      const own = `ERR the store refused it (${password}) token=${token}`;
+      const refused = (err) => { options.redisUrl = `redis://:${password}@127.0.0.1:1`; return err; };
+      const refusals = [
+        {code: 'RUN_FAILED_BEFORE_HANDLER', authorize: () => Promise.reject(refused(new Error(`X_REFUSED: ${own}`)))},
+        {code: 'SYSTEM_ERROR_UNKNOWN_USER',
+          authorize: (n, job) => JobControl.refusedForGood(job, refused(Object.assign(new Error(`${coded('SYSTEM_ERROR_UNKNOWN_USER')} (${own})`), {final: true})))},
+        {code: 'RUN_FAILED_BEFORE_HANDLER', chargeable: (key, cb) => setImmediate(cb, refused(Object.assign(new Error(own), {code: 'X_REFUSED'})))},
+        {code: 'LEDGER_RECORD_INVALID', chargeable: (key, cb) => setImmediate(cb, refused(new CountinghouseError('LEDGER_RECORD_INVALID', own)))}
+      ];
+      for (const [i, refusal] of refusals.entries()) {
+        await logging(async (logged) => {
+          try {
+            const seen = runnerOf(refusal);
+            const {err, r} = await addedJob();
+            assert.ifError(err);
+            const record = await failedRecord(r.id);
+            assert.strictEqual(seen.invoked, 0, `${i}`);
+            const read = readers(record);
+            assert.deepStrictEqual([read.rest, read.taskCode, read.module], [coded(refusal.code), refusal.code, coded(refusal.code)], `${i}`);
+            assert.ok(!read.all.includes(token) && !read.all.includes(password.slice(0, 6)) && !/the store refused it/.test(read.all), `${i}`);
+            const stored = await rawJob(r.id);
+            assert.ok(JSON.parse(stored.stacktrace).length === 1 && JSON.parse(stored.stacktrace)[0].includes(coded(refusal.code)), `${i}`);
+            const raw = JSON.stringify(stored);
+            assert.ok(!raw.includes(token) && !raw.includes(password.slice(0, 6)) && !/the store refused it/.test(raw), `${i}`);
+            const line = logged.find((m) => m.startsWith(answeredLine(r.id)));
+            assert.ok(line != null, `${i}: ${JSON.stringify(logged.map((m) => m.split(password).join('<pw>')))}`);
+            assert.ok(line.length <= answeredLine(r.id).length + 201, `${i}: ${line.length}`);
+            if (refusal.code === 'RUN_FAILED_BEFORE_HANDLER') assert.ok(/the store refused it/.test(line), `${i}`);
+            assert.ok(logged.every((m) => !m.includes(password.slice(0, 6))), `${i}`);
+          } finally {
+            options.redisUrl = savedUrl;
+          }
+        });
+      }
+    });
+
+    it('a handler\'s answer is answered as the handler\'s, its marks kept, whichever path stores it', async () => {
+      const common = require('../../lib/job-control-common');
+      const {markFromHandler} = require('../../lib/countinghouse-error');
+      const hex = crypto.randomBytes(8).toString('hex');
+      const answers = [
+        {err: markFromHandler(Object.assign(new Error(`no such row ${hex}`), {code: 'PROBE_BAD_INPUT'})), text: `PROBE_BAD_INPUT: no such row ${hex}`, fromHandler: true, missingSettings: null},
+        {err: CountinghouseError.withFields('SETTING_REQUIRED', {missingSettings: ['apiToken', 'region']}), text: null, fromHandler: false, missingSettings: ['apiToken', 'region']},
+        {err: Object.assign(new Error(`gone ${hex}`), {code: 'MODULE_UNLOADED'}), text: `MODULE_UNLOADED: gone ${hex}`, fromHandler: false, missingSettings: null},
+        {err: Object.assign(new Error(`flaky ${hex}`), {code: 'FLAKY'}), text: `FLAKY: flaky ${hex}`, fromHandler: false, missingSettings: null}
+      ];
+      for (const answer of answers) {
+        await logging(async (logged) => {
+          const seen = runnerOf({invoke: (n, callback) => setImmediate(callback, answer.err, null)});
+          const {err, r} = await addedJob();
+          assert.ifError(err);
+          const record = await failedRecord(r.id);
+          assert.strictEqual(seen.invoked, 1, String(answer.err.code));
+          const read = common.decodeFailedReason(record.job.failedReason, record.job.id);
+          assert.deepStrictEqual([read.unmarked, read.fromHandler, read.missingSettings], [false, answer.fromHandler, answer.missingSettings], String(answer.err.code));
+          assert.strictEqual(read.text, answer.text != null ? answer.text : `SETTING_REQUIRED: ${answer.err.message}`);
+          assert.strictEqual(JobControl.publicRecord(record).job.failedKind, answer.fromHandler ? 'module' : undefined);
+          assert.ok(!logged.some((m) => m.startsWith(answeredLine(r.id))), JSON.stringify(logged));
+        });
+      }
+    });
+
+    it('a run refused before its handler, on its first start, is answered RUN_FAILED_BEFORE_HANDLER', async () => {
+      const hex = crypto.randomBytes(8).toString('hex');
+      const seen = runnerOf({authorize: () => Promise.reject(new Error(`refused ${hex}`))});
+      const {err, r} = await addedJob();
+      assert.ifError(err);
+      const record = await failedRecord(r.id);
+      const job = await JobControl.jobQueue.getJob(r.id);
+      assert.deepStrictEqual([seen.invoked, job.attemptsStarted, readers(record).rest], [0, 1, coded('RUN_FAILED_BEFORE_HANDLER')]);
+      assert.ok(!readers(record).all.includes(hex));
+    });
+
+    it('a run whose dispatch throws is answered RUN_ENDED_UNANSWERED', async () => {
+      const hex = crypto.randomBytes(8).toString('hex');
+      const seen = runnerOf({invoke: () => { throw new Error(`module state bug ${hex}`); }});
+      const {err, r} = await addedJob();
+      assert.ifError(err);
+      const record = await failedRecord(r.id);
+      const job = await JobControl.jobQueue.getJob(r.id);
+      assert.deepStrictEqual([seen.invoked, job.attemptsStarted, readers(record).rest], [1, 1, coded('RUN_ENDED_UNANSWERED')]);
+      assert.ok(!readers(record).all.includes(hex));
+    });
+
+    it('a job whose earlier start stalled, then whose rerun fails before its handler, is answered RUN_ENDED_UNANSWERED', async () => {
+      const {WaitingError} = require('bullmq');
+      const hex = crypto.randomBytes(8).toString('hex');
+      let release = null;
+      const held = new Promise((resolve, reject) => { release = () => reject(new WaitingError()); });
+      held.catch(() => undefined);
+      try {
+        const seen = runnerOf({authorize: (n) => (n === 1 ? held : Promise.reject(new Error(`refused ${hex}`)))});
+        const {err, r} = await addedJob();
+        assert.ifError(err);
+        assert.ok(await untilTrue(() => seen.authorized === 1), JSON.stringify(seen));
+        const client = await JobControl.jobQueue.getBackend().client;
+        const stallCheck = async () => {
+          await client.del(JobControl.jobQueue.keys['stalled-check']);
+          await JobControl.worker.moveStalledJobsToWait();
+        };
+        await stallCheck();
+        assert.strictEqual(await client.del(`${JobControl.jobQueue.toKey(r.id)}:lock`), 1);
+        assert.ok(await untilTrue(async () => { await stallCheck(); return seen.authorized === 2; }), JSON.stringify(seen));
+        const record = await failedRecord(r.id);
+        const job = await JobControl.jobQueue.getJob(r.id);
+        assert.deepStrictEqual([seen.authorized, seen.invoked, job.stalledCounter, job.attemptsStarted], [2, 0, 1, 2]);
+        assert.strictEqual(readers(record).rest, coded('RUN_ENDED_UNANSWERED'));
+        assert.ok(!readers(record).all.includes(hex));
+        const stored = await rawJob(r.id);
+        assert.ok(JSON.parse(stored.stacktrace).length === 1 && JSON.parse(stored.stacktrace)[0].includes(coded('RUN_ENDED_UNANSWERED')) && !JSON.stringify(stored).includes(hex));
+      } finally {
+        release();
+      }
+    });
+
+    it('a task run again after its question, refused before its handler, is answered RUN_ENDED_UNANSWERED', async () => {
+      const hex = crypto.randomBytes(8).toString('hex');
+      const seen = runnerOf({authorize: (n) => (n === 1 ? null : Promise.reject(new Error(`refused ${hex}`))),
+        invoke: (n, callback, extraArgs) => { asking(extraArgs.ask); return setImmediate(callback, new CountinghouseError('ASK_PENDING')); }});
+      JobControl.setAskHooks({
+        before: (data, taskId) => taskAsks.forRun(taskId, {asks: data.asks === true, asking: data.asking != null, owner: 'owner-f', shownAs: 'm'}),
+        asked: (data, taskId, state, run) => taskAsks.asked(taskId, state, {owner: 'owner-f', session: run.session, ofAsker}),
+        settled: (data, taskId) => taskAsks.remove(taskId),
+        holdMs: () => 60000
+      });
+      const t = id();
+      made.add(t);
+      const {err} = await addedJob({taskId: t, era: 'modern', asks: true}, {appKey: 'k', session: SESSION});
+      assert.ifError(err);
+      assert.ok(await untilTrue(async () => { const rec = await recordOf(t); return rec != null && rec.state === 'completed' && rec.job.data.asking === 1; }), 'held, asking');
+      assert.strictEqual(await taskAsks.answer(t, {q1: {action: 'accept', content: {yes: true}}}, {session: SESSION, ofAsker}), 'rerun');
+      assert.strictEqual(await JobControl.rerunTask(t), true);
+      const record = await failedRecord(t);
+      const job = await JobControl.jobQueue.getJob(t);
+      assert.deepStrictEqual([seen.authorized, seen.invoked, job.attemptsStarted, record.job.data.asking], [2, 1, 1, 1]);
+      assert.strictEqual(readers(record).rest, coded('RUN_ENDED_UNANSWERED'));
+      assert.ok(!readers(record).all.includes(hex));
+      const stored = await rawJob(t);
+      assert.ok(JSON.parse(stored.stacktrace).length === 1 && JSON.parse(stored.stacktrace)[0].includes(coded('RUN_ENDED_UNANSWERED')) && !JSON.stringify(stored).includes(hex));
+    });
+
+    it('a refusal wrapped to end the run is answered with its own code\'s text', async () => {
+      const seen = runnerOf({invoke: (n, callback, extraArgs) => { asking(extraArgs.ask); return setImmediate(callback, new CountinghouseError('ASK_PENDING')); }});
+      JobControl.setAskHooks({
+        before: () => Promise.resolve({state: moduleAsk.newState({askable: true, shownAs: 'm'})}),
+        asked: () => Promise.reject(new CountinghouseError('TASK_STATE_UNAVAILABLE')),
+        settled: () => Promise.resolve(),
+        holdMs: () => 60000
+      });
+      const t = id();
+      made.add(t);
+      const {err} = await addedJob({taskId: t, era: 'modern', asks: true}, {appKey: 'k', session: SESSION});
+      assert.ifError(err);
+      const record = await failedRecord(t);
+      const read = readers(record);
+      assert.deepStrictEqual([seen.invoked, read.rest, read.taskCode, read.module],
+        [1, coded('TASK_STATE_UNAVAILABLE'), 'TASK_STATE_UNAVAILABLE', coded('TASK_STATE_UNAVAILABLE')]);
+    });
   });
 
   describe('the local job runner', () => {
@@ -1383,6 +1590,66 @@ describe('questions 08: a task\'s question, held on the server (M22)', function(
       // and its slot: three more of that owner's may wait (the cap is 3)
       for (const m of [id(), id(), id()]) assert.ok((await ask(m, {owner: 'owner-e'})).asked != null);
       runner.close();
+    });
+
+    it('a task run again after its question, refused before its handler, is answered RUN_ENDED_UNANSWERED', async () => {
+      const {publicRecord} = require('../../lib/job-control-common');
+      const hex = crypto.randomBytes(8).toString('hex');
+      let passes = 0;
+      let authorized = 0;
+      const ci = {recordCall: (k, t, c, cb) => { if (cb) cb(null); },
+        invokeJobs: (deviceID, serviceID, actionName, input, jobID, callback, cancelled, extraArgs) => {
+          passes += 1;
+          asking(extraArgs.ask);
+          return setImmediate(callback, new CountinghouseError('ASK_PENDING'));
+        }};
+      const runner = createRunner({jobTimeoutMs: 0});
+      runner.authorizeRun = (job) => {
+        authorized += 1;
+        return authorized === 1 ? require('../helpers/identity-scope').authorizedRun(job) : Promise.reject(new Error(`refused ${hex}`));
+      };
+      runner.initJobProcess(ci);
+      runner.setAskHooks({
+        before: (data, taskId) => taskAsks.forRun(taskId, {asks: data.asks === true, asking: data.asking != null, owner: 'owner-g', shownAs: 'm'}),
+        asked: (data, taskId, state, run) => taskAsks.asked(taskId, state, {owner: 'owner-g', session: run.session, ofAsker}),
+        settled: (data, taskId) => taskAsks.remove(taskId),
+        holdMs: () => 60000
+      });
+      const serverId = require('../../lib/server-id');
+      const idDir = serverId.ready() ? null : require('../helpers/test-tmp').mkdtemp('ch-q08-server-id-');
+      const redisAPI = require('../../lib/redis-api');
+      const stored = require('redis').createClient(require('../helpers/test-env').redisUrlFor(), {db: require('../../lib/store').KV_REDIS_DB});
+      const savedKv = redisAPI.client;
+      try {
+        if (idDir != null) serverId.initSync({moduleDataPath: idDir});
+        redisAPI.client = stored;
+        const t = id();
+        made.add(t);
+        const name = `raw-${crypto.randomBytes(4).toString('hex')}`;
+        const added = await new Promise((resolve) => runner.addJob({appKey: 'k', session: SESSION}, {name, taskId: t, era: 'modern', asks: true}, 'd', 's', 'a', {}, (err, r) => resolve({err, r})));
+        assert.ifError(added.err);
+        const job = () => new Promise((resolve) => runner.getJob(INTERNAL, t, (err, r) => resolve(r)));
+        assert.ok(await until(async () => { const j = await job(); return j != null && j.state === 'completed' && j.job.data.asking === 1; }), 'held, asking');
+        assert.strictEqual(await taskAsks.answer(t, {q1: {action: 'accept', content: {yes: true}}}, {session: SESSION, ofAsker}), 'rerun');
+        assert.strictEqual(await runner.rerunTask(t), true);
+        assert.ok(await until(async () => { const j = await job(); return j != null && j.state === 'failed' && j.job.failedReason != null; }), 'the run was failed');
+        const record = await job();
+        assert.deepStrictEqual([authorized, passes, record.job.attemptsMade], [2, 1, 1]);
+        assert.strictEqual(publicRecord(record).job.failedReason, `RUN_ENDED_UNANSWERED: ${new CountinghouseError('RUN_ENDED_UNANSWERED').message}`);
+        assert.ok(!JSON.stringify(publicRecord(record)).includes(hex));
+        const history = await new Promise((resolve, reject) => stored.lrange(`jobinfo:${require('../../lib/job-control-common').jobQueuePrefix()}:${name}`, 0, -1,
+          (err, list) => (err != null ? reject(err) : resolve(list))));
+        assert.ok(history.some((h) => JSON.parse(h).state === 'failed') && record.job.stacktrace.length === 1 && record.job.stacktrace[0].includes('RUN_ENDED_UNANSWERED: '));
+        assert.ok(!JSON.stringify(record).includes(hex) && !history.join('').includes(hex));
+      } finally {
+        runner.close();
+        redisAPI.client = savedKv;
+        stored.quit();
+        if (idDir != null) {
+          serverId.reset();
+          require('../helpers/test-tmp').remove(idDir);
+        }
+      }
     });
   });
 });
