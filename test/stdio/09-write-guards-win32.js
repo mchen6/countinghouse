@@ -593,6 +593,19 @@ describe('stdio 09: the protected places\' checks, by text where the answer must
       });
     });
 
+    it(`${mode}: a path under the cap that the system refuses as too long is answered with its text cut to a fixed length`, async function() {
+      // (POSIX paths, by POSIX rules: a path past the system's own limit)
+      if (process.platform === 'win32') return this.skip();
+      const v = volume(['/chq/ch/store/.pins'], ownTable);
+      const long = `/data/${`${'d'.repeat(250)}/`.repeat(20)}x`;
+      await withBroker(mode, ['/chq/ch/store/.pins'], v, async ({broker}) => {
+        const e = await answer(broker.handle('stat', [long]));
+        assert.strictEqual(e && e.code, 'ENAMETOOLONG', `${e && e.code}`);
+        assert.ok(e.path.length <= 4096, `path: ${e.path.length}`);
+        assert.ok(e.message.length <= 4096 + 100, `message: ${e.message.length}`);
+      });
+    });
+
     it(`${mode}: a link's target that is not text is refused`, async function() {
       // (POSIX paths, by POSIX rules)
       if (process.platform === 'win32') return this.skip();
@@ -855,6 +868,23 @@ describe('stdio 09: the protected places\' checks, by text where the answer must
         const e = await answer(broker.handle(op, ['/data/a']));
         assert.strictEqual(e && e.code, 'EINVAL', `${mode} ${op}: ${e && e.code}`);
       }
+      for (const op of [{toString: null}, ['stat'], 7]) {
+        const e = await answer(broker.handle(op, ['/data/a']));
+        assert.strictEqual(e && e.code, 'EINVAL', `${mode} ${typeof(op)}: ${e && e.code}`);
+        assert.strictEqual(e.syscall, 'call', `${mode} ${typeof(op)}: ${e.syscall}`);
+      }
+    });
+  });
+
+  it('an operation the broker doesn\'t have is answered with its name cut to a fixed length', async function() {
+    // (POSIX paths, by POSIX rules)
+    if (process.platform === 'win32') return this.skip();
+    const v = volume(['/chq/ch/store/.pins'], ownTable);
+    for (const mode of ['enforce', 'audit']) await withBroker(mode, ['/chq/ch/store/.pins'], v, async ({broker}) => {
+      const e = await answer(broker.handle('o'.repeat(10000), ['/data/a']));
+      assert.strictEqual(e && e.code, 'EINVAL', `${mode}: ${e && e.code}`);
+      assert.ok(e.syscall.length <= 4096, `${mode} syscall: ${e.syscall.length}`);
+      assert.ok(e.message.length <= 4096 + 100, `${mode} message: ${e.message.length}`);
     });
   });
 
