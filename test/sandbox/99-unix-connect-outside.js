@@ -4,9 +4,10 @@
 // file or a folder that is no socket, a socket that refuses. The connect asked the kernel before, so a module
 // learned whether any host path existed (a file under ~/.ssh) by the code it got. Under audit the kernel's own
 // answers stand, and the connect is reported, as enforce would refuse it. Its own folders keep the kernel's
-// answers in both modes. Which side of the line a path is on is the main thread's to say, by the file the kernel
-// reaches (a link the module's folder holds to a file outside is outside), and it is asked about every path a
-// module connects to, not only while the Redis socket is denied.
+// answers in both modes. Which side of the line a path is on is the main thread's to say, by every place the
+// kernel's walk to it passes (a link the module's folder holds to a file outside is outside, and so is a path through
+// a place outside and back), and it is asked about every path a module connects to, not only while the Redis socket
+// is denied.
 const assert = require('assert');
 const fs = require('fs');
 const net = require('net');
@@ -23,24 +24,26 @@ describe('sandbox 99: a Unix connect outside the module\'s folders answers one c
   // (outside the checkout, which the hardened launch grants read on as countinghouse's installation)
   const outsideTrees = require('../helpers/test-tmp').forFile(['ch-sandbox-99h-'], {base: require('os').tmpdir()});
   const config = require('../../lib/module-sandbox-config');
-  const listenOn = (p) => new Promise((resolve) => {
+  const listenOn = (p) => new Promise((resolve, reject) => {
     const srv = net.createServer((c) => c.destroy());
+    srv.once('error', reject);
     srv.listen(p, () => resolve(srv));
   });
   const closeAll = async(servers) => { for (const s of servers) await new Promise((res) => s.close(res)); };
 
   // The main thread's answer: the answer it gave before (a pin, false off Linux, a code), marked 'outside:' when
-  // the path is outside the namespace, by the kernel's real path (the file held, or the deepest folder on the way
-  // that is there); in every mode the broker runs, whether or not a Redis socket is denied.
+  // the path asks about a place outside the namespace (every place the kernel's walk to it passes); in every mode
+  // the broker runs, whether or not a Redis socket is denied.
   describe('the main thread\'s answer', () => {
     const {createNamespace} = require('../../lib/fs-broker/namespace');
     const {FsBroker} = require('../../lib/fs-broker/broker');
-    const brokerFor = async(top, mode, denied) => {
+    // (declared: folders the module declares, made by the caller first where they are to be there)
+    const brokerFor = async(top, mode, denied, declared = []) => {
       const dirs = {app: path.join(top, 'app'), data: path.join(top, 'data'), tmp: path.join(top, 'tmp')};
-      Object.values(dirs).forEach((d) => fs.mkdirSync(d));
-      const ns = createNamespace({moduleRoot: dirs.app, dataDir: dirs.data, tmpDir: dirs.tmp, declared: [], protectedPaths: []});
+      Object.values(dirs).forEach((d) => fs.mkdirSync(d, {recursive: true}));
+      const ns = createNamespace({moduleRoot: dirs.app, dataDir: dirs.data, tmpDir: dirs.tmp, declared, protectedPaths: []});
       await ns.prepare();
-      return {dirs, b: new FsBroker({name: 'connect-outside', mode, namespace: ns, cwd: '/app', report: () => {},
+      return {dirs, ns, b: new FsBroker({name: 'connect-outside', mode, namespace: ns, cwd: '/app', report: () => {},
         schedule: async(fn) => fn(), deniedSockets: () => denied})};
     };
     const ask = (b, p) => b.handle('connectTarget', [p]).then((v) => v, (e) => `throws ${e && e.code}`);
@@ -68,7 +71,8 @@ describe('sandbox 99: a Unix connect outside the module\'s folders answers one c
           const {dirs, b} = await brokerFor(top, mode, redis === 'socket' ? config.deniedEndpoints(sock, null).socketPaths : []);
           const servers = [];
           try {
-            servers.push(await listenOn(path.join(out, 'listening.sock')), await listenOn(path.join(dirs.data, 'own.sock')));
+            servers.push(await listenOn(path.join(out, 'listening.sock')));
+            servers.push(await listenOn(path.join(dirs.data, 'own.sock')));
             if (redis === 'socket') servers.push(await listenOn(sock));
             fs.writeFileSync(path.join(dirs.data, 'file'), '');
             // (a link in its own folder -- one a host process made: the broker refuses a module's -- to a file outside)
@@ -176,6 +180,67 @@ describe('sandbox 99: a Unix connect outside the module\'s folders answers one c
         });
       }
     }
+    // The module's declared folders are its own: a socket an operator put there is checked and pinned, and so is one in
+    // a declared folder inside its data folder, whatever spelling the path enters it by. A declared folder held closed
+    // at start is outside, and so is one whose path leads elsewhere since its start: the path is judged as the kernel
+    // walks it, through whatever is at the folder's name now.
+    for (const mode of ['audit', 'enforce']) {
+      for (const redis of ['socket', 'tcp']) {
+        it(`${mode}, Redis on ${redis}: its declared folders are its own, by any spelling; one held closed, or moved since its start, is outside`, async function() {
+          if (process.platform === 'win32') return this.skip();
+          const top = trees.mkdtemp('ch-sandbox-99-');
+          const out = path.join(top, 'outside');
+          const sock = path.join(top, 'r.sock');
+          const decl = path.join(top, 'declared');
+          const moved = path.join(top, 'moved');
+          const shut = path.join(top, 'shut');
+          const data = path.join(top, 'data');
+          for (const d of [out, decl, moved, shut, path.join(data, 'inner'), path.join(data, 'sub')]) fs.mkdirSync(d, {recursive: true});
+          const declared = [decl, moved, shut, path.join(data, 'inner'), path.join(data, 'held')].map((d) => ({path: d, access: 'rw'}));
+          const {dirs, ns, b} = await brokerFor(top, mode, redis === 'socket' ? config.deniedEndpoints(sock, null).socketPaths : [], declared);
+          const servers = [];
+          try {
+            fs.writeFileSync(path.join(out, 'file'), '');
+            fs.writeFileSync(path.join(decl, 'file'), '');
+            fs.writeFileSync(path.join(shut, 'file'), '');
+            servers.push(await listenOn(path.join(decl, 'db.sock')));
+            servers.push(await listenOn(path.join(dirs.data, 'inner', 'own.sock')));
+            if (redis === 'socket') servers.push(await listenOn(sock));
+            // (held closed, as the namespace keeps a declared folder whose way it could not follow at start: shut,
+            // there, and held, never made)
+            for (const r of ns.roots) if (r.host === shut || r.host === path.join(data, 'held')) r.closed = true;
+            // (moved since its start: its name now a link to a place outside)
+            fs.renameSync(moved, `${moved}-was`);
+            fs.symlinkSync(out, moved);
+            const pinOr = (w) => (LINUX ? w : (w.startsWith('outside:') ? 'outside:false' : false));
+            // (every path here is written as the module would, its '.', '..' and doubled '/' kept)
+            const want = {
+              [`${decl}/db.sock`]: pinOr('pin'),
+              [`${decl}/file`]: pinOr('pin'),
+              [`${decl}/none.sock`]: LINUX ? 'ENOENT' : false,
+              [`${data}/inner/own.sock`]: pinOr('pin'),
+              [`${data}/./inner/own.sock`]: pinOr('pin'),
+              [`${data}/sub/../inner/own.sock`]: pinOr('pin'),
+              [`${shut}/file`]: pinOr('outside:pin'),
+              [`${shut}/none.sock`]: LINUX ? 'outside:ENOENT' : 'outside:false',
+              [`${data}/held/x.sock`]: LINUX ? 'outside:ENOENT' : 'outside:false',
+              [`${data}/./held/x.sock`]: LINUX ? 'outside:ENOENT' : 'outside:false',
+              [`${data}//held/x.sock`]: LINUX ? 'outside:ENOENT' : 'outside:false',
+              [`${data}/sub/../held/x.sock`]: LINUX ? 'outside:ENOENT' : 'outside:false',
+              [`${moved}/file`]: pinOr('outside:pin'),
+              [`${moved}/none.sock`]: LINUX ? 'outside:ENOENT' : 'outside:false'
+            };
+            const got = {};
+            for (const p of Object.keys(want)) got[p] = await shape(b, p);
+            assert.deepStrictEqual(got, want);
+            assert.strictEqual(b.pins.size, 0, 'a pin was kept');
+          } finally {
+            await closeAll(servers);
+            await b.closeAll();
+          }
+        });
+      }
+    }
     // Under --hardened the main thread runs under Node's permission model, granted only the module folders (the
     // hardened launch's own flags): what it can't look at is a check not made, so a path outside the grants, a link in
     // the module's data folder to a file outside them, and a folder the module declares all answer alike: with Redis
@@ -232,7 +297,9 @@ describe('sandbox 99: a Unix connect outside the module\'s folders answers one c
             process.stdout.write(JSON.stringify(out));
           })().catch((e) => { process.stdout.write(JSON.stringify({failed: String(e && e.stack)})); });`;
         try {
-          servers.push(await listenOn(own), await listenOn(other), await listenOn(db));
+          servers.push(await listenOn(own));
+          servers.push(await listenOn(other));
+          servers.push(await listenOn(db));
           fs.writeFileSync(path.join(dirs.out, 'file'), '');
           fs.symlinkSync(other, path.join(ns.data, 'to-outside'));
           const got = await new Promise((resolve) => {
@@ -266,8 +333,9 @@ describe('sandbox 99: a Unix connect outside the module\'s folders answers one c
       const file = path.join(top, 'file');
       fs.writeFileSync(file, '');
       const listening = path.join(top, 'listening.sock');
-      const servers = [await listenOn(listening)];
+      const servers = [];
       try {
+        servers.push(await listenOn(listening));
         const r = inWorker(`
           const net = require('net');
           const fs = require('fs');
@@ -354,6 +422,67 @@ describe('sandbox 99: a Unix connect outside the module\'s folders answers one c
     });
   }
 
+  // A refusal completes as the kernel's own failure does, by one route whatever was or wasn't at the path: the handle
+  // gets a socket (its fd is set) and the error comes before a setImmediate queued before the connect. So neither the
+  // fd nor when the error comes tells a module that a path outside its folders has nothing there, a folder on the way
+  // that is a file, or a file that is no socket; nor a check not made from those, nor the Redis socket by another
+  // path (its own path is refused by name, before the handle: sandbox 38). Under audit
+  // the refusals made in every mode (a check not made, the Redis socket) complete the same way; the rest are the
+  // kernel's own answers.
+  for (const mode of ['audit', 'enforce']) {
+    it(`${mode}: every refusal completes as the kernel's own failure does, whatever is at the path`, async function() {
+      if (process.platform === 'win32') return this.skip();
+      const top = trees.mkdtemp('ch-sandbox-99-');
+      const file = path.join(top, 'file');
+      fs.writeFileSync(file, '');
+      const redis = path.join(top, 'r.sock');
+      const where = {'nothing there': path.join(top, 'none.sock'), 'a folder on the way is a file': path.join(file, 'x.sock'),
+        'a check not made': path.join(top, 'unchecked.sock'), 'an answer it does not know': path.join(top, 'garbage.sock'),
+        'the Redis socket, by another path': path.join(top, 'to-redis.sock')};
+      const answer = {[where['nothing there']]: 'outside:ENOENT', [where['a folder on the way is a file']]: 'outside:ENOTDIR',
+        [where['a check not made']]: 'unchecked', [where['an answer it does not know']]: 'outside:garbage',
+        [where['the Redis socket, by another path']]: true};
+      if (LINUX) where['a file, no socket'] = file;
+      const r = inWorker(`
+        const net = require('net');
+        const fs = require('fs');
+        const answer = ${JSON.stringify(answer)};
+        const file = ${JSON.stringify(file)};
+        require(${JSON.stringify(LOCKDOWN)}).install({moduleName: 'lockdown-probe', moduleRoot: process.cwd(), mode: ${JSON.stringify(mode)},
+          denied: {endpoints: [], socketPaths: [${JSON.stringify(redis)}]}}, () => {},
+          {connectTarget: (p) => (p === file ? 'outside:/proc/self/fd/' + fs.openSync(p, 0o10000000) : answer[p]),
+           connectDone: (pin) => { try { fs.closeSync(Number(pin.slice('/proc/self/fd/'.length))); } catch (e) {} }});
+        // (the handle's fd as the connect returns, and the error's place among a setImmediate queued before the
+        // connect and one queued after it)
+        const route = (p) => new Promise((resolve) => {
+          const order = [];
+          setImmediate(() => order.push('before'));
+          const s = net.connect(p);
+          const fd = s._handle != null ? s._handle.fd : null;
+          setImmediate(() => order.push('after'));
+          s.on('error', (e) => { order.push(e.code); setImmediate(() => setImmediate(() => resolve({fd: fd >= 0 ? 'set' : 'none', order: order.join(' ')}))); });
+          s.on('connect', () => { s.destroy(); resolve('connected'); });
+        });
+        const out = {};
+        for (const [what, p] of Object.entries(${JSON.stringify(where)})) out[what] = await route(p);
+        return out;`);
+      const all = JSON.stringify(r);
+      assert.strictEqual(r.thrown, undefined, all);
+      const one = {fd: 'set', order: 'EACCES before after'};
+      const want = {'a check not made': one, 'an answer it does not know': one, 'the Redis socket, by another path': one};
+      if (mode === 'enforce') {
+        Object.assign(want, {'nothing there': one, 'a folder on the way is a file': one});
+        if (LINUX) want['a file, no socket'] = one;
+      } else {
+        Object.assign(want, {'nothing there': r['nothing there'], 'a folder on the way is a file': r['a folder on the way is a file']});
+        assert.strictEqual(r['nothing there'].order.split(' ').includes('ENOENT'), true, all);
+        assert.strictEqual(r['a folder on the way is a file'].order.split(' ').includes('ENOTDIR'), true, all);
+        if (LINUX) want['a file, no socket'] = {fd: 'set', order: 'ECONNREFUSED before after'};
+      }
+      assert.deepStrictEqual(r, want);
+    });
+  }
+
   // Windows: every connect is one outside the module's folders, whatever its path's form, and the main thread isn't
   // asked. On every system, the worker told it is on Windows, over this system's own sockets; and on Windows itself,
   // by every form of a path and a named pipe.
@@ -377,7 +506,8 @@ describe('sandbox 99: a Unix connect outside the module\'s folders answers one c
       out.asked = asked;
       out.outside = reports.filter((l) => l.startsWith('connect-outside ')).length;
       return out;`);
-    const held = (r, targets) => {
+    // (kernel: under audit, the code each target answers, where it is known)
+    const held = (r, targets, kernel) => {
       const all = JSON.stringify(r);
       assert.strictEqual(r.thrown, undefined, all);
       assert.strictEqual(r.asked, 0, all);
@@ -385,6 +515,7 @@ describe('sandbox 99: a Unix connect outside the module\'s folders answers one c
       for (const what of Object.keys(targets)) {
         if (what === 'one that answers') continue;
         if (mode === 'enforce') assert.strictEqual(r.answers[what], 'EACCES', `${what}: ${all}`);
+        else if (kernel != null) assert.strictEqual(r.answers[what], kernel[what], `${what}, the kernel's answer: ${all}`);
         else assert.notStrictEqual(r.answers[what], 'EACCES', `${what}, not refused: ${all}`);
       }
       assert.strictEqual(r.outside, new Set(Object.values(targets)).size, `one line for each path: ${all}`);
@@ -397,9 +528,11 @@ describe('sandbox 99: a Unix connect outside the module\'s folders answers one c
       fs.mkdirSync(path.join(top, 'folder'));
       const targets = {'a file': path.join(top, 'file'), 'a folder': path.join(top, 'folder'), nothing: path.join(top, 'none.sock'),
         'nothing, in no folder': path.join(top, 'no-folder', 'none.sock'), 'one that answers': path.join(top, 'on.sock')};
-      const servers = [await listenOn(targets['one that answers'])];
+      const servers = [];
       try {
-        held(connects(targets, 'win32'), targets);
+        servers.push(await listenOn(targets['one that answers']));
+        held(connects(targets, 'win32'), targets, {'a file': 'ECONNREFUSED', 'a folder': 'ECONNREFUSED', nothing: 'ENOENT',
+          'nothing, in no folder': 'ENOENT'});
       } finally {
         await closeAll(servers);
       }
@@ -416,8 +549,9 @@ describe('sandbox 99: a Unix connect outside the module\'s folders answers one c
         'nothing, in no folder': path.join(top, 'no-folder', 'none'), 'through a file': path.join(file, 'x'),
         'a file, verbatim': `\\\\?\\${file}`, 'nothing, verbatim': `\\\\?\\${path.join(top, 'none')}`,
         'a file, as a device': `\\\\.\\${file}`, 'no such pipe': pipe('none'), 'one that answers': pipe('on')};
-      const servers = [await listenOn(targets['one that answers'])];
+      const servers = [];
       try {
+        servers.push(await listenOn(targets['one that answers']));
         held(connects(targets, null), targets);
       } finally {
         await closeAll(servers);
@@ -476,10 +610,6 @@ describe('sandbox 99: a Unix connect outside the module\'s folders answers one c
         fs.mkdirSync(out);
         fs.writeFileSync(path.join(out, 'file'), '');
         fs.mkdirSync(path.join(out, 'folder'));
-        const web = await new Promise((resolve) => {
-          const srv = require('http').createServer((q, s) => s.end('ok'));
-          srv.listen(path.join(out, 'web.sock'), () => resolve(srv));
-        });
         const store = path.join(top, 'store');
         fs.mkdirSync(store);
         const authPath = path.join(top, 'auth.json');
@@ -495,7 +625,13 @@ describe('sandbox 99: a Unix connect outside the module\'s folders answers one c
           'through a file': path.join(out, 'file', 'x.sock'), 'a socket that answers': path.join(out, 'web.sock')};
         const kernel = {file: 'ECONNREFUSED', folder: 'ECONNREFUSED', nothing: 'ENOENT', 'through a file': 'ENOTDIR', 'a socket that answers': 'connected'};
         let server = null;
+        let web = null;
         try {
+          web = await new Promise((resolve, reject) => {
+            const srv = require('http').createServer((q, s) => s.end('ok'));
+            srv.once('error', reject);
+            srv.listen(path.join(out, 'web.sock'), () => resolve(srv));
+          });
           server = await startServer(port, ['--workerThread', '--authProvider', 'file', '--authConfigPath', authPath, '--moduleDataPath', store,
             '--moduleSandbox', mode, '--modulePolicy', policy, '--loadModule', fixture, '--redisUrl', redisUrlFor()]);
           const got = {};
@@ -513,7 +649,7 @@ describe('sandbox 99: a Unix connect outside the module\'s folders answers one c
           }
         } finally {
           stopServer(server);
-          await new Promise((res) => web.close(res));
+          if (web != null) await new Promise((res) => web.close(res));
         }
       });
     }

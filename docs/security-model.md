@@ -713,8 +713,9 @@ any module code). Stops:
   module makes), a hard link, or a `/proc/self/root/…` spelling. Before a
   module connects to any Unix socket path, the main thread opens that path
   as the connect would resolve it, compares the file with the Redis socket,
-  and tells by the file's real path whether it is outside the module's
-  folders; while Redis is on a Unix socket, the connect is refused when it
+  and tells whether the path is outside the module's folders by every place
+  the system's walk to it passes, each step up to a parent folder and each
+  link as it is met; while Redis is on a Unix socket, the connect is refused when it
   is the socket, or when the check can't be made. On Linux the connect is then made to the very file checked, so a
   link or file the module changes after the check changes nothing. On other
   systems the connect goes by its path, and a module that changes a link or
@@ -2433,7 +2434,8 @@ and the short list of what the in-process sandbox cannot give.
   user's SSH keys; the desktop session's D-Bus; any countinghouse runtime's
   session socket or pipe, this one's included, guarded only by its
   handshake. Under `enforce`, a connect to a path outside the module's
-  folders fails with one code, `EACCES`, whatever is or isn't at that path;
+  folders fails with one code, `EACCES`, and in the same way, whatever is
+  or isn't at that path;
   a socket there that accepts the connection is connected to. Each such
   connect is reported once for its path under the rule `connect-outside`;
   under `audit` it is reported, and the system's own answer stands. On
