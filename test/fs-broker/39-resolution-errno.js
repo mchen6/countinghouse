@@ -1234,6 +1234,14 @@ describe('fs-broker 39: a failed resolution tells nothing of what is outside', f
         assert.ok(madeHere(unknown), String(unknown));
         assert.strictEqual(unknown.code, 'EIO');
         assert.strictEqual(unknown.message, 'EIO: i/o error, fsync');
+        const checked = require('../../lib/fs-broker/checked-fs');
+        const mkdtemp = checked.mkdtemp;
+        checked.mkdtemp = async(prefix) => { throw Object.assign(new Error(`UNKNOWN: unknown error, mkdtemp '${prefix}XXXXXX'`), {code: 'UNKNOWN', errno: -4094, syscall: 'mkdtemp', path: `${prefix}XXXXXX`}); };
+        let made;
+        try { made = await answer(s.broker.handle('mkdtemp', ['/data/t-'])); } finally { checked.mkdtemp = mkdtemp; }
+        assert.ok(madeHere(made), String(made));
+        assert.strictEqual(made.code, 'EIO');
+        assert.ok(!made.message.includes(s.base), made.message);
         assert.deepStrictEqual(s.reports.filter((r) => r.startsWith('internal-error')), []);
       } finally { await s.done(); }
     });
@@ -1317,8 +1325,11 @@ describe('fs-broker 39: a failed resolution tells nothing of what is outside', f
         e.fh.sync = async() => { throw Object.assign(new Error(`Access to this API has been restricted. Use --allow-fs-write to manage permissions. '${host}'`), {code: 'ERR_ACCESS_DENIED', permission: 'FileSystemWrite', resource: host}); };
         const got = await answer(s.broker.handle('fsync', [fd]));
         assert.ok(madeHere(got), String(got));
-        assert.ok(['ENOENT', 'EROFS', 'EACCES'].includes(got.code), got.code);
+        // (no read granted by the permission model here: a path the broker
+        // can't place, in either mode)
+        assert.strictEqual(got.code, 'ENOENT');
         assert.strictEqual(got.path, undefined);
+        assert.deepStrictEqual(s.reports.filter((r) => r.startsWith('internal-error')), []);
         assert.ok(!got.message.includes(s.base), got.message);
       } finally { await s.done(); }
     });
