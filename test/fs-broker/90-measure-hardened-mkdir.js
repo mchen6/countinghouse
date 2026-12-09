@@ -22,12 +22,16 @@ describe('fs-broker 90: a throwaway measurement', function() {
     base = null;
   });
 
-  // (one layout under --hardened: the module copy, decl declared rw beside
-  // the store, the operator's link at data\l to link(at) where one is given;
-  // then the module's recursive mkdir of where(at, declared), and whether
-  // decl\x\y was made. The answer, code and errno included, is printed and
-  // in the failure message)
-  const layout = async(link, where) => {
+  // (one layout, under --hardened unless o.hardened is false: the module
+  // copy, decl declared rw beside the store, the operator's link at data\l
+  // to link(at) where one is given, o.pre(at) run before the start; then
+  // the module's mkdir of where(at, declared), recursive unless o.recursive
+  // is false, a write of o.write(at, declared) where one is given, and
+  // stats of decl and decl\x by the module's fs; and whether each of
+  // o.made(at) -- decl\x\y unless given -- was made. The answer, code and
+  // errno included, and the server's escape and denied lines are printed
+  // and in the failure message)
+  const setup = async(link, o = {}) => {
     // (beside the checkout, on the working folder's drive: a declared path
     // is written there without its drive, with "/" -- fs-broker 50's
     // declaredAs; not in the checkout, countinghouse's own folder, where a
@@ -37,14 +41,45 @@ describe('fs-broker 90: a throwaway measurement', function() {
     const at = (...p) => path.join(base, ...p);
     const fixture = at('modules', 'deny-probe');
     fs.cpSync(path.join(ROOT, 'test', 'fixtures', 'deny-probe'), fixture, {recursive: true});
-    // (the copy's mkdir is recursive, and says the code and errno it met)
-    fs.writeFileSync(path.join(fixture, 'handlers', 'probeService', 'mkdir.js'), `module.exports = async (input) => {
+    // (the copy's mkdir is recursive unless input.recursive is false, says
+    // the code and errno it met, then writes input.write where one is given,
+    // and stats each of input.probe: by the module's own fs, what the broker
+    // answers on the way)
+    fs.writeFileSync(path.join(fixture, 'handlers', 'probeService', 'mkdir.js'), `const fs = require('fs');
+const said = (e) => String(e.code) + ' errno ' + String(e.errno) + ': ' + String(e.message);
+module.exports = async (input) => {
+  const out = {ok: true, code: null};
   try {
-    require('fs').mkdirSync(input.path, {recursive: true});
-    return {output: {ok: true, code: null}};
+    fs.mkdirSync(input.path, {recursive: input.recursive !== false});
   } catch (e) {
-    return {output: {ok: false, code: String(e.code) + ' errno ' + String(e.errno) + ': ' + String(e.message)}};
+    out.ok = false;
+    out.code = said(e);
   }
+  if (input.write != null) {
+    try { fs.writeFileSync(input.write, 'w'); out.write = 'ok'; } catch (e) { out.ok = false; out.write = said(e); }
+  }
+  out.probe = {};
+  for (const p of input.probe || []) {
+    try { out.probe[p] = fs.statSync(p).isDirectory() ? 'folder' : 'file'; } catch (e) { out.probe[p] = said(e); }
+  }
+  return {output: out};
+};
+`);
+    // (the copy's options tool says whether Node's permission model is
+    // there as the module sees it, what has() answers for input.has, and,
+    // for input.rawRead, a raw read's code only, never what it read)
+    fs.writeFileSync(path.join(fixture, 'handlers', 'probeService', 'options.js'), `module.exports = async (input) => {
+  const r = {permission: process.permission != null, hasType: process.permission == null ? null : typeof process.permission.has,
+    execArgvPermission: process.execArgv.includes('--permission')};
+  if (r.hasType === 'function') {
+    for (const k of Object.keys(input.has || {})) {
+      try { r[k] = process.permission.has(input.has[k][0], input.has[k][1]); } catch (e) { r[k] = 'threw ' + String(e.code || e.message); }
+    }
+  }
+  if (input.rawRead != null) {
+    try { require('fs').readFileSync(input.rawRead); r.rawRead = 'read'; } catch (e) { r.rawRead = String(e.code); }
+  }
+  return {output: r};
 };
 `);
     const root = at('store', 'deny-probe');
@@ -58,35 +93,134 @@ describe('fs-broker 90: a throwaway measurement', function() {
     fs.mkdirSync(at('decl'));
     // (the operator's link)
     if (link != null) fs.symlinkSync(link(at), path.join(root, 'data', 'l'), 'dir');
+    if (o.pre != null) o.pre(at);
     fs.writeFileSync(at('policy.json'), JSON.stringify({modules: {'deny-probe': {approve: 'as-declared'}}}));
-    server = await startServer(PORT, ['--workerThread', '--hardened', '--debug', '--debugKey', 'k', '--moduleSandbox', 'enforce',
+    server = await startServer(PORT, ['--workerThread', ...(o.hardened === false ? [] : ['--hardened']), '--debug', '--debugKey', 'k', '--moduleSandbox', o.mode || 'enforce',
       '--modulePath', at('modules'), '--moduleDataPath', at('store'), '--modulePolicy', at('policy.json'), '--loadModule', fixture]);
+    return {at, declared};
+  };
+  const layout = async(link, where, o = {}) => {
+    const {at, declared} = await setup(link, o);
     // (a module not served: the server's own words)
     const asked = where(at, declared);
-    const got = toolOutput(await mcpCall(PORT, 'k', 'deny_probe_probeservice_mkdir', {path: asked})
+    const input = {path: asked, recursive: o.recursive !== false, probe: [declared, `${declared}/x`]};
+    if (o.write != null) input.write = o.write(at, declared);
+    const got = toolOutput(await mcpCall(PORT, 'k', 'deny_probe_probeservice_mkdir', input)
       .catch((e) => { throw new Error(`${e.message}\n${server.output.slice(-4000)}`); }));
-    const made = fs.existsSync(at('decl', 'x', 'y'));
-    console.log(`measure: ${process.version} link ${link == null ? 'none' : JSON.stringify(link(at))}; mkdir -p ${asked} answers ${JSON.stringify(got)}; decl\\x\\y made: ${made}`);
-    return {got, made, said: `${process.version}: ${JSON.stringify(got)}; decl\\x\\y made: ${made}\n${server.output.slice(-3000)}`};
+    const wanted = o.made != null ? o.made(at) : [at('decl', 'x', 'y')];
+    const made = wanted.every((w) => fs.existsSync(w));
+    const lines = server.output.split('\n').filter((l) => /deny-probe (file|net) (escape|denied)/.test(l)).map((l) => {
+      try { return JSON.parse(l).msg; } catch (e) { return l; }
+    });
+    const readout = `${process.version} ${o.hardened === false ? 'no --hardened' : '--hardened'}; link ${link == null ? 'none' : JSON.stringify(link(at))}; ` +
+      `mkdir${input.recursive ? ' -p' : ''} ${asked}${input.write != null ? ` then write ${input.write}` : ''} answers ${JSON.stringify(got)}; ` +
+      `made ${wanted.map((w) => path.relative(base, w)).join(', ')}: ${made}; server: ${JSON.stringify(lines)}`;
+    console.log(`measure: ${readout}`);
+    return {got, made, said: `${readout}\n${server.output.slice(-3000)}`};
   };
 
+
+  // (what Node's permission model is asked: a stock Windows file outside
+  // every grant, a name in the runner's temp folder, and decl; a readout
+  // says "permission absent" where the model isn't there)
+  const asks = (at) => ({outside: path.join(process.env.SystemRoot || 'C:\\Windows', 'win.ini'), temp: path.join(os.tmpdir(), 'ch-measure-outside'), decl: at('decl')});
+  const shown = (r) => (r.permission === true ? JSON.stringify(r) : `permission absent ${JSON.stringify(r)}`);
+  const pick = (r) => ({permission: r.permission, readOutside: r.readOutside, writeTemp: r.writeTemp, writeDecl: r.writeDecl});
+  const GRANTS = {permission: true, readOutside: false, writeTemp: false, writeDecl: true};
+
+  it('measure: (P1) the server process under --hardened on Windows: its node flags, and what the model grants with them', async function() {
+    if (process.platform !== 'win32') return this.skip();
+    const {spawnSync} = require('child_process');
+    const {at} = await setup(null);
+    // (the node processes whose command line names this run's module folder)
+    const ps = spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-Command',
+      `Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -like '*${at('modules')}*' } | ForEach-Object { $_.CommandLine }`],
+    {encoding: 'utf8', timeout: 120000});
+    const lines = String(ps.stdout).split(/\r?\n/).filter((l) => l.trim() !== '');
+    const permitted = lines.filter((l) => /(^|\s)"?--permission"?(\s|$)/.test(l));
+    console.log(`measure: (P1) ${process.version}: ${lines.length} node process(es) name this run's modules, ${permitted.length} with --permission`);
+    if (permitted.length === 0) {
+      console.log('measure: (P1) permission absent: no server process runs with --permission');
+      assert.fail(`(P1) permission absent; ${JSON.stringify(lines)}; ${String(ps.stderr).slice(0, 2000)}\n${server.output.slice(-3000)}`);
+    }
+    const words = (permitted[0].match(/"[^"]*"|\S+/g) || []).map((w) => w.replace(/^"|"$/g, ''));
+    const flags = [];
+    for (const w of words.slice(1)) {
+      if (!w.startsWith('-')) break;
+      flags.push(w);
+    }
+    console.log(`measure: (P1) its node flags: ${JSON.stringify(flags)}`);
+    // (a fresh node with those flags, not the server itself, asked the same)
+    const code = 'const p = JSON.parse(process.env.CH_MEASURE_ASKS); const r = {permission: process.permission != null, ' +
+      'execArgvPermission: process.execArgv.includes("--permission")}; if (r.permission) { r.readOutside = process.permission.has("fs.read", p.outside); ' +
+      'r.writeTemp = process.permission.has("fs.write", p.temp); r.writeDecl = process.permission.has("fs.write", p.decl); } console.log(JSON.stringify(r));';
+    const run = spawnSync(process.execPath, flags.concat(['-e', code]),
+      {encoding: 'utf8', timeout: 60000, env: Object.assign({}, process.env, {CH_MEASURE_ASKS: JSON.stringify(asks(at))})});
+    let r = null;
+    try {
+      r = JSON.parse(String(run.stdout).trim().split(/\r?\n/).pop());
+    } catch (e) {
+      r = {permission: null, stdout: String(run.stdout).slice(0, 500), stderr: String(run.stderr).slice(0, 1000)};
+    }
+    console.log(`measure: (P1) a fresh node with the server's flags (not the live server, which takes no code from a test): ${shown(r)}`);
+    assert.deepStrictEqual(pick(r), GRANTS, JSON.stringify(r));
+  });
+
+  it('measure: (P2) the module\'s worker under --hardened on Windows: the model as the module sees it', async function() {
+    if (process.platform !== 'win32') return this.skip();
+    const {at} = await setup(null);
+    const a = asks(at);
+    const r = toolOutput(await mcpCall(PORT, 'k', 'deny_probe_probeservice_options',
+      {has: {readOutside: ['fs.read', a.outside], writeTemp: ['fs.write', a.temp], writeDecl: ['fs.write', a.decl]}})
+      .catch((e) => { throw new Error(`${e.message}\n${server.output.slice(-4000)}`); }));
+    console.log(`measure: (P2) ${process.version} in the worker: ${shown(r)}`);
+    assert.deepStrictEqual(pick(r), GRANTS, `${JSON.stringify(r)}\n${server.output.slice(-3000)}`);
+  });
+
+  it('measure: (P3) the module\'s raw read of a file outside every grant, under audit and --hardened on Windows', async function() {
+    if (process.platform !== 'win32') return this.skip();
+    const {at} = await setup(null, {mode: 'audit'});
+    const r = toolOutput(await mcpCall(PORT, 'k', 'deny_probe_probeservice_options', {rawRead: asks(at).outside})
+      .catch((e) => { throw new Error(`${e.message}\n${server.output.slice(-4000)}`); }));
+    console.log(`measure: (P3) ${process.version} under audit: ${shown(r)}`);
+    assert.strictEqual(r.rawRead, 'ERR_ACCESS_DENIED', `${JSON.stringify(r)}\n${server.output.slice(-3000)}`);
+  });
 
   it('measure: a recursive mkdir past an operator\'s link to a sibling folder, under --hardened on Windows', async function() {
     if (process.platform !== 'win32') return this.skip();
     const {got, made, said} = await layout(() => '..\\..\\..\\decl', () => '/data/l/x/y');
-    assert.deepStrictEqual({got, made}, {got: {ok: true, code: null}, made: true}, said);
+    assert.deepStrictEqual({ok: got.ok, made}, {ok: true, made: true}, said);
   });
 
   it('measure: a recursive mkdir past an operator\'s link with a drive-letter target, under --hardened on Windows', async function() {
     if (process.platform !== 'win32') return this.skip();
     const {got, made, said} = await layout((at) => at('decl'), () => '/data/l/x/y');
-    assert.deepStrictEqual({got, made}, {got: {ok: true, code: null}, made: true}, said);
+    assert.deepStrictEqual({ok: got.ok, made}, {ok: true, made: true}, said);
   });
 
   it('measure: a recursive mkdir in the declared folder by its declared path, no link, under --hardened on Windows', async function() {
     if (process.platform !== 'win32') return this.skip();
     const {got, made, said} = await layout(null, (at, declared) => `${declared}/x/y`);
-    assert.deepStrictEqual({got, made}, {got: {ok: true, code: null}, made: true}, said);
+    assert.deepStrictEqual({ok: got.ok, made}, {ok: true, made: true}, said);
+  });
+
+  it('measure: (a) a recursive mkdir in the declared folder by its declared path, no link, without --hardened on Windows', async function() {
+    if (process.platform !== 'win32') return this.skip();
+    const {got, made, said} = await layout(null, (at, declared) => `${declared}/x/y`, {hardened: false});
+    assert.deepStrictEqual({ok: got.ok, made}, {ok: true, made: true}, said);
+  });
+
+  it('measure: (b) a plain mkdir of the declared folder\'s x, then a write of its f, under --hardened on Windows', async function() {
+    if (process.platform !== 'win32') return this.skip();
+    const {got, made, said} = await layout(null, (at, declared) => `${declared}/x`,
+      {recursive: false, write: (at, declared) => `${declared}/f`, made: (at) => [at('decl', 'x'), at('decl', 'f')]});
+    assert.deepStrictEqual({ok: got.ok, made}, {ok: true, made: true}, said);
+  });
+
+  it('measure: (d) a recursive mkdir in the declared folder where its x is there already, only y new, under --hardened on Windows', async function() {
+    if (process.platform !== 'win32') return this.skip();
+    const {got, made, said} = await layout(null, (at, declared) => `${declared}/x/y`, {pre: (at) => fs.mkdirSync(at('decl', 'x'))});
+    assert.deepStrictEqual({ok: got.ok, made}, {ok: true, made: true}, said);
   });
 
   it('measure: a backslash-rooted link made by mklink: the text read back, and a recursive mkdir past it', async function() {
