@@ -326,13 +326,16 @@ folder on the way isn't there yet, only a target whose very next name out
 there leads straight back, as `../decl` does, leads back in; `../../m/decl`
 is then refused. A link whose absolute target reaches them only through a
 link above them counts as outside even if it would lead back in. On Windows,
-which takes a link's target as text, its `..` included, a target (relative,
-drive-letter or `\`-rooted) leads back in wherever that text lands in one of
-the module's folders, `..\..\m\decl` included, and counts as outside
-anywhere else. A target the system reads by more than its text counts as
-outside too: a UNC or device path, a drive with no `\` after it, a name with
-a `:` or one Windows trims or reads as a device, and a `\`-rooted one where
-the link's drive isn't the process's current drive. The absolute-target rule holds only where a folder on the way
+which takes a link's target as text, its `..` included, two forms lead back
+in where a folder on the way isn't there yet: a relative target with `\`
+between its names (`..\..\m\decl` included), and a drive letter's absolute
+path with plain names. Either leads back in wherever its text lands in one
+of the module's folders, and counts as outside anywhere else. Any other
+target counts as outside there too: a `\`-rooted, UNC or device path; a
+drive with no `\` after it; a `/` or an empty name anywhere; a `.` or `..`
+in an absolute path; a `..` past the drive's root; a target that climbs out
+of the link's volume; and a name with a `:` or one Windows trims or reads as
+a device. The absolute-target rule holds only where a folder on the way
 isn't there yet. Where the folder that holds the path's last name is there,
 the names out there are the system's to resolve.
 
