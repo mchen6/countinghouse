@@ -41,6 +41,8 @@ function runnerWith(answer, opts) {
   return {runner, ci};
 }
 const state = async (runner, id, auth = INTERNAL) => (await call(runner, 'getJob', auth, id)).r;
+// (a failed record's reason as every reader decodes it: without the run's mark)
+const reasonOf = (rec) => require('../../lib/job-control-common').decodeFailedReason(rec.job.failedReason, rec.job.id).text;
 
 describe('jobs-local 01: the local job runner (LM1 B5)', function() {
   // (its jobs' owners known to the identity index, as a server's: B-meter-keys (2))
@@ -111,7 +113,7 @@ describe('jobs-local 01: the local job runner (LM1 B5)', function() {
     const g = (await call(gone.runner, 'addJob', INTERNAL, {name: 'g', attempts: 3}, 'd', 's', 'a', {})).r;
     assert.ok(await until(async () => (await state(gone.runner, g.id)).state === 'failed'));
     assert.strictEqual(gone.ci.calls.length, 1);
-    assert.strictEqual((await state(gone.runner, g.id)).job.failedReason, 'MODULE_UNLOADED: gone');
+    assert.strictEqual(reasonOf(await state(gone.runner, g.id)), 'MODULE_UNLOADED: gone');
     runner.close(); gone.runner.close();
   });
 
@@ -124,7 +126,7 @@ describe('jobs-local 01: the local job runner (LM1 B5)', function() {
     assert.ok(await until(async () => (await state(runner, r.id)).state === 'failed'));
     // the catalogued JOB_TIMEOUT, as "CODE: text" (lib/job-control-common.js timeoutError)
     const TIMEOUT = 'JOB_TIMEOUT: The job did not finish within its timeout (0.1 s), so it failed; an answer after that is dropped';
-    assert.strictEqual((await state(runner, r.id)).job.failedReason, TIMEOUT);
+    assert.strictEqual(reasonOf(await state(runner, r.id)), TIMEOUT);
     late(null, {late: true});
     await wait(50);
     assert.strictEqual((await state(runner, r.id)).state, 'failed');
@@ -323,7 +325,7 @@ describe('jobs-local 01: the review of B5', function() {
     const {runner} = runnerWith(() => { throw new Error('module state bug'); });
     const {r} = await call(runner, 'addJob', INTERNAL, {name: 'throw'}, 'd', 's', 'a', {});
     assert.ok(await until(async () => (await state(runner, r.id)).state === 'failed'));
-    assert.strictEqual((await state(runner, r.id)).job.failedReason, 'module state bug');
+    assert.strictEqual(reasonOf(await state(runner, r.id)), `RUN_ENDED_UNANSWERED: ${new (require('../../lib/countinghouse-error').CountinghouseError)('RUN_ENDED_UNANSWERED').message}`);
     runner.close();
   });
 
