@@ -15,13 +15,19 @@ describe('fs-broker 90: a throwaway measurement', function() {
   const PORT = testPort(9781);
   let server = null;
   let base = null;
-  after(() => {
+  afterEach(() => {
     stopServer(server);
+    server = null;
     if (base != null) fs.rmSync(base, {recursive: true, force: true});
+    base = null;
   });
 
-  it('measure: a recursive mkdir past an operator\'s link to a sibling folder, under --hardened on Windows', async function() {
-    if (process.platform !== 'win32') return this.skip();
+  // (one layout under --hardened: the module copy, decl declared rw beside
+  // the store, the operator's link at data\l to link(at) where one is given;
+  // then the module's recursive mkdir of where(at, declared), and whether
+  // decl\x\y was made. The answer, code and errno included, is printed and
+  // in the failure message)
+  const layout = async(link, where) => {
     // (beside the checkout, on the working folder's drive: a declared path
     // is written there without its drive, with "/" -- fs-broker 50's
     // declaredAs; not in the checkout, countinghouse's own folder, where a
@@ -45,21 +51,36 @@ describe('fs-broker 90: a throwaway measurement', function() {
     const pkg = JSON.parse(fs.readFileSync(path.join(fixture, 'package.json'), 'utf8'));
     // (the declared folder outside the store: one in the module's own root
     // is refused at load)
-    pkg.countinghouse.permissions = {fs: [{path: at('decl').slice(2).split(path.sep).join('/'), access: 'rw'}]};
+    const declared = at('decl').slice(2).split(path.sep).join('/');
+    pkg.countinghouse.permissions = {fs: [{path: declared, access: 'rw'}]};
     fs.writeFileSync(path.join(fixture, 'package.json'), JSON.stringify(pkg, null, 2));
     fs.mkdirSync(path.join(root, 'data'), {recursive: true});
     fs.mkdirSync(at('decl'));
     // (the operator's link)
-    fs.symlinkSync('..\\..\\..\\decl', path.join(root, 'data', 'l'), 'dir');
+    if (link != null) fs.symlinkSync(link(at), path.join(root, 'data', 'l'), 'dir');
     fs.writeFileSync(at('policy.json'), JSON.stringify({modules: {'deny-probe': {approve: 'as-declared'}}}));
     server = await startServer(PORT, ['--workerThread', '--hardened', '--debug', '--debugKey', 'k', '--moduleSandbox', 'enforce',
       '--modulePath', at('modules'), '--moduleDataPath', at('store'), '--modulePolicy', at('policy.json'), '--loadModule', fixture]);
     // (a module not served: the server's own words)
-    const got = toolOutput(await mcpCall(PORT, 'k', 'deny_probe_probeservice_mkdir', {path: '/data/l/x/y'})
+    const asked = where(at, declared);
+    const got = toolOutput(await mcpCall(PORT, 'k', 'deny_probe_probeservice_mkdir', {path: asked})
       .catch((e) => { throw new Error(`${e.message}\n${server.output.slice(-4000)}`); }));
     const made = fs.existsSync(at('decl', 'x', 'y'));
-    assert.deepStrictEqual({got, made}, {got: {ok: true, code: null}, made: true},
-      `${process.version}: ${JSON.stringify(got)}; decl\\x\\y made: ${made}\n${server.output.slice(-3000)}`);
+    console.log(`measure: ${process.version} link ${link == null ? 'none' : JSON.stringify(link(at))}; mkdir -p ${asked} answers ${JSON.stringify(got)}; decl\\x\\y made: ${made}`);
+    return {got, made, said: `${process.version}: ${JSON.stringify(got)}; decl\\x\\y made: ${made}\n${server.output.slice(-3000)}`};
+  };
+
+
+  it('measure: a recursive mkdir past an operator\'s link to a sibling folder, under --hardened on Windows', async function() {
+    if (process.platform !== 'win32') return this.skip();
+    const {got, made, said} = await layout(() => '..\\..\\..\\decl', () => '/data/l/x/y');
+    assert.deepStrictEqual({got, made}, {got: {ok: true, code: null}, made: true}, said);
+  });
+
+  it('measure: a recursive mkdir past an operator\'s link with a drive-letter target, under --hardened on Windows', async function() {
+    if (process.platform !== 'win32') return this.skip();
+    const {got, made, said} = await layout((at) => at('decl'), () => '/data/l/x/y');
+    assert.deepStrictEqual({got, made}, {got: {ok: true, code: null}, made: true}, said);
   });
 
   it('measure: a backslash-rooted link made by mklink: the text read back, and a recursive mkdir past it', async function() {
