@@ -205,6 +205,10 @@ module.exports = async (input) => {
     return {links, written, readout};
   };
 
+  // (under audit with --hardened on Windows no module loads -- File URL
+  // path must be absolute -- so the audit rows here run no module code: a
+  // fix that makes audit with --hardened load on Windows runs them first,
+  // before it merges)
   for (const mode of ['enforce', 'audit']) {
     for (const type of ['junction', 'dir']) {
       it(`measure: (L1) a module's own ${type} link at /data/j to a folder outside every grant, then a write through it, under ${mode} and --hardened on Windows`, async function() {
@@ -286,6 +290,12 @@ module.exports = async (input) => {
       .then((res) => (JSON.stringify(res).includes('unknown tool') ? 'not served' : 'served'), (e) => `not served: ${e.message}`);
     console.log(`measure: (P3') ${process.version} audit, no --hardened: ${served}; server errors ${JSON.stringify(errs)}`);
     assert.deepStrictEqual({served, errs}, {served: 'served', errs: []}, server.output.slice(-3000));
+  });
+
+  it('measure: (M) a recursive mkdir in a declared folder inside --modulePath, outside every module\'s folder, under --hardened on Windows', async function() {
+    if (process.platform !== 'win32') return this.skip();
+    const {got, made, said} = await layout(null, (at, declared) => `${declared}/x/y`, {decl: (at) => at('modules', 'shared-data', 'decl')});
+    assert.deepStrictEqual({ok: got.ok, made}, {ok: true, made: true}, said);
   });
 
   it('measure: (S) a recursive mkdir in a declared folder inside --moduleDataPath, outside the module\'s own root, under --hardened on Windows', async function() {
