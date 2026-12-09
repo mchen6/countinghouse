@@ -882,6 +882,8 @@ describe('stdio 09: the protected places\' checks, by text where the answer must
           args[at] = long;
           if (op === 'open' || op === 'readFile') args[1] = 'r';
           if (op === 'writeFile') args.splice(1, 1, 'x', 'w');
+          // (an operation that takes the path alone gets it alone: fs-broker 58)
+          if (op === 'realpath' || op === 'readlink' || op === 'mkdtemp' || op === 'unlink') args.length = 1;
           v.calls.length = 0;
           let e;
           const calls = await hostCallsDuring(async () => { e = await answer(broker.handle(op, args)); });
