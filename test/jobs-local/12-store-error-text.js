@@ -219,6 +219,32 @@ describe('jobs-local 12: a job call the store refuses is answered with the runti
     assert.ok(logged.every((m) => !m.includes(password.slice(0, 6)) && !m.includes(user)), 'neither the user nor the password is logged');
   });
 
+  it('a job\'s failure no runner wrote is answered RUN_ENDED_UNANSWERED: the store\'s text, one ending in a bare run mark, or in another job\'s', () => {
+    const common = require('../../lib/job-control-common');
+    const gateway = require('../../lib/mcp/gateway');
+    const UNANSWERED = `RUN_ENDED_UNANSWERED: ${textOf('RUN_ENDED_UNANSWERED')}`;
+    const clean = (o) => !JSON.stringify(o).includes(password.slice(0, 6)) && !JSON.stringify(o).includes(user);
+    for (const failedReason of [said(), `${said()}\u001frun`, `${said()}\u001frun=j2`, `MODULE_UNLOADED: ${said()}\u001ffromHandler\u001frun=j2`, null]) {
+      const job = {id: 'j1', name: 'n', failedReason, stacktrace: [`Error: ${failedReason}`], timestamp: 0, opts: {}, data: {era: 'modern'}};
+      const shown = JSON.stringify(failedReason).split(password).join('<pw>').split(user).join('<user>');
+      const record = common.publicRecord({job, state: 'failed'});
+      if (failedReason != null) assert.strictEqual(record.job.failedReason, UNANSWERED, shown);
+      assert.deepStrictEqual([record.job.stacktrace, record.job.failedKind], [[], undefined], shown);
+      const task = gateway.taskFailureFor({job});
+      assert.ok(task.code === 'RUN_ENDED_UNANSWERED' && task.answered === false && clean(task.message), `${shown}: ${task.code}`);
+      if (failedReason != null) {
+        const legacy = gateway.jobToTaskFor({state: 'failed', job});
+        assert.ok(legacy.statusMessage.startsWith('RUN_ENDED_UNANSWERED: ') && clean(legacy.statusMessage), shown);
+      }
+      assert.ok(clean(record), shown);
+    }
+    // (this job's own mark: the runner's text)
+    const own = {id: 'j1', failedReason: common.runMarked('MODULE_UNLOADED: gone', 'j1'), stacktrace: [], timestamp: 0, opts: {}, data: {}};
+    assert.strictEqual(common.publicRecord({job: own, state: 'failed'}).job.failedReason, 'MODULE_UNLOADED: gone');
+    assert.strictEqual(gateway.taskFailureFor({job: own}).code, 'MODULE_UNLOADED');
+  });
+
+
   it('a run\'s read or write of its task\'s state: its record is the catalogue\'s text, coded, and logged once where it fails a run', () => {
     const {stateRefused, logRefused} = require('../../lib/job-control-common');
     const e = stateRefused('task state read', new Error(said()));

@@ -596,6 +596,55 @@ describe('questions 08: a task\'s question, held on the server (M22)', function(
         }
       });
     }
+    if (label === 'BullMQ') {
+      it(`${label}: a run whose end the store refuses is answered RUN_ENDED_UNANSWERED, with none of the store's text; the operator's log says it, cut`, async () => {
+        const {Job} = require('bullmq');
+        const moveToCompleted = Job.prototype.moveToCompleted;
+        const options = require('../../lib/cli-options');
+        const savedUrl = options.redisUrl;
+        const hex = require('crypto').randomBytes(8).toString('hex');
+        let refused = 0;
+        Job.prototype.moveToCompleted = function() {
+          Job.prototype.moveToCompleted = moveToCompleted;
+          refused += 1;
+          // (the log cuts the store's text)
+          options.redisUrl = `redis://:${hex}@127.0.0.1:1`;
+          return Promise.reject(new Error(`ERR refused ${hex}`));
+        };
+        const LOG = require('../../lib/logger');
+        const logE = LOG.E;
+        const logged = [];
+        const api = getApi();
+        try {
+          LOG.E = (m) => { logged.push(String(m && m.message != null ? m.message : m)); };
+          const {err, r} = await harness(api, {timeout: 5000, okAt: 1, answers: () => ({rerun: true})});
+          assert.ifError(err);
+          let record = null;
+          // (its record as the runner answers getJob with it)
+          assert.ok(await until(async () => {
+            const job = await api.jobQueue.getJob(r.id);
+            const state = (job != null) ? await job.getState() : null;
+            record = (state === 'failed') ? {job: require('../../lib/job-control-common').jobRecord(job), state} : null;
+            return record != null;
+          }), 'the run was failed');
+          assert.strictEqual(refused, 1, 'the store refused the run\'s end');
+          const shown = api.publicRecord(record);
+          assert.strictEqual(shown.job.failedReason, `RUN_ENDED_UNANSWERED: ${new CountinghouseError('RUN_ENDED_UNANSWERED').message}`);
+          assert.deepStrictEqual(shown.job.stacktrace, []);
+          const gateway = require('../../lib/mcp/gateway');
+          assert.strictEqual(gateway.taskFailureFor(record).code, 'RUN_ENDED_UNANSWERED');
+          assert.ok(!gateway.jobToTaskFor(record).statusMessage.includes(hex), 'its statusMessage holds none of it');
+          assert.ok(!JSON.stringify(shown).includes(hex), 'its record holds none of it');
+          assert.ok(await until(() => logged.some((m) => m.startsWith(`job ${String(r.id).slice(0, 34)}: the run ended without its handler's answer (`))), JSON.stringify(logged));
+          assert.ok(logged.every((m) => !m.includes(hex)), JSON.stringify(logged));
+        } finally {
+          options.redisUrl = savedUrl;
+          LOG.E = logE;
+          Job.prototype.moveToCompleted = moveToCompleted;
+          done(api);
+        }
+      });
+    }
     it(`${label}: a task state the store refuses to read fails the run and is logged once; one read that is dropped is never logged`, async () => {
       const said = `ERR refused ${require('crypto').randomBytes(8).toString('hex')}`;
       const broken = {get: (k, cb) => setImmediate(cb, new Error(said))};
