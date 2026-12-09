@@ -1,6 +1,7 @@
 // FB3, end to end: a module whose tree holds x -> "." and y -> "x/..", and
-// whose handler requires a file through y. Node's JS realpath says y is the
-// module's own directory; the kernel opens the directory above it. Under
+// whose handler requires a file through y. Node's JS realpath before Node
+// 26.14 says y is the module's own directory; the kernel opens the directory
+// above it. Under
 // enforce the module is refused at load, naming y; its code never runs.
 const assert = require('assert');
 const fs     = require('fs');

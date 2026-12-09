@@ -142,19 +142,22 @@ describe('stdio 38: modules in place, server-free (M4 Task 2)', function() {
   });
 
   // the back-sweep (the Reviewer, 11-18): confinement decides on the
-  // kernel's real path (#10). Node's JS realpath resolves this chain to the
-  // module's own directory at every step; a POSIX kernel walks one level up
+  // kernel's real path (#10). Node's JS realpath before Node 26.14 resolves
+  // this chain to the module's own directory at every step (from 26.14, as
+  // the kernel does: then the JS line is not asserted); a POSIX kernel walks one level up
   // per link, so the fifth is --modulesRoot's parent. Windows normalises
   // '..' in a reparse point's target lexically, so there the chain stays
   // inside and nothing escapes: POSIX only (the Reviewer's high review of
   // #441, 2).
-  (process.platform === 'win32' ? it.skip : it)('a link chain the kernel resolves out of --modulesRoot (x -> ".", a -> "x/..", b -> "a/..", ...) is refused, though JS realpath puts it inside (POSIX)', () => {
+  (process.platform === 'win32' ? it.skip : it)('a link chain the kernel resolves out of --modulesRoot (x -> ".", a -> "x/..", b -> "a/..", ...) is refused, though JS realpath before Node 26.14 puts it inside (POSIX)', () => {
     const chain = [['x', '.'], ['a', 'x/..'], ['b', 'a/..'], ['c', 'b/..'], ['d', 'c/..']];
     for (const [n, target] of chain) fs.symlinkSync(target, path.join(dirs.part, n));
     try {
       const d = path.join(dirs.part, 'd');
-      assert.strictEqual(fs.realpathSync(d), fs.realpathSync(dirs.part), 'JS realpath: inside the module');
-      assert.strictEqual(realPath(d), path.dirname(realPath(path.join(root, 'module-store'))), 'the kernel: --modulesRoot\'s parent');
+      const kernel = path.dirname(realPath(path.join(root, 'module-store')));
+      const js = fs.realpathSync(d);
+      if (js !== kernel) assert.strictEqual(js, fs.realpathSync(dirs.part), 'JS realpath: inside the module');
+      assert.strictEqual(realPath(d), kernel, 'the kernel: --modulesRoot\'s parent');
       const r = mip.readModuleRequest(msg(), {needsDirs: true});
       assert.throws(() => mip.closureOf(r), (e) => e.code === 'CONTROL_FAILED' && /link outside --modulesRoot \(d\)/.test(e.message));
     } finally {

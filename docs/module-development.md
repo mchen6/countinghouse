@@ -983,6 +983,10 @@ fallbacks such as `fs-extra`'s `move` work.
   output); `process.stdout.write` reaches the log in both.
 - `fs.watch`, `fs.watchFile` and `fs.promises.watch` are not available
   (`ERR_FEATURE_UNAVAILABLE_ON_PLATFORM`).
+- `fs.mkstemp`, `fs.mkstempSync` and `fs.promises.mkstemp`, added in Node
+  26.14, are not available either (`ERR_FEATURE_UNAVAILABLE_ON_PLATFORM`):
+  make the file with `fs.open` and the `'wx'` flag, under a name of your own
+  with a random part.
 - HTTP/2 `respondWithFile` is not available: read the file with `fs` and
   stream it.
 - A worker's `process.env` holds only the variables you declared (see
