@@ -1375,6 +1375,89 @@ describe('questions 08: a task\'s question, held on the server (M22)', function(
       }
     });
 
+    // (the store refuses a run's completion once: the job's store and history list read raw from the test Redis)
+    const refusedOnce = (hex) => {
+      const {Job} = require('bullmq');
+      const moveToCompleted = Job.prototype.moveToCompleted;
+      const savedUrl = options.redisUrl;
+      Job.prototype.moveToCompleted = function() {
+        Job.prototype.moveToCompleted = moveToCompleted;
+        options.redisUrl = `redis://:${hex}@127.0.0.1:1`;
+        return Promise.reject(new Error(`ERR refused ${hex}`));
+      };
+      const redisAPI = require('../../lib/redis-api');
+      const stored = require('redis').createClient(require('../helpers/test-env').redisUrlFor(), {db: require('../../lib/store').KV_REDIS_DB});
+      const savedKv = redisAPI.client;
+      redisAPI.client = stored;
+      const common = require('../../lib/job-control-common');
+      const history = () => new Promise((resolve, reject) => stored.lrange(`jobinfo:${common.jobQueuePrefix()}:n`, 0, -1,
+        (e, list) => (e != null ? reject(e) : resolve(list))));
+      const finalFailures = async (jobId) => (await history()).map((h) => JSON.parse(h))
+        .filter((h) => h.state === 'failed' && String(h.job.id) === String(jobId) && h.job.finishedOn != null);
+      const restore = () => {
+        options.redisUrl = savedUrl;
+        Job.prototype.moveToCompleted = moveToCompleted;
+        redisAPI.client = savedKv;
+        stored.quit();
+      };
+      return {history, finalFailures, restore};
+    };
+
+    it('a job retried, then failed by its runner, keeps no stack in its history', async () => {
+      await closeRunners();
+      const hex = crypto.randomBytes(8).toString('hex');
+      const store = refusedOnce(hex);
+      try {
+        await logging(async () => {
+          const seen = runnerOf({invoke: (n, callback) => (n === 1 ? setImmediate(callback, null, {output: {done: true}}) : setImmediate(callback, new Error('the second attempt failed')))});
+          const {err, r} = await addedJob({attempts: 2});
+          assert.ifError(err);
+          const record = await failedRecord(r.id);
+          assert.deepStrictEqual([seen.invoked, record.job.attemptsMade], [2, 2]);
+          let failed = [];
+          assert.ok(await untilTrue(async () => (failed = await store.finalFailures(r.id)).length >= 1), 'its final failure is in its history');
+          for (const h of failed) {
+            assert.strictEqual(require('../../lib/job-control-common').decodeFailedReason(h.job.failedReason, h.job.id).unmarked, false);
+            assert.deepStrictEqual(h.job.stacktrace, []);
+          }
+          assert.ok(!(await store.history()).join('').includes(hex), 'no line of its history holds the store\'s text');
+        });
+      } finally {
+        store.restore();
+      }
+    });
+
+    it('a run\'s end no runner wrote is recorded and told before it is logged: a log that throws loses neither', async () => {
+      await closeRunners();
+      const hex = crypto.randomBytes(8).toString('hex');
+      const store = refusedOnce(hex);
+      const told = [];
+      const off = require('../../lib/task-events').on((taskId, kind) => told.push(`${taskId} ${kind}`));
+      const LOG = require('../../lib/logger');
+      const logE = LOG.E;
+      let threw = 0;
+      LOG.E = (m) => {
+        if (String(m && m.message != null ? m.message : m).includes('the run ended without its handler\'s answer')) {
+          threw += 1;
+          throw new Error('the log failed');
+        }
+      };
+      try {
+        runnerOf();
+        const t = id();
+        made.add(t);
+        const {err} = await addedJob({taskId: t, era: 'modern'});
+        assert.ifError(err);
+        assert.ok(await untilTrue(async () => (await store.finalFailures(t)).length >= 1), `its failure is in its history (the log threw ${threw} times)`);
+        assert.ok(await untilTrue(() => told.includes(`${t} failed`)), `its failure is told: ${JSON.stringify(told)}`);
+        assert.ok(threw >= 1, 'the log was asked');
+      } finally {
+        LOG.E = logE;
+        off();
+        store.restore();
+      }
+    });
+
     it('a task run again after its question, refused before its handler, is answered RUN_ENDED_UNANSWERED', async () => {
       const hex = crypto.randomBytes(8).toString('hex');
       const seen = runnerOf({authorize: (n) => (n === 1 ? null : Promise.reject(new Error(`refused ${hex}`))),
