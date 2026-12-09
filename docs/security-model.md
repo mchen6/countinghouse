@@ -1165,11 +1165,9 @@ every version it lets the server move a link in from another folder it may
 write. A write through such a link reaches whatever it leads to that the
 system user can write, countinghouse's own code included, since Node follows
 a link wherever it leads. `--hardened` doesn't hold against a module under
-`--moduleSandbox off`. Besides the links above, such a module can use
-Node's built-in `node:sqlite`, which Node's permission model doesn't check
-(Node documents this), to create or rewrite a database file wherever the
-system user can write, countinghouse's key database and module registry
-included. It can also load native addons where the relaunch allows them.
+`--moduleSandbox off`. Besides the links above, such a module can also use
+Node's built-ins that the permission model leaves to it. It can also load
+native addons where the relaunch allows them.
 Under `audit` and `enforce`, with `--hardened`, a module can't start a
 thread the sandbox doesn't hold, and its file calls go through the file
 broker, which makes no link that leads outside the module's own folders.
