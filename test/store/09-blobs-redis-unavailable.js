@@ -203,6 +203,25 @@ describe('store 09: the redis blob store answers with Redis down or hung', funct
     assert.ok(logged.every((m) => !m.includes(pw.slice(0, 6))), 'neither the user nor the password is logged');
   });
 
+  it('a reply Redis gives while it loads is RESULT_STORE_UNAVAILABLE; one that names it past its first word is RESULT_STORE_REFUSED', async () => {
+    const c = fakeClient();
+    const b = local(c);
+    c.next = (cb) => setImmediate(cb, Object.assign(new Error('LOADING Redis is loading the dataset in memory'), {name: 'ReplyError', code: 'LOADING'}));
+    await assert.rejects(b.put(item()), (e) => unavailable(e) && e.cause != null && e.cause.code === 'LOADING');
+    // (no code of its own: its text's start is read)
+    c.next = (cb) => setImmediate(cb, Object.assign(new Error('LOADING Redis is loading the dataset in memory'), {name: 'ReplyError'}));
+    await assert.rejects(b.put(item()), (e) => unavailable(e));
+    const LOG = require('../../lib/logger');
+    const logE = LOG.E;
+    LOG.E = () => {};
+    try {
+      c.next = (cb) => setImmediate(cb, Object.assign(new Error('ERR user_script:1: LOADING'), {name: 'ReplyError', code: 'ERR'}));
+      await assert.rejects(b.put(item()), (e) => e.code === 'RESULT_STORE_REFUSED');
+    } finally {
+      LOG.E = logE;
+    }
+  });
+
   // the high review of #443, 2: a hung Redis never builds up removes: each
   // waiting id is sent once while one is in flight
   it('a remove that keeps failing on a hung Redis is sent in the background once, not once per failure or per second', async () => {

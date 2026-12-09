@@ -135,11 +135,18 @@ describe('jobs-local 12: a job call the store refuses is answered with the runti
     assert.strictEqual(q.called.upsertJobScheduler, undefined, 'the store was not asked');
   });
 
-  it('a run\'s read or write of its task\'s state: its record is the catalogue\'s text, coded', () => {
-    const {stateRefused} = require('../../lib/job-control-common');
+  it('a run\'s read or write of its task\'s state: its record is the catalogue\'s text, coded, and logged once where it fails a run', () => {
+    const {stateRefused, logRefused} = require('../../lib/job-control-common');
     const e = stateRefused('task state read', new Error(said()));
     assert.strictEqual(e.code, 'TASK_STATE_UNAVAILABLE');
     assert.strictEqual(e.message, `TASK_STATE_UNAVAILABLE: ${textOf('TASK_STATE_UNAVAILABLE')}`);
-    assert.ok(logged.some((m) => m.startsWith('job store call failed (task state read): ')) && logged.every((m) => !m.includes(password.slice(0, 6))));
+    assert.ok(!JSON.stringify(e).includes(password.slice(0, 6)) && !Object.keys(e).includes('storeSaid'), 'its serialised form holds none of it');
+    assert.deepStrictEqual(logged, [], 'not logged where it is made');
+    assert.strictEqual(logRefused(e), true);
+    assert.strictEqual(logRefused(e), true);
+    assert.strictEqual(logRefused(new Error('x')), false);
+    assert.strictEqual(logged.length, 1, 'logged once');
+    assert.ok(logged[0].startsWith('job store call failed (task state read): ') && /the store refused it/.test(logged[0]));
+    assert.ok(logged.every((m) => !m.includes(password.slice(0, 6)) && !m.includes(user)), 'neither the user nor the password is logged');
   });
 });

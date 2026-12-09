@@ -581,6 +581,36 @@ describe('questions 08: a task\'s question, held on the server (M22)', function(
         }
       });
     }
+    it(`${label}: a task state the store refuses to read fails the run and is logged once; one read that is dropped is never logged`, async () => {
+      const said = `ERR refused ${require('crypto').randomBytes(8).toString('hex')}`;
+      const broken = {get: (k, cb) => setImmediate(cb, new Error(said))};
+      const LOG = require('../../lib/logger');
+      const logE = LOG.E;
+      const logged = [];
+      const api = getApi();
+      try {
+        LOG.E = (m) => { logged.push(String(m && m.message != null ? m.message : m)); };
+        taskAsks.configure({kv: () => broken});
+        // (a view reads and drops a record it can't read: nothing logged)
+        assert.deepStrictEqual(logged, [], 'nothing logged yet');
+        await taskAsks.view(id(), null);
+        assert.ok(!logged.some((m) => m.includes(said)), JSON.stringify(logged));
+        const {err, log} = await harness(api, {timeout: 5000, answers: () => ({rerun: true}),
+          before: (b) => (b === 1 ? {state: moduleAsk.newState({askable: true, shownAs: 'm'})} : taskAsks.get(id()))});
+        assert.ifError(err);
+        assert.ok(await until(() => log.completed.length === 1), JSON.stringify(log));
+        assert.deepStrictEqual([log.passes, log.completed[0][1]], [1, 'TASK_STATE_UNAVAILABLE'], JSON.stringify(log));
+        exactlyOnce(log);
+        const lines = logged.filter((m) => m.includes(said));
+        assert.deepStrictEqual(lines.length, 1, JSON.stringify(logged));
+        assert.ok(/^job store call failed \(task state get\): /.test(lines[0]), lines[0]);
+        assert.ok(!logged.some((m) => m.startsWith('TASK_STATE_UNAVAILABLE')), JSON.stringify(logged));
+      } finally {
+        LOG.E = logE;
+        taskAsks.configure({kv: () => kv});
+        done(api);
+      }
+    });
     it(`${label}: the run's limit -- JOB_TIMEOUT, counted from the first pass of the run started again, its failure a call of its own`, async () => {
       const api = getApi();
       try {
