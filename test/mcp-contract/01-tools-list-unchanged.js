@@ -31,9 +31,9 @@ const ROOT    = path.join(__dirname, '..', '..');
 const PKG_DIR = path.join(ROOT, 'pre-installed-packages');
 const GOLDEN  = require('./tools-list.golden.json');
 // (the server is given no auth file, so --debug binds the demos' declared
-// calls to the debug key; it makes its demo auth.json in its working
-// directory, so that is a folder of this file's own under test/.tmp, never
-// the repository root)
+// calls to the debug key, and it makes no auth.json; it still works in a
+// folder of this file's own under test/.tmp, never the repository root, so
+// a file it did make would be seen there)
 const ROOT_AUTH = path.join(ROOT, 'auth.json');
 
 // (the root's auth.json by its name, a link not followed: null when absent)

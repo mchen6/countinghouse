@@ -361,8 +361,9 @@ once per module: "`<module>`: its declared calls authorize as
 the debug key (--debug, no auth file)". Its hops still authorize as the
 identity the module itself names (`as`), which under `--debug` with a
 `--debugKey` must be that key, as before; billing is unchanged: the
-caller's token decides who pays. Under `--debug` with an auth file, a
-declaration no identity runs is the startup error it is everywhere else.
+caller's token decides who pays. Under `--debug` with `--authConfigPath` or
+`COUNTINGHOUSE_API_KEY`, a declaration no identity runs is the startup error
+it is everywhere else.
 
 Each gets a `userName` different from its key: user names are shown to callers
 (bills, `check_balance`), so a key must not double as one, and the file auth
