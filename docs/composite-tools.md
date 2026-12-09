@@ -140,7 +140,9 @@ the runtime's concern, transparent to the module calling it.
 
 Target modules are addressed by name, `<package>/<service>.<action>`, as
 package.json's `countinghouse.calls` declares them; the runtime resolves
-each to its device. The module holds no device ID.
+each to its device. The module holds no device ID. Each entry is a string: a module
+with an entry that is not one is refused by its check, which names
+the entry by its position (`countinghouse.calls[<i>]`).
 
 ## Running it
 
