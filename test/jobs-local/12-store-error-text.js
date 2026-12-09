@@ -244,6 +244,26 @@ describe('jobs-local 12: a job call the store refuses is answered with the runti
     assert.strictEqual(gateway.taskFailureFor({job: own}).code, 'MODULE_UNLOADED');
   });
 
+  it('a failure marked for one run is left unchanged for another, its class kept', () => {
+    const common = require('../../lib/job-control-common');
+    const {UnrecoverableError} = require('bullmq');
+    const made = [() => new Error('MODULE_UNLOADED: gone'), () => new UnrecoverableError('MODULE_UNLOADED: gone'),
+      () => Object.assign(new Error('JOB_TIMEOUT: late'), {code: 'JOB_TIMEOUT', retry: false})];
+    for (const make of made) {
+      const e = make();
+      const text = e.message;
+      const one = common.markRun(e, 'j1');
+      const two = common.markRun(e, 'j2');
+      assert.strictEqual(e.message, text, 'the caller\'s error');
+      for (const [marked, id] of [[one, 'j1'], [two, 'j2']]) {
+        assert.ok(marked !== e && Object.getPrototypeOf(marked) === Object.getPrototypeOf(e), `${text} ${id}: a copy of its class`);
+        assert.deepStrictEqual([marked.name, marked.code, marked.retry], [e.name, e.code, e.retry], `${text} ${id}`);
+        const read = common.decodeFailedReason(marked.message, id);
+        assert.deepStrictEqual([read.unmarked, read.text], [false, text], `${text} ${id}`);
+      }
+    }
+  });
+
 
   it('a run\'s read or write of its task\'s state: its record is the catalogue\'s text, coded, and logged once where it fails a run', () => {
     const {stateRefused, logRefused} = require('../../lib/job-control-common');
