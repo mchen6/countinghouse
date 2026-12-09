@@ -13,14 +13,18 @@ const {spawnSync} = require('child_process');
 const HELPERS = path.join(__dirname, '..', 'helpers');
 
 // The guard's three hooks, with what rootAuth() answers at each look
-// (`looks`, in order) -> {threw, message}.
+// (`looks`, in order; {throws: code} for a look that fails) -> {threw, message}.
 function guard(looks) {
   const script = `
     const real = require(${JSON.stringify(path.join(HELPERS, 'root-auth'))});
     const looks = ${JSON.stringify(looks)};
     let n = 0;
     const at = require.resolve(${JSON.stringify(path.join(HELPERS, 'root-auth'))});
-    require.cache[at].exports = Object.assign({}, real, {rootAuth: () => looks[Math.min(n++, looks.length - 1)]});
+    require.cache[at].exports = Object.assign({}, real, {rootAuth: () => {
+      const v = looks[Math.min(n++, looks.length - 1)];
+      if (v != null && v.throws != null) throw Object.assign(new Error('the look failed'), {code: v.throws});
+      return v;
+    }});
     const {mochaHooks} = require(${JSON.stringify(path.join(HELPERS, 'root-auth-guard'))});
     const test = (title) => ({currentTest: {file: ${JSON.stringify(path.join(__dirname, 'x-01-writer.js'))}, fullTitle: () => title}});
     mochaHooks.beforeAll();
@@ -45,6 +49,18 @@ describe('validation 41: every mocha run\'s root auth.json guard', function() {
     const r = guard([null, FILE]);
     assert.strictEqual(r.threw, true, JSON.stringify(r));
     assert.match(r.message, /auth\.json appeared during this run, first seen after "test\/validation\/x-01-writer\.js: x 01: a test that leaves it"/);
+  });
+
+  it('a run in which it appears after a later test names that test, the first to see it', () => {
+    const r = guard([null, null, FILE]);
+    assert.strictEqual(r.threw, true, JSON.stringify(r));
+    assert.match(r.message, /first seen after "test\/validation\/x-01-writer\.js: x 01: a test after it"/);
+  });
+
+  it('a look that fails ends no test: the run fails once, at its end, naming the error\'s code alone', () => {
+    const r = guard([null, {throws: 'EACCES'}]);
+    assert.strictEqual(r.threw, true, JSON.stringify(r));
+    assert.match(r.message, /auth\.json could not be looked at during this run \(EACCES\)$/);
   });
 
   it('a run in which it is rewritten or removed fails, saying which', () => {

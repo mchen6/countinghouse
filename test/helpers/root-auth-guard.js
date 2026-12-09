@@ -16,22 +16,44 @@ const ROOT = path.join(__dirname, '..', '..');
 let was = null;
 // (the first test after which the file was seen changed: the answer names it)
 let first = null;
+// (a look that failed, other than the file being absent: the answer names its code alone)
+let failedLook = null;
+
+// rootAuth(), or the code of a look that failed
+function look() {
+  try {
+    return {at: rootAuth()};
+  } catch (e) {
+    return {code: (e != null && e.code != null) ? String(e.code) : 'an error with no code'};
+  }
+}
 
 exports.mochaHooks = {
   beforeAll() {
-    was = rootAuth();
+    const l = look();
+    was = l.at === undefined ? null : l.at;
     first = null;
+    failedLook = l.code === undefined ? null : l.code;
   },
   afterEach() {
-    if (first != null || JSON.stringify(rootAuth()) === JSON.stringify(was)) return;
+    if (first != null || failedLook != null) return;
+    const l = look();
+    if (l.code !== undefined) {
+      failedLook = l.code;
+      return;
+    }
+    if (JSON.stringify(l.at) === JSON.stringify(was)) return;
     const t = this.currentTest;
     const where = (t != null && t.file != null) ? `${path.relative(ROOT, t.file)}: ` : '';
     first = (t != null) ? `${where}${t.fullTitle()}` : 'a hook';
   },
   afterAll() {
-    const now = rootAuth();
-    if (JSON.stringify(now) === JSON.stringify(was)) return;
-    throw new Error(`${ROOT_AUTH} ${change(was, now)} during this run, first seen after ${first != null ? JSON.stringify(first) : 'its last test'}: ` +
-      'a server or a child process a test started works at the repository root; give it a working directory in the test\'s own tree (test-tmp)');
+    if (failedLook != null) throw new Error(`${ROOT_AUTH} could not be looked at during this run (${failedLook})`);
+    const l = look();
+    if (l.code !== undefined) throw new Error(`${ROOT_AUTH} could not be looked at during this run (${l.code})`);
+    if (JSON.stringify(l.at) === JSON.stringify(was)) return;
+    throw new Error(`${ROOT_AUTH} ${change(was, l.at)} during this run, first seen after ${first != null ? JSON.stringify(first) : 'its last test'} ` +
+      '(by that test or a hook before it): a server or a child process a test started works at the repository root, or another run is using this checkout; ' +
+      'give a test\'s server a working directory in the test\'s own tree (test-tmp)');
   }
 };
