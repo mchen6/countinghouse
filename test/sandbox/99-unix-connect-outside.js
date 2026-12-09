@@ -66,9 +66,10 @@ describe('sandbox 99: a Unix connect outside the module\'s folders answers one c
           fs.mkdirSync(path.join(out, 'folder'));
           const sock = path.join(top, 'r.sock');
           const {dirs, b} = await brokerFor(top, mode, redis === 'socket' ? config.deniedEndpoints(sock, null).socketPaths : []);
-          const servers = [await listenOn(path.join(out, 'listening.sock')), await listenOn(path.join(dirs.data, 'own.sock'))];
-          if (redis === 'socket') servers.push(await listenOn(sock));
+          const servers = [];
           try {
+            servers.push(await listenOn(path.join(out, 'listening.sock')), await listenOn(path.join(dirs.data, 'own.sock')));
+            if (redis === 'socket') servers.push(await listenOn(sock));
             fs.writeFileSync(path.join(dirs.data, 'file'), '');
             // (a link in its own folder -- one a host process made: the broker refuses a module's -- to a file outside)
             fs.symlinkSync(path.join(out, 'file'), path.join(dirs.data, 'to-outside'));
@@ -91,7 +92,8 @@ describe('sandbox 99: a Unix connect outside the module\'s folders answers one c
               [path.join(dirs.data, 'to-outside')]: pinOr('outside:pin'),
               [path.join(dirs.data, 'own.sock')]: pinOr('pin'),
               [path.join(dirs.data, 'file')]: pinOr('pin'),
-              [path.join(out, 'to-own')]: pinOr('pin'),
+              // (a link outside, to a file in its own folder: the walk asks about a place outside)
+              [path.join(out, 'to-own')]: pinOr('outside:pin'),
               [path.join(dirs.data, 'none.sock')]: LINUX ? 'ENOENT' : false,
               [path.join(dirs.data, 'no-folder', 'x.sock')]: LINUX ? 'ENOENT' : false,
               [path.join(dirs.data, 'file', 'x.sock')]: LINUX ? 'ENOTDIR' : false,
@@ -105,6 +107,67 @@ describe('sandbox 99: a Unix connect outside the module\'s folders answers one c
             for (const p of Object.keys(want)) got[p] = await shape(b, p);
             assert.deepStrictEqual(got, want);
             assert.strictEqual(await ask(b, 'data/x.sock'), 'throws EINVAL', 'a relative path');
+            assert.strictEqual(b.pins.size, 0, 'a pin was kept');
+          } finally {
+            await closeAll(servers);
+            await b.closeAll();
+          }
+        });
+
+        // The kernel walks a path one name at a time, '..' included, and follows each link as it meets it: a path
+        // that passes through a place outside the module's folders asks about that place, wherever it ends. So it is
+        // outside, even when it ends in the module's own folder; a path that stays in its own folders is not.
+        it(`${mode}, Redis on ${redis}: a path that passes through a place outside is outside, wherever it ends`, async function() {
+          if (process.platform === 'win32') return this.skip();
+          const top = trees.mkdtemp('ch-sandbox-99-');
+          const out = path.join(top, 'outside');
+          const sock = path.join(top, 'r.sock');
+          const {dirs, b} = await brokerFor(top, mode, redis === 'socket' ? config.deniedEndpoints(sock, null).socketPaths : []);
+          const servers = [];
+          try {
+            fs.mkdirSync(out);
+            fs.writeFileSync(path.join(out, 'file'), '');
+            fs.mkdirSync(path.join(out, 'folder'));
+            fs.mkdirSync(path.join(dirs.data, 'sub'));
+            // (a folder whose name begins with its data folder's: not in it)
+            fs.mkdirSync(`${dirs.data}x`);
+            servers.push(await listenOn(path.join(dirs.data, 'own.sock')));
+            servers.push(await listenOn(`${dirs.data}x/s.sock`));
+            if (redis === 'socket') servers.push(await listenOn(sock));
+            // (every path here is written as the module would, its '..' kept: path.join would fold them)
+            // (from a place outside back into its own folder: through a folder, a file, nothing)
+            const back = (via) => `${out}/${via}/../../data/own.sock`;
+            // (links a host process made: in its data folder, to nothing, by way of a place outside)
+            fs.symlinkSync(`${out}/none/../../data/gone.sock`, path.join(dirs.data, 'dangling-through-out'));
+            fs.symlinkSync('../outside/folder/../../data/gone.sock', path.join(dirs.data, 'dangling-rel-through-out'));
+            // (a loop of links, and a chain of links whose walk is long: each one 25 names, 12 of them '..')
+            fs.symlinkSync('loop-b', path.join(dirs.data, 'loop-a'));
+            fs.symlinkSync('loop-a', path.join(dirs.data, 'loop-b'));
+            for (let i = 0; i < 20; i++) fs.symlinkSync(`${'sub/../'.repeat(12)}chain-${i + 1}`, path.join(dirs.data, `chain-${i}`));
+            const pinOr = (w) => (LINUX ? w : (w.startsWith('outside:') ? 'outside:false' : false));
+            // (a check not made: refused while a Redis socket is denied; with none, by its path, judged as outside)
+            const notMade = redis === 'socket' ? 'unchecked' : 'outside:false';
+            const want = {
+              [back('folder')]: pinOr('outside:pin'),
+              [back('file')]: LINUX ? 'outside:ENOTDIR' : 'outside:false',
+              [back('none')]: LINUX ? 'outside:ENOENT' : 'outside:false',
+              [path.join(dirs.data, 'dangling-through-out')]: LINUX ? 'outside:ENOENT' : 'outside:false',
+              [path.join(dirs.data, 'dangling-rel-through-out')]: LINUX ? 'outside:ENOENT' : 'outside:false',
+              [`${dirs.data}x/s.sock`]: pinOr('outside:pin'),
+              // (above its own folder and back)
+              [`${dirs.data}/../data/own.sock`]: pinOr('outside:pin'),
+              // (in its own folder all the way)
+              [`${dirs.data}/sub/../own.sock`]: pinOr('pin'),
+              [`${dirs.data}/none/../own.sock`]: LINUX ? 'ENOENT' : false,
+              // (a walk past the bound, or that the system refuses, is a check not made)
+              [`${dirs.data}${'/sub/..'.repeat(300)}/own.sock`]: notMade,
+              [`${dirs.data}${'/'.repeat(5000)}own.sock`]: notMade,
+              [path.join(dirs.data, 'chain-0')]: notMade,
+              [path.join(dirs.data, 'loop-a')]: notMade
+            };
+            const got = {};
+            for (const p of Object.keys(want)) got[p] = await shape(b, p);
+            assert.deepStrictEqual(got, want);
             assert.strictEqual(b.pins.size, 0, 'a pin was kept');
           } finally {
             await closeAll(servers);
@@ -130,9 +193,7 @@ describe('sandbox 99: a Unix connect outside the module\'s folders answers one c
         const own = path.join(ns.data, 'own.sock');
         const other = path.join(dirs.out, 'other.sock');
         const db = path.join(dirs.decl, 'db.sock');
-        const servers = [await listenOn(own), await listenOn(other), await listenOn(db)];
-        fs.writeFileSync(path.join(dirs.out, 'file'), '');
-        fs.symlinkSync(other, path.join(ns.data, 'to-outside'));
+        const servers = [];
         const flags = hardened.permissionFlags({modulePath: dirs.m, moduleDataPath: dirs.d, debug: true, redisUrl: 'redis://127.0.0.1:1'}, ROOT, top);
         const LIB = path.join(ROOT, 'lib');
         const script = `
@@ -150,12 +211,16 @@ describe('sandbox 99: a Unix connect outside the module\'s folders answers one c
               'a link in its data folder to outside': path.join(ns.data, 'to-outside')})};
             for (const [name, p] of Object.entries(targets)) {
               const a = await ask(b, p);
-              out.answers[name] = (typeof(a) === 'string' && a.startsWith('/proc/self/fd/')) ? 'pin' : a;
-              if (out.answers[name] === 'pin') await b.handle('connectDone', [a]);
+              const pin = typeof(a) === 'string' ? a.replace(/^outside:/, '') : null;
+              if (pin != null && pin.startsWith('/proc/self/fd/')) {
+                await b.handle('connectDone', [pin]);
+                out.answers[name] = a.startsWith('outside:') ? 'outside:pin' : 'pin';
+              } else {
+                out.answers[name] = a;
+              }
             }
             out.pinsKept = b.pins.size;
             await b.closeAll();
-            await new Promise((res) => setTimeout(res, 300));
             out.uncaughtByTheChecks = out.uncaught.slice();
             // (a folder the module declares, outside the grants: declaring it grants the main thread nothing)
             const d = createNamespace({moduleRoot: ${JSON.stringify(ns.app)}, dataDir: ${JSON.stringify(ns.data)}, tmpDir: ${JSON.stringify(ns.tmp)},
@@ -167,6 +232,9 @@ describe('sandbox 99: a Unix connect outside the module\'s folders answers one c
             process.stdout.write(JSON.stringify(out));
           })().catch((e) => { process.stdout.write(JSON.stringify({failed: String(e && e.stack)})); });`;
         try {
+          servers.push(await listenOn(own), await listenOn(other), await listenOn(db));
+          fs.writeFileSync(path.join(dirs.out, 'file'), '');
+          fs.symlinkSync(other, path.join(ns.data, 'to-outside'));
           const got = await new Promise((resolve) => {
             require('child_process').execFile(process.execPath, flags.concat(['-e', script]), {timeout: 30000, killSignal: 'SIGKILL'},
               (err, stdout, stderr) => resolve({err, stdout, stderr}));
