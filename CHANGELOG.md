@@ -10,6 +10,7 @@ the auth config.
 
 ## Unreleased
 
+- Under `audit` and `enforce`, a module's worker is never given an environment variable whose name starts with `NODE_` (such as `NODE_OPTIONS`), other than `NODE_ENV`, whether the `--modulePolicy` sets a value for it or the server has one, as with `COUNTINGHOUSE_*` variables. The validator warns about a module that declares one, and its load notes it.
 - Breaking: the sqlite auth provider is removed, with its `countinghouse-auth-sqlite` command. `--authProvider` refuses any value but `file` or `couchdb`. To keep a sqlite store's keys, move them to `auth.json` with the script in [MIGRATION.md](MIGRATION.md#the-sqlite-auth-provider); it needs only Node, so it runs before or after the upgrade. The file broker refuses modules `auth.sqlite3` in the server's working folder and its `-wal`, `-shm` and `-journal` files, whatever `--authProvider` is, in `audit` and `enforce`; a module whose declared folder holds them is refused, as for the broker's other protected paths.
 - The confirmation dialogs `countinghouse_settings` shows can now be in the user's language: `ch-local` passes its words with the new `--localesPath`, and a line is shown in them only where they were made from the runtime's English and keep its form; otherwise it is in English.
 - Under `enforce`, a path outside a module's folders is judged by its text alone: a protected folder or file named by its own path is refused (`EACCES`), and other paths there answer `ENOENT`, whether or not their names are there.

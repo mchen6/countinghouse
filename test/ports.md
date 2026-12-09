@@ -36,6 +36,7 @@ new port adds its row here in the same PR, so the next allocation is a diff.
 | 9880–9889 | free (auth 71 removed with the sqlite provider) |
 | 9890–9899 | C (2026-12-07): sandbox 91 (9890–9894) |
 | 9895 | C (2026-12-07): sandbox 10 |
+| 9906 | B (2026-12-08): sandbox 94 |
 | 10840–10849 | C: run-local with CH_TEST_PORT_BASE=10840, its servers and its private Redis (10849) (2026-11-16) |
 
 ## By file
@@ -239,6 +240,7 @@ one) as well as the ports it binds.
 | `test/sandbox/81-redis-socket-forms-denied.js` | 9857, 9858 |
 | `test/sandbox/82-hardened-audit.js` | 9870, 9871, 9872, 9873, 9874, 9875 |
 | `test/sandbox/91-config-files-placed.js` | 9890, 9891, 9892, 9893, 9894 |
+| `test/sandbox/94-module-env-node-reads.js` | 9906 |
 | `test/sandbox/79-hardened-node-options.js` | 9864 |
 | `test/sandbox/78-hardened-star-grants.js` | 9863 |
 | `test/single-thread/01-facade.js` | 9636 |
