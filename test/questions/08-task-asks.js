@@ -615,7 +615,14 @@ describe('questions 08: a task\'s question, held on the server (M22)', function(
         const logE = LOG.E;
         const logged = [];
         const api = getApi();
+        const serverId = require('../../lib/server-id');
+        const idDir = serverId.ready() ? null : require('../helpers/test-tmp').mkdtemp('ch-q08-server-id-');
+        const redisAPI = require('../../lib/redis-api');
+        const stored = require('redis').createClient(require('../helpers/test-env').redisUrlFor(), {db: require('../../lib/store').KV_REDIS_DB});
+        const savedKv = redisAPI.client;
         try {
+          if (idDir != null) serverId.initSync({moduleDataPath: idDir});
+          redisAPI.client = stored;
           LOG.E = (m) => { logged.push(String(m && m.message != null ? m.message : m)); };
           const {err, r} = await harness(api, {timeout: 5000, okAt: 1, answers: () => ({rerun: true})});
           assert.ifError(err);
@@ -637,11 +644,38 @@ describe('questions 08: a task\'s question, held on the server (M22)', function(
           assert.ok(!JSON.stringify(shown).includes(hex), 'its record holds none of it');
           assert.ok(await until(() => logged.some((m) => m.startsWith(`job ${String(r.id).slice(0, 34)}: the run ended without its handler's answer (`))), JSON.stringify(logged));
           assert.ok(logged.every((m) => !m.includes(hex)), JSON.stringify(logged));
+          const common = require('../../lib/job-control-common');
+          const history = await new Promise((resolve, reject) => stored.lrange(`jobinfo:${common.jobQueuePrefix()}:n`, 0, -1,
+            (e, list) => (e != null ? reject(e) : resolve(list))));
+          const failed = history.map((h) => JSON.parse(h)).filter((h) => h.state === 'failed' && h.job.id === r.id);
+          assert.ok(failed.length >= 1, 'the run was failed');
+          assert.ok(!history.join('').includes(hex), 'its record holds none of it');
+          for (const h of failed) {
+            const read = common.decodeFailedReason(h.job.failedReason, h.job.id);
+            assert.deepStrictEqual([read.unmarked, read.text, h.job.stacktrace], [false, `RUN_ENDED_UNANSWERED: ${new CountinghouseError('RUN_ENDED_UNANSWERED').message}`, []]);
+          }
+          let answered = null;
+          assert.ok(await until(async () => {
+            answered = await new Promise((resolve) => api.getJobHistory({appKey: 'k', isAdmin: false}, 'n',
+              (e, data) => resolve(Array.isArray(data) ? data.map((x) => api.publicRecord(x)) : null)));
+            return answered != null && answered.some((h) => h.state === 'failed' && h.job.id === r.id);
+          }), 'the run was failed');
+          assert.ok(!JSON.stringify(answered).includes(hex), JSON.stringify(answered).split(hex).join('<hex>'));
+          for (const h of answered.filter((x) => x.state === 'failed' && x.job.id === r.id)) {
+            assert.strictEqual(h.job.failedReason, `RUN_ENDED_UNANSWERED: ${new CountinghouseError('RUN_ENDED_UNANSWERED').message}`);
+            assert.deepStrictEqual(h.job.stacktrace, []);
+          }
         } finally {
           options.redisUrl = savedUrl;
           LOG.E = logE;
           Job.prototype.moveToCompleted = moveToCompleted;
           done(api);
+          redisAPI.client = savedKv;
+          stored.quit();
+          if (idDir != null) {
+            serverId.reset();
+            require('../helpers/test-tmp').remove(idDir);
+          }
         }
       });
     }
