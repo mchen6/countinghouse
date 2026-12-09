@@ -145,4 +145,6 @@ describe('fs-broker 44: a recursive mkdir that fails part-way keeps what it made
       } finally { fs.promises.lstat = lstat; await t.done(); }
     });
   }
+
+  tmp.hooks();
 });

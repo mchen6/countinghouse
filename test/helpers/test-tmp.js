@@ -45,13 +45,21 @@ function forFile(prefixes, {base = BASE} = {}) {
     },
     remove,
     hooks() {
-      before(() => { if (at == null) at = inTmpdir(); });
+      // (whether this describe's before() ran: mocha runs no before() after
+      // an earlier one that skips or fails the describe. Such a describe is
+      // still judged from the count an earlier describe left; with none,
+      // there is nothing to judge. One whose before() ran and couldn't take
+      // the count fails)
+      let ran = false;
+      before(() => { ran = true; if (at == null) at = inTmpdir(); });
       after(() => {
         for (const dir of made.splice(0)) remove(dir);
         const now = inTmpdir();
         const was = at;
         // (said once: a later describe is judged from here)
         at = now;
+        if (!ran && was == null) return;
+        assert.ok(was != null, `the count of ${prefixes.join(' or ')} folders in ${places.join(' or ')} before it was never taken`);
         // (never more than before: a tree a describe's own before() made
         // under os.tmpdir() is in the count taken, and gone now)
         assert.ok(now <= was, `this file left a ${prefixes.join(' or ')} directory in ${places.join(' or ')} (${was} before, ${now} after)`);

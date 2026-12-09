@@ -1,9 +1,10 @@
 // What a module is handed on Windows (C-compat-win): the broker answers in
 // the namespace's POSIX form (/app/..., /data/..., /tmp/...), while a module
 // on win32 with a virtual drive sees its files as <V>:\app\... (#195). Every
-// path the patch hands the module -- realpath's, mkdtemp's, mkdir's,
-// readlink's, a Dirent's, a Dir's, glob's, cp's filter arguments, an error's
-// path, dest and message -- is in the module's spelling; anything that isn't
+// path the patch hands the module -- realpath's, mkdir's, readlink's, a
+// Dirent's, a Dir's, glob's, cp's filter arguments, an error's path, dest
+// and message -- is in the module's spelling (mkdtemp's is the prefix as
+// the module gave it, as Node's is); anything that isn't
 // the namespace's own form (a host-looking path, a UNC one, a name only like
 // a root) is exactly as the broker answered it, never mapped into view; and
 // the broker is still asked in the namespace's form. The patch is installed
@@ -31,12 +32,14 @@ describe('fs-broker 33: the paths a module is handed on Windows are in its own s
     assert.deepStrictEqual(r, {
       realpathSync: probe, realpathSyncNative: probe, realpathBuffer: probe, realpathCallback: probe, realpathPromise: probe,
       realpathHost: 'C:\\Users\\someone\\secret', realpathApps: '/apps/x', realpathApplication: '/application/x', realpathUnc: '\\\\server\\share\\x',
-      mkdtemp: M('tmp\\ch-abc'), mkdtempPromise: M('tmp\\ch-abc'),
+      // (mkdtemp's: the prefix as the module gave it, then the six made
+      // characters, as Node answers; its cleanup asks in the namespace's form)
+      mkdtemp: '/tmp/ch-abcdef', mkdtempPromise: '/tmp/ch-abcdef',
       mkdirRecursive: M('app\\cache'), mkdirPromise: M('app\\cache'), mkdirPlain: 'undefined',
-      callbacks: [M('tmp\\ch-abc'), M('app\\cache'), M('app\\vendor\\x')],
-      disposable: M('tmp\\ch-abc'), asyncDisposable: M('tmp\\ch-abc'),
+      callbacks: ['/tmp/ch-abcdef', M('app\\cache'), M('app\\vendor\\x')],
+      disposable: '/tmp/ch-abcdef', asyncDisposable: '/tmp/ch-abcdef',
       // (their own cleanup asks the broker in the namespace's form)
-      disposableRemoves: ['rm /tmp/ch-abc', 'rm /tmp/ch-abc'],
+      disposableRemoves: ['rm /tmp/ch-abcdef', 'rm /tmp/ch-abcdef'],
       readlinkAbs: M('app\\vendor\\x'), readlinkRel: '../vendor/x', readlinkHost: 'C:\\host\\target',
       direntParent: [plugins, plugins], direntPromise: [plugins, plugins],
       direntHost: ['C:\\host\\dir'], names: ['a.js'], direntRecursive: [plugins, plugins],
@@ -78,8 +81,23 @@ describe('fs-broker 33: the paths a module is handed on Windows are in its own s
       ...(process.platform === 'win32' ? {own: {
         realpath: probe, glob: [M('app\\plugins\\a.js')], globExcludeOwn: [M('app\\plugins\\a.js')], globExcludeBackslash: [M('app\\plugins\\a.js')],
         error: {path: missing, dest: undefined, message: `ENOENT: no such file or directory, open '${missing}'`},
-        dir: M('app\\plugins'), dirUrl: M('app\\plugins'), globBackslash: [M('app\\plugins\\a.js')], mkdtemp: M('tmp\\ch-abc')
+        dir: M('app\\plugins'), dirUrl: M('app\\plugins'), globBackslash: [M('app\\plugins\\a.js')], mkdtemp: M('tmp\\ch-abcdef')
       }} : {})
+    });
+  });
+
+  // (mkdtemp's answer is the prefix as the module wrote it, as Node's is --
+  // a drive path, a POSIX one, a relative one with "\" -- never the
+  // namespace's form it was asked in)
+  it('as on win32 with a virtual drive: mkdtemp answers the prefix as the module wrote it, the broker asked in the namespace\'s form', async () => {
+    const m = await runBrokered(path.join(__dirname, 'scripts', 'mkdtemp-win32-form.js'), {patch: false, workerData: {virtualDrive: 'M'}});
+    assert.strictEqual(m.ok, true, JSON.stringify(m));
+    assert.deepStrictEqual(m.r, {
+      drive: M('tmp\\ch-abcdef'), drivePromise: M('tmp\\ch-abcdef'), driveCallback: M('tmp\\ch-abcdef'),
+      posix: '/tmp/ch-abcdef', relative: 'sub\\job-abcdef', bytes: M('tmp\\b-abcdef'),
+      disposable: M('tmp\\d-abcdef'), asyncDisposable: M('tmp\\d-abcdef'),
+      asked: ['mkdtemp /tmp/ch-', 'mkdtemp /tmp/ch-', 'mkdtemp /tmp/ch-', 'mkdtemp /tmp/ch-', 'mkdtemp sub/job-', 'mkdtemp /tmp/b-',
+        'mkdtemp /tmp/d-', 'rm /tmp/d-abcdef', 'mkdtemp /tmp/d-', 'rm /tmp/d-abcdef']
     });
   });
 

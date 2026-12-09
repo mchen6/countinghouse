@@ -45,7 +45,6 @@ const leftovers = (dir) => fs.readdirSync(dir).filter((n) => n.startsWith('.coun
 
 describe('fs-broker 51: a copy onto its own source on a volume with no file ids', function() {
   this.timeout(30000);
-  outTmp.hooks();
   let saved;
   let savedOpen;
   let savedStatfs;
@@ -865,4 +864,55 @@ describe('fs-broker 51: a copy onto its own source on a volume with no file ids'
     assert.strictEqual(fs.readFileSync(path.join(t.dirs.data, 'h'), 'utf8'), 'the source');
     assert.strictEqual(fs.readFileSync(path.join(t.dirs.data, 'f'), 'utf8'), 'the source');
   });
+
+  // (one file's id known and the other's not, on one volume: "cannot tell"
+  // where "different" would let the call through -- a copy is staged, and a
+  // rename over a file gives nothing back -- as where neither is known)
+  for (const none of [0n, -1n]) {
+    const ids = none === 0n ? '0' : 'all ones';
+    it(`a copy onto a file whose id is ${ids}, from one whose id is known, is staged`, async () => {
+      Object.assign(identity, saved);
+      fs.writeFileSync(path.join(t.dirs.data, 'f'), 'the source');
+      fs.writeFileSync(path.join(t.dirs.data, 'h'), 'something else, longer');
+      const dstIno = fs.statSync(path.join(t.dirs.data, 'h'), {bigint: true}).ino;
+      let asked = 0;
+      // (its id as the check reads it, and as its open file reads it)
+      fsp.lstat = async(p, o) => {
+        const st = await savedLstat(p, o);
+        if (o != null && o.bigint === true && st.ino === dstIno) st.ino = none;
+        return st;
+      };
+      FileHandle.prototype.stat = async function(o) {
+        const st = await own.stat.call(this, o);
+        if (o != null && o.bigint === true && st.ino === dstIno) { asked++; st.ino = none; }
+        return st;
+      };
+      let staged = null;
+      FileHandle.prototype.truncate = function(...a) { if (staged == null) staged = leftovers(t.dirs.data).length; return own.truncate.apply(this, a); };
+      await t.broker.handle('copyFile', ['/data/f', '/data/h']);
+      assert.ok(asked > 0, 'the destination\'s id read as given');
+      assert.deepStrictEqual({staged, h: fs.readFileSync(path.join(t.dirs.data, 'h'), 'utf8'), left: leftovers(t.dirs.data)}, {staged: 1, h: 'the source', left: []});
+    });
+
+    it(`a rename over a file whose id is ${ids}, from one whose id is known, gives none of its count back`, async () => {
+      Object.assign(identity, saved);
+      fs.writeFileSync(path.join(t.dirs.data, 'f'), 'the source');
+      await t.broker.handle('writeFile', ['/data/h', 'something else, longer', 'w']);
+      const counted = [quota.bytes, quota.entries];
+      const h = fs.realpathSync(path.join(t.dirs.data, 'h'));
+      let asked = 0;
+      fsp.lstat = async(p, o) => {
+        const st = await savedLstat(p, o);
+        if (o != null && o.bigint === true && String(p) === h) { asked++; st.ino = none; }
+        return st;
+      };
+      await t.broker.handle('rename', ['/data/f', '/data/h']);
+      assert.ok(asked > 0, 'the destination\'s id read as given');
+      assert.strictEqual(fs.readFileSync(h, 'utf8'), 'the source');
+      assert.deepStrictEqual([quota.bytes, quota.entries], counted, 'nothing given back');
+    });
+  }
+
+  tmp.hooks();
+  outTmp.hooks();
 });

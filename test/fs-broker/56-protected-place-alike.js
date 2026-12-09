@@ -75,7 +75,6 @@ async function alike(t, pairs, expected) {
 
 describe('fs-broker 56: a protected place answers alike whether a name in it is there or not', function() {
   this.timeout(60000);
-  tmp.hooks();
   before(function() { if (WIN) this.skip(); }); // (links made by the test; the Windows path rules have their own files)
 
   for (const mode of ['enforce', 'audit']) {
@@ -216,6 +215,8 @@ describe('fs-broker 56: a protected place answers alike whether a name in it is 
       } finally { await t.done(); }
     });
   }
+
+  tmp.hooks();
 });
 
 describe('fs-broker 56: a path\'s nearest folder that is there (lib/real-or-ancestor.js)', () => {
@@ -285,11 +286,12 @@ describe('fs-broker 56: a path\'s nearest folder that is there (lib/real-or-ance
     }
     assert.deepStrictEqual(got, [['EACCES', p], ['EACCES', p]]);
   });
+
+  tmp.hooks();
 });
 
 describe('fs-broker 56: the denied set\'s own rules, and which audit answers are walked', function() {
   this.timeout(60000);
-  tmp.hooks();
   let t = null;
   before(async function() { if (WIN) this.skip(); t = await setup('audit'); });
   after(async() => { if (t != null) await t.done(); });
@@ -371,4 +373,6 @@ describe('fs-broker 56: the denied set\'s own rules, and which audit answers are
     assert.deepStrictEqual([await d.matchesOutside(t.at('to-nothing', 'x'), true), await d.matchesOutside(t.at('to-nothing', 'x'), false),
       await d.matchesOutside(t.at('free', 'D', 'x'), true)], [true, true, false]);
   });
+
+  tmp.hooks();
 });
