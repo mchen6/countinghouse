@@ -265,6 +265,25 @@ describe('jobs-local 12: a job call the store refuses is answered with the runti
   });
 
 
+  const coded = (code) => `${code}: ${textOf(code)}`;
+
+  it('a module reading its own job is answered its failure as a client is', () => {
+    const {forWorker} = require('../../lib/device-manager');
+    const hex = crypto.randomBytes(12).toString('hex');
+    const rec = {state: 'failed', job: {id: 'j1', failedReason: `ERR refused ${hex}`, stacktrace: [`Error: ERR refused ${hex}\n    at run (/abs/path/lib/x.js:1:1)`],
+      data: {deviceID: 'd', outputSchemaHash: 'h'}, opts: {attempts: 3}}};
+    const out = forWorker(rec);
+    assert.strictEqual(out.job.failedReason, coded('RUN_ENDED_UNANSWERED'));
+    assert.deepStrictEqual(out.job.stacktrace, []);
+    assert.ok(out.job.data !== rec.job.data);
+    assert.deepStrictEqual([out.job.data.deviceID, out.job.data.outputSchemaHash, out.job.opts, out.state], ['d', 'h', undefined, 'failed']);
+    assert.ok(!Object.keys(out.job).includes('failedKind'));
+    assert.ok(!JSON.stringify(out).includes(hex) && !JSON.stringify(out).includes('/abs/path'));
+    const answered = forWorker({state: 'failed', job: {id: 'j1', failedReason: `PROBE_BAD_INPUT: no row\u001ffromHandler\u001frun=j1`, stacktrace: [], data: {}, opts: {}}});
+    assert.strictEqual(answered.job.failedReason, 'PROBE_BAD_INPUT: no row');
+    assert.ok(!Object.keys(answered.job).includes('failedKind'));
+  });
+
   it('a run\'s read or write of its task\'s state: its record is the catalogue\'s text, coded, and logged once where it fails a run', () => {
     const {stateRefused, logRefused} = require('../../lib/job-control-common');
     const e = stateRefused('task state read', new Error(said()));
