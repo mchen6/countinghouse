@@ -576,13 +576,12 @@ describe('sandbox 81: the Redis socket a --redisUrl names is denied, in every fo
     });
   });
 
-  // (the worker: it asks about every Unix socket path a module connects to while a Redis socket is denied, by the
+  // (the worker: it asks about every Unix socket path a module connects to, a Redis socket denied or not, by the
   // path resolved, once for each connect; it connects by the path as given on no, by a pin on a pin, then lets the
   // pin go however the connect ended; answers a code as the connect would; and refuses on anything else -- yes, a
-  // throw (no answer), anything else, no one to ask. An abstract name isn't asked, nor any path while no socket is
-  // denied.)
+  // throw (no answer), anything else, no one to ask. An abstract name isn't asked.)
   for (const mode of ['audit', 'enforce']) {
-    it(`${mode}: the worker connects only as the main thread answers, and asks only while a socket is denied`, async function() {
+    it(`${mode}: the worker connects only as the main thread answers, and asks about every path, a socket denied or not`, async function() {
       if (process.platform === 'win32') return this.skip();
       const net = require('net');
       const top = trees.mkdtemp('ch-sandbox-81-');
@@ -676,9 +675,14 @@ describe('sandbox 81: the Redis socket a --redisUrl names is denied, in every fo
           fs.unlinkSync(flip);
           fs.symlinkSync(other, flip);
         }
+        // (no socket denied: asked all the same, and answered as above)
         const nothing = run(config.deniedEndpoints(null, null), true);
-        assert.strictEqual(nothing.asked, 0, `no socket denied, nothing asked: ${JSON.stringify(nothing)}`);
-        for (const a of ['no', 'yes', 'throws', 'maybe', 'unchecked', 'ENOENT']) assert.strictEqual(nothing[a], 'connected', `no socket denied, ${a}: ${JSON.stringify(nothing)}`);
+        assert.strictEqual(nothing.thrown, undefined, JSON.stringify(nothing));
+        assert.strictEqual(nothing.asked, LINUX ? 8 : 7, `no socket denied, still asked: ${JSON.stringify(nothing)}`);
+        assert.strictEqual(nothing.no, 'connected', JSON.stringify(nothing));
+        for (const a of ['yes', 'throws', 'maybe', 'unchecked', '/proc/self/fd/']) assert.strictEqual(nothing[a], 'refused EACCES', `no socket denied, ${a}: ${JSON.stringify(nothing)}`);
+        assert.strictEqual(nothing.ENOENT, 'refused ENOENT', JSON.stringify(nothing));
+        if (LINUX) assert.strictEqual(nothing.pin, 'connected', JSON.stringify(nothing));
       } finally {
         for (const srv of servers) await new Promise((res) => srv.close(res));
       }
