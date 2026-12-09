@@ -330,7 +330,9 @@ which takes a link's target as text, its `..` included, two forms lead back
 in where a folder on the way isn't there yet: a relative target with `\`
 between its names (`..\..\m\decl` included), and a drive letter's absolute
 path with plain names. Either leads back in wherever its text lands in one
-of the module's folders, and counts as outside anywhere else. Any other
+of the module's folders, and counts as outside anywhere else. A target
+counts as leading back in only where it spells each name as that folder's
+own path does, letter case included. Any other
 target counts as outside there too: a `\`-rooted, UNC or device path; a
 drive with no `\` after it; a `/` or an empty name anywhere; a `.` or `..`
 in an absolute path; a `..` past the drive's root; a target that climbs out
@@ -339,7 +341,9 @@ see Volumes that report the same device id, below, for volumes the system
 can't tell apart); a name below the folder it lands in that may be a short
 (8.3) name, with `~` and a digit; a name with a `:` or one Windows trims or
 reads as a device; and any target of a link on a network share, whether
-reached by a mapped drive letter or a `\\server\share` path. The
+reached by a mapped drive letter or a `\\server\share` path. Under
+`--hardened`, a folder the target climbs through that countinghouse isn't
+granted to read can't be asked, and the target counts as outside. The
 absolute-target rule holds only where a folder on the way isn't there yet.
 Where the folder that holds the path's last name is there, the names out
 there are the system's to resolve.
