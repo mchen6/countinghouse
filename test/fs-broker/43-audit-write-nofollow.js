@@ -140,6 +140,60 @@ describe('fs-broker 43: a write open under audit never follows a link the check 
     });
   }
 
+  // (a folder held at start, now at its name on another device: a mount or
+  // a move, whatever either side's file id says, so its way and its root
+  // read as moved -- recorded with an id that names no file, now giving one;
+  // recorded with one, now giving none; or none either time)
+  for (const [mode, none] of [['enforce', 0n], ['enforce', -1n], ['audit', 0n], ['audit', -1n]]) {
+    it(`under ${mode}, a folder held at start, now at its name on another device with the file id ${none === 0n ? '0' : 'all ones'} on either side: its way and its root read as moved`, async() => {
+      const t = await setup(mode, null);
+      try {
+        const dir = fs.realpathSync(t.dirs.data);
+        const st = fs.statSync(dir, {bigint: true});
+        let now = null;
+        let asked = 0;
+        // (the folder's bigint stats, lstat and stat, give now as its id)
+        for (const key of ['lstat', 'stat']) {
+          const was = fsp[key];
+          stub(fsp, key, async(p, o) => {
+            const got = await was.call(fsp, p, o);
+            if (now != null && o != null && o.bigint === true && String(p) === dir) { asked++; got.ino = now; }
+            return got;
+          });
+        }
+        const rows = [];
+        for (const [at, then] of [[none, null], [st.ino, none], [none, none]]) {
+          now = then;
+          asked = 0;
+          const held = {place: dir, link: false, dir: true, dev: st.dev + 1n, ino: at};
+          const root = {host: dir, real: dir, placeId: {dev: st.dev + 1n, ino: at, above: null}};
+          rows.push([`${at}/${then == null ? 'own' : then}`, await t.broker.heldWayMoved({held: [held]}), await t.broker.rootIdMoved(root), then == null || asked >= 2]);
+        }
+        const id = String(st.ino);
+        assert.deepStrictEqual(rows, [[`${none}/own`, true, true, true], [`${id}/${none}`, true, true, true], [`${none}/${none}`, true, true, true]]);
+      } finally { await t.done(); }
+    });
+  }
+
+  // (a declared root with a folder above it, found on another device than
+  // the one its own stat gave at start: a mount over it, or one unmounted
+  // from it, whatever the folder above says -- moved; on its own device
+  // still, not)
+  for (const mode of ['enforce', 'audit']) {
+    it(`under ${mode}, a declared root found on another device than at start, the folder above it unchanged, reads as moved`, async() => {
+      const t = await setup(mode, null);
+      try {
+        const dir = fs.realpathSync(t.dirs.data);
+        const up = path.dirname(dir);
+        const st = fs.statSync(dir, {bigint: true});
+        const ust = fs.statSync(up, {bigint: true});
+        const rootAt = (dev) => ({host: dir, real: dir, placeId: {at: dir, dev, ino: st.ino, missing: false, code: null, real: null,
+          above: {at: up, dev: ust.dev, ino: ust.ino, real: up}}});
+        assert.deepStrictEqual([await t.broker.rootIdMoved(rootAt(st.dev + 1n)), await t.broker.rootIdMoved(rootAt(st.dev))], [true, false]);
+      } finally { await t.done(); }
+    });
+  }
+
   // (under plain audit, the check's file giving no file id and the opened
   // one a known id on the same volume: another file was opened, refused as
   // a known mismatch is, never handed out as untold)

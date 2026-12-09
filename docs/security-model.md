@@ -373,7 +373,7 @@ be checked, not one found to escape. Later ones on that volume that can't
 be checked aren't logged again until the module's worker starts again;
 each session's worker logs its own. It is still refused if the file is
 known to have been replaced, if the name held a file with a known file id
-when checked but opens as one without, if the file opened reports another
+when checked but opens as one without (or one without when checked but opens as one with), if the file opened reports another
 device id than the one checked, or if a link was swapped in at its name (on
 Windows, apart from the race under the accepted limits below). Under plain
 `audit` and under `off`, a `copyFile` onto a file that is there, where the two can't be told
@@ -424,7 +424,7 @@ followed, under `audit` as under `enforce`: the open is refused (`ENOENT`,
 or `ELOOP` to a module's own `O_NOFOLLOW`) and reported as `link-appeared`
 (on Windows, which has no `O_NOFOLLOW`, as `escape` when the broker's
 check had seen a file at that name with a known file id, or without one
-and the file opened reports another device id).
+and the file opened reports a known file id or another device id).
 Under `audit`, an open for reading can still follow such a link,
 unreported.
 

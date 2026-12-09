@@ -141,7 +141,7 @@ the auth config.
 - A module now doesn't start, in every mode but `off` (a module started in a worker), where its data folder, or a session's folder under it, is, holds, or is inside the folder of a module installed in a `--modulePath` folder, a `--loadModule` directory, or the code of another module the runtime knows, or is, or holds, a `--modulePath` folder, by its real path or as given. A `--moduleDataPath` beside the modules in a `--modulePath` folder is unchanged. A module also doesn't start while its data folder's real path, a folder in `--modulePath`, or the folder of a module the runtime knows can't be read.
 - Under `--hardened`, a start is now refused when the settings file's folder (`--settingsFile`) holds the device config folder or the `--remoteCredentials`, `--moduleSettings` or `--modulePolicy` file, whether it is there yet or not, or is inside the device config folder. A settings file in the store is held to these refusals, by the store's path.
 - `--remoteCredentials` and `--modulePolicy` are read, and kept from modules, as the one file each path opens.
-- A file id of all ones (as a stat reads -1) is taken as no file id, as 0 is, where the file broker and the module's declared folders compare files: what a volume reporting 0 has refused or kept as written there, one reporting all ones has too.
+- A file id of all ones (as a stat reads -1) is taken as no file id, as 0 is, where the file broker and the module's declared folders compare files: what a volume reporting 0 has refused or kept as written there, one reporting all ones has too. A declared folder, or a folder or link on the way to it, found on another device than at start answers as outside, whatever file ids its volume reports.
 
 ## 8.0.0
 
