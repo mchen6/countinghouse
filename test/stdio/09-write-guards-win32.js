@@ -669,6 +669,45 @@ describe('stdio 09: the protected places\' checks, by text where the answer must
     });
   }
 
+  it('enforce: a moved root answers the same whether a folder where it leads can be looked at or not', async function() {
+    // (POSIX paths, by POSIX rules)
+    if (process.platform === 'win32') return this.skip();
+    const codes = [];
+    const looked = [];
+    for (const failing of [null, 'EACCES', 'ENOENT']) {
+      const base = tmp.mkdtemp('ch-moved-');
+      try {
+        const dirs = {app: path.join(base, 'app'), data: path.join(base, 'data'), tmp: path.join(base, 'tmp'), decl: path.join(base, 'decl')};
+        Object.values(dirs).forEach((x) => fs.mkdirSync(x));
+        const tree = path.join(base, 'home', 'store', '.pins');
+        // (where the root leads: the protected folder by another spelling)
+        const other = path.join(base, 'home', 'støre');
+        fs.mkdirSync(path.join(other, '.pins'), {recursive: true});
+        const v = volume([tree], ownTable, (p) => (failing != null && p === path.join(other, '.pins') ? failing : false));
+        const ns = createNamespace({moduleRoot: dirs.app, dataDir: dirs.data, tmpDir: dirs.tmp, declared: [{path: dirs.decl, access: 'rw'}], protectedPaths: []});
+        await ns.prepare();
+        const broker = new FsBroker({name: 'm', mode: 'enforce', namespace: ns, cwd: '/', deniedTrees: [tree], report: () => {}});
+        const guards = [].concat(broker.deniedTrees || [], broker.ancestors != null ? [broker.ancestors] : []);
+        for (const g of guards) Object.assign(g.rules, {hostFs: v.hostFs, now: () => 1e6});
+        try {
+          for (const g of guards) await g.refresh();
+          fs.rmdirSync(dirs.decl);
+          fs.symlinkSync(path.join(other, '.pins'), dirs.decl);
+          v.calls.length = 0;
+          const e = await answer(broker.handle('stat', [path.join(dirs.decl, 'x')]));
+          codes.push(e && e.code);
+          looked.push(...lstats(v).map((l) => `${failing}: ${l}`));
+        } finally {
+          await broker.closeAll();
+        }
+      } finally {
+        tmp.remove(base);
+      }
+    }
+    assert.ok(codes.every((c) => c === codes[0]) && codes[0] != null, codes.join(' '));
+    assert.deepStrictEqual(looked, [], 'no look where the root leads');
+  });
+
   it('every operation that names a path has its row in the up-front cap table', () => {
     const {OPS, CAP_PATHS} = require('../../lib/fs-broker/broker');
     assert.ok(CAP_PATHS != null && typeof(CAP_PATHS) === 'object', 'the table is there');
