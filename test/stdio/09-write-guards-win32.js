@@ -942,10 +942,12 @@ describe('stdio 09: the protected places\' checks, by text where the answer must
         for (const g of guards) await g.refresh();
         fs.rmdirSync(dirs.decl);
         fs.symlinkSync(tree, dirs.decl);
+        v.calls.length = 0;
         let e;
         const calls = await hostCallsDuring(async () => { e = await answer(broker.handle('stat', [path.join(dirs.decl, 'x')])); });
         assert.strictEqual(e && e.code, 'EACCES', String(e && e.code));
-        const looked = calls.filter((c) => c[0] === 'realpath' && typeof(c[1]) === 'string' && c[1].startsWith(tree));
+        const looked = lstats(v).filter((l) => l.startsWith(`lstat ${tree}`));
+        looked.push(...calls.filter((c) => c[0] === 'realpath' && typeof(c[1]) === 'string' && c[1].startsWith(tree)).map((c) => c.join(' ')));
         assert.deepStrictEqual(looked, [], 'no look where the root leads');
       } finally {
         await broker.closeAll();

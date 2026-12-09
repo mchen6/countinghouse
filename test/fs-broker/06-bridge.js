@@ -38,6 +38,22 @@ async function harness(opts) {
   };
 }
 
+// (waits on what a row looks for, bounded at 10 s)
+async function until(done) {
+  const end = Date.now() + 10000;
+  while (!done() && Date.now() < end) await new Promise((r) => setTimeout(r, 10));
+}
+
+async function repliesUntil(port, wanted) {
+  const got = [];
+  await until(() => {
+    let msg;
+    while ((msg = receiveMessageOnPort(port)) !== undefined) got.push(msg.message);
+    return got.some(wanted);
+  });
+  return got;
+}
+
 describe('fs-broker 06: the bridge', function() {
   this.timeout(20000);
 
@@ -104,10 +120,7 @@ describe('fs-broker 06: the bridge', function() {
       const send = (m) => { const w = envelope.wrap(m, envelope.BRIDGE_CAP); port.postMessage(w.envelope, w.transfer); };
       send({id: 1, op: 'stat', args: ['/data/wait']});
       send({id: 2, op: {toString: null}, args: ['/data']});
-      await new Promise((r) => setTimeout(r, 700));
-      const got = [];
-      let msg;
-      while ((msg = receiveMessageOnPort(port)) !== undefined) got.push(msg.message);
+      const got = await repliesUntil(port, (x) => x.id === 2);
       const second = got.find((x) => x.id === 2);
       assert.ok(second != null, JSON.stringify(got));
       assert.strictEqual(second.error.code, 'EIO');
@@ -123,13 +136,10 @@ describe('fs-broker 06: the bridge', function() {
       const send = (m) => { const w = envelope.wrap(m, envelope.BRIDGE_CAP); port.postMessage(w.envelope, w.transfer); };
       send({id: 1, op: 'stat', args: ['/data/hang']});
       send({id: 2, op: 'stat', args: ['/data/hang']});
-      await new Promise((r) => setTimeout(r, 400));
+      await until(() => h.bridge.stuck() === 2);
       assert.strictEqual(h.bridge.stuck(), 2);
       send({id: 3, op: {toString: null}, args: ['/data']});
-      await new Promise((r) => setTimeout(r, 200));
-      const got = [];
-      let msg;
-      while ((msg = receiveMessageOnPort(port)) !== undefined) got.push(msg.message);
+      const got = await repliesUntil(port, (x) => x.id === 3);
       const third = got.find((x) => x.id === 3);
       assert.ok(third != null, JSON.stringify(got));
       assert.strictEqual(third.error.code, 'EIO');
