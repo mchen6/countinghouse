@@ -870,8 +870,9 @@ own, as on 24.15 and later.
   reaches Node's resolver in its host form, inside your module only. On
   Windows they work too: in a worker your module's `__dirname` is
   `<V>:\app\...`, and every path the runtime hands back (`fs.realpathSync`,
-  `fs.mkdtempSync`, directory entries, glob, errors' `path`) is in that
-  spelling; in single-thread mode it is its host path.
+  directory entries, glob, errors' `path`) is in that spelling, while
+  `fs.mkdtempSync` answers the prefix as you wrote it, as Node does; in
+  single-thread mode it is its host path.
 - Node's own `Module._resolveFilename` called with a relative request, and
   `module.findPackageJSON`, from one of your files: work in every mode, on
   Windows workers too. Under `enforce` the `module` your code gets has no
