@@ -147,8 +147,12 @@ describe('jobs-local 12: a job call the store refuses is answered with the runti
       const q = queue();
       const bull = await errOf((cb) => runner(q).addJob({appKey: 'mine-key'}, {name: 'n', repeat: {cron}}, 'd', 's', 'a', {}, cb));
       const mine = local();
-      const own = await errOf((cb) => mine.addJob({appKey: 'mine-key'}, {name: 'n', repeat: {cron}}, 'd', 's', 'a', {}, cb));
-      mine.close();
+      let own;
+      try {
+        own = await errOf((cb) => mine.addJob({appKey: 'mine-key'}, {name: 'n', repeat: {cron}}, 'd', 's', 'a', {}, cb));
+      } finally {
+        mine.close();
+      }
       for (const err of [bull, own]) {
         assert.ok(err != null && err.code === 'JOB_OPTS_INVALID' && err.message === `${textOf('JOB_OPTS_INVALID')}: ${CRON}`, `${JSON.stringify(cron)}: answered ${err != null ? err.message : err}`);
       }
@@ -159,8 +163,29 @@ describe('jobs-local 12: a job call the store refuses is answered with the runti
       const q = queue();
       refusedAs(await errOf((cb) => runner(q).addJob({appKey: 'mine-key'}, {name: 'n', repeat: {cron}}, 'd', 's', 'a', {}, cb)), 'ADD_JOB_ERROR', 'upsertJobScheduler');
       const mine = local();
-      const own = await errOf((cb) => mine.addJob({appKey: 'mine-key'}, {name: 'n', repeat: {cron}}, 'd', 's', 'a', {}, cb));
-      mine.close();
+      let own;
+      try {
+        own = await errOf((cb) => mine.addJob({appKey: 'mine-key'}, {name: 'n', repeat: {cron}}, 'd', 's', 'a', {}, cb));
+      } finally {
+        mine.close();
+      }
+      assert.ok(own == null, `${JSON.stringify(cron)}: answered ${own != null ? own.message : own}`);
+    }
+  });
+
+  it('every named cron pattern the parser knows is scheduled, in both runners', async () => {
+    const named = Object.keys(require('cron-parser/dist/CronExpressionParser').PredefinedExpressions);
+    assert.ok(named.length > 0 && named.includes('@hourly'), JSON.stringify(named));
+    for (const cron of named) {
+      const q = queue();
+      refusedAs(await errOf((cb) => runner(q).addJob({appKey: 'mine-key'}, {name: 'n', repeat: {cron}}, 'd', 's', 'a', {}, cb)), 'ADD_JOB_ERROR', 'upsertJobScheduler');
+      const mine = local();
+      let own;
+      try {
+        own = await errOf((cb) => mine.addJob({appKey: 'mine-key'}, {name: 'n', repeat: {cron}}, 'd', 's', 'a', {}, cb));
+      } finally {
+        mine.close();
+      }
       assert.ok(own == null, `${JSON.stringify(cron)}: answered ${own != null ? own.message : own}`);
     }
   });

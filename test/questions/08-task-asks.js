@@ -822,7 +822,7 @@ describe('questions 08: a task\'s question, held on the server (M22)', function(
           assert.ok(!logged.some((m) => m.startsWith('TASK_STATE_UNAVAILABLE')), JSON.stringify(logged));
         } finally {
           release();
-          await new Promise((r) => setImmediate(r));
+          await until(() => logged.some((m) => m.includes(hex)), 2000);
           LOG.E = logE;
           done(api);
         }
