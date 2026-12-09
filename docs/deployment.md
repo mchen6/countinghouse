@@ -220,10 +220,6 @@ Notes:
   `--hardened`, a granted directory whose name another grant extends is
   refused (`X` beside `X_data`; see
   [cli-and-api-reference.md](cli-and-api-reference.md)).
-- Check the base image's glibc (`ldd --version` in the image) if you use the
-  module registry (`--moduleRegistry`): its prebuilt `sqlite3` binding needs
-  glibc ≥ 2.38, or a rebuild from source. `--loadModule` needs no native
-  module.
 
 ## Reference: Kubernetes
 

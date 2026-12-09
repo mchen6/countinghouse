@@ -518,8 +518,8 @@ nowhere, and every `for (const x in this.…)` walks a data property
   framework. Not being a marketplace was decided in 7.0.0; what it
   forecloses (module authors are not paid through countinghouse) is in
   `docs/superpowers/specs/2026-09-04-marketplace-backend-design.md`.
-- The old sqlite3-based module manager is merged as `lib/device-db.js`,
-  with no private-registry dependency.
+- The old sqlite3-based module registry (`lib/device-db.js`) was removed in
+  9.0.0: every module is given by its folder with `--loadModule`.
 - The original sprint-by-sprint working plan was an internal working
   document; it is not in the repo. This file carries forward the technical
   rationale from it that has lasting public value (the AuthProvider

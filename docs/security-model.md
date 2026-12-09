@@ -325,11 +325,28 @@ folder `/srv/m/data` and the operator declared `/srv/m/decl`). Where a
 folder on the way isn't there yet, only a target whose very next name out
 there leads straight back, as `../decl` does, leads back in; `../../m/decl`
 is then refused. A link whose absolute target reaches them only through a
-link above them counts as outside even if it would lead back in. So does, on
-Windows, a link target with `\`, `:` or a leading `/`, which is the system's
-to resolve. The absolute-target rule holds only where a folder on the way
-isn't there yet. Where the folder that holds the path's last name is there,
-the names out there are the system's to resolve.
+link above them counts as outside even if it would lead back in. On Windows,
+which takes a link's target as text, its `..` included, two forms lead back
+in where a folder on the way isn't there yet: a relative target with `\`
+between its names (`..\..\m\decl` included), and a drive letter's absolute
+path with plain names. Either leads back in wherever its text lands in one
+of the module's folders, and counts as outside anywhere else. A target
+counts as leading back in only where it spells each name as that folder's
+own path does, letter case included, the drive letter's aside. Any other
+target counts as outside there too: a `\`-rooted, UNC or device path; a
+drive with no `\` after it; a `/` or an empty name anywhere; a `.` or `..`
+in an absolute path; a `..` past the drive's root; a target that climbs out
+of the link's volume (each folder it climbs through is asked for its volume;
+see Volumes that report the same device id, below, for volumes the system
+can't tell apart); a name below the folder it lands in that may be a short
+(8.3) name, with `~` and a digit; a name with a `:` or one Windows trims or
+reads as a device; and any target of a link on a network share, whether
+reached by a mapped drive letter or a `\\server\share` path. Under
+`--hardened`, a folder the target climbs through that countinghouse isn't
+granted to read can't be asked, and the target counts as outside. The
+absolute-target rule holds only where a folder on the way isn't there yet.
+Where the folder that holds the path's last name is there, the names out
+there are the system's to resolve.
 
 A folder the operator declared that is later swapped for a link is out of
 place, and every path under it is refused. A declared folder or file whose declared path leads elsewhere than
@@ -1041,10 +1058,11 @@ field cut at 8 KiB and cleaned the same way and the module named by the main
 thread, in every mode. Under `off` a module's output goes to the process's
 streams as before, unbounded.
 
-**Uninstall.** `POST /uninstall-module {name, keepData}` (admin key) removes
-the registry entry and deletes `<moduleDataPath>/<name>` unless `keepData`,
-never following links. It refuses while the module is loaded, restarting or
-suspended, and never removes the module's code under `--modulePath`.
+**Uninstall.** `POST /uninstall-module {name, keepData}` (admin key) deletes
+the module's keys and `<moduleDataPath>/<name>`, never following links; with
+`keepData` it keeps both, and forgets only the module's last settings. It
+refuses while the module is loaded, restarting or suspended, and never
+removes the module's code under `--modulePath`.
 Unload, restart and reload never delete data.
 
 **Only what the runtime made is deleted.** Every recursive delete the
@@ -1167,8 +1185,7 @@ write. A write through such a link reaches whatever it leads to that the
 system user can write, countinghouse's own code included, since Node follows
 a link wherever it leads. `--hardened` doesn't hold against a module under
 `--moduleSandbox off`. Besides the links above, such a module can also use
-Node's built-ins that the permission model leaves to it. It can also load
-native addons where the relaunch allows them.
+Node's built-ins that the permission model leaves to it.
 Under `audit` and `enforce`, with `--hardened`, a module can't start a
 thread the sandbox doesn't hold, and its file calls go through the file
 broker, which makes no link that leads outside the module's own folders.
@@ -2608,13 +2625,10 @@ and the short list of what the in-process sandbox cannot give.
 - **`--hardened` limits.** Node's permission model follows symlinks, so a
   symlink inside `--modulePath` that points elsewhere is readable, and write
   access covers all of `--modulePath` and `--moduleDataPath` (including other
-  modules' directories and the module registry database). `--allow-addons`
-  is added only for `--moduleRegistry` with no `--loadModule` (the module
-  registry database uses `sqlite3`); a start without it gets no native
-  addons at all. It puts native code in
-  the **main thread** outside the permission model. It does not cover
-  Node 26's `node:ffi`: under `--permission`, `ffi.dlopen` needs its own
-  `--allow-ffi`, which `--hardened` never passes, so on Node 26 FFI is refused
+  modules' directories). `--hardened` never passes `--allow-addons`, so
+  no native addon loads in the server's process. Node 26's `node:ffi` is apart:
+  under `--permission`, `ffi.dlopen` needs its own `--allow-ffi`, which
+  `--hardened` never passes either, so on Node 26 FFI is refused
   by the permission model for the whole process, beneath the built-in
   allowlist that already refuses `node:ffi` to module code (checked on
   26.13.0: `ERR_ACCESS_DENIED`, `permission: 'FFI'`, with or without
@@ -2693,8 +2707,11 @@ and the short list of what the in-process sandbox cannot give.
   OS user and same network stack as the main thread. Outside `--hardened`
   the main thread can open any file the OS user can.
 - **Native code in the main thread is outside all of this.** The lockdown
-  stops module code from loading native addons; the server's own addons
-  (`sqlite3`, when used) are not constrained.
+  stops module code from loading native addons. The server's own optional
+  native addons (msgpackr-extract, used by bullmq through msgpackr;
+  dtrace-provider, used by bunyan), where they are installed and built,
+  load in the main thread and are not constrained without `--hardened`.
+  Under `--hardened` Node refuses them, and both fall back to JavaScript.
 - **Everything runs in the same process as the code it restricts.** A bug in V8, in Node's loader hooks, or
   an internal API this work overlooked gets past it. Operators who run code
   from parties they have not reviewed need a process, container or VM

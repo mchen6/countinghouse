@@ -33,9 +33,11 @@ new port adds its row here in the same PR, so the next allocation is a diff.
 | 9860–9869 | B (2026-12-04): fs-broker 46 (9860), fs-broker 47 (9861–9862), sandbox 79 (9864), module-loading 49 (9866), module-loading 50 (9867), auth 72 (9868), sandbox 34 (9869) |
 | 9860–9869 | B (2026-12-04): fs-broker 46 (9860), fs-broker 47 (9861–9862), sandbox 78 (9863) |
 | 9870–9879 | A (2026-12-05): sandbox 82 (9870–9875) |
-| 9880–9889 | free (auth 71 removed with the sqlite provider) |
+| 9880 | B (2026-12-08): module-loading 51 |
+| 9881–9889 | free (auth 71 removed with the sqlite provider) |
 | 9890–9899 | C (2026-12-07): sandbox 91 (9890–9894) |
 | 9895 | C (2026-12-07): sandbox 10 |
+| 9900–9909 | B (2026-12-08): sandbox 92 (9900–9903) |
 | 9906 | B (2026-12-08): sandbox 94 |
 | 10840–10849 | C: run-local with CH_TEST_PORT_BASE=10840, its servers and its private Redis (10849) (2026-11-16) |
 
@@ -150,7 +152,6 @@ one) as well as the ports it binds.
 | `test/module-authoring/03-authoring-tools-gating.js` | 9550–9552 |
 | `test/module-authoring/04-authoring-loop.js` | 9550, 9552–9554 |
 | `test/module-loading/01-load-failure-diagnostics.js` | 9571–9573 |
-| `test/module-loading/02-sqlite3-unavailable.js` | 9591 |
 | `test/module-loading/03-legacy-spec-not-silent.js` | 9574 |
 | `test/module-loading/05-handler-map-assembly.js` | 9584 |
 | `test/module-loading/06-dual-path-discovery.js` | 9586 |
@@ -180,11 +181,12 @@ one) as well as the ports it binds.
 | `test/auth/72-auth-provider-known.js` | 9868 (a start refused before it listens) |
 | `test/remote/15-pinned-remote.js` | 9766–9768 |
 | `test/module-loading/21-module-layout.js` | 9740–9741 |
-| `test/module-loading/33-registry-opt-in.js` | 9594 |
+| `test/module-loading/33-start-without-modules.js` | 9594 |
 | `test/module-loading/34-icon-reload-single-thread.js` | 9600 |
 | `test/module-loading/36-per-session-declaration.js` | 9729 |
 | `test/module-loading/49-start-waiting-recovers.js` | 9866 |
 | `test/module-loading/50-startup-scenario-waits-for-part.js` | 9867 |
+| `test/module-loading/51-module-registry-refused.js` | 9880 (a start refused before it listens) |
 | `test/remote/08-origin-map.js` | 9744–9745, 9748 |
 | `test/remote/09-sandboxed-call.js` | 9746–9747 |
 | `test/remote/10-hardened-install.js` | 9699, 9726 |
@@ -240,6 +242,7 @@ one) as well as the ports it binds.
 | `test/sandbox/81-redis-socket-forms-denied.js` | 9857, 9858 |
 | `test/sandbox/82-hardened-audit.js` | 9870, 9871, 9872, 9873, 9874, 9875 |
 | `test/sandbox/91-config-files-placed.js` | 9890, 9891, 9892, 9893, 9894 |
+| `test/sandbox/92-policy-unusable-refused.js` | 9900, 9901, 9902, 9903 |
 | `test/sandbox/94-module-env-node-reads.js` | 9906 |
 | `test/sandbox/79-hardened-node-options.js` | 9864 |
 | `test/sandbox/78-hardened-star-grants.js` | 9863 |

@@ -109,8 +109,5 @@
     "webpack-cli": "^3.3.12",
     "webpack-node-externals": "^2.5.0",
     "ws": "^8.21.3"
-  },
-  "optionalDependencies": {
-    "sqlite3": "^6.0.1"
   }
 }

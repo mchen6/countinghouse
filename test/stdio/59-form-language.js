@@ -178,6 +178,24 @@ describe('stdio 59: the runtime\'s forms in the user\'s language (lib/locale.js)
       title: madeUp(FORMS['runtime.form.allow'])});
   });
 
+  it('the language is read from the settings file for each form: changed between two forms, the second follows it', () => {
+    const ch = {pkg: '@acme/weather-tool', version: '1.2.0', setting: 'defaultRepo', old: 'a/b', next: 'c/d', decl: {}};
+    const fields = {package: ch.pkg, version: ' 1.2.0', setting: 'defaultRepo', old: 'a/b', new: 'c/d'};
+    const form = () => {
+      const r = settingsTool.moduleFormFor(ch, 'module.@acme/weather-tool.defaultRepo', file);
+      return {message: r.params.message, title: r.params.requestedSchema.properties.approve.title};
+    };
+    const inWords = {message: fill(madeUp(FORMS['runtime.form.module']), fields), title: madeUp(FORMS['runtime.form.allow'])};
+    const inEnglish = {message: fill(FORMS['runtime.form.module'], fields), title: FORMS['runtime.form.allow']};
+    words(allEntries());
+    settings({language: 'zh-CN'});
+    assert.deepStrictEqual(form(), inWords);
+    settings({language: 'en'});
+    assert.deepStrictEqual(form(), inEnglish);
+    settings({language: 'zh-CN'});
+    assert.deepStrictEqual(form(), inWords);
+  });
+
   it('language is not a setting of the tool: not listed, not set, and kept by a write', async () => {
     settings({language: 'zh-CN'});
     const got = await tool().get();
