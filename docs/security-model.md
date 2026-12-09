@@ -332,7 +332,7 @@ between its names (`..\..\m\decl` included), and a drive letter's absolute
 path with plain names. Either leads back in wherever its text lands in one
 of the module's folders, and counts as outside anywhere else. A target
 counts as leading back in only where it spells each name as that folder's
-own path does, letter case included. Any other
+own path does, letter case included, the drive letter's aside. Any other
 target counts as outside there too: a `\`-rooted, UNC or device path; a
 drive with no `\` after it; a `/` or an empty name anywhere; a `.` or `..`
 in an absolute path; a `..` past the drive's root; a target that climbs out

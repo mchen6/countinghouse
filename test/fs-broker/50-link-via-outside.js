@@ -124,10 +124,13 @@ describe('fs-broker 50: an operator\'s link that comes back by ".." from a name 
         }
         if (!WIN) assert.deepStrictEqual(fs.readdirSync(t.dirs.decl), ['x'], 'nothing written in decl');
         assert.strictEqual(fs.readFileSync(path.join(t.dirs.decl, 'x'), 'utf8'), 'in decl');
+        // (on Windows, where the writes went: decl, as the text reads)
+        if (WIN) seen.made = {decl: fs.readdirSync(t.dirs.decl).sort(), n: fs.existsSync(path.join(t.dirs.decl, 'n')) ? fs.readdirSync(path.join(t.dirs.decl, 'n')) : null};
         return seen;
       };
       for (const state of Object.keys(sideStates)) {
-        it(`through ../side/../decl, with side ${state}: answered as outside, nothing written, as with nothing there`, async function() {
+        it(WIN ? `through a target that steps up into side and back into decl, with side ${state}: followed into decl as Windows reads the text, as with nothing there`
+          : `through ../side/../decl, with side ${state}: answered as outside, nothing written, as with nothing there`, async function() {
           if (WIN) {
             // (Windows takes the ".." as text before any link: side is
             // never looked at, and the "\\" form is the system's to resolve;
@@ -142,6 +145,7 @@ describe('fs-broker 50: an operator\'s link that comes back by ".." from a name 
             // Windows does, as text -- winLinkTarget)
             assert.deepStrictEqual([there.got.stat, there.got.readFile, there.got.readdir, there.got.writeFile, there.got['mkdir -p']],
               ['ok', 'ok', 'ok', 'ok', 'ok']);
+            assert.deepStrictEqual(there.made, {decl: ['n', 'w', 'x'], n: ['m']}, 'made in decl');
             return;
           }
           const seen = await via(this, state);
@@ -1685,6 +1689,39 @@ describe('fs-broker 50: an operator\'s link that comes back by ".." from a name 
         } finally { await t.done(); }
       });
 
+      // (the walk asks the broker's own volumeOf for each folder a ".."
+      // climbs through: one on another volume, and the link is outside)
+      it('on Windows, a link whose parent steps climb through a folder on another volume is outside for a recursive mkdir', async function() {
+        if (!WIN) return this.skip();
+        const t = await setup(this, mode, (dirs) => fs.symlinkSync('..\\decl', path.join(dirs.data, 'win'), 'dir'));
+        if (t == null) return this.skip();
+        const asked = [];
+        t.broker.volumeOf = async(p) => { asked.push(p); return p.toLowerCase() === t.dirs.base.toLowerCase() ? 2n : 1n; };
+        try {
+          const got = await answer(t.broker.handle('mkdir', ['/data/win/n/m', {recursive: true}]));
+          assert.strictEqual(got, mode === 'enforce' ? 'ENOENT' : 'EACCES');
+          assert.ok(asked.some((p) => p.toLowerCase() === t.dirs.base.toLowerCase()), `the climbed folder asked: ${JSON.stringify(asked)}`);
+          assert.deepStrictEqual(fs.readdirSync(t.dirs.decl), ['x'], 'nothing made in decl');
+        } finally { await t.done(); }
+      });
+
+      // (the names below the root as the text spells them, a dotted capital
+      // I in the root's path and below it -- one whose lower case is longer)
+      it('on Windows, a link into the declared folder with a dotted capital I in its path is followed, a recursive mkdir past it included', async function() {
+        if (!WIN) return this.skip();
+        const I = '\u0130';
+        const t = await setup(this, mode, (dirs) => {
+          fs.mkdirSync(path.join(dirs.base, `d${I}cl`, `${I}sub`), {recursive: true});
+          fs.symlinkSync(`..\\d${I}cl\\${I}sub`, path.join(dirs.data, 'win'), 'dir');
+        }, (dirs) => path.join(dirs.base, `d${I}cl`));
+        if (t == null) return this.skip();
+        try {
+          const got = await answer(t.broker.handle('mkdir', ['/data/win/n/m', {recursive: true}]));
+          assert.strictEqual(got, 'ok');
+          assert.deepStrictEqual(fs.readdirSync(path.join(t.dirs.base, `d${I}cl`, `${I}sub`, 'n')), ['m']);
+        } finally { await t.done(); }
+      });
+
       // (the forms Node writes: a drive-letter target as \\?\C:\..., a
       // relative one with "\"; and a junction, which needs no privilege)
       for (const [form, target, type] of [
@@ -1802,9 +1839,9 @@ describe('fs-broker 50: on Windows, a link on a mapped drive is outside (winLink
     assert.ok(fs.existsSync(path.join(mapped, 'decl')), 'the mapped drive shows the folders');
     const native = await new Promise((resolve) => fs.realpath.native(path.join(mapped, 'data'), (e, r) => resolve(e ? `error ${e.code}` : r)));
     assert.ok(native.startsWith('\\\\'), `the system's real path for the mapped folder: ${native}`);
-    assert.strictEqual(await winLinkTarget(path.join(base, 'data', 'l'), '..\\decl'), path.join(base, 'decl'), 'by the drive\'s own letter');
+    assert.strictEqual(await winLinkTarget(path.join(base, 'data', 'l'), '..\\decl', undefined, () => true), path.join(base, 'decl'), 'by the drive\'s own letter');
     for (const link of ['..\\decl', path.join(base, 'decl')]) {
-      assert.strictEqual(await winLinkTarget(path.join(mapped, 'data', 'l'), link), null, `by the mapped letter: ${link}`);
+      assert.strictEqual(await winLinkTarget(path.join(mapped, 'data', 'l'), link, undefined, () => true), null, `by the mapped letter: ${link}`);
     }
   });
   tmp.hooks();
@@ -1864,19 +1901,28 @@ describe('fs-broker 50: a Windows link target as Windows takes it (winLinkTarget
     assert.strictEqual(await wlt(at, '..\\decl', one, () => true, async() => null), null, 'no real path');
     // (on this machine: the text's place)
     assert.strictEqual(await wlt(at, '..\\decl', one, () => true, async(p) => p), 'C:\\srv\\m\\decl');
+    // (with no inRoot given: no place is in a root)
+    assert.strictEqual(await winLinkTarget(at, '..\\decl', one, undefined, async(p) => p), null, 'no inRoot');
   });
   it('on Windows, a target whose climbed folder can\'t be asked for its volume counts as outside', async() => {
     // (the broker's own look at a volume, refused at the folder a ".."
     // climbs to, as the permission model refuses one it isn't granted)
     const checked = require('../../lib/fs-broker/checked-fs');
     const stat = checked.stat;
+    const asked = [];
+    let refuse = true;
     checked.stat = async(p) => {
-      if (p === 'C:\\srv\\m') throw Object.assign(new Error('refused'), {code: 'ERR_ACCESS_DENIED'});
+      asked.push(p);
+      if (refuse && p === 'C:\\srv\\m') throw Object.assign(new Error('refused'), {code: 'ERR_ACCESS_DENIED'});
       return {dev: 1n};
     };
     try {
       assert.strictEqual(await winLinkTarget(at, '..\\decl', undefined, () => true, async(p) => p), null);
+      assert.ok(asked.includes('C:\\srv\\m'), `the climbed folder asked: ${JSON.stringify(asked)}`);
       assert.strictEqual(await winLinkTarget(at, '.\\x', undefined, () => true, async(p) => p), 'C:\\srv\\m\\data\\x', 'no folder climbed');
+      // (the same look answering: the target)
+      refuse = false;
+      assert.strictEqual(await winLinkTarget(at, '..\\decl', undefined, () => true, async(p) => p), 'C:\\srv\\m\\decl', 'the look answering');
     } finally {
       checked.stat = stat;
     }
