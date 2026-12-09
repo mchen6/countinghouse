@@ -181,11 +181,22 @@ describe('store 09: the redis blob store answers with Redis down or hung', funct
     assert.deepStrictEqual(c.ran, [`remove ${id}`]);
   });
 
-  it('an error Redis answers (a script error) goes on as it is, never RESULT_STORE_UNAVAILABLE', async () => {
+  it('an error Redis answers (a script error) is RESULT_STORE_REFUSED, without its text, never RESULT_STORE_UNAVAILABLE', async () => {
     const c = fakeClient();
     const b = local(c);
-    c.next = (cb) => setImmediate(cb, Object.assign(new Error('ERR user_script:1: boom'), {name: 'ReplyError', code: 'ERR'}));
-    await assert.rejects(b.put(item()), (e) => e.code === 'ERR' && /boom/.test(e.message));
+    let answered = 0;
+    c.next = (cb) => { answered += 1; setImmediate(cb, Object.assign(new Error('ERR user_script:1: boom'), {name: 'ReplyError', code: 'ERR'})); };
+    const LOG = require('../../lib/logger');
+    const logged = [];
+    const logE = LOG.E;
+    LOG.E = (m) => { logged.push(String(m && m.message != null ? m.message : m)); };
+    try {
+      await assert.rejects(b.put(item()), (e) => e.code === 'RESULT_STORE_REFUSED' && !/boom/.test(e.message) && e.cause != null && /boom/.test(e.cause.message));
+    } finally {
+      LOG.E = logE;
+    }
+    assert.strictEqual(answered, 1, 'the store answered the put with its error');
+    assert.ok(logged.some((m) => /^result store call failed \(eval\): .*boom/.test(m)), JSON.stringify(logged));
   });
 
   // the high review of #443, 2: a hung Redis never builds up removes: each
