@@ -51,9 +51,10 @@ describe('sandbox 21: countinghouse_validate_module in a sandboxed worker', func
     await start('enforce');
     const r = seenBy(await validate(testPort(9666), PROBE));
     assert.strictEqual(r.seen && r.seen.forged, 'sent', r.text);
-    await new Promise((resolve) => setTimeout(resolve, 500));
-    ['rediscommand', 'invokeforeignaction'].forEach((c) =>
-      assert.ok(new RegExp(`validate: refused ${c}`).test(server.output), `${c} not refused:\n${server.output.slice(-2000)}`));
+    // (its stdout and the answer have no order: the log is waited for, with a bound)
+    for (const c of ['rediscommand', 'invokeforeignaction']) {
+      await waitFor(() => new RegExp(`validate: refused ${c}`).test(server.output), 10000, `${c} refused`, () => server.output.slice(-2000));
+    }
   });
 
   it('leaves no tools and no data behind', async () => {

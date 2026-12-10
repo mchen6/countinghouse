@@ -11,7 +11,7 @@ const assert = require('assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const {ROOT, startServer, stopServer, mcpCall} = require('../helpers/sandbox-server');
+const {ROOT, startServer, stopServer, mcpCall, waitFor} = require('../helpers/sandbox-server');
 const {testPort} = require('../helpers/test-env');
 const {toolOutput} = require('../helpers/tool-result');
 
@@ -52,15 +52,15 @@ describe('sandbox 49: messages to the main thread are bounded (#170)', function(
     const r = await call('longPath');
     assert.notStrictEqual(r.code, 'MESSAGE_TOO_LARGE', JSON.stringify(r));
     assert.ok(r.refused, JSON.stringify(r));
-    await new Promise((resolve) => setTimeout(resolve, 300));
+    // (its stdout and the answer have no order: the log is waited for, with a bound)
     if (process.platform !== 'win32') {
-      assert.match(server.output, /violation loadFile \/etc\/a+\.\.\. \(\d+ characters\)/);
+      await waitFor(() => /violation loadFile \/etc\/a+\.\.\. \(\d+ characters\)/.test(server.output), 10000, 'the cut violation line', () => server.output.slice(-2000));
     } else {
       // (on Windows the module resolves /etc/... on its own drive,
       // <V>:\etc\..., never the host's, named in the JSON log with its "\"
       // escaped)
-      const m = /violation loadFile ([A-Z]):\\\\etc\\\\a+\.\.\. \(\d+ characters\)/.exec(server.output);
-      assert.ok(m != null, server.output.slice(-2000));
+      const m = await waitFor(() => /violation loadFile ([A-Z]):\\\\etc\\\\a+\.\.\. \(\d+ characters\)/.exec(server.output), 10000, 'the cut violation line',
+        () => server.output.slice(-2000));
       assert.notStrictEqual(m[1], path.parse(process.cwd()).root[0].toUpperCase(), 'on the module\'s own drive, not the host\'s');
     }
   });
@@ -72,8 +72,9 @@ describe('sandbox 49: messages to the main thread are bounded (#170)', function(
 
   it('an uncaught error whose stack throws when read is logged as such, and the worker serves on', async () => {
     assert.strictEqual((await call('throwOdd')).ok, true);
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    assert.match(server.output, /Uncaught exception in worker thread: \(an error whose stack could not be read\)/);
+    // (its stdout and the answer have no order: the log is waited for, with a bound)
+    await waitFor(() => /Uncaught exception in worker thread: \(an error whose stack could not be read\)/.test(server.output), 10000, 'the uncaught line',
+      () => server.output.slice(-2000));
     assert.strictEqual((await call('big', {bytes: 10})).error, null);
   });
 

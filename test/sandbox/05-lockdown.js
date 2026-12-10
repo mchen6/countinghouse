@@ -107,7 +107,8 @@ describe('sandbox 05: worker lockdown', function() {
         // before)
         if (what === 'loadSource') assert.deepStrictEqual(toolOutput(r), {outcome: 'blocked', code: 'MODULE_NOT_FOUND'}, JSON.stringify(r));
         else assert.strictEqual(toolOutput(r).outcome, 'blocked', `${what}: ${JSON.stringify(r)}`);
-        assert.ok(server.output.includes('module sandbox: sandbox-probe violation'), server.output.slice(-2000));
+        // (its stdout and the answer have no order: the log is waited for, with a bound)
+        await waitFor(() => server.output.includes('module sandbox: sandbox-probe violation'), 10000, 'a violation line', () => server.output.slice(-2000));
       });
     });
 
