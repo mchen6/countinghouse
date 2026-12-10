@@ -9,7 +9,7 @@
 //   O_DIRECTORY with O_CREAT and a string that is no flag's name.
 // - F5: under enforce an exclusive create at any link leaf answers EEXIST,
 //   whether its target exists or not, and the module's own O_NOFOLLOW ELOOP
-//   (ENOTDIR with O_DIRECTORY, as Linux's kernel answers there);
+//   (ENOTDIR with O_DIRECTORY, as Linux's and macOS's kernels answer there);
 //   a write at a dangling link in a root it can't write answers ENOENT, as one
 //   at a link that leaves the root; a copy judges each end's link before
 //   anything of the other end, the quota or the source's open answers.
@@ -205,10 +205,12 @@ describe('fs-broker 38: links never take a module past its roots', function() {
         const c = fs.constants;
         const leaves = ['/data/to-there', '/data/to-missing', '/app/to-there', '/app/to-missing'];
         // (O_DIRECTORY too: what the kernel itself answers at a link, asked
-        // natively here -- Linux's ENOTDIR -- for a link out and one in the root)
+        // natively here -- ENOTDIR on Linux and macOS -- for a link out and one
+        // in the root)
         const dirFlags = c.O_RDONLY | c.O_NOFOLLOW | c.O_DIRECTORY;
         const kernel = await answer(fsp.open(path.join(t.dirs.data, 'to-own'), dirFlags));
         assert.notStrictEqual(kernel, 'ok');
+        if (process.platform === 'linux' || process.platform === 'darwin') assert.strictEqual(kernel, 'ENOTDIR');
         // (with O_EXCL too: EEXIST, the kernel's answer to an exclusive create at a link)
         for (const [flags, want] of [[c.O_RDONLY | c.O_NOFOLLOW, 'ELOOP'], [c.O_WRONLY | c.O_NOFOLLOW, 'ELOOP'],
           [c.O_WRONLY | c.O_CREAT | c.O_NOFOLLOW, 'ELOOP'], [c.O_WRONLY | c.O_CREAT | c.O_EXCL | c.O_NOFOLLOW, 'EEXIST'],

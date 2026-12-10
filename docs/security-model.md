@@ -306,8 +306,8 @@ with `O_CREAT`.
 the link is resolved, whether or not its target exists, under `audit` and
 `enforce`, as the POSIX kernel does. An `open` with the module's own
 `O_NOFOLLOW` at a link in any of its folders, a read-only one included,
-answers `ELOOP` the same way (`EEXIST` if it asks `O_EXCL` too; on Linux,
-`ENOTDIR` if it asks `O_DIRECTORY`). So neither answer tells a module
+answers `ELOOP` the same way (`EEXIST` if it asks `O_EXCL` too; on Linux and
+macOS, `ENOTDIR` if it asks `O_DIRECTORY`). So neither answer tells a module
 whether a file outside its folders exists.
 This is about a link at the name itself: a path that passes through a link
 to a folder outside is outside, and is refused as before.
