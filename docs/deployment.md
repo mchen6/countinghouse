@@ -122,7 +122,9 @@ run, give their values in one file with `--moduleSettings <file>`:
   `url` value must be inside the module's granted `permissions.net`.
 - A setting the module declares `required` and the file leaves unset refuses
   that module's load, and the log says which setting.
-- No module can read the file, as with `--modulePolicy`.
+- As with `--modulePolicy`, a module's file calls can't read it under
+  `enforce` and are refused (`EACCES`) under `audit`, but `audit` does not
+  confine a module; under `off` nothing keeps a module from it.
 - A file that cannot be read, or is not an object of objects, stops the start
   (exit 2).
 
