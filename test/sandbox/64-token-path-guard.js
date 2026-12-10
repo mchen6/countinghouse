@@ -22,7 +22,7 @@ const path = require('path');
 
 const LIB = path.join(__dirname, '..', '..', 'lib');
 const FILES = ['lean-worker', 'peer-worker', 'peer-channel', 'port-scope', 'call-limits', 'hop-input', 'message-envelope', 'serialized-result',
-  'query-device', 'service-client', 'handler-ctx', 'chutil-facade', 'countinghouse-util', 'worker-message'];
+  'query-device', 'service-client', 'handler-ctx', 'chutil-facade', 'countinghouse-util', 'worker-message', 'worker-uncaught', 'sandbox-refusal'];
 
 // [file, rule, the line's text (a regex), why]
 const REVIEWED = [
@@ -202,6 +202,45 @@ describe('sandbox 64: the worker\'s token path, read as source', () => {
     };
     walk(LIB);
     assert.deepStrictEqual(found, []);
+  });
+
+  // (the worker's uncaught-error handler and the domain refusal under off
+  // run after module code, in the realm it shares: inside their functions,
+  // no method called on a value and no global by its live name; each calls
+  // only what its file took at load)
+  it('the uncaught-error handler and the domain refusal under off call only what they took at load', () => {
+    const LIVE = /\.\w+\(|\b(String|Error|Number|Object|Reflect|Array|Function|Symbol)\s*[.(]/;
+    const live = (lines) => lines.filter((l) => /^\s+/.test(l) && !/^\s*(\/\/|\*)/.test(l) && LIVE.test(l.replace(/\s\/\/ .*$/, '').replace(/'[^']*'/g, "''")));
+    assert.deepStrictEqual(live('  const s = String(x);\n  y.slice(1);\n  f(\'a.b(\');\n  // c.d()\n  ReflectApply(g, h, []);'.split('\n')),
+      ['  const s = String(x);', '  y.slice(1);'], 'the check sees what it is for');
+    assert.deepStrictEqual(live(fs.readFileSync(path.join(LIB, 'worker-uncaught.js'), 'utf8').split('\n')), []);
+    const lean = fs.readFileSync(path.join(LIB, 'lean-worker.js'), 'utf8').split('\n');
+    const from = lean.indexOf('function refuseDomainUnderOff() {');
+    assert.ok(from > 0, 'the domain refusal under off is in lib/lean-worker.js');
+    const to = lean.indexOf('}', from);
+    assert.deepStrictEqual(live(lean.slice(from + 1, to)), []);
+    assert.deepStrictEqual(live(lean.filter((l) => l.startsWith('const domainRefused = ')).map((l) => `  ${l}`)), []);
+    // (a template literal there interpolates only what the handler built, a
+    // primitive string and its length, or Node's version at boot: each
+    // ${...} on this list; one holding a brace or a backtick is not read
+    // exactly, so it fails too)
+    const INTERPOLATED = ['cut(textOf(e))', 'StringSlice(text, 0, UNCAUGHT_MAX)', 'text.length', 'process.version'];
+    const interpolations = (lines) => {
+      const out = [];
+      for (const l of lines) {
+        if (/^\s*(\/\/|\*)/.test(l)) continue;
+        for (let i = l.indexOf('${'); i !== -1; i = l.indexOf('${', i + 2)) {
+          const end = l.indexOf('}', i);
+          const inner = end === -1 ? l.slice(i + 2) : l.slice(i + 2, end);
+          if (end === -1 || /[{`]/.test(inner) || !INTERPOLATED.includes(inner)) out.push(inner);
+        }
+      }
+      return out;
+    };
+    assert.deepStrictEqual(interpolations(['  `a ${text.length} b ${x} c ${f({})}`']), ['x', 'f({'], 'the check sees what it is for');
+    assert.deepStrictEqual(interpolations(fs.readFileSync(path.join(LIB, 'worker-uncaught.js'), 'utf8').split('\n')), []);
+    assert.deepStrictEqual(interpolations(lean.slice(from + 1, to)), []);
+    assert.deepStrictEqual(interpolations(lean.filter((l) => l.startsWith('const domainRefused = '))), []);
   });
 
   it('every reviewed exception still matches a line (none is stale)', () => {

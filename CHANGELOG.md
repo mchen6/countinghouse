@@ -8,6 +8,16 @@ This project follows [semantic versioning](https://semver.org/), where the
 public surface is the CLI flags, the MCP contract, the module format, and
 the auth config.
 
+## 8.0.1
+
+8.0.1 hardens how a module's worker handles uncaught errors. It is a patch release so that every 8.0 install gets it, even though four of its changes can break a module, as each of those lines says.
+
+- A module's worker sets its uncaught-error handling at boot, in every sandbox mode: its fatal-exception hook is locked, the runtime's own handler takes its uncaught errors.
+- Breaking for module authors: a module that requires `async-listener` (directly or through `continuation-local-storage`) at load does not load, and a later require of it throws: a module's worker locks its fatal-exception hook. Single-thread mode (`--no-workerThread`) is unchanged.
+- Breaking for module authors: a module's worker refuses Node's `domain` module in every sandbox mode: requiring or importing it throws an error that names it. A module's worker also locks `process.domain` to `null`, so code in strict mode that assigns it throws.
+- Breaking for module authors: in a module's worker, the module's own `process.on('uncaughtException')` listener is not called, and `process.setUncaughtExceptionCaptureCallback` (and `process.addUncaughtExceptionCaptureCallback`) throw `ERR_ACCESS_DENIED`. Below Node 26, requiring `repl`, which loads `domain`, gets `domain`'s error under `audit`, as under `off`.
+- Breaking for module authors: under `--moduleSandbox audit`, `inspector` is not found, as under `enforce`.
+
 ## 8.0.0
 
 - A pause of the main thread no longer counts as a validator's stall: a check that was answered meanwhile passes, with no strike against its module.

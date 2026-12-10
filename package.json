@@ -1,6 +1,6 @@
 {
   "name": "countinghouse",
-  "version": "8.0.0",
+  "version": "8.0.1",
   "description": "Multi-tenant runtime for MCP tools, with metering and per-key access control",
   "bin": {
     "countinghouse": "./bin/countinghouse",
