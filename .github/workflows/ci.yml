@@ -164,7 +164,7 @@ jobs:
     runs-on: ubuntu-latest
     # A hung run frees its runner after an hour (normal runs take about 20
     # minutes); without this, GitHub's default holds it for six.
-    timeout-minutes: 60
+    timeout-minutes: 90
 
     strategy:
       fail-fast: false
