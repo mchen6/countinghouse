@@ -277,6 +277,13 @@ a Windows runner, each failure given its cause):
   file-broker suites run on Windows only when the Windows subset workflow is
   dispatched by hand with them: no pull request or merge runs them there.
 
+**On macOS, the sandbox and file-broker suites are not part of CI.** CI runs
+them on Linux, and chosen ones run on a Windows or macOS runner when a subset
+is started by hand; on macOS, CI runs the stdio and local-store tests only,
+some of which start a module's worker under the sandbox. What this document
+says of the sandbox and the file broker on macOS beyond those and the
+hand-started rounds is read from the code.
+
 **A hard link through a symbolic link.** On macOS `link` follows a
 symbolic link in its source, and Windows documents the same; on Linux it
 does not. So a hard link made from a symbolic link that points outside a
