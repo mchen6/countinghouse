@@ -63,7 +63,10 @@ describe('call-address: deviceID derivation (8.0: countinghouse\'s own namespace
     return names;
   };
 
-  it('no pre-8.0 device ID of any friendlyName in the repo is left anywhere but the history (docs, CHANGELOG, MIGRATION)', () => {
+  it('no pre-8.0 device ID of any friendlyName in the repo is left anywhere but the history (docs, CHANGELOG, MIGRATION)', function() {
+    // (a tree with no git, as the docker runner's image is, has nothing to
+    // list, as in validation 36. In a checkout, git failing is a failure)
+    if (!fs.existsSync(path.join(ROOT, '.git'))) return this.skip();
     const {pre8DeviceIDForName} = require('../../lib/pre-8-device-ids');
     const names = friendlyNames();
     assert.ok(names.has('echo-device') && names.has('repo-scan'), `the specs were read: ${names.size} names`);
