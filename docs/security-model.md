@@ -2434,12 +2434,11 @@ and the short list of what the in-process sandbox cannot give.
   user's SSH keys; the desktop session's D-Bus; any countinghouse runtime's
   session socket or pipe, this one's included, guarded only by its
   handshake. Under `enforce`, a connect to a path outside the module's
-  folders fails with one code, `EACCES`, and in the same way, whatever is
-  or isn't at that path;
-  a socket there that accepts the connection is connected to. Each such
-  connect is reported once for its path under the rule `connect-outside`;
-  under `audit` it is reported, and the system's own answer stands. On
-  Windows this holds for every path and named pipe. Apart
+  folders that a socket there accepts is connected to. On Linux, one that
+  fails fails with one code, `EACCES`, and in the same way, whatever is or
+  isn't at that path. Each such connect is reported once for its path
+  under the rule `connect-outside`; under `audit` it is reported, and the
+  system's own answer stands. Apart
   from the Redis socket and those connects, a connection made with `fetch`
   or `WebSocket` isn't reported at all; the
   others show at most the "uses" notice for the network module it loads
