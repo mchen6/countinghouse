@@ -298,7 +298,15 @@ describe('sandbox 09: --hardened', function() {
         return r.isError === false && toolOutput(r).content === 'kept';
       }, 15000, 'read after restart');
       const where = await mcpCall(testPort(9614), KEY, 'fs_probe_probeservice_where', {});
-      assert.strictEqual(toolOutput(where).dirname, '/app/handlers/probeService', JSON.stringify(where));
+      // (its own folder in its own form: on Windows <V>:\app on the
+      // virtual drive, lib/fs-broker/virtual-drive.js; elsewhere /app)
+      const dirname = toolOutput(where).dirname;
+      if (process.platform === 'win32') {
+        const {ORDER} = require('../../lib/fs-broker/virtual-drive');
+        assert.ok(ORDER.some((l) => dirname === `${l}:\\app\\handlers\\probeService`), JSON.stringify(where));
+      } else {
+        assert.strictEqual(dirname, '/app/handlers/probeService', JSON.stringify(where));
+      }
     } finally {
       fs.rmSync(data, {recursive: true, force: true});
     }
