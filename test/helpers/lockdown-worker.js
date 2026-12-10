@@ -31,10 +31,11 @@ function inWorker(body, opts) {
 }
 
 // The source of a statement that installs the lockdown with cfg (merged over
-// a minimal one), collecting reports into `reports`.
-const install = (cfg) => `const reports = [];
+// a minimal one), collecting reports into `reports`; opts, the source of the
+// lockdown's third argument (the main thread's answers), if given.
+const install = (cfg, opts) => `const reports = [];
   require(${JSON.stringify(LOCKDOWN)}).install(Object.assign({moduleName: 'lockdown-probe', moduleRoot: process.cwd()}, ${JSON.stringify(cfg)}),
-    (rule, target) => reports.push(rule + ' ' + target));`;
+    (rule, target) => reports.push(rule + ' ' + target)${opts != null ? `, ${opts}` : ''});`;
 
 // Module source defining capture.TCP(), capture.Pipe() and capture.UDP(),
 // each giving the handle prototype as the lockdown takes it: the tests

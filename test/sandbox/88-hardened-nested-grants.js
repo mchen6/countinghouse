@@ -155,6 +155,25 @@ describe('sandbox 88: --hardened drops a grant inside another of its kind', func
       assert.strictEqual(probe.ok, true, JSON.stringify(probe));
     });
 
+    it('a module folder, data folder and store given through links: each granted by its real path too, read and write, and the probe passes', () => {
+      const {x} = layout();
+      const real = {};
+      const options = {store: 'local', deviceConfigPath: tmp.mkdtemp('ch-nested88-'), debug: true};
+      for (const [key, name] of [['modulePath', 'modules'], ['moduleDataPath', 'data'], ['storePath', 'store']]) {
+        real[key] = fs.realpathSync.native(tmp.mkdtemp('ch-nested88-'));
+        fs.symlinkSync(real[key], path.join(x, name));
+        options[key] = path.join(x, name);
+      }
+      const flags = hardened.permissionFlags(options, INSTALL, x);
+      for (const key of Object.keys(real)) {
+        for (const list of [reads(flags), writes(flags)]) {
+          assert.ok(list.includes(options[key]) && list.includes(real[key]), `${key}: ${flags.join(' ')}`);
+        }
+      }
+      const probe = hardened.probeGrants(flags);
+      assert.strictEqual(probe.ok, true, JSON.stringify(probe));
+    });
+
     it('module folders inside --storePath: their grants dropped, the store\'s kept', () => {
       const {x} = layout();
       fs.mkdirSync(path.join(x, 'modules'));
