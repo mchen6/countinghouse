@@ -12,8 +12,9 @@ ARG NODE_VERSION=24
 
 FROM node:${NODE_VERSION}-bookworm-slim
 LABEL org.countinghouse.test=1
+# openssl: test/sandbox/35-enforce-tls.js makes its certificate with it
 RUN apt-get update \
- && apt-get install -y --no-install-recommends redis-server \
+ && apt-get install -y --no-install-recommends redis-server openssl \
  && rm -rf /var/lib/apt/lists/*
 USER node
 WORKDIR /home/node/countinghouse
