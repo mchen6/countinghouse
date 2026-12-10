@@ -39,7 +39,9 @@ const LIBRARIES = ['resolve-from', 'import-fresh', 'source-map-support', 'module
 //   they replace the loader's statics, held in both modes (S, F7), or
 //   process.getBuiltinModule (held); module-alias's alias is never asked in
 //   a worker, whose resolution is the file broker's own (F4-1); under
-//   enforce the reduced `module` has no prototype or statics to replace.
+//   enforce the reduced `module` has no prototype or statics to replace;
+//   under off a worker's process.getBuiltinModule takes the one a module
+//   sets (require-in-the-middle's), behind the domain refusal (sandbox 102).
 // (resolve-from and import-fresh: a module's virtual parent reaches Node in
 // its host form, confined to the module's root, in every mode on POSIX --
 // C-compat; not yet in a Windows worker;

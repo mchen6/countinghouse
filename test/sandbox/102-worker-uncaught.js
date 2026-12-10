@@ -59,6 +59,39 @@ module.exports = async (input) => {
       domain: domainShape()
     }};
   }
+  if (ask === 'owngetbuiltin') {
+    // the module sets its own process.getBuiltinModule, one that would hand
+    // out a stand-in for domain, as a loader hook sets one (require-in-the-middle)
+    const before = process.getBuiltinModule;
+    let calls = 0;
+    const own = function(id) { calls++; return (id === 'domain' || id === 'node:domain') ? {standIn: 'domain'} : before(id); };
+    const out = {set: answer(() => { process.getBuiltinModule = own; })};
+    out.sameOnEachRead = process.getBuiltinModule === process.getBuiltinModule;
+    out.getBuiltinModule = answer(() => process.getBuiltinModule('domain'));
+    out.getBuiltinModuleNode = answer(() => process.getBuiltinModule('node:domain'));
+    out.require = answer(() => require('domain'));
+    out.importNode = await answerAsync(() => import('node:domain'));
+    out.os = answer(() => { if (process.getBuiltinModule('os') !== require('os')) throw new Error('another os'); });
+    out.ownCalls = calls;
+    out.redefine = answer(() => Object.defineProperty(process, 'getBuiltinModule', {value: own}));
+    out.setBack = answer(() => { process.getBuiltinModule = before; });
+    out.sameAfterSetBack = process.getBuiltinModule === before;
+    out.afterSetBack = answer(() => process.getBuiltinModule('domain'));
+    // the property's own get and set, called directly, with other receivers
+    const d = Object.getOwnPropertyDescriptor(process, 'getBuiltinModule');
+    out.descriptor = Object.keys(d).sort().join(',');
+    const read = () => (typeof(d.get) === 'function' ? d.get.call({}) : d.value);
+    out.byGet = answer(() => read()('domain'));
+    out.byGetOn = answer(() => read().call(process, 'node:domain'));
+    if (typeof(d.set) === 'function') {
+      out.bySet = answer(() => d.set.call({}, own));
+      out.afterBySet = answer(() => process.getBuiltinModule('domain'));
+      out.byGetAfterSet = answer(() => read()('domain'));
+      out.setRead = answer(() => d.set.call(process, read()));
+      out.afterSetRead = answer(() => process.getBuiltinModule('domain'));
+    }
+    return {output: out};
+  }
   if (ask === 'repl') {
     return {output: {
       require: answer(() => require('repl')),
@@ -175,6 +208,39 @@ describe('sandbox 102: a module\'s worker takes every uncaught error with the ru
       assert.strictEqual(seen.domain.value, null);
       // (logged as refused, where the lockdown reports it)
       if (mode !== 'off') assert.deepStrictEqual(await reports(/ builtin domain /, 1), [`module sandbox: ${NAME} violation builtin domain (blocked)`]);
+    });
+
+    it(`${mode}: a module that sets its own process.getBuiltinModule still gets domain refused, by it and by require and import`, async () => {
+      await start(mode);
+      const seen = await ask('owngetbuiltin');
+      const routes = ['getBuiltinModule', 'getBuiltinModuleNode', 'require', 'importNode', 'afterSetBack', 'byGet', 'byGetOn'];
+      // (its own get and set, called directly: under off an accessor; a set
+      // through it takes, and every read still refuses domain)
+      if (mode === 'off') {
+        assert.strictEqual(seen.descriptor, 'configurable,enumerable,get,set');
+        assert.strictEqual(seen.bySet, 'no error');
+        assert.strictEqual(seen.setRead, 'no error');
+        routes.push('afterBySet', 'byGetAfterSet', 'afterSetRead');
+      }
+      for (const route of routes) {
+        assert.ok(REFUSED(seen[route]), `${route}: ${JSON.stringify(seen)}`);
+        assert.strictEqual(seen[route].message, DOMAIN_TEXT, route);
+      }
+      assert.strictEqual(seen.os, 'no error', JSON.stringify(seen));
+      assert.strictEqual(seen.sameOnEachRead, true);
+      assert.notStrictEqual(seen.redefine, 'no error', 'the property cannot be redefined');
+      if (mode === 'off') {
+        // (under off it is set, as in plain Node: the module's function is
+        // asked for os, never for domain, and setting back what it read
+        // gives back that same function)
+        assert.strictEqual(seen.set, 'no error');
+        assert.strictEqual(seen.ownCalls, 1);
+        assert.strictEqual(seen.setBack, 'no error');
+        assert.strictEqual(seen.sameAfterSetBack, true);
+      } else {
+        // (under audit and enforce the lockdown holds it: never asked)
+        assert.strictEqual(seen.ownCalls, 0);
+      }
     });
 
     if (mode !== 'enforce') {
