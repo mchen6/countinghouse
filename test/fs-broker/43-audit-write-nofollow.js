@@ -501,19 +501,41 @@ describe('fs-broker 43: a write open under audit never follows a link the check 
       } finally { await t.done(); }
     });
 
-    // (and the other way round: a budget already spent still lets a
-    // volume's one report through)
-    if (mode === 'audit') it(`a volume whose writes can't be told is reported after the report budget is spent (${mode})`, async() => {
+    // (and the other way round: another kind's budget already spent still
+    // lets a volume's one report through)
+    if (mode === 'audit') it(`a volume whose writes can't be told is reported after another kind's budget is spent (${mode})`, async() => {
       const t = await setup(mode, null);
       try {
         for (let i = 0; i < 200; i++) t.broker.report('escape', `/data/spent-${i}`);
-        assert.strictEqual(t.reports[t.reports.length - 1], 'suppressed ', 'the budget is spent');
+        assert.strictEqual(t.reports[t.reports.length - 1], 'not-shown /data/spent-199', 'the budget is spent');
         stub(identity, 'sameKnownFile', () => false);
         stub(identity, 'differentKnownFile', () => false);
         stub(identity, 'untoldFile', () => true);
         assert.strictEqual(await answer(t.broker.handle('writeFile', ['/data/n', 'X', 'w'])), 'ok');
         assert.strictEqual(t.reports[t.reports.length - 1], 'unverified /data/n');
       } finally { await t.done(); }
+    });
+
+    // Each kind of report has its own budget: past one kind's, its reports
+    // aren't shown, how many is said at the first, the tenth and the
+    // hundredth and when the broker closes, and another kind's still show.
+    it(`a report of one kind still shows after another kind passes its budget (${mode})`, async() => {
+      const t = await setup(mode, null);
+      const counts = [];
+      const reportFn = t.broker.reportFn;
+      t.broker.reportFn = (rule, target, n) => {
+        if (rule === 'not-shown') counts.push(`${n.kind} ${n.count} ${target}`);
+        return reportFn(rule, target, n);
+      };
+      try {
+        for (let i = 0; i < 205; i++) t.broker.report('escape', `/data/spent-${i}`);
+        t.broker.report('denied', '/data/other');
+        t.broker.tellOnce('check-failed', 'TypeError: a check went wrong');
+        assert.strictEqual(t.reports.filter((r) => r.startsWith('escape ')).length, 100);
+        assert.deepStrictEqual(t.reports.slice(-2), ['denied /data/other', 'check-failed TypeError: a check went wrong']);
+        assert.deepStrictEqual(counts, ['escape 1 /data/spent-100', 'escape 10 /data/spent-109', 'escape 100 /data/spent-199']);
+      } finally { await t.done(); }
+      assert.deepStrictEqual(counts.slice(3), ['escape 105 /data/spent-204'], 'the rest, said as it closes');
     });
 
     // (a file the check saw with a known identity, opened as one whose

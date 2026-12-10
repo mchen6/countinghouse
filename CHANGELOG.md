@@ -11,6 +11,7 @@ the auth config.
 ## Unreleased
 
 - On macOS, a module's `open` with `O_NOFOLLOW` and `O_DIRECTORY` at a link in its folders is answered `ENOTDIR`, as the macOS kernel answers it, no longer `ELOOP`.
+- Each kind of sandbox report has its own budget. Past it, the log says how many of that kind weren't shown so far, and the latest.
 - Under `--debug` with `--no-workerThread`, a module's own load error is logged with its message, cut and cleaned, never its stack. In worker mode the error is named by its code, as with `--no-workerThread`.
 - Under `--moduleSandbox enforce`, a module's connect to a Unix socket path outside its folders, or on Windows to any named pipe or other path, answers `EACCES` unless something there accepts the connection; such a connect is reported as `connect-outside` under `audit` and `enforce`.
 - In worker mode, a load whose module is unloaded or whose worker ends before its device is registered ends its discovery, as a load whose module is still there does.

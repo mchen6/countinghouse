@@ -192,8 +192,10 @@ describe('mcp-contract 39: one table of declared text fields', () => {
     'lib/module-settings.js': ['message(cutAt(d.description, MAX_DESCRIPTION))'],   // a module setting's description (B-bythemodule: ownWords)
     // (a file broker's report, logged: what the module chose -- its folder's
     // name, the path -- and the rule, cleaned for the runtime's log, as the
-    // load's warnings are; fileReported, a log, not a list)
-    'lib/module-manager.js': ['line(spelled);', 'line(target)} (it gives no file ids)', 'line(rule)} ${cleanLine(target)}', 'line(target)}`));']
+    // load's warnings are; fileReported, a log, not a list; and a report
+    // kind's not-shown line, its kind and latest: notShownLine)
+    'lib/module-manager.js': ['line(spelled);', 'line(target)} (it gives no file ids)', 'line(rule)} ${cleanLine(target)}', 'line(target)}`));',
+      'line(String(n.kind))} violations not shown: $', 'line(String(latest))})`;']
   };
   const MOD = String.raw`require\(\s*['"][^'"]*(?:client-text|module-text)['"]\s*\)`;
   // -> each use, as `line(...` or `message(...` and what follows it
