@@ -10,6 +10,7 @@ the auth config.
 
 ## Unreleased
 
+- On macOS, a module's `open` with `O_NOFOLLOW` and `O_DIRECTORY` at a link in its folders is answered `ENOTDIR`, as the macOS kernel answers it, no longer `ELOOP`.
 - Under `--moduleSandbox enforce`, a module's connect to a Unix socket path outside its folders, or on Windows to any named pipe or other path, answers `EACCES` unless something there accepts the connection; such a connect is reported as `connect-outside` under `audit` and `enforce`.
 - In worker mode, a load whose module is unloaded or whose worker ends before its device is registered ends its discovery, as a load whose module is still there does.
 - Under `--debug`, the auth file `--authConfigPath` names is the only one read. A start whose named file is not there or can't be used stops, naming it, and writes none. With `COUNTINGHOUSE_API_KEY` alone, no `auth.json` in the working folder is read, and a module that declares calls needs `--authConfigPath`. Under `--debug --hardened`, the named file is readable, and a module that declares calls is bound by it.
