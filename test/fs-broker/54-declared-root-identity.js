@@ -13,7 +13,6 @@ const brokerLib = require('../../lib/fs-broker/broker');
 const {FsBroker} = brokerLib;
 const tmp = require('../helpers/test-tmp').forFile(['root-identity-']);
 
-const WIN = process.platform === 'win32';
 // (a name the broker takes but the volume doesn't: 256 bytes, past the 255
 // a name holds here; a recursive mkdir makes the folders above it, then
 // fails)
@@ -49,7 +48,6 @@ const repoint = (dirs, to) => { fs.unlinkSync(dirs.cur); fs.symlinkSync(to, dirs
 describe('fs-broker 54: a declared folder is where it was found at start', function() {
   this.timeout(30000);
   tmp.hooks();
-  before(function() { if (WIN) this.skip(); }); // (declared folders by their drive-letter paths, and links: the namespace's Windows cases)
 
   for (const mode of ['enforce', 'audit']) {
     // (a write outside answers by the mode; a look outside, ENOENT in both)
