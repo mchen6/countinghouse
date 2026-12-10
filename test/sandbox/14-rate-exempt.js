@@ -151,16 +151,19 @@ describe('sandbox 14: main-thread message bounds', () => {
     const target = `t${cleaned}${'x'.repeat(10000)}`;
     const lines = ['uses', 'unguarded', 'unguarded-late', 'loadFile', `loadFile${cleaned}${'r'.repeat(1000)}`].map((rule) =>
       sandboxReportLine('m', {rule, target}, 'audit', false));
-    // (each character cleaned a space; the target cut to 4,096, the rule to 256)
-    const shownTarget = `t${' '.repeat(cleaned.length)}${'x'.repeat(4096 - 1 - cleaned.length)}`;
+    // (each character cleaned a space; the target cut to 4,160, the rule to 256)
+    const shownTarget = `t${' '.repeat(cleaned.length)}${'x'.repeat(4160 - 1 - cleaned.length)}`;
     const shownRule = `loadFile${' '.repeat(cleaned.length)}${'r'.repeat(256 - 8 - cleaned.length)}`;
     for (const l of lines) assert.ok(!hasControlOrBidi(l.text) && l.text.includes(` ${shownTarget} `), JSON.stringify(l.text.slice(0, 80)));
     assert.deepStrictEqual(lines.map((l) => [l.error, l.violation]), [[false, false], [true, false], [true, false], [false, true], [false, true]]);
     assert.ok(lines[4].text === `module sandbox: m violation ${shownRule} ${shownTarget} (allowed, audit)`, lines[4].text.slice(0, 80));
+    // (a target the worker cut itself keeps the worker's mark of how long it was: lib/worker-message.js)
+    const workerCut = `/etc/${'a'.repeat(4091)}... (5000 characters)`;
+    assert.ok(sandboxReportLine('m', {rule: 'loadFile', target: workerCut}, 'audit', false).text === `module sandbox: m violation loadFile ${workerCut} (allowed, audit)`);
     // (a kind's not-shown line too: its latest cleaned and cut)
     const notShown = sandboxReportLine('m', {rule: 'not-shown', kind: 'loadFile', count: 3, target: 'y'.repeat(10000)}, 'audit', false);
     assert.deepStrictEqual([notShown.error, notShown.violation], [false, false]);
-    assert.ok(notShown.text === `module sandbox: m further loadFile violations not shown: 3 so far (latest: ${'y'.repeat(4096)})`, notShown.text.slice(0, 80));
+    assert.ok(notShown.text === `module sandbox: m further loadFile violations not shown: 3 so far (latest: ${'y'.repeat(4160)})`, notShown.text.slice(0, 80));
     // (blocked and allowed still said; a report that is not an object is one with neither)
     assert.ok(sandboxReportLine('m', {rule: 'redis', target}, 'audit', false).text.endsWith('(blocked)'));
     assert.ok(sandboxReportLine('m', {rule: 'loadFile', target}, 'audit', false).text.endsWith('(allowed, audit)'));
