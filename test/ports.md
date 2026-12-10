@@ -41,6 +41,7 @@ new port adds its row here in the same PR, so the next allocation is a diff.
 | 9906 | B (2026-12-08): sandbox 94 |
 | 9907 | B (2026-12-09): sandbox 96 |
 | 9910 | C (2026-12-09): sandbox 101 |
+| 9911 | C (2026-12-09): sandbox 102 |
 | 10840–10849 | C: run-local with CH_TEST_PORT_BASE=10840, its servers and its private Redis (10849) (2026-11-16) |
 
 ## By file
@@ -248,6 +249,7 @@ one) as well as the ports it binds.
 | `test/sandbox/94-module-env-node-reads.js` | 9906 |
 | `test/sandbox/96-hardened-device-config-folder.js` | 9907 |
 | `test/sandbox/101-worker-fatal-hook.js` | 9910 |
+| `test/sandbox/102-worker-uncaught.js` | 9911 |
 | `test/sandbox/79-hardened-node-options.js` | 9864 |
 | `test/sandbox/78-hardened-star-grants.js` | 9863 |
 | `test/single-thread/01-facade.js` | 9636 |

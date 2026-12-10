@@ -10,8 +10,11 @@ the auth config.
 
 ## Unreleased
 
-- A module's worker locks its fatal-exception hook at boot, in every sandbox mode.
+- A module's worker sets its uncaught-error handling at boot, in every sandbox mode: its fatal-exception hook is locked, the runtime's own handler takes its uncaught errors.
 - Breaking for module authors: a module that requires `async-listener` (directly or through `continuation-local-storage`) at load does not load, and a later require of it throws: a module's worker locks its fatal-exception hook. Single-thread mode (`--no-workerThread`) is unchanged.
+- Breaking for module authors: a module's worker refuses Node's `domain` module in every sandbox mode: requiring or importing it throws an error that names it. A module's worker also locks `process.domain` to `null`, so code in strict mode that assigns it throws.
+- Breaking for module authors: in a module's worker, the module's own `process.on('uncaughtException')` listener is not called, and `process.setUncaughtExceptionCaptureCallback` (and `process.addUncaughtExceptionCaptureCallback`) throw `ERR_ACCESS_DENIED`. Below Node 26, requiring `repl`, which loads `domain`, gets `domain`'s error under `audit`, as under `off`.
+- Breaking for module authors: under `--moduleSandbox audit`, `inspector` is not found, as under `enforce`.
 - Under `--hardened`, a module whose device config folder (`config/devices`, or `--deviceConfigPath`) is not there loads with an empty device config and no error; a folder made after the server started is named in an error and read once the server restarts, and a path that is not a folder is named in an error.
 - Under `--debug` with no auth file (the file auth provider, no `--authConfigPath` and no `COUNTINGHOUSE_API_KEY`, outside the single-identity profile), a module that declares calls is bound to the debug key with no `auth.json` read or made for it, and an `auth.json` already in the working directory is not used for it. An empty `COUNTINGHOUSE_API_KEY` counts as unset there, as it does for the file auth provider.
 - Under `audit` and `enforce`, a module's worker is never given an environment variable whose name starts with `NODE_` (such as `NODE_OPTIONS`), other than `NODE_ENV`, whether the `--modulePolicy` sets a value for it or the server has one, as with `COUNTINGHOUSE_*` variables. The validator warns about a module that declares one, and its load notes it.
