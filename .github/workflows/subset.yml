@@ -1,0 +1,75 @@
+# A Linux round for chosen test files, started by hand or by the
+# implementers' gate script on a branch of the private mirror:
+#   gh workflow run subset.yml --ref <branch> -f node=22 -f tests="test/sandbox/101-*.js test/sandbox/102-*.js"
+# Each file runs in its own mocha process, as docs/testing.md asks. For
+# feedback before a push only: full three-OS CI (ci.yml) still gates every
+# merge.
+name: Linux subset
+
+on:
+  workflow_dispatch:
+    inputs:
+      tests:
+        description: 'Test files or globs under test/, space-separated (e.g. test/sandbox/101-*.js)'
+        required: true
+        type: string
+      node:
+        description: 'Node.js version (e.g. 22, 24.15.0, 26)'
+        required: true
+        default: '24'
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  subset:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    services:
+      redis:
+        image: redis
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Use Node.js ${{ inputs.node }}
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: ${{ inputs.node }}
+          cache: npm
+
+      - name: Install dependencies
+        run: npm install --legacy-peer-deps
+
+      - name: Chosen tests, one mocha process per file
+        env:
+          TESTS: ${{ inputs.tests }}
+        run: |
+          # word-split the list on purpose; globs expand here, only under test/
+          set -f; pats=($TESTS); set +f
+          files=()
+          for p in "${pats[@]}"; do
+            for g in $p; do
+              case "$g" in test/*.js) ;; *) echo "not a test file under test/: $g"; exit 1 ;; esac
+              [ -f "$g" ] || { echo "no such file: $g"; exit 1; }
+              files+=("$g")
+            done
+          done
+          echo "node $(node --version): ${#files[@]} files"
+          failed=()
+          for f in "${files[@]}"; do
+            echo "::group::$f"
+            timeout 900 npx mocha --exit "$f" || failed+=("$f")
+            echo "::endgroup::"
+          done
+          if [ ${#failed[@]} -gt 0 ]; then echo "failed: ${failed[*]}"; exit 1; fi
+          echo "all ${#files[@]} files passed"
