@@ -1,5 +1,5 @@
-// FB3: Node's JS fs.realpathSync resolves x -> "." / y -> "x/.." to the
-// directory itself; the kernel, fs.realpathSync.native and fs.promises
+// FB3: Node's JS fs.realpathSync before Node 26.14 resolves x -> "." /
+// y -> "x/.." to the directory itself; the kernel, fs.realpathSync.native and fs.promises
 // resolve y to its PARENT. Every realpath whose answer feeds a sandbox
 // decision now uses the native form, so the decision is about what the
 // kernel will open: the module tree check, the module root, the --hardened
@@ -39,8 +39,12 @@ describe('fs-broker 22: decisions use the native realpath (FB3)', function() {
   const disagree = (() => { const {m} = mk(); return fs.realpathSync.native(path.join(m, 'y')) !== m; })();
   const itIf = disagree ? it : it.skip;
 
-  it('premise: JS realpathSync and the kernel disagree on y (on Windows they agree: y is m)', () => {
+  it('premise: JS realpathSync and the kernel disagree on y (on Windows they agree: y is m)', function() {
     const {base, m} = mk();
+    // (from Node 26.14, JS resolves a ".." after a link from the path walked
+    // to it, as the kernel does: on such a Node there is no disagreement to
+    // show. The rows below decide by the kernel's answer either way)
+    if (process.platform !== 'win32' && fs.realpathSync(path.join(m, 'y')) === base) return this.skip();
     assert.strictEqual(fs.realpathSync(path.join(m, 'y')), m);
     assert.strictEqual(fs.realpathSync.native(path.join(m, 'y')), process.platform === 'win32' ? m : base);
   });

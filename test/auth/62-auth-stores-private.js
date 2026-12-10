@@ -288,6 +288,47 @@ describe('auth 62: the auth file is the operator\'s own, owner-only (B-meter-key
     }
   });
 
+  // (COUNTINGHOUSE_API_KEY unset in before() while these rows run, so the
+  // runner's own shell can't change them; restored in after())
+  it('providerAuthPathOf: the file the start\'s provider reads, under --debug too, or null when it reads none', () => {
+    const {providerAuthPathOf} = require('../../lib/auth/auth-file-defaults');
+    const cwd = path.join(dir, 'cwd');
+    assert.strictEqual(providerAuthPathOf({authProvider: 'file'}, cwd), path.join(cwd, 'auth.json'), 'outside --debug: fileAuthPathOf\'s');
+    assert.strictEqual(providerAuthPathOf({authConfigPath: 'conf/a.json'}, cwd), path.join(cwd, 'conf', 'a.json'));
+    assert.strictEqual(providerAuthPathOf({debug: true, authConfigPath: 'conf/a.json'}, cwd), path.join(cwd, 'conf', 'a.json'), '--debug, the file named');
+    assert.strictEqual(providerAuthPathOf({debug: true}, cwd), null, '--debug, no auth file');
+    for (const o of [{singleIdentity: true}, {authProvider: 'couchdb'}]) {
+      assert.strictEqual(providerAuthPathOf(Object.assign({debug: true, authConfigPath: 'conf/a.json'}, o), cwd), null, JSON.stringify(o));
+    }
+  });
+
+  it('under --debug with COUNTINGHOUSE_API_KEY set, only the auth file --authConfigPath names is read', () => {
+    const cwd = fs.mkdtempSync(path.join(dir, 'debug-cwd-'));
+    const write = (file, key) => {
+      fs.writeFileSync(file, JSON.stringify({[key]: {userName: 'a62-tenant', devices: ['*']}}));
+      fs.chmodSync(file, 0o600);
+    };
+    write(path.join(cwd, 'auth.json'), `stray-${KEY}`);
+    write(path.join(cwd, 'named.json'), `named-${KEY}`);
+    const lib = path.join(ROOT, 'lib');
+    const accepted = (authConfigPath) => {
+      const keys = ['env', 'stray', 'named'].map((k) => `${k}-${KEY}`);
+      const r = spawnSync(process.execPath, ['-e', `
+        Object.assign(require(${JSON.stringify(path.join(lib, 'cli-options'))}), {debug: true, authProvider: 'file', singleIdentity: false, authConfigPath: ${JSON.stringify(authConfigPath)}});
+        const p = require(${JSON.stringify(path.join(lib, 'auth'))}).createAuthProvider();
+        const ok = [];
+        ${JSON.stringify(keys)}.forEach((k) => p.authenticate(k, null, null, null, (err, a) => { if (err == null && a.ok === true) ok.push(k.split('-')[0]); }));
+        process.stdout.write('OK ' + ok.join(' ') + '\\n');`],
+      {cwd, encoding: 'utf8', env: Object.assign({}, process.env, {COUNTINGHOUSE_API_KEY: keys[0]}), timeout: 20000});
+      const line = (r.stdout || '').split('\n').find((l) => l.startsWith('OK '));
+      assert.ok(line != null, `${r.status} ${r.stderr}`);
+      return line;
+    };
+    assert.strictEqual(accepted(null), 'OK env', 'no file named');
+    // (its owner and mode, or on Windows its ACL, are the other rows')
+    if (POSIX) assert.strictEqual(accepted(path.join(cwd, 'named.json')), 'OK env named', 'the file named');
+  });
+
   // (the final pass's gateway part, A13) a load error names the auth store
   // as it is, never "null": the default file, or CouchDB's database
   it('authStoreName names the store a message points at: the default file, the given one, or CouchDB\'s database', () => {
@@ -423,6 +464,79 @@ describe('auth 62: the auth file is the operator\'s own, owner-only (B-meter-key
     assert.match(raced.stdout, /created before the relaunch: start countinghouse with --hardened itself/, raced.stdout + raced.stderr);
   });
 
+  it('under --debug the named auth file found gone at load is refused, and none is made', () => {
+    const file = path.join(dir, 'debug-gone.json');
+    let refused = null;
+    try { new FileAuthProvider({configPath: file, readOnly: true}); } catch (e) { refused = e; }
+    assert.ok(refused != null && refused.code === 'AUTH_CONFIG_INVALID' && refused.message.includes(file) &&
+      refused.message.includes('under --debug it is read, never made'), String(refused));
+    assert.ok(!fs.existsSync(file), 'none is made');
+    // (and beside COUNTINGHOUSE_API_KEY: refused)
+    process.env.COUNTINGHOUSE_API_KEY = `env-${KEY}`;
+    try {
+      refused = null;
+      try { new FileAuthProvider({configPath: file, readOnly: true}); } catch (e) { refused = e; }
+    } finally { delete process.env.COUNTINGHOUSE_API_KEY; }
+    assert.ok(refused != null && refused.code === 'AUTH_CONFIG_INVALID', String(refused));
+    assert.ok(!fs.existsSync(file), 'none is made');
+  });
+
+  it('the provider built under --debug refuses a named auth file that is not there, and makes none', () => {
+    const file = path.join(dir, 'debug-built.json');
+    const options = require('../../lib/cli-options');
+    const scope = require('../helpers/options-scope');
+    const kept = scope.snapshot();
+    let refused = null;
+    try {
+      Object.assign(options, {debug: true, authConfigPath: file, authProvider: 'file', singleIdentity: false});
+      require('../../lib/auth').createAuthProvider();
+    } catch (e) { refused = e; } finally { scope.restore(kept); }
+    assert.ok(refused != null && refused.code === 'AUTH_CONFIG_INVALID' && refused.message.includes('under --debug it is read, never made'), String(refused));
+    assert.ok(!fs.existsSync(file), 'none is made');
+  });
+
+  // (a path below a regular file: ENOTDIR on POSIX, ENOENT on Windows)
+  (process.platform === 'win32' ? it.skip : it)('under --debug a named auth file that can\'t be looked at is named by its code, never as one that is not there', () => {
+    const below = path.join(dir, 'a-file');
+    fs.writeFileSync(below, '');
+    const file = path.join(below, 'keys.json');
+    for (const [what, fn] of [['the provider', () => new FileAuthProvider({configPath: file, readOnly: true})],
+      ['makeForHardened', () => FileAuthProvider.makeForHardened(file, true)],
+      ['prepareForHardened', () => FileAuthProvider.prepareForHardened(file, true)]]) {
+      let refused = null;
+      try { fn(); } catch (e) { refused = e; }
+      assert.ok(refused != null && refused.code === 'AUTH_CONFIG_INVALID' && refused.message.includes('can\'t be looked at (ENOTDIR)') &&
+        !refused.message.includes('is not there'), `${what}: ${refused}`);
+    }
+  });
+
+  (POSIX ? it : it.skip)('under --debug a named auth file that is not valid JSON is refused, by its position', () => {
+    const file = path.join(dir, 'debug-syntax.json');
+    fs.writeFileSync(file, `{"${KEY}": xyz}`);
+    fs.chmodSync(file, 0o600);
+    let refused = null;
+    try { new FileAuthProvider({configPath: file, readOnly: true}); } catch (e) { refused = e; }
+    assert.ok(refused != null && refused.code === 'AUTH_CONFIG_INVALID', String(refused));
+    assert.ok(refused.message.startsWith(file) && /is not valid JSON at line 1, column \d+$/.test(refused.message) && !refused.message.includes(KEY), refused.message);
+  });
+
+  it('the --hardened parent tells both makers whether it runs under --debug', () => {
+    const src = fs.readFileSync(path.join(ROOT, 'framework.js'), 'utf8');
+    for (const maker of ['makeForHardened', 'prepareForHardened']) {
+      assert.ok(src.includes(`require('./lib/auth/file-provider').${maker}(fileAuthPath, options.debug === true)`), maker);
+    }
+  });
+
+  it('under --debug without --authConfigPath the provider reads no file, and a reload says so', (done) => {
+    const p = new FileAuthProvider({noFile: true});
+    p.reload((err, r) => {
+      assert.ok(err == null, String(err));
+      assert.ok(r.ok === true && r.entries === 0 && r.note === 'under --debug without --authConfigPath no auth file is read',
+        JSON.stringify(r));
+      done();
+    });
+  });
+
   // the fix a refusal names, by its kind (both stores)
   (POSIX ? it : it.skip)('the fix named: chmod for a mode, chown then chmod for an owner, none otherwise', () => {
     const {fixFor} = require('../../lib/private-file');
@@ -450,6 +564,22 @@ describe('auth 62: the auth file is the operator\'s own, owner-only (B-meter-key
     const none = path.join(dir, 'hardened-none.json');
     assert.strictEqual(run(none, Object.assign({}, bare, {COUNTINGHOUSE_API_KEY: `env-${KEY}`})).status, 0);
     assert.ok(!fs.existsSync(none), 'COUNTINGHOUSE_API_KEY alone is a whole configuration');
+  });
+
+  it('under --debug the --hardened parent makes no auth file: one not there is refused', () => {
+    const F = path.join(ROOT, 'lib', 'auth', 'file-provider');
+    const bare = Object.assign({}, process.env);
+    delete bare.COUNTINGHOUSE_API_KEY;
+    for (const maker of ['makeForHardened', 'prepareForHardened']) {
+      const file = path.join(dir, `debug-${maker}.json`);
+      for (const env of [bare, Object.assign({}, bare, {COUNTINGHOUSE_API_KEY: `env-${KEY}`})]) {
+        const what = `${maker}, COUNTINGHOUSE_API_KEY ${env === bare ? 'unset' : 'set'}`;
+        const r = spawnSync(process.execPath, ['-e', `require(${JSON.stringify(F)}).${maker}(${JSON.stringify(file)}, true);`],
+          {cwd: dir, encoding: 'utf8', env, timeout: 20000});
+        assert.ok(r.status !== 0 && r.stderr.includes('under --debug it is read, never made'), `${what}: ${r.status} ${r.stderr}`);
+        assert.ok(!fs.existsSync(file), `${what}: none is made`);
+      }
+    }
   });
 
   // (the review's 9) the config another start wrote is checked as any load
