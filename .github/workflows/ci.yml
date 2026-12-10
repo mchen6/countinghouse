@@ -169,11 +169,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The floor itself (lib/node-version.js, 22.16.0), 24.15.0 (the first
-        # where Node's own resolve hook covers require.resolve), the newest
-        # 24.x and the newest 26.x. The sandbox-floor job below adds the
-        # versions on either side.
-        node-version: ['22.16.0', '24.15.0', '24', '26']
+        # One leg per supported major: the floor itself (lib/node-version.js,
+        # 22.16.0, where the resolve shim covers require.resolve), the newest
+        # 24.x (where Node's own resolve hook does) and the newest 26.x. The
+        # versions in between (22.x, 24.0.0, 24.14, 24.15.0) run the sandbox,
+        # file broker and single-thread tests before each release instead,
+        # through subset.yml.
+        node-version: ['22.16.0', '24', '26']
 
     services:
       redis:
@@ -238,51 +240,6 @@ jobs:
       # count is visible in every run while that work continues
       - name: npm audit (informational)
         run: npm audit || true
-
-  # The versions between the floor (22.16.0, in the test matrix above) and
-  # 24.15, where Node's own resolve hook starts covering require.resolve:
-  # below it the resolve shim (lib/resolve-shim.js) does, and the sandbox,
-  # file broker and single-thread tests must hold the same on each
-  # (docs/superpowers/specs/2026-11-11-node-floor-shim-design.md, section 4).
-  sandbox-floor:
-    needs: golden
-    runs-on: ubuntu-latest
-    # A hung run frees its runner after an hour (normal runs take about 20
-    # minutes); without this, GitHub's default holds it for six.
-    timeout-minutes: 60
-
-    strategy:
-      fail-fast: false
-      matrix:
-        node-version: ['22', '24.0.0', '24.14']
-
-    services:
-      redis:
-        image: redis
-        ports:
-          - 6379:6379
-        options: >-
-          --health-cmd "redis-cli ping"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-
-      - name: Use Node.js ${{ matrix.node-version }}
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: ${{ matrix.node-version }}
-
-      - name: Install dependencies
-        run: npm install --legacy-peer-deps
-
-      - name: Sandbox, file broker and single-thread tests
-        run: |
-          npx mocha --exit ./test/sandbox/*.js
-          npx mocha ./test/fs-broker/*.js
-          npx mocha --exit ./test/single-thread/*.js
 
   # --stdio, the client-pack transport (local-mode spec §2), on the three
   # systems a client runs on, with no Redis service at all: the route layer

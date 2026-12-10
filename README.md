@@ -76,9 +76,10 @@ it to travel in.
 
 ## See it
 
-Needs Node.js 22.16 or later (CI runs the suite on 22.16, 24.15, the
-newest 24.x and the newest 26.x, the stdio tests on the newest 24.x, and the sandbox, file broker and
-single-thread tests on the newest 22.x, 24.0 and 24.14). Below 24.15 a
+Needs Node.js 22.16 or later (CI runs the suite on 22.16, the newest 24.x
+and the newest 26.x, and the stdio tests on the newest 24.x; before each
+release, the sandbox, file broker and single-thread tests also run on the
+newest 22.x, 24.0, 24.14 and 24.15). Below 24.15 a
 compatibility shim routes `require.resolve` through the sandbox's hooks;
 multi-tenant hosting of third-party modules should run 24.15 or later,
 where Node's own hook covers it. It also needs a Redis reachable at `redis://127.0.0.1:6379`
