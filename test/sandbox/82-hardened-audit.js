@@ -502,9 +502,10 @@ describe('sandbox 82: the lockdown under audit, with and without the hardened fa
   });
 
   it('main words that rule\'s line for every mode', () => {
-    const src = fs.readFileSync(path.join(ROOT, 'lib', 'module-manager.js'), 'utf8');
-    assert.ok(src.includes("data.rule === 'unguarded-late'"), 'main handles the rule');
-    assert.ok(src.includes('cannot guard ${data.target} ahead of time -- under enforce, loading it later is refused; under audit it is reported and loaded, though with --hardened the built-ins it asks for are still refused'), 'the cleared words');
+    const {sandboxReportLine} = require('../../lib/module-manager');
+    const said = sandboxReportLine('lockdown-probe', {rule: 'unguarded-late', target: 'some-lazy-lib'}, 'audit', true);
+    assert.ok(said.error === true && said.violation === false, JSON.stringify(said));
+    assert.ok(said.text === 'module sandbox: lockdown-probe cannot guard some-lazy-lib ahead of time -- under enforce, loading it later is refused; under audit it is reported and loaded, though with --hardened the built-ins it asks for are still refused', 'the cleared words');
   });
 
   it('the main thread\'s list of what is refused is the lockdown\'s', () => {
