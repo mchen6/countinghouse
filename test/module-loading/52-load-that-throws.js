@@ -195,7 +195,8 @@ describe('module-loading 52: a load whose own step stops', function() {
     for (const [what, head, code] of [
       ['null', 'throw null;', 'no error code'],
       ['undefined', 'throw undefined;', 'no error code'],
-      ['an Error whose message is a getter', 'throw Object.defineProperty(new Error(), \'message\', {get() { globalThis.__sb52Getter = true; return \'sb52-own-text\'; }});', 'Error']]) {
+      ['an Error whose message is a getter', 'throw Object.defineProperty(new Error(), \'message\', {get() { globalThis.__sb52Getter = true; return \'sb52-own-text\'; }});', 'Error'],
+      ['an Error whose message is blank', 'throw new Error(\'   \');', 'Error']]) {
       it(`${what}: refused by its code or kind, and no message is logged`, async () => {
         const answers = await loadHead(head);
         assert.ok(refusedBy(answers, code, 'sb52-own-text'), answers.map(String).join('\n'));
@@ -210,6 +211,21 @@ describe('module-loading 52: a load whose own step stops', function() {
       const said = saidLines();
       assert.strictEqual(said.length, 1, info.join('\n'));
       assert.strictEqual(said[0], `${SAID}sb52-own-text  ${'x'.repeat(512 - 15)} (shown under --debug)`);
+    });
+    it('in worker mode, no message is logged, whatever thread its load ran in', async () => {
+      options.workerThread = true;
+      try {
+        const dir = path.join(trees.mkdtemp('ch-ml52-'), 'token-callee');
+        fs.cpSync(MOD, dir, {recursive: true});
+        const file = path.join(dir, 'handlers', 'tokenCallee', 'bump.js');
+        fs.writeFileSync(file, `throw new TypeError('sb52-own-text');\n${fs.readFileSync(file, 'utf8')}`);
+        const mm = new ModuleManager();
+        const answers = [];
+        mm.loadModuleCode(dir, 'token-callee', '1.0.0', (err) => { answers.push(err); });
+        for (let i = 0; i < 200 && answers.length === 0; i++) await tick(5);
+        assert.ok(refusedBy(answers, 'TypeError', 'sb52-own-text'), answers.map(String).join('\n'));
+        assert.deepStrictEqual(saidLines(), []);
+      } finally { options.workerThread = false; }
     });
     it('without --debug, no message is logged', async () => {
       options.debug = false;
