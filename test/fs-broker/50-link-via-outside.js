@@ -330,7 +330,7 @@ describe('fs-broker 50: an operator\'s link that comes back by ".." from a name 
               declared.push({path: cache, access: 'rw'});
               const namespace = createNamespace({moduleRoot: d.app, dataDir: d.data, tmpDir: d.tmp, mode, declared, protectedPaths: []});
               await namespace.prepare();
-              assert.strictEqual(namespace.roots.find((r) => r.host === cache).real, cache, 'kept as written');
+              assert.strictEqual(namespace.roots.find((r) => r.vroot === cache).real, cache, 'kept as written');
               // (a link the module makes in decl since)
               if (leaf) fs.symlinkSync('x', path.join(d.decl, 'cache'));
               const rules = [];
@@ -461,7 +461,7 @@ describe('fs-broker 50: an operator\'s link that comes back by ".." from a name 
           await namespace.prepare();
           const broker = new FsBroker({name: 'm', mode, namespace, cwd: '/', report: () => {}});
           try {
-            const row = {kept: namespace.roots.find((r) => r.host === x).real === x};
+            const row = {kept: namespace.roots.find((r) => r.vroot === x).real === x};
             row.write = await answer(broker.handle('writeFile', [path.join(x, 'f'), 'module', 'w', 0o666]));
             row.renameDip = await answer(broker.handle('rename', [path.join(d.W, 'r', 's'), path.join(d.W, 'r', 's2')]));
             row.rmdirDip = await answer(broker.handle('rmdir', [path.join(d.W, 'r', 's2')]));
@@ -733,7 +733,7 @@ describe('fs-broker 50: an operator\'s link that comes back by ".." from a name 
           }
           const c = new FsBroker({name: 'm', mode, namespace, cwd: '/', report: () => {}});
           try {
-            got[state] = {looks: looks > 0, real: namespace.roots.find((r) => r.host === d.cache).real,
+            got[state] = {looks: looks > 0, real: namespace.roots.find((r) => r.vroot === d.cache).real,
               stat: await answer(c.handle('stat', [d.cache])),
               writeIn: await answer(c.handle('writeFile', [path.join(d.cache, 'w'), 'module', 'w', 0o666])),
               written: fs.readdirSync(path.join(side, 'cache'))};
@@ -781,7 +781,7 @@ describe('fs-broker 50: an operator\'s link that comes back by ".." from a name 
           await namespace.prepare();
           const c = new FsBroker({name: 'm', mode, namespace, cwd: '/', report: () => {}});
           try {
-            got[k.target] = {kept: namespace.roots.find((r) => r.host === cache).real === cache,
+            got[k.target] = {kept: namespace.roots.find((r) => r.vroot === cache).real === cache,
               writeIn: await answer(c.handle('writeFile', [path.join(cache, 'w'), 'module', 'w', 0o666])),
               stat: await answer(c.handle('stat', [cache])),
               decl: fs.readdirSync(path.join(d.decl, 'cache'))};
@@ -881,7 +881,7 @@ describe('fs-broker 50: an operator\'s link that comes back by ".." from a name 
           const c = new FsBroker({name: 'm', mode, namespace, cwd: '/', report: () => {}});
           const k = `${after} ${put}`;
           try {
-            const root = namespace.roots.find((r) => r.host === d.cache);
+            const root = namespace.roots.find((r) => r.vroot === d.cache);
             got[k] = {moved, kept: root.real === d.cache, closed: root.closed === true,
               stat: await answer(c.handle('stat', [d.cache])),
               writeIn: await answer(c.handle('writeFile', [path.join(d.cache, 'w'), 'module', 'w', 0o666])),
@@ -936,7 +936,7 @@ describe('fs-broker 50: an operator\'s link that comes back by ".." from a name 
         }
         const c = new FsBroker({name: 'm', mode, namespace, cwd: '/', report: () => {}});
         try {
-          const root = namespace.roots.find((r) => r.host === d.cache);
+          const root = namespace.roots.find((r) => r.vroot === d.cache);
           const got = {moved, kept: root.real === d.cache, closed: root.closed === true,
             mkdir: await answer(c.handle('mkdir', [d.cache, {recursive: true}])),
             writeIn: await answer(c.handle('writeFile', [path.join(d.cache, 'w'), 'module', 'w', 0o666])),
@@ -1057,8 +1057,8 @@ describe('fs-broker 50: an operator\'s link that comes back by ".." from a name 
           }
           const c = new FsBroker({name: 'm', mode, namespace, cwd: '/', report: () => {}});
           try {
-            const r = namespace.roots.find((x) => x.host === root);
-            const w = namespace.roots.find((x) => x.host === wHost);
+            const r = namespace.roots.find((x) => x.vroot === root);
+            const w = namespace.roots.find((x) => x.vroot === wHost);
             const past = seen.filter((q) => [dd, path.join(Wl, 'd')].some((f) => q === f || q.startsWith(f + path.sep)));
             got[how] = {stopped: fired.has(own), past, moved, kept: r.real === root, closed: r.closed === true, wClosed: w.closed === true,
               writeIn: await answer(c.handle('writeFile', [path.join(root, 'w'), 'module', 'w', 0o666])),
@@ -1112,7 +1112,7 @@ describe('fs-broker 50: an operator\'s link that comes back by ".." from a name 
         }
         const c = new FsBroker({name: 'm', mode, namespace, cwd: '/', report: () => {}});
         try {
-          const r = namespace.roots.find((x) => x.host === root);
+          const r = namespace.roots.find((x) => x.vroot === root);
           const got = {stubbed: stubbed > 0, refusedAtStart: namespace.refusedAtStart, closed: r.closed === true,
             mkdir: await answer(c.handle('mkdir', [root])),
             writeIn: await answer(c.handle('writeFile', [path.join(root, 'w'), 'module', 'w', 0o666])),
@@ -1168,7 +1168,7 @@ describe('fs-broker 50: an operator\'s link that comes back by ".." from a name 
         }
         try {
           const got = {stubbed: stubbed > 0, refused: threw == null ? null : [threw.code, threw.message],
-            said: said.filter(([rule]) => rule === 'declared'), readOnly: fsb == null ? null : fsb.namespace.roots.some((r) => r.host === ro && !r.writable)};
+            said: said.filter(([rule]) => rule === 'declared'), readOnly: fsb == null ? null : fsb.namespace.roots.some((r) => r.vroot === ro && !r.writable)};
           assert.deepStrictEqual(got, mode === 'enforce'
             ? {stubbed: true, refused: ['MODULE_SANDBOX_REFUSED', `the declared folder ${ro} ${reason}`], said: [], readOnly: null}
             : {stubbed: true, refused: null, said: [['declared', `${ro} (${reason}; refused under enforce)`]], readOnly: true});
@@ -1224,7 +1224,7 @@ describe('fs-broker 50: an operator\'s link that comes back by ".." from a name 
           }
           const c = new FsBroker({name: 'm', mode, namespace, cwd: '/', report: () => {}});
           try {
-            const r = namespace.roots.find((x) => x.host === root);
+            const r = namespace.roots.find((x) => x.vroot === root);
             got[put] = {failed, closed: r.closed === true,
               writeIn: await answer(c.handle('writeFile', [path.join(root, 'w'), 'module', 'w', 0o666])),
               inX: fs.readdirSync(path.join(dd, 'x')), inW: fs.readdirSync(d.W).sort(), inBase: fs.readdirSync(d.base).sort(),
@@ -1280,7 +1280,7 @@ describe('fs-broker 50: an operator\'s link that comes back by ".." from a name 
         }
         const c = new FsBroker({name: 'm', mode, namespace, cwd: '/', report: () => {}});
         try {
-          const root = namespace.roots.find((r) => r.host === d.cache);
+          const root = namespace.roots.find((r) => r.vroot === d.cache);
           const got = {asked: asked > 0, moved, kept: root.real === d.cache, closed: root.closed === true,
             writeIn: await answer(c.handle('writeFile', [path.join(d.cache, 'w'), 'module', 'w', 0o666])),
             written: fs.readdirSync(path.join(side, 'cache'))};
@@ -1317,7 +1317,7 @@ describe('fs-broker 50: an operator\'s link that comes back by ".." from a name 
         }
         const c = new FsBroker({name: 'm', mode, namespace, cwd: '/', report: () => {}});
         try {
-          const root = namespace.roots.find((r) => r.host === d.cache);
+          const root = namespace.roots.find((r) => r.vroot === d.cache);
           const refused = mode === 'enforce' ? 'ENOENT' : 'EACCES';
           const got = {asked: asked > 0, kept: root.real === d.cache, closed: root.closed === true,
             mkdir: await answer(c.handle('mkdir', [d.cache, {recursive: true}])),
@@ -1369,7 +1369,7 @@ describe('fs-broker 50: an operator\'s link that comes back by ".." from a name 
           }
           const c = new FsBroker({name: 'm', mode, namespace, cwd: '/', report: () => {}});
           try {
-            const r = namespace.roots.find((x) => x.host === root);
+            const r = namespace.roots.find((x) => x.vroot === root);
             got[how] = {stubbed: stubbed > 0, closed: r.closed === true,
               writeIn: await answer(c.handle('writeFile', [path.join(root, 'w'), 'module', 'w', 0o666])),
               inDecl: fs.readdirSync(path.join(d.decl, 'cache'))};
@@ -1414,7 +1414,7 @@ describe('fs-broker 50: an operator\'s link that comes back by ".." from a name 
         try {
           const got = {};
           for (const [k, root, n] of [['via', via, 'a'], ['cased', cased, 'c']]) {
-            const r = namespace.roots.find((x) => x.host === as(root));
+            const r = namespace.roots.find((x) => x.vroot === as(root));
             got[k] = {found: r != null, refused: namespace.refusedAtStart.filter((x) => x.path === as(root)).length, closed: r != null && r.closed === true,
               writeIn: await answer(c.handle('writeFile', [as(path.join(root, 'w')), 'module', 'w', 0o666])),
               there: fs.readdirSync(path.join(d.decl, n))};
@@ -1467,8 +1467,8 @@ describe('fs-broker 50: an operator\'s link that comes back by ".." from a name 
           }
           const c = new FsBroker({name: 'm', mode, namespace, cwd: '/', report: () => {}});
           try {
-            const r = namespace.roots.find((x) => x.host === root);
-            const w = namespace.roots.find((x) => x.host === d.W);
+            const r = namespace.roots.find((x) => x.vroot === root);
+            const w = namespace.roots.find((x) => x.vroot === d.W);
             got[how] = {stopped: fired.has(how === 'missing to the walk' ? `ENOENT ${d.W}` : `EACCES ${d.W}`), real: r.real === root,
               closed: r.closed === true, wClosed: w.closed === true,
               writeIn: await answer(c.handle('writeFile', [path.join(root, 'w'), 'module', 'w', 0o666])),
@@ -1509,7 +1509,7 @@ describe('fs-broker 50: an operator\'s link that comes back by ".." from a name 
             Object.assign(fsp, {stat, realpath});
             checked.identStat = identStat;
           }
-          const r = namespace.roots.find((x) => x.host === root);
+          const r = namespace.roots.find((x) => x.vroot === root);
           got[how] = {stubbed: stubbed > 0, closed: r.closed === true, real: r.real === root};
         }
         assert.deepStrictEqual(got, Object.fromEntries(hows.map((h) => [h, {stubbed: true, closed: false, real: true}])));
@@ -1529,7 +1529,7 @@ describe('fs-broker 50: an operator\'s link that comes back by ".." from a name 
         await namespace.prepare();
         const c = new FsBroker({name: 'm', mode, namespace, cwd: '/', report: () => {}});
         try {
-          const root = namespace.roots.find((r) => r.host === plain);
+          const root = namespace.roots.find((r) => r.vroot === plain);
           const got = {found: root != null, closed: root != null && root.closed === true, before: await answer(c.handle('stat', [plain]))};
           fs.mkdirSync(host);
           got.writeIn = await answer(c.handle('writeFile', [`${plain}/w`, 'module', 'w', 0o666]));
@@ -1558,7 +1558,7 @@ describe('fs-broker 50: an operator\'s link that comes back by ".." from a name 
         await namespace.prepare();
         const c = new FsBroker({name: 'm', mode, namespace, cwd: '/', report: () => {}});
         try {
-          const r = namespace.roots.find((x) => x.host === root);
+          const r = namespace.roots.find((x) => x.vroot === root);
           const got = {found: r != null, closed: r != null && r.closed === true, placed: r != null && r.real === path.join(d.W, 'sub'), before: await answer(c.handle('stat', [root]))};
           got.mkdir = await answer(c.handle('mkdir', [root]));
           got.writeIn = await answer(c.handle('writeFile', [`${root}/w`, 'module', 'w', 0o666]));
@@ -1606,7 +1606,7 @@ describe('fs-broker 50: an operator\'s link that comes back by ".." from a name 
           }
           const c = new FsBroker({name: 'm', mode, namespace, cwd: '/', report: () => {}});
           try {
-            const root = namespace.roots.find((r) => r.host === d.cache);
+            const root = namespace.roots.find((r) => r.vroot === d.cache);
             got[shape] = {kept: root.real === d.cache, closed: root.closed === true,
               stat: await answer(c.handle('stat', [d.cache])),
               statIn: await answer(c.handle('stat', [path.join(d.cache, 'f')])),
