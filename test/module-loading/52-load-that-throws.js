@@ -172,6 +172,55 @@ describe('module-loading 52: a load whose own step stops', function() {
     }
   });
 
+  // Under --debug with --no-workerThread, a module's own load error is
+  // logged with its message: only a string data property of a real Error,
+  // read without calling a getter, cut and cleaned, never its stack; the
+  // answer names its code or kind alone. Otherwise its code alone.
+  describe('under --debug', () => {
+    let keptDebug = null;
+    let keptI = null;
+    let info = [];
+    before(() => { keptDebug = options.debug; keptI = LOG.I; options.debug = true; LOG.I = (l) => { info.push(String(l)); }; });
+    after(() => { if (keptDebug === undefined) delete options.debug; else options.debug = keptDebug; LOG.I = keptI; delete globalThis.__sb52Getter; });
+    beforeEach(() => { info = []; });
+    const SAID = 'module: token-callee: its load\'s error said: ';
+    const saidLines = () => info.filter((l) => l.startsWith(SAID));
+    const loadHead = async (head) => {
+      const dir = path.join(trees.mkdtemp('ch-ml52-'), 'token-callee');
+      fs.cpSync(MOD, dir, {recursive: true});
+      const file = path.join(dir, 'handlers', 'tokenCallee', 'bump.js');
+      fs.writeFileSync(file, `${head}\n${fs.readFileSync(file, 'utf8')}`);
+      return loadWith(real, null, dir);
+    };
+    for (const [what, head, code] of [
+      ['null', 'throw null;', 'no error code'],
+      ['undefined', 'throw undefined;', 'no error code'],
+      ['an Error whose message is a getter', 'throw Object.defineProperty(new Error(), \'message\', {get() { globalThis.__sb52Getter = true; return \'sb52-own-text\'; }});', 'Error']]) {
+      it(`${what}: refused by its code or kind, and no message is logged`, async () => {
+        const answers = await loadHead(head);
+        assert.ok(refusedBy(answers, code, 'sb52-own-text'), answers.map(String).join('\n'));
+        assert.deepStrictEqual(saidLines(), []);
+        assert.strictEqual(globalThis.__sb52Getter, undefined, 'the getter is never called');
+      });
+    }
+    it('an Error: its message is logged, cut and cleaned; the answer names its kind alone', async () => {
+      // (two characters the log cleans, each a space; then cut at 512)
+      const answers = await loadHead(`throw new TypeError('sb52-own-text' + String.fromCharCode(7) + String.fromCharCode(0x202e) + 'x'.repeat(2000));`);
+      assert.ok(refusedBy(answers, 'TypeError', 'sb52-own-text'), answers.map(String).join('\n'));
+      const said = saidLines();
+      assert.strictEqual(said.length, 1, info.join('\n'));
+      assert.strictEqual(said[0], `${SAID}sb52-own-text  ${'x'.repeat(512 - 15)} (shown under --debug)`);
+    });
+    it('without --debug, no message is logged', async () => {
+      options.debug = false;
+      try {
+        const answers = await loadHead('throw new TypeError(\'sb52-own-text\');');
+        assert.ok(refusedBy(answers, 'TypeError', 'sb52-own-text'), answers.map(String).join('\n'));
+        assert.deepStrictEqual(saidLines(), []);
+      } finally { options.debug = true; }
+    });
+  });
+
   it('an error while a module\'s handlers are loaded is the module\'s own', async () => {
     const handlerMap = require('../../lib/handler-map');
     const {CountinghouseError} = require('../../lib/countinghouse-error');
@@ -354,5 +403,90 @@ describe('module-loading 52: a spawn whose own step stops', function() {
     assert.ok(answers.length === 1 && answers[0] != null && answers[0].code === 'LOAD_MODULE_FAIL' &&
       answers[0].message.includes('its load stopped (RangeError)') && !answers[0].message.includes('sb52-pin'), answers.map(String).join('\n'));
     assert.deepStrictEqual(unregistered, [['token-callee', ['sb52-entry']]]);
+  });
+});
+
+// A worker's load error, as the main thread answers and logs it: rebuilt
+// from the error's code or kind, read by main's own check, and the handler
+// file only when the api.json main read declares it;
+// nothing else of the reply (CountinghouseError.fromReplyFields revives it
+// as the reply came). Server-free.
+describe('module-loading 52: a worker\'s load error, as main answers it', function() {
+  this.timeout(30000);
+  const fs = require('fs');
+  const path = require('path');
+  const {CountinghouseError} = require('../../lib/countinghouse-error');
+  const trees = require('../helpers/test-tmp').forFile(['ch-ml52w-']);
+  trees.hooks();
+  let ModuleManager = null;
+  let dir = null;
+  before(() => { ModuleManager = require('../../lib/module-manager'); });
+  beforeEach(() => {
+    dir = trees.mkdtemp('ch-ml52w-');
+    fs.mkdirSync(path.join(dir, 'handlers', 'svc'), {recursive: true});
+    fs.writeFileSync(path.join(dir, 'handlers', 'svc', 'a.js'), 'module.exports = async () => ({output: {}});\n');
+  });
+  const replied = (fields) => CountinghouseError.fromReplyFields(Object.assign({errCode: 'LOAD_MODULE_FAIL'}, fields));
+  // (the api.json main read: service svc, action a)
+  const SPEC = {device: {friendlyName: 'm', serviceList: {'urn:t:serviceID:svc': {actionList: [{name: 'a'}]}}}};
+  const answered = (fields) => ModuleManager.workerLoadError(replied(fields), 'm', SPEC);
+  const HEAD = 'Module load failed: m ';
+  const odd = () => `ml52-own-text${'Z'.repeat(600)}${String.fromCharCode(10)}${String.fromCharCode(0x202e)}`;
+
+  it('a worker\'s load error is named by its code, its kind or "no error code", and a handler file of main\'s api.json', () => {
+    for (const line of ['handlers/svc/a.js: its load stopped (EACCES)', 'handlers/svc/a.js: its load stopped (TypeError)',
+      'handlers/svc/a.js: its load stopped (no error code)', 'its load stopped (TypeError)', 'api.json could not be read (SyntaxError)']) {
+      const e = answered({errMsg: HEAD + line});
+      assert.ok(e instanceof CountinghouseError && e.code === 'LOAD_MODULE_FAIL', String(e));
+      assert.strictEqual(e.message, HEAD + line);
+    }
+  });
+
+  it('a worker\'s load error that says anything else is named by its code alone', () => {
+    for (const [fields, line] of [
+      [{errMsg: `${HEAD}handlers/svc/a.js: ml52-own-text`}, 'handlers/svc/a.js: its load stopped (no error code)'],
+      [{errMsg: `${HEAD}handlers/svc/a.js: its load stopped (${odd()})`}, 'handlers/svc/a.js: its load stopped (no error code)'],
+      [{errMsg: `${HEAD}${odd()}`}, 'its load stopped (no error code)'],
+      [{errMsg: `${HEAD}handlers/svc/b.js: its load stopped (TypeError)`}, 'its load stopped (TypeError)'],
+      [{errMsg: `${HEAD}handlers/../a.js: its load stopped (TypeError)`}, 'its load stopped (TypeError)'],
+      [{errMsg: `${HEAD}handlers/svc/a.js/x.js: its load stopped (TypeError)`}, 'its load stopped (TypeError)'],
+      [{errMsg: 'ml52-own-text', errCode: 'EACCES'}, 'its load stopped (EACCES)'],
+      [{errMsg: 'ml52-own-text', errCode: odd()}, 'its load stopped (no error code)'],
+      [{errMsg: 'ml52-own-text', errOrigin: 'module', errCode: 'ML52_OWN'}, 'its load stopped (ML52_OWN)'],
+      [{errMsg: 'ml52-own-text', errOrigin: 'module', errCode: 'LOAD_MODULE_FAIL'}, 'its load stopped (MODULE_CODE_RESERVED)']]) {
+      const e = answered(fields);
+      assert.ok(e instanceof CountinghouseError && e.code === 'LOAD_MODULE_FAIL', String(e));
+      assert.strictEqual(e.message, HEAD + line);
+    }
+  });
+
+  it('a handler file is named only as main\'s api.json declares it, whatever is on disk', () => {
+    // (on disk: main reads none of it)
+    fs.writeFileSync(path.join(dir, 'handlers', 'svc', 'outside.js'), '');
+    assert.strictEqual(answered({errMsg: `${HEAD}handlers/svc/outside.js: its load stopped (TypeError)`}).message, `${HEAD}its load stopped (TypeError)`);
+    // (declared, and not on disk: named)
+    fs.rmSync(path.join(dir, 'handlers', 'svc', 'a.js'));
+    assert.strictEqual(answered({errMsg: `${HEAD}handlers/svc/a.js: its load stopped (TypeError)`}).message, `${HEAD}handlers/svc/a.js: its load stopped (TypeError)`);
+  });
+
+  it('a worker\'s handler-mismatch refusal keeps its code, and none of the worker\'s or the disk\'s words', () => {
+    const name = (process.platform === 'win32') ? `ml52-own-name${'Z'.repeat(150)}.js`
+      : `ml52-own-name${String.fromCharCode(10)}${String.fromCharCode(0x202e)}${'Z'.repeat(200)}.js`;
+    fs.writeFileSync(path.join(dir, 'handlers', 'svc', name), '');
+    const e = answered({errCode: 'MODULE_HANDLER_MISMATCH', errMsg: 'ml52-own-text'});
+    assert.ok(e instanceof CountinghouseError && e.code === 'MODULE_HANDLER_MISMATCH', String(e));
+    assert.ok(e.message.endsWith('m handler map (from handlers/ directory) does not match api.json; `countinghouse-validate`, run on the module\'s folder, lists the handler files that don\'t match'), e.message);
+    assert.ok(!e.message.includes('ml52-own'), e.message);
+  });
+
+  it('a worker\'s module-path refusal is named by its code alone', () => {
+    const e = answered({errCode: 'INVALID_MODULE_PATH', errMsg: 'ml52-own-text'});
+    assert.ok(e instanceof CountinghouseError && e.code === 'LOAD_MODULE_FAIL', String(e));
+    assert.strictEqual(e.message, `${HEAD}its load stopped (INVALID_MODULE_PATH)`);
+  });
+
+  it('main\'s own answer to a worker\'s load passes as it is', () => {
+    const own = new CountinghouseError('MODULE_LOAD_TIMEOUT', 'm', 'no answer within 1 s');
+    assert.ok(ModuleManager.workerLoadError(own, 'm', SPEC) === own);
   });
 });
