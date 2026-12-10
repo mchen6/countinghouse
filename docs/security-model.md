@@ -2692,6 +2692,12 @@ and the short list of what the in-process sandbox cannot give.
   and logs them, as it always has. The restart policy applies to workers
   that actually end: `process.exit`, the heap limit, kills by the external
   memory or blocked-loop limits, and worker errors.
+- **A module's worker locks its fatal-exception hook.** It is locked at boot,
+  in every sandbox mode, and code that tries to replace it has no effect or
+  throws. A dependency that wraps the hook, such as `async-listener` (which
+  `continuation-local-storage` loads), throws `TypeError: Cannot redefine
+  property: _fatalException` when it is required: a module that requires it
+  at load does not load.
 - **A restart refused under `enforce` suspends the module at once.** If
   `package.json` or the policy changed so that the module no longer passes
   (for example it gained a native dependency), the restart is refused with
