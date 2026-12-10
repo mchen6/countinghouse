@@ -106,6 +106,27 @@ describe('sandbox 18: --hardened grant probe', function() {
     assert.ok(/names that do not extend another grant/.test(r.stderr), r.stderr);
   });
 
+  // The same through a link: --modulePath a link to X, beside X_data. The
+  // child works in X, its real path, so the start probes X too.
+  it('the module folder\'s paths to probe: as given, and its real path when it differs', () => {
+    assert.deepStrictEqual(hardened.modulePathsWritable({modulePath: 'mods'}, '/srv', {'/srv/mods': '/srv/X'}), ['/srv/mods', '/srv/X']);
+    assert.deepStrictEqual(hardened.modulePathsWritable({modulePath: 'mods'}, '/srv', {'/srv/mods': '/srv/mods'}), ['/srv/mods']);
+    assert.deepStrictEqual(hardened.modulePathsWritable({modulePath: 'mods'}, '/srv', {}), ['/srv/mods']);
+  });
+
+  whenHardened(it)('--hardened: a module folder given through a link to X, beside X_data, exits 2 before relaunching', () => {
+    base = mkdtemp('probe-');
+    const x = path.join(base, 'X');
+    fs.mkdirSync(x);
+    fs.symlinkSync(x, path.join(base, 'mods'), process.platform === 'win32' ? 'junction' : 'dir');
+    const r = require('child_process').spawnSync(process.execPath, [path.join(__dirname, '..', '..', 'framework.js'),
+      '--workerThread', '--hardened', '--debug', '--debugKey', 'k', '--port', String(testPort(9653)),
+      '--modulePath', path.join(base, 'mods'), '--moduleDataPath', `${x}_data`], {encoding: 'utf8', timeout: 20000, cwd: base});
+    assert.strictEqual(r.status, 2, `${r.stdout}\n${r.stderr}`);
+    assert.ok(r.stderr.includes(`${x} and ${x}_data`), r.stderr);
+    assert.ok(r.stderr.includes(`mkdir/access ${x} `), r.stderr);
+  });
+
   // Node 26 adds a network permission; --hardened grants it where Node has
   // the flag, so the network stays unrestricted as on Node 24. Right on both:
   // the expectation is what this Node itself says it accepts.

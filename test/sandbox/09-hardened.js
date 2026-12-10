@@ -304,6 +304,68 @@ describe('sandbox 09: --hardened', function() {
     }
   });
 
+  // A folder given through a link: the server works in its real path, so it
+  // is granted by that path too (a short 8.3 name on Windows is the same
+  // case: L09's layout). (a link in a folder of its own, removed with it; on
+  // Windows a junction, which needs no privilege)
+  const linkTo = (target) => {
+    const at = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'ch-hardened-link-')), 'to');
+    fs.symlinkSync(target, at, process.platform === 'win32' ? 'junction' : 'dir');
+    return at;
+  };
+  whenHardened(it)('--hardened: a module folder given through a link loads', async () => {
+    fs.cpSync(path.join(ROOT, 'test', 'fixtures', 'fs-probe'), path.join(root, 'fs-probe'), {recursive: true});
+    const data = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-hardened-data-'));
+    const link = linkTo(root);
+    try {
+      server = await startServer(testPort(9614), ['--debug', '--debugKey', KEY, '--workerThread', '--hardened', '--moduleSandbox', 'enforce',
+        '--modulePath', link, '--moduleDataPath', data, '--loadModule', path.join(link, 'fs-probe')]);
+      const w = await mcpCall(testPort(9614), KEY, 'fs_probe_probeservice_write', {path: '/data/x', content: 'through a link'});
+      assert.deepStrictEqual(toolOutput(w), {ok: true, code: null}, JSON.stringify(w));
+      const r = await mcpCall(testPort(9614), KEY, 'fs_probe_probeservice_read', {path: '/data/x'});
+      assert.deepStrictEqual(toolOutput(r), {content: 'through a link', code: null});
+    } finally {
+      fs.rmSync(path.dirname(link), {recursive: true, force: true});
+      fs.rmSync(data, {recursive: true, force: true});
+    }
+  });
+
+  whenHardened(it)('--hardened: a data folder given through a link is written and read', async () => {
+    fs.cpSync(path.join(ROOT, 'test', 'fixtures', 'fs-probe'), path.join(root, 'fs-probe'), {recursive: true});
+    const data = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-hardened-data-'));
+    const link = linkTo(data);
+    try {
+      server = await startServer(testPort(9614), ['--debug', '--debugKey', KEY, '--workerThread', '--hardened', '--moduleSandbox', 'enforce',
+        '--modulePath', root, '--moduleDataPath', link, '--loadModule', path.join(root, 'fs-probe')]);
+      const w = await mcpCall(testPort(9614), KEY, 'fs_probe_probeservice_write', {path: '/data/x', content: 'through a link'});
+      assert.deepStrictEqual(toolOutput(w), {ok: true, code: null}, JSON.stringify(w));
+      const r = await mcpCall(testPort(9614), KEY, 'fs_probe_probeservice_read', {path: '/data/x'});
+      assert.deepStrictEqual(toolOutput(r), {content: 'through a link', code: null});
+      assert.strictEqual(fs.readFileSync(path.join(data, 'fs-probe', 'data', 'x'), 'utf8'), 'through a link');
+    } finally {
+      fs.rmSync(path.dirname(link), {recursive: true, force: true});
+      fs.rmSync(data, {recursive: true, force: true});
+    }
+  });
+
+  // (a link onto a folder the server only reads is refused as by its own
+  // name: readOnlyInWriteFolders compares real paths, before the grants and
+  // their real paths are made; pinned here, so the added grants never
+  // undo it)
+  whenHardened(it)('--hardened: a data folder given through a link to the device config folder refuses the start', async () => {
+    const devices = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-hardened-devices-'));
+    const link = linkTo(devices);
+    try {
+      server = await startServer(testPort(9614), ['--debug', '--debugKey', KEY, '--workerThread', '--hardened', '--moduleSandbox', 'enforce',
+        '--modulePath', root, '--moduleDataPath', link, '--deviceConfigPath', devices], {expectExit: true});
+      assert.strictEqual(server.exitCode, 2, server.output);
+      assert.ok(server.output.includes('is the module data folder (--moduleDataPath)'), server.output);
+    } finally {
+      fs.rmSync(path.dirname(link), {recursive: true, force: true});
+      fs.rmSync(devices, {recursive: true, force: true});
+    }
+  });
+
   whenHardened(it)('needs --workerThread', async () => {
     server = await startServer(testPort(9614), ['--no-workerThread', '--debug', '--hardened', '--modulePath', root], {expectExit: true});
     assert.strictEqual(server.exitCode, 2);

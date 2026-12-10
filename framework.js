@@ -638,8 +638,9 @@ if (options.hardened === true && process.permission == null) {
   var skip = Object.assign({}, precomputed);
   Object.keys(precomputed).forEach(function(k) { skip[precomputed[k]] = true; });
   // The module folder: the child creates it and checks it is writable before
-  // anything else (below), which the realpath skip does not cover (H1).
-  var probe = hardenedLaunch.probeGrants(hardenedFlags, {skip: skip, writable: [require('path').resolve(process.cwd(), options.modulePath)]});
+  // anything else (below), which the realpath skip does not cover (H1); and
+  // by its real path, where the child works in it, when that differs.
+  var probe = hardenedLaunch.probeGrants(hardenedFlags, {skip: skip, writable: hardenedLaunch.modulePathsWritable(options, process.cwd(), precomputed)});
   if (!probe.ok) {
     console.error(hardenedLaunch.refusalMessage(probe, hardenedLaunch.grantOverlaps(hardenedFlags), process.version));
     process.exit(2);
