@@ -55,6 +55,45 @@ describe('composition 22: declarations pinned before the module runs, and every 
     assert.strictEqual(added(B, 'adopted').length, 1, lines.join('\n'));
   });
 
+  it('a call added that is not a string is logged by its position, never its value, and its record keeps none', () => {
+    const p = pins();
+    write([A]);
+    p.pin('m', mod, true);
+    lines = [];
+    write([A, 7919177]);
+    p.pin('m', mod, true);
+    assert.ok(lines.some((l) => l.includes('countinghouse.calls[1] (not a string)')), lines.join('\n'));
+    assert.ok(!lines.some((l) => l.includes('7919177')), lines.join('\n'));
+    const dir = path.join(base, 'store', '.pins');
+    assert.ok(fs.existsSync(dir), 'no record');
+    const held = fs.readdirSync(dir).map((f) => fs.readFileSync(path.join(dir, f), 'utf8')).join('\n');
+    assert.ok(held.includes('countinghouse.calls[1] (not a string)') && !held.includes('7919177'), held);
+  });
+
+  it('an entry that is not a string, in a copy validated at another path and in the file loaded, is not logged as added', () => {
+    const p = pins();
+    const staged = path.join(base, 'staged');
+    fs.mkdirSync(staged);
+    write([A, 7919177]);
+    fs.copyFileSync(path.join(mod, 'package.json'), path.join(staged, 'package.json'));
+    p.forValidation(staged);
+    p.pin('m', mod, true);
+    assert.deepStrictEqual(lines.filter((l) => l.includes('declared call added')), []);
+    p.pin('m', mod, true);
+    assert.deepStrictEqual(lines.filter((l) => l.includes('declared call added')), []);
+  });
+
+  it('a call entry that spells a position\'s form is shown quoted, never as one', () => {
+    const p = pins();
+    write([A]);
+    p.pin('m', mod, true);
+    lines = [];
+    write([A, 'countinghouse.calls[1] (not a string)']);
+    p.pin('m', mod, true);
+    const added = lines.filter((l) => l.includes('declared call added'));
+    assert.ok(added.length === 1 && added[0].includes('"\\"countinghouse.calls[1] (not a string)\\""'), lines.join('\n'));
+  });
+
   // M3 (#413 section 6.1): the remotes join the pin.
   it('the remotes: a supervised restart keeps the pinned ones and logs the file\'s; an operator adopts and logs; the same ones log nothing', () => {
     const p = pins();

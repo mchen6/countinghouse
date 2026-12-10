@@ -2827,6 +2827,23 @@ describe('composition 18: the token store and the peer path\'s checks (unit)', f
       if (savedAuth != null) require.cache[authPath] = savedAuth; else delete require.cache[authPath];
     });
 
+    it('a verdict that stops before its device is bound leaves it unbound in its worker, and its held calls answered', async () => {
+      const relayed = [];
+      const ready = {n: 0};
+      const dev = proxy('d-h70', []);
+      const dm = manager({'d-h70': dev}, bound, relayed, ready);
+      // (the pass's own step before the bind stops)
+      dm.waitingOnPart = new (class extends Map { delete(k) { if (k === 'd-h70') throw new RangeError('sb18-early'); return super.delete(k); } })();
+      const answers = [];
+      dm.untilVerdict('d-h70', null, (d) => answers.push(d));
+      assert.doesNotThrow(() => dm.verificationPass(null));
+      await until(() => answers.length > 0, 2000, 'the held call answered');
+      assert.deepStrictEqual(relayed.map((m) => [m.deviceID, m.identity, m.allowed]), [['d-h70', null, null]]);
+      assert.ok(dev.bindings != null && dev.bindings['d-h70'] != null && dev.bindings['d-h70'].identity == null, 'unbound on main');
+      assert.strictEqual(ready.n, 1);
+      assert.ok(logged.some((t) => t.includes('RangeError')) && !logged.some((t) => t.includes('sb18-early')), logged.join('\n'));
+    });
+
     for (const [what, verdict, relayedAs, want] of [
       ['bound', bound, (m) => m.deviceID, ['d-h1', 'landed']],
       ['purged at the start', (cb) => cb(new Error('a target not declared')), (m) => m.release === true && m.deviceID, ['d-h1', 'purged']]]) {

@@ -289,8 +289,8 @@ describe('fs-broker 38: links never take a module past its roots', function() {
         }
         for (let i = 0; i < MAX_FDS; i++) held.push(await t.broker.handle('open', ['/data/f', 'r']));
         await assert.rejects(t.broker.handle('open', ['/data/f', 'r']), code('EMFILE'));
-        // (a fourth argument of the module's own is no way past the cap)
-        await assert.rejects(t.broker.handle('open', ['/data/f', 'r', undefined, 'internal']), code('EMFILE'));
+        // (an open takes three arguments; a fourth is answered EINVAL: fs-broker 58)
+        await assert.rejects(t.broker.handle('open', ['/data/f', 'r', undefined, 'internal']), code('EINVAL'));
         await t.broker.handle('truncate', ['/data/f', 4]);
         assert.strictEqual(fs.readFileSync(f, 'utf8'), '0123');
         // (its descriptor closed on every path: a cut, a cut that fails, a
@@ -412,14 +412,17 @@ describe('fs-broker 38: links never take a module past its roots', function() {
       } finally { await t.done(); }
     });
 
-    it(`the kernel's real path decides (${mode}): x -> ".", y -> "x/.." leaves /data though JS resolves it inside`, async function() {
+    it(`the kernel's real path decides (${mode}): x -> ".", y -> "x/.." leaves /data, though JS before Node 26.14 resolves it inside`, async function() {
       if (!POSIX) return this.skip(); // (relative links to "." and "..": staged on POSIX)
       const t = await setup(mode);
       try {
         fs.symlinkSync('.', path.join(t.dirs.data, 'x'));
         fs.symlinkSync('x/..', path.join(t.dirs.data, 'y'));
-        // (the two resolutions differ here: JS stays in /data, the kernel leaves it)
-        assert.strictEqual(fs.realpathSync(path.join(t.dirs.data, 'y')), fs.realpathSync.native(t.dirs.data));
+        // (the kernel leaves /data; JS stays in it, but from Node 26.14, where
+        // JS resolves a ".." after a link from the path walked to it, as the
+        // kernel does)
+        const js = fs.realpathSync(path.join(t.dirs.data, 'y'));
+        if (js !== fs.realpathSync.native(t.base)) assert.strictEqual(js, fs.realpathSync.native(t.dirs.data));
         assert.strictEqual(fs.realpathSync.native(path.join(t.dirs.data, 'y')), fs.realpathSync.native(t.base));
         const got = await answer(t.broker.handle('readdir', ['/data/y']));
         assert.strictEqual(got, mode === 'enforce' ? 'ENOENT' : 'ok');

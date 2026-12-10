@@ -235,10 +235,11 @@ own `/data` and `/tmp`.
 **Other Windows limits** (from running every sandbox and file-broker test on
 a Windows runner, each failure given its cause):
 
-- **`--hardened` loads no module in a Windows worker yet.** Every module
-  load there fails with Node's "Access to this API has been restricted",
-  a read the permission model refuses (which read is not pinned yet). It
-  fails closed. ch-local doesn't pass `--hardened`.
+- **On Windows, no module loads under `--moduleSandbox audit` together with `--hardened`:**
+  each load fails with an error, so it fails closed. `--moduleSandbox enforce`
+  with `--hardened` is not affected, except for a module whose folder is given
+  by a short name (such as `RUNNER~1`): give its full name. ch-local doesn't
+  pass `--hardened`.
 - **The Redis store is untested on Windows.** CI's Windows runners have no
   Redis, so the tests that use it run on Linux only. On Windows, ch-local
   runs the local store (`--store local`), which is tested there.
@@ -372,14 +373,7 @@ a link in a folder the module can write, or where, when the module starts,
 its way passes through a folder the module can write and can't be read to
 its end (such as a name missing, a link that can't be read, or too many
 links) or leads somewhere other than where the system found the folder.
-Under `--hardened` the runtime can't look at folders
-above the ones it was granted, so a declared folder's own way can't be read
-there: a declared folder out of place, or one not there yet that was kept as
-written, answers as outside (`ENOENT` under `enforce`) for every path
-under it and for itself. An exclusive create by its own name doesn't answer
-`EEXIST`, under `enforce` a declared folder swapped for a link into a
-protected folder answers `ENOENT` rather than `EACCES`, and such a folder
-not there yet can't be made by the module: create it before starting.
+Under `--hardened` a declared folder is not granted at all (see `--hardened`).
 
 **A write at a link in a read-only folder** (`/app`, or a path declared
 `r`) without `O_NOFOLLOW` (above) answers `ENOENT` under `enforce`,
@@ -767,7 +761,8 @@ main thread. There one broker per module checks it and runs it with Node's
 async `fs`. Synchronous calls wait on shared memory; the main thread never
 blocks. The list fails closed: a key a later Node adds throws until it has
 been reviewed. Watching (`fs.watch`, `watchFile`, `promises.watch`) answers
-`ERR_FEATURE_UNAVAILABLE_ON_PLATFORM`.
+`ERR_FEATURE_UNAVAILABLE_ON_PLATFORM`, and so does `fs.mkstemp`, added in
+Node 26.14 (`mkstemp`, `mkstempSync`, `promises.mkstemp`).
 
 A module sees its own namespace, in every mode:
 
@@ -1187,6 +1182,8 @@ network is left to the OS. One exception: while Redis is on a Unix socket,
 a module's connect to a socket outside the granted folders is refused (see
 the Redis endpoint). A systemd unit example is in
 [the example below](#hardening-with-systemd).
+
+Folders and files a module declares are not granted: the module can't reach them under `--hardened`. A read there answers `ENOENT`, as for a missing file, and other calls are refused, whether or not anything is there. Run a module that declares folders or files on a server of its own, without `--hardened`.
 
 What `--hardened` doesn't hold: on Node 22.23, 24.14 and later, Node's
 permission model lets the server copy a tree that holds symbolic links
