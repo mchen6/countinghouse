@@ -76,17 +76,66 @@ describe('sandbox 14: main-thread message bounds', () => {
     assert.strictEqual(count, 2);
   });
 
-  // Every report counts, whatever its rule, so a forged 'suppressed' or
-  // 'uses' cannot get past the cap either.
-  it('passes at most 100 sandbox-violation reports per worker, then one suppressed', () => {
+  // Each kind of report has its own budget on this thread, whatever the
+  // worker sends: a worker's reports are read as untrusted, so a flood of
+  // one kind (or of names made up, which share one) can't hide another's.
+  const violations = (wm) => {
+    const seen = [];
+    wm.on('sandbox-violation', (d) => seen.push(d));
+    let id = 0;
+    const send = (data) => wm.onWorkerMessage({id: id++, category: 'child', command: 'sandbox-violation', data});
+    return {seen, send};
+  };
+
+  it('a report of one kind still shows after another kind passes its budget', () => {
     const {wm} = exhausted();
-    const rules = [];
-    wm.on('sandbox-violation', (d) => rules.push(d.rule));
-    for (let i = 0; i < 300; i++) {
-      wm.onWorkerMessage({id: i, category: 'child', command: 'sandbox-violation', data: {rule: i % 2 ? 'suppressed' : 'require', target: String(i)}});
-    }
-    assert.strictEqual(rules.length, 101);
-    assert.strictEqual(rules[100], 'suppressed');
+    const {seen, send} = violations(wm);
+    for (let i = 0; i < 300; i++) send({rule: 'require', target: `r${i}`});
+    send({rule: 'net', target: '127.0.0.1:1'});
+    assert.strictEqual(seen.filter((d) => d.rule === 'require').length, 100);
+    assert.deepStrictEqual(seen.filter((d) => d.rule === 'not-shown').map((d) => [d.kind, d.count, d.target]),
+      [['require', 1, 'r100'], ['require', 10, 'r109'], ['require', 100, 'r199']]);
+    assert.deepStrictEqual(seen[seen.length - 1], {rule: 'net', target: '127.0.0.1:1'});
+  });
+
+  it('names a worker made up share one budget, and a listed kind still shows past it', () => {
+    const {wm} = exhausted();
+    const {seen, send} = violations(wm);
+    for (let i = 0; i < 300; i++) send({rule: `made-up-${i}`, target: String(i)});
+    send({rule: 'suppressed', target: ''});
+    send({rule: 'loadFile', target: '/elsewhere/x'});
+    assert.strictEqual(seen.filter((d) => /^made-up-/.test(d.rule)).length, 100);
+    assert.deepStrictEqual(seen.filter((d) => d.rule === 'not-shown').map((d) => [d.kind, d.count]), [['other', 1], ['other', 10], ['other', 100]]);
+    assert.deepStrictEqual(seen[seen.length - 1], {rule: 'loadFile', target: '/elsewhere/x'});
+  });
+
+  it('a not-shown report a worker sends is read as untrusted, in a small budget of its own', () => {
+    const {wm} = exhausted();
+    const {seen, send} = violations(wm);
+    send({rule: 'not-shown', kind: 'net', count: 7, target: 'h:1'});
+    send({rule: 'not-shown', kind: 'made-up', count: 3, target: {not: 'a string'}});
+    send({rule: 'not-shown', kind: 'net', count: -1, target: 'h:2'});
+    send({rule: 'not-shown', kind: 'process.x', count: 1.5, target: 'h:3'});
+    send({rule: 'not-shown', kind: 'process.y', count: '9', target: 'h:4'});
+    send({rule: 'not-shown', kind: 'loadFile', count: 2, target: 'x'.repeat(5000)});
+    // (each kind's budget is the worker's own count of them: three)
+    for (let i = 0; i < 20; i++) send({rule: 'not-shown', kind: 'require', count: 100 + i, target: `r:${i}`});
+    send({rule: 'not-shown', kind: 'net', count: 8, target: 'h:5'});
+    send({rule: 'not-shown', kind: 'net', count: 9, target: 'h:6'});
+    send({rule: 'net', target: '127.0.0.1:1'});
+    const told = seen.filter((d) => d.rule === 'not-shown');
+    assert.deepStrictEqual(told.map((d) => [d.kind, d.count, d.target.length >= 512 ? 'long' : d.target]),
+      [['net', 7, 'h:1'], ['other', 3, ''], ['loadFile', 2, 'long'], ['require', 100, 'r:0'], ['require', 101, 'r:1'], ['require', 102, 'r:2'],
+        ['net', 8, 'h:5']]);
+    assert.ok(told[2].target.length <= 512, `cut at ${told[2].target.length}`);
+    assert.deepStrictEqual(seen[seen.length - 1], {rule: 'net', target: '127.0.0.1:1'});
+  });
+
+  it('a report with no target is counted, its latest said as nothing', () => {
+    const {wm} = exhausted();
+    const {seen, send} = violations(wm);
+    for (let i = 0; i < 101; i++) send({rule: 'require'});
+    assert.deepStrictEqual(seen.filter((d) => d.rule === 'not-shown').map((d) => [d.kind, d.count, d.target]), [['require', 1, '']]);
   });
 
   it('a worker whose peer-channel-request was refused fails the queued calls and asks again on the next call', () => {

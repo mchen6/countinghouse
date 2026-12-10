@@ -64,6 +64,8 @@ const ALLOWED = [
   'lib/fs-broker/client.js',
   'lib/fs-broker/roots.js',
   'lib/module-lockdown.js',
+  // (the lockdown's report budgets, by kind)
+  'lib/sandbox-report-kinds.js',
   'lib/module-permissions.js',
   'lib/loopback-names.js',
   'node_modules/uuid-1345/',

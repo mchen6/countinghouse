@@ -306,8 +306,8 @@ with `O_CREAT`.
 the link is resolved, whether or not its target exists, under `audit` and
 `enforce`, as the POSIX kernel does. An `open` with the module's own
 `O_NOFOLLOW` at a link in any of its folders, a read-only one included,
-answers `ELOOP` the same way (`EEXIST` if it asks `O_EXCL` too; on Linux,
-`ENOTDIR` if it asks `O_DIRECTORY`). So neither answer tells a module
+answers `ELOOP` the same way (`EEXIST` if it asks `O_EXCL` too; on Linux and
+macOS, `ENOTDIR` if it asks `O_DIRECTORY`). So neither answer tells a module
 whether a file outside its folders exists.
 This is about a link at the name itself: a path that passes through a link
 to a folder outside is outside, and is refused as before.
@@ -478,17 +478,20 @@ user confirms, which an operator's ceiling can forbid and an own module
 refuses, and on Windows it falls back to `audit` only where `enforce` is
 not available.
 
-**Only `enforce` hides files.** Under `audit` and `off` reads outside a
+**Only `enforce` hides files.** Under `audit` reads outside a
 module's namespace pass through to the host, except the always-denied set,
-the protected paths above, and a path the broker can't place (one through a
+the protected paths above (of the install directory, only its top-level dot
+entries and a top-level `auth.json`), and a path the broker can't place (one through a
 link to nothing, a link whose target takes a `..` past a name that isn't
 there, a loop, a folder it can't search, or, on Windows, a drive or share
-that can't be reached), which is refused:
-under `audit` a module can read any other
+that can't be reached), which is refused. Under `off` they all pass
+through, those included.
+Under `audit` a module can read any other
 file the OS user can -- the operator's project directory, the current
-directory, `~/.npmrc`, `~/.ssh` -- and each read is logged (the first 100
-distinct reports per worker start; then one line says the rest were
-suppressed). So don't run
+directory, `~/.npmrc`, `~/.ssh` -- and each read is logged (each kind of report up to a budget; past
+it, a line says how many of that kind weren't shown so far, at the
+first, the tenth and the hundredth, and as the file broker closes). So
+don't run
 untrusted packs under `audit` on a machine that holds secrets: use
 `enforce`. In `audit` every check runs, a violation is logged once per
 (module, rule, target), and a read goes ahead. In
@@ -859,7 +862,7 @@ starts, above). Under `audit` that holds however it is named: directly,
 through `..`, a symlink or a hard link to the settings files. Under
 `enforce` it holds directly, through `..` or a hard link to the settings
 files; a symlink that leads there leads outside the module's roots, and
-answers as outside (`ENOENT`, recorded as an escape). The policy file and the `--remoteCredentials` file are refused by
+answers as outside (`ENOENT`, recorded as an escape). The policy file, the `--remoteCredentials` file and the stored results' files are refused by
 their paths, not by identity as the settings files and the auth
 configuration are: a hard link to one of them, under a name outside these
 directories, is another path and is not refused. A module cannot make one
@@ -1985,8 +1988,10 @@ and every one is bounded.
   checks the owner and the session as well, so knowing a URI isn't enough
   to read it. One answer serves an unknown, an expired and another
   caller's result alike. The files are owner-only, in a directory of the
-  runtime's, never under a module's data path, so no module reaches them
-  through the file broker.
+  runtime's, never under a module's data path. Under `enforce` a module's
+  file calls can't read them; under `audit` they are refused (`EACCES`),
+  but `audit` does not confine a module; under `off` nothing keeps a
+  module from them.
 - **Module resource URIs** (`countinghouse://m/<module>/<path>`) are parsed
   by one strict function. Anything that doesn't match a loaded template
   exactly is "not found". A variable holds no raw `/`, and is decoded
