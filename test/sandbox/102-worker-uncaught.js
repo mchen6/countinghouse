@@ -215,9 +215,14 @@ describe('sandbox 102: a module\'s worker takes every uncaught error with the ru
 
     it(`${mode}: a module's own 'uncaughtException' listener is not called in its worker`, async () => {
       await start(mode);
+      const TAKEN = 'Uncaught exception in worker thread: Error: a module\'s own uncaught error';
+      const taken = () => server.output.split(TAKEN).length - 1;
+      const before = taken();
       const armed = await ask('throw');
       assert.strictEqual(armed.armed, true);
-      await new Promise((resolve) => setTimeout(resolve, 500));
+      // (the runtime's handler took the throw: its line, waited for with a bound)
+      for (let i = 0; i < 50 && taken() === before; i++) await new Promise((resolve) => setTimeout(resolve, 100));
+      assert.strictEqual(taken(), before + 1, 'the runtime\'s handler logged the module\'s throw');
       // (the same worker: the throw was handled in place, not by a restart)
       assert.deepStrictEqual(await ask('listener'), {listenerRan: false, workerId: armed.workerId});
     });
