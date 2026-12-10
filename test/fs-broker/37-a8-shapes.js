@@ -118,7 +118,7 @@ describe('fs-broker 37: A8\'s rest (the final pass, functional)', function() {
     it(`${mode}: readlink and statfs of an ancestor answer as Node's do for a directory`, async () => {
       const t = await setup(mode);
       try {
-        await assert.rejects(t.broker.handle('readlink', ['/', {}]), (e) => e.code === 'EINVAL' && e.syscall === 'readlink');
+        await assert.rejects(t.broker.handle('readlink', ['/']), (e) => e.code === 'EINVAL' && e.syscall === 'readlink');
         const sf = await t.broker.handle('statfs', ['/', {}]);
         // (under enforce, the filesystem its /data is on; audit answers the
         // host's own /)
