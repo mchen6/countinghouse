@@ -354,7 +354,9 @@ answered and a task's pass its job runner was running are each recorded as
 a cancelled call (nothing sent, the time it had run).
 A stopped task's job, under Redis, is BullMQ's to run again: its lock runs
 out (30 seconds) and a worker's stall check (every 30 seconds) runs it again
-as a call of its own, charged again if it succeeds. A job stopped twice in
+as a call of its own, charged again if it succeeds; so does a run whose lock
+runs out for any other reason, such as a long pause in the server or a slow
+Redis. A job stopped twice in
 its life is failed (BullMQ's `maxStalledCount` of 1, kept so a job is not
 charged again and again). Under `--store local` the queue is in memory and
 ends with the process: a job waiting when it stops is lost. SIGTERM ends
