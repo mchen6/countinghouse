@@ -1215,7 +1215,7 @@ describe('fs-broker 39: a failed resolution tells nothing of what is outside', f
         assert.strictEqual(io.code, 'EIO');
         assert.strictEqual(io.path, undefined);
         assert.strictEqual(io.message, 'EIO: i/o error, fsync');
-        const arg = await answer(s.broker.handle('futimes', [fd, {}, {}]));
+        const arg = await answer(s.broker.handle('futimes', [fd, 'x', 'x']));
         assert.ok(madeHere(arg), String(arg));
         assert.strictEqual(arg.code, 'ERR_INVALID_ARG_TYPE');
         assert.strictEqual(arg.message, 'ERR_INVALID_ARG_TYPE');
@@ -1269,14 +1269,17 @@ describe('fs-broker 39: a failed resolution tells nothing of what is outside', f
       } finally { await s.done(); }
     });
 
-    it(`${mode}: a path that is not text is answered as an invalid argument, by its code alone`, async() => {
+    it(`${mode}: a path that is not text is answered as an invalid argument, naming no path`, async() => {
       const s = await setup(mode);
       try {
         for (const op of ['stat', 'rename', 'open']) {
-          const got = await answer(s.broker.handle(op, op === 'rename' ? ['/data/a', {}] : [{}]));
+          const got = await answer(s.broker.handle(op, op === 'rename' ? ['/data/a', {p: '/data/b'}] : [{p: '/data/b'}]));
           assert.ok(madeHere(got), `${op}: ${got}`);
-          assert.strictEqual(got.code, 'ERR_INVALID_ARG_TYPE', `${op}: ${got.code}`);
-          assert.strictEqual(got.message, 'ERR_INVALID_ARG_TYPE', op);
+          assert.strictEqual(got.code, 'EINVAL', `${op}: ${got.code}`);
+          assert.strictEqual(got.message, `EINVAL: invalid argument, ${op}`, op);
+          assert.strictEqual(got.path, undefined, op);
+          assert.strictEqual(got.dest, undefined, op);
+          assert.ok(!got.message.includes('/'), op);
         }
       } finally { await s.done(); }
     });

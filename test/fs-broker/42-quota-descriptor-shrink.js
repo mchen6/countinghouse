@@ -1434,12 +1434,15 @@ describe('fs-broker 42: a descriptor gives back only what is still counted', fun
         const fd = await t.h('open', ['/data/a', 'w']);
         await t.h('write', [fd, Buffer.alloc(100), null]);
         let size = 100;
-        for (const odd of ['utf8', '4', 1.5, NaN, 2 ** 53, 3n, {}]) {
+        for (const odd of ['utf8', '4', 1.5, NaN, 2 ** 53, 3n]) {
           await t.h('write', [fd, Buffer.alloc(10, 1), odd]);
           size += 10;
           assert.strictEqual(fs.statSync(path.join(t.dirs.data, 'a')).size, size, `at the position, for ${String(odd)}`);
           assert.deepStrictEqual(t.used(), [size, 1]);
         }
+        // (a position of another shape: EINVAL, nothing written, fs-broker 58)
+        await assert.rejects(t.h('write', [fd, Buffer.alloc(10, 1), {}]), {code: 'EINVAL'});
+        assert.strictEqual(fs.statSync(path.join(t.dirs.data, 'a')).size, size);
         await t.h('close', [fd]);
       } finally { await t.done(); }
     });
@@ -1474,7 +1477,7 @@ describe('fs-broker 42: a descriptor gives back only what is still counted', fun
         const own = await fs.promises.open(path.join(t.dirs.data, 'a'), 'r');
         try {
           const answer = (p) => p.then((r) => ({read: r}), (e) => ({code: e.code}));
-          for (const at of [-2, 1.5, '4', 2 ** 53, NaN, {}, 2n ** 63n - 2n, 2n ** 64n]) {
+          for (const at of [-2, 1.5, '4', 2 ** 53, NaN, 2n ** 63n - 2n, 2n ** 64n]) {
             for (const len of [0, 2]) {
               const want = await answer(own.read(Buffer.alloc(2), 0, len, at).then((r) => r.bytesRead));
               const got = await answer(t.h('read', [fd, len, at]).then((b) => Buffer.from(b).length));
@@ -1482,6 +1485,8 @@ describe('fs-broker 42: a descriptor gives back only what is still counted', fun
             }
           }
         } finally { await own.close(); }
+        // (a position of another shape: EINVAL, fs-broker 58)
+        for (const len of [0, 2]) await assert.rejects(t.h('read', [fd, len, {}]), {code: 'EINVAL'}, `a read of ${len} at an object`);
         for (const at of [null, 0, 0n]) await assert.rejects(t.h('read', [fd, 1.5, at]), {code: 'EINVAL'}, `a fraction of a length, at ${String(at)}`);
         await t.h('close', [fd]);
       } finally { await t.done(); }

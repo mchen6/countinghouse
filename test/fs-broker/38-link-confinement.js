@@ -289,8 +289,8 @@ describe('fs-broker 38: links never take a module past its roots', function() {
         }
         for (let i = 0; i < MAX_FDS; i++) held.push(await t.broker.handle('open', ['/data/f', 'r']));
         await assert.rejects(t.broker.handle('open', ['/data/f', 'r']), code('EMFILE'));
-        // (a fourth argument of the module's own is no way past the cap)
-        await assert.rejects(t.broker.handle('open', ['/data/f', 'r', undefined, 'internal']), code('EMFILE'));
+        // (an open takes three arguments; a fourth is answered EINVAL: fs-broker 58)
+        await assert.rejects(t.broker.handle('open', ['/data/f', 'r', undefined, 'internal']), code('EINVAL'));
         await t.broker.handle('truncate', ['/data/f', 4]);
         assert.strictEqual(fs.readFileSync(f, 'utf8'), '0123');
         // (its descriptor closed on every path: a cut, a cut that fails, a
