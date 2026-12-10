@@ -152,7 +152,14 @@ describe('sandbox 81: the Redis socket a --redisUrl names is denied, in every fo
       if (typeof(a) !== 'string' || !a.startsWith('outside:')) return a;
       return a === 'outside:false' ? false : a.slice('outside:'.length);
     };
-    const ask = (b, p) => b.handle('connectTarget', [p]).then(unmarked, (e) => `throws ${e && e.code}`);
+    // (a file held for the connect, its number after '#', is let go of as the worker does: connectDone)
+    const released = async(b, a) => {
+      if (typeof(a) !== 'string' || !a.includes('#')) return a;
+      await b.handle('connectDone', [`/proc/self/fd/${a.slice(a.indexOf('#') + 1)}`]);
+      const rest = a.slice(0, a.indexOf('#'));
+      return rest === 'true' ? true : rest;
+    };
+    const ask = (b, p) => b.handle('connectTarget', [p]).then((a) => released(b, a)).then(unmarked, (e) => `throws ${e && e.code}`);
     const done = (b, pin) => b.handle('connectDone', [pin]);
     // (the answer that lets a connect go on: a pin on Linux, false elsewhere; a pin is let go at once)
     const goesOn = async(b, p, what) => {
@@ -482,7 +489,13 @@ describe('sandbox 81: the Redis socket a --redisUrl names is denied, in every fo
             const targets = ${JSON.stringify({own, outside: other, redis: sock, 'redis by a link outside': path.join(dirs.out, 'to-redis'),
               'redis by a link in the data folder': path.join(ns.data, 'to-redis'), 'redis by /proc/self/root': `/proc/self/root${sock}`})};
             for (const [name, p] of Object.entries(targets)) {
-              const a = await b.handle('connectTarget', [p]).then((v) => v, (e) => 'throws ' + (e && e.code));
+              let a = await b.handle('connectTarget', [p]).then((v) => v, (e) => 'throws ' + (e && e.code));
+              // (a file held for the connect, its number after '#', let go of as the worker does)
+              if (typeof(a) === 'string' && a.includes('#')) {
+                await b.handle('connectDone', ['/proc/self/fd/' + a.slice(a.indexOf('#') + 1)]);
+                a = a.slice(0, a.indexOf('#'));
+                if (a === 'true') a = true;
+              }
               out.answers[name] = a;
               if (typeof(a) === 'string' && a.startsWith('/proc/self/fd/')) {
                 out.answers[name + ': the connect by its pin'] = await connectIn(a);
@@ -494,7 +507,7 @@ describe('sandbox 81: the Redis socket a --redisUrl names is denied, in every fo
             // the path it now resolves to isn't granted: no check is made, and none is tried)
             const moved = new FsBroker({name: 'probe', mode: ${JSON.stringify(mode)}, namespace: n, cwd: '/app', report: () => {}, schedule: async(fn) => fn(),
               deniedSockets: () => denied.concat([${JSON.stringify(other)}])});
-            out.answers['own, a denied socket not granted'] = await moved.handle('connectTarget', [${JSON.stringify(own)}]).then((v) => v, (e) => 'throws ' + (e && e.code));
+            out.answers['own, a denied socket not granted'] = await moved.handle('connectTarget', [${JSON.stringify(own)}]).then((v) => String(v).split('#')[0], (e) => 'throws ' + (e && e.code));
             await moved.closeAll();
             // (22.16's uncaught error comes a turn or more after the refused call: give it time to arrive)
             await new Promise((res) => setTimeout(res, 300));
@@ -505,7 +518,7 @@ describe('sandbox 81: the Redis socket a --redisUrl names is denied, in every fo
               declared: [{path: ${JSON.stringify(dirs.decl)}, access: 'r'}], protectedPaths: []});
             out.declaredPrepare = await d.prepare().then(() => 'ok', (e) => 'refused ' + (e && (e.code || e.message)));
             const bd = new FsBroker({name: 'probe', mode: ${JSON.stringify(mode)}, namespace: d, cwd: '/app', report: () => {}, schedule: async(fn) => fn(), deniedSockets: () => denied});
-            out.answers['in a declared folder'] = await bd.handle('connectTarget', [${JSON.stringify(db)}]).then((v) => v, (e) => 'throws ' + (e && e.code));
+            out.answers['in a declared folder'] = await bd.handle('connectTarget', [${JSON.stringify(db)}]).then((v) => String(v).split('#')[0], (e) => 'throws ' + (e && e.code));
             await bd.closeAll();
             process.stdout.write(JSON.stringify(out));
           })().catch((e) => { process.stdout.write(JSON.stringify({failed: String(e && e.stack)})); });`;

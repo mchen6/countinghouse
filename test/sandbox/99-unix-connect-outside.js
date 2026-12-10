@@ -48,8 +48,14 @@ describe('sandbox 99: a Unix connect outside the module\'s folders answers one c
     };
     const ask = (b, p) => b.handle('connectTarget', [p]).then((v) => v, (e) => `throws ${e && e.code}`);
     // (a pin is let go at once; the answer's shape is what is compared)
+    // (a file held for the connect, its number after '#', is let go of as the worker does: connectDone)
     const shape = async(b, p) => {
-      const a = await ask(b, p);
+      let a = await ask(b, p);
+      if (typeof(a) === 'string' && a.includes('#')) {
+        await b.handle('connectDone', [`/proc/self/fd/${a.slice(a.indexOf('#') + 1)}`]);
+        a = a.slice(0, a.indexOf('#'));
+        if (a === 'true') a = true;
+      }
       const pin = typeof(a) === 'string' ? a.replace(/^outside:/, '') : null;
       if (pin != null && PIN.test(pin)) {
         await b.handle('connectDone', [pin]);
@@ -241,6 +247,128 @@ describe('sandbox 99: a Unix connect outside the module\'s folders answers one c
         });
       }
     }
+    for (const mode of ['audit', 'enforce']) {
+      // (its data and tmp folders, renamed since its start and their names now links to a place outside: a file
+      // there, and a name not there, are outside)
+      it(`${mode}: its data or tmp folder, moved since its start, is outside`, async function() {
+        if (process.platform === 'win32') return this.skip();
+        const top = trees.mkdtemp('ch-sandbox-99-');
+        const out = path.join(top, 'outside');
+        fs.mkdirSync(out);
+        fs.writeFileSync(path.join(out, 'file'), '');
+        const {dirs, b} = await brokerFor(top, mode, []);
+        try {
+          for (const d of [dirs.data, dirs.tmp]) {
+            fs.renameSync(d, `${d}-was`);
+            fs.symlinkSync(out, d);
+          }
+          const want = {};
+          for (const d of [dirs.data, dirs.tmp]) {
+            want[`${d}/file`] = LINUX ? 'outside:pin' : 'outside:false';
+            want[`${d}/none.sock`] = LINUX ? 'outside:ENOENT' : 'outside:false';
+          }
+          const got = {};
+          for (const p of Object.keys(want)) got[p] = await shape(b, p);
+          assert.deepStrictEqual(got, want);
+          assert.strictEqual(b.pins.size, 0, 'a pin was kept');
+        } finally {
+          await b.closeAll();
+        }
+      });
+    }
+    for (const mode of ['audit', 'enforce']) {
+      // (every answer outside the module's folders holds one file while the connect is made -- its pin, or the
+      // module's folder -- and each is let go of: by connectDone, or by closeAll where the worker never said)
+      it(`${mode}: each file held for a connect outside the module's folders is let go of, by connectDone or by closeAll`, async function() {
+        if (!LINUX) return this.skip();
+        const top = trees.mkdtemp('ch-sandbox-99-');
+        const out = path.join(top, 'outside');
+        fs.mkdirSync(out);
+        fs.writeFileSync(path.join(out, 'file'), '');
+        const open = () => fs.readdirSync('/proc/self/fd').length;
+        const {ns, b} = await brokerFor(top, mode, []);
+        const paths = [path.join(out, 'file'), path.join(out, 'none.sock'), path.join(out, 'file', 'x.sock'), path.join(out, 'a', 'b.sock'), out];
+        try {
+          const before = open();
+          for (let i = 0; i < 4; i++) {
+            for (const p of paths) {
+              const a = await ask(b, p);
+              assert.ok(typeof(a) === 'string' && /^outside:(\/proc\/self\/fd\/[0-9]+|(ENOENT|ENOTDIR)#[0-9]+)$/.test(a), `${p}: ${a}`);
+              assert.strictEqual(b.pins.size, 1, `one file held: ${a}`);
+              const held = a.includes('#') ? `/proc/self/fd/${a.slice(a.indexOf('#') + 1)}` : a.slice('outside:'.length);
+              assert.strictEqual(await b.handle('connectDone', [held]), true);
+            }
+          }
+          // (a check that throws on the main thread is a check not made, held as any other)
+          const t = new FsBroker({name: 'connect-outside', mode, namespace: ns, cwd: '/app', report: () => {},
+            schedule: async(fn) => fn(), deniedSockets: () => { throw new Error('no list'); }});
+          const thrown = await ask(t, paths[0]);
+          assert.ok(/^unchecked#[0-9]+$/.test(thrown), thrown);
+          assert.strictEqual(await t.handle('connectDone', [`/proc/self/fd/${thrown.slice('unchecked#'.length)}`]), true);
+          await t.closeAll();
+          assert.strictEqual(open(), before, 'every file held is let go of');
+          for (const p of paths) await ask(b, p);
+          assert.strictEqual(b.pins.size, paths.length);
+        } finally {
+          await b.closeAll();
+        }
+        assert.strictEqual(b.pins.size, 0);
+      });
+
+      // (the cap on files held, 16, reached -- by connects a module nests, each made while the one before it is
+      // still held -- every connect outside the module's folders gets one answer, with nothing held, whatever is or
+      // isn't at its path: by its path, judged as outside; while a Redis socket is denied, a check not made)
+      it(`${mode}: at the cap on files held, every connect outside the module's folders gets one answer, whatever is at its path`, async function() {
+        if (!LINUX) return this.skip();
+        const top = trees.mkdtemp('ch-sandbox-99-');
+        const out = path.join(top, 'outside');
+        fs.mkdirSync(out);
+        fs.writeFileSync(path.join(out, 'file'), '');
+        const targets = {'a file': path.join(out, 'file'), 'a folder': out, 'nothing': path.join(out, 'none.sock'),
+          'nothing, in no folder': path.join(out, 'a', 'b.sock'), 'through a file': path.join(out, 'file', 'x.sock')};
+        for (const [denied, want] of [[[], 'outside:false'], [[path.join(top, 'r.sock')], 'unchecked']]) {
+          const {b} = await brokerFor(top, mode, denied);
+          try {
+            for (let i = 0; i < 16; i++) await ask(b, i % 2 === 0 ? targets['a file'] : targets.nothing);
+            assert.strictEqual(b.pins.size, 16);
+            const got = {};
+            for (const [what, p] of Object.entries(targets)) got[what] = await ask(b, p);
+            for (const what of Object.keys(targets)) assert.strictEqual(got[what], want, `${what}: ${JSON.stringify(got)}`);
+            assert.strictEqual(b.pins.size, 16, 'nothing more held');
+          } finally {
+            await b.closeAll();
+          }
+        }
+      });
+
+      // (a root the walk reaches that can't be looked at counts as out of place; each root is looked at once for
+      // a check, however often the path passes it)
+      it(`${mode}: a folder that can't be looked at counts as moved; each is looked at once for a check`, async function() {
+        if (process.platform === 'win32') return this.skip();
+        const top = trees.mkdtemp('ch-sandbox-99-');
+        const decl = path.join(top, 'declared');
+        fs.mkdirSync(decl);
+        fs.writeFileSync(path.join(decl, 'file'), '');
+        const {dirs, b} = await brokerFor(top, mode, [], [{path: decl, access: 'rw'}]);
+        try {
+          fs.mkdirSync(path.join(dirs.data, 'sub'));
+          fs.writeFileSync(path.join(dirs.data, 'file'), '');
+          const looked = [];
+          b.rootOut = async(r) => {
+            looked.push(r.host);
+            if (r.host === decl) throw new Error('no look');
+            return false;
+          };
+          assert.strictEqual(await shape(b, path.join(decl, 'file')), LINUX ? 'outside:pin' : 'outside:false');
+          assert.deepStrictEqual(looked, [decl]);
+          looked.length = 0;
+          assert.strictEqual(await shape(b, `${dirs.data}/sub/../sub/../sub/../file`), LINUX ? 'pin' : false);
+          assert.deepStrictEqual(looked, [dirs.data], 'the data folder, looked at once');
+        } finally {
+          await b.closeAll();
+        }
+      });
+    }
     // Under --hardened the main thread runs under Node's permission model, granted only the module folders (the
     // hardened launch's own flags): what it can't look at is a check not made, so a path outside the grants, a link in
     // the module's data folder to a file outside them, and a folder the module declares all answer alike: with Redis
@@ -267,7 +395,12 @@ describe('sandbox 99: a Unix connect outside the module\'s folders answers one c
           const {createNamespace} = require(${JSON.stringify(path.join(LIB, 'fs-broker', 'namespace'))});
           const {FsBroker} = require(${JSON.stringify(path.join(LIB, 'fs-broker', 'broker'))});
           (async() => {
-            const ask = (b, p) => b.handle('connectTarget', [p]).then((v) => v, (e) => 'throws ' + (e && e.code));
+            // (a file held for the connect, its number after '#', let go of as the worker does)
+            const ask = (b, p) => b.handle('connectTarget', [p]).then(async(v) => {
+              if (typeof(v) !== 'string' || !v.includes('#')) return v;
+              await b.handle('connectDone', ['/proc/self/fd/' + v.slice(v.indexOf('#') + 1)]);
+              return v.slice(0, v.indexOf('#'));
+            }, (e) => 'throws ' + (e && e.code));
             const n = createNamespace({moduleRoot: ${JSON.stringify(ns.app)}, dataDir: ${JSON.stringify(ns.data)}, tmpDir: ${JSON.stringify(ns.tmp)}, declared: [], protectedPaths: []});
             await n.prepare();
             const b = new FsBroker({name: 'probe', mode: ${JSON.stringify(mode)}, namespace: n, cwd: '/app', report: () => {}, schedule: async(fn) => fn(), deniedSockets: () => []});
@@ -506,6 +639,192 @@ describe('sandbox 99: a Unix connect outside the module\'s folders answers one c
       out.asked = asked;
       out.outside = reports.filter((l) => l.startsWith('connect-outside ')).length;
       return out;`);
+    // (the main thread's answers as the broker gives them: a file pinned where there is one, else the module's
+    // folder held, its number after '#'; each let go of by connectDone. Every refusal's socket gets the same
+    // number, and its error comes at the same turn against what was queued before and after it, whatever is or
+    // isn't at the path, a path too long for a socket's too; under audit each keeps the kernel's own answer)
+    it(`${mode}: every refusal gets the same socket number and completes at the same turn, whatever is at the path, a long one too`, async function() {
+      if (!LINUX) return this.skip();
+      const top = trees.mkdtemp('ch-sandbox-99-');
+      const file = path.join(top, 'file');
+      fs.writeFileSync(file, '');
+      fs.mkdirSync(path.join(top, 'folder'));
+      const quiet = path.join(top, 'quiet.sock');
+      const listening = path.join(top, 'listening.sock');
+      const servers = [];
+      try {
+        servers.push(await listenOn(listening));
+        // (a socket with no one listening on it: its process killed while it listened, its file left)
+        require('child_process').spawnSync(process.execPath, ['-e',
+          `require('net').createServer().listen(${JSON.stringify(quiet)}, () => process.kill(process.pid, 'SIGKILL'))`], {timeout: 20000});
+        assert.ok(fs.lstatSync(quiet).isSocket(), 'the socket file is left');
+        const long = path.join(top, 'x'.repeat(120));
+        const targets = {
+          'nothing': path.join(top, 'none.sock'), 'nothing, in no folder': path.join(top, 'a', 'b.sock'),
+          'through a file': path.join(file, 'x.sock'), 'a file': file, 'a folder': path.join(top, 'folder'),
+          'a socket no one listens on': quiet, 'a check not made': path.join(top, 'UNCHECKED'),
+          'a long path, nothing there': long, 'a long path, a check not made': `${long}-BYPATH`
+        };
+        const r = inWorker(`
+          const net = require('net');
+          const fs = require('fs');
+          const O_PATH = 0o10000000;
+          const at = () => fs.readdirSync('/proc/self/fd').length;
+          const hold = () => '#' + fs.openSync(process.cwd(), O_PATH);
+          const answer = (p) => {
+            if (p.endsWith('UNCHECKED')) return 'unchecked' + hold();
+            if (p.endsWith('-BYPATH')) return 'outside:false' + hold();
+            let fd;
+            try { fd = fs.openSync(p, O_PATH); } catch (e) { return 'outside:' + e.code + hold(); }
+            return 'outside:/proc/self/fd/' + fd;
+          };
+          require(${JSON.stringify(LOCKDOWN)}).install({moduleName: 'lockdown-probe', moduleRoot: process.cwd(), mode: ${JSON.stringify(mode)},
+            denied: {endpoints: [], socketPaths: []}}, () => {},
+            {connectTarget: answer, connectDone: (pin) => { fs.closeSync(Number(pin.slice('/proc/self/fd/'.length))); }});
+          const probe = (p) => new Promise((resolve) => {
+            const order = [];
+            setImmediate(() => order.push('before'));
+            let s;
+            try { s = net.connect(p); } catch (e) { return resolve({threw: String(e.code || e.message)}); }
+            const fd = s._handle == null ? null : s._handle.fd;
+            process.nextTick(() => order.push('tick'));
+            Promise.resolve().then(() => order.push('promise'));
+            setImmediate(() => order.push('after'));
+            s.on('connect', () => { s.destroy(); resolve({connected: true}); });
+            s.on('error', (e) => {
+              order.push(e.code);
+              setImmediate(() => resolve({fd, order: order.join(' ')}));
+            });
+          });
+          // (a worker's first connect orders its tick and promise apart from every later one, whatever its path:
+          // one first, not compared)
+          await probe(${JSON.stringify(path.join(top, 'first.sock'))});
+          const before = at();
+          const out = {};
+          for (const [what, p] of Object.entries(${JSON.stringify(targets)})) out[what] = await probe(p);
+          out.listening = await probe(${JSON.stringify(listening)});
+          out.held = at() - before;
+          return out;`);
+        const all = JSON.stringify(r);
+        assert.strictEqual(r.thrown, undefined, all);
+        assert.strictEqual(r.held, 0, `every file held for a connect is let go of: ${all}`);
+        assert.strictEqual(r.listening.connected, true, all);
+        const refused = Object.keys(targets);
+        if (mode === 'enforce') {
+          const first = r[refused[0]];
+          assert.ok(typeof(first.fd) === 'number' && first.fd >= 0, all);
+          assert.strictEqual(first.order, 'promise tick EACCES before after', all);
+          for (const what of refused) assert.deepStrictEqual(r[what], first, `${what}: ${all}`);
+        } else {
+          const kernel = {'nothing': 'ENOENT', 'nothing, in no folder': 'ENOENT', 'through a file': 'ENOTDIR', 'a file': 'ECONNREFUSED',
+            'a folder': 'ECONNREFUSED', 'a socket no one listens on': 'ECONNREFUSED', 'a check not made': 'EACCES',
+            'a long path, nothing there': 'ENOENT'};
+          for (const what of Object.keys(kernel)) assert.ok(r[what].order.includes(kernel[what]), `${what}: ${all}`);
+        }
+      } finally {
+        await closeAll(servers);
+      }
+    });
+
+    // (async hooks, the active requests list and the resource a callback runs in, as module code reads them: no
+    // connect request, the connect through or refused)
+    it(`${mode}: a Unix socket connect puts no request in async hooks or the active requests list`, async function() {
+      if (process.platform === 'win32') return this.skip();
+      const top = trees.mkdtemp('ch-sandbox-99-');
+      const listening = path.join(top, 'listening.sock');
+      const servers = [];
+      try {
+        servers.push(await listenOn(listening));
+        const r = inWorker(`
+          const net = require('net');
+          const asyncHooks = require('async_hooks');
+          const {PipeConnectWrap} = process.binding('pipe_wrap');
+          require(${JSON.stringify(LOCKDOWN)}).install({moduleName: 'lockdown-probe', moduleRoot: process.cwd(), mode: ${JSON.stringify(mode)},
+            denied: {endpoints: [], socketPaths: []}}, () => {},
+            {connectTarget: (p) => (p.endsWith('listening.sock') ? false : 'outside:ENOENT'), connectDone: () => {}});
+          const seen = [];
+          asyncHooks.createHook({init(id, type, trigger, resource) { if (resource instanceof PipeConnectWrap) seen.push(type); }}).enable();
+          const out = {active: [], inCallback: []};
+          const probe = (p) => new Promise((resolve) => {
+            const s = net.connect(p);
+            out.active.push(process._getActiveRequests().filter((x) => x instanceof PipeConnectWrap).length);
+            const end = (what) => { out.inCallback.push(asyncHooks.executionAsyncResource() instanceof PipeConnectWrap); s.destroy(); resolve(what); };
+            s.on('connect', () => end('connected'));
+            s.on('error', (e) => end(e.code));
+          });
+          out.own = await probe(${JSON.stringify(listening)});
+          out.refused = await probe(${JSON.stringify(path.join(top, 'none.sock'))});
+          out.seen = seen;
+          return out;`);
+        const all = JSON.stringify(r);
+        assert.strictEqual(r.thrown, undefined, all);
+        assert.strictEqual(r.own, 'connected', all);
+        assert.deepStrictEqual(r.seen, [], all);
+        assert.deepStrictEqual(r.active, [0, 0], all);
+        assert.deepStrictEqual(r.inCallback, [false, false], all);
+      } finally {
+        await closeAll(servers);
+      }
+    });
+
+    // (where neither the binding nor net's own connect gives the Pipe handle's connect request at load: enforce
+    // doesn't start, and audit reports it and connects as the module asks, a refusal still refused)
+    it(`${mode}: where the Pipe connect can't be guarded at load, enforce doesn't start and audit still connects`, async function() {
+      if (process.platform === 'win32') return this.skip();
+      const top = trees.mkdtemp('ch-sandbox-99-');
+      const file = path.join(top, 'file');
+      fs.writeFileSync(file, '');
+      const listening = path.join(top, 'listening.sock');
+      const servers = [];
+      try {
+        servers.push(await listenOn(listening));
+        const r = inWorker(`
+          const net = require('net');
+          process.binding = () => { throw new Error('refused here'); };
+          const proto = net.Socket.prototype;
+          const was = proto.connect;
+          // (only the connect the lockdown makes to '/' at load to take the request; the handles are still taken)
+          proto.connect = function(...args) { return args[0] === '/' ? this : Reflect.apply(was, this, args); };
+          const lockdown = require(${JSON.stringify(LOCKDOWN)});
+          proto.connect = was;
+          const reports = [];
+          const out = {};
+          try {
+            lockdown.install({moduleName: 'lockdown-probe', moduleRoot: process.cwd(), mode: ${JSON.stringify(mode)},
+              denied: {endpoints: [], socketPaths: []}}, (rule, target) => reports.push(rule + ' ' + target),
+              {connectTarget: (p) => (p === ${JSON.stringify(listening)} ? false : 'outside:garbage'), connectDone: () => {}});
+            out.started = true;
+          } catch (e) {
+            out.started = false;
+            out.why = String(e && e.message);
+            return out;
+          }
+          const connect = (p) => new Promise((resolve) => {
+            let s;
+            try { s = net.connect(p); } catch (e) { return resolve('threw ' + (e.code || e.message)); }
+            s.on('error', (e) => resolve('refused ' + e.code));
+            s.on('connect', () => { s.destroy(); resolve('connected'); });
+          });
+          out.own = await connect(${JSON.stringify(listening)});
+          out.refused = await connect(${JSON.stringify(file)});
+          out.unguarded = reports.filter((l) => l.startsWith('unguarded ') && l.includes("the Pipe handle's connect request")).length;
+          return out;`);
+        const all = JSON.stringify(r);
+        assert.strictEqual(r.thrown, undefined, all);
+        if (mode === 'enforce') {
+          assert.strictEqual(r.started, false, all);
+          assert.ok(r.why.includes('the Pipe handle\'s connect request'), all);
+        } else {
+          assert.strictEqual(r.started, true, all);
+          assert.strictEqual(r.unguarded, 1, all);
+          assert.strictEqual(r.own, 'connected', all);
+          assert.strictEqual(r.refused, 'refused EACCES', all);
+        }
+      } finally {
+        await closeAll(servers);
+      }
+    });
+
     // (kernel: under audit, the code each target answers, where it is known)
     const held = (r, targets, kernel) => {
       const all = JSON.stringify(r);

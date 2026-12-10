@@ -1398,7 +1398,11 @@ describe('fs-broker 39: a failed resolution tells nothing of what is outside', f
           return fh;
         };
         const got = await s.broker.handle('connectTarget', [sock]).then((v) => v, (err) => err);
-        assert.strictEqual(got, 'unchecked');
+        // (a check not made holds one file while the connect is made, the
+        // module's app folder, as any answer outside the module's folders
+        // does: let go of here, as the worker does)
+        assert.ok(typeof(got) === 'string' && /^unchecked#[0-9]+$/.test(got), String(got));
+        await s.broker.handle('connectDone', [`/proc/self/fd/${got.slice('unchecked#'.length)}`]);
         // (the look that failed is the one answered: it ran, once, and left
         // no pin)
         assert.strictEqual(looked, 1);
