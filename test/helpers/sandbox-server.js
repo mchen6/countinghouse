@@ -88,6 +88,33 @@ function stopOn(port, {say = false} = {}) {
 // opts.root: a countinghouse installed somewhere else (default: this repo).
 // opts.nodeArgs: node's own flags before framework.js (bin/countinghouse
 // runs it with --expose-gc: the direct-peer-channels files, #234)
+// A child that has exited, with its output read: 'close' (its stdio
+// drained) or, when a process that inherited its pipes holds them past the
+// exit (a relaunch, a grandchild), the exit and DRAIN_MS more. child.exitedBy
+// says which: 'close' or 'exit' (the drain wait ran out, said on stderr: its
+// output may be cut). done(code) once; onExit() at the exit itself, for a
+// caller's own bound on the run, which the drain wait must not outlast.
+const DRAIN_MS = 2000;
+function exitedAndDrained(child, done, onExit, drainMs = DRAIN_MS) {
+  let finished = false;
+  let timer = null;
+  const finish = (by, code) => {
+    if (finished) return;
+    finished = true;
+    if (timer != null) clearTimeout(timer);
+    child.exitedBy = by;
+    done(code);
+  };
+  child.once('close', (code) => finish('close', code));
+  child.once('exit', (code) => {
+    if (typeof(onExit) === 'function') onExit(code);
+    timer = setTimeout(() => {
+      if (!finished) process.stderr.write(`sandbox-server: pid ${child.pid} exited, and its pipes were still held ${drainMs} ms later: its output may be cut\n`);
+      finish('exit', code);
+    }, drainMs);
+  });
+}
+
 async function startServer(port, args, opts) {
   opts = opts || {};
   const root = opts.root || ROOT;
@@ -116,7 +143,7 @@ async function startServer(port, args, opts) {
         stopServer(server);
         reject(new Error(`server did not exit; last output: ${server.output.slice(-2000)}`));
       }, opts.exitWithinMs != null ? opts.exitWithinMs : 20000);
-      server.on('exit', (code) => { clearTimeout(timer); server.exitCode = code; resolve(server); });
+      exitedAndDrained(server, (code) => { server.exitCode = code; resolve(server); }, () => clearTimeout(timer));
       return;
     }
     server.on('exit', (code) => { server.exitCode = code; });
@@ -225,4 +252,4 @@ function waitFor(predicate, timeoutMs, label, describe) {
   });
 }
 
-module.exports = {ROOT, startServer, stopServer, stopOn, stopAll, track, shutdownThenStop, mcpCall, post, waitFor, redisArgsFor};
+module.exports = {ROOT, exitedAndDrained, startServer, stopServer, stopOn, stopAll, track, shutdownThenStop, mcpCall, post, waitFor, redisArgsFor};

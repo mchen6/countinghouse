@@ -49,17 +49,17 @@ for (const mode of ['enforce', 'audit']) {
 
     it('module code finds neither Node\'s own stdio streams nor a port, by any route the review named', async () => {
       assert.deepStrictEqual((await call('routes')).found, []);
-      await settle(300);
       // _rawDebug went through the module's stderr: named, its escape gone
-      assert.ok(lines().some((l) => l === 'stdout-flood: stdout-flood raw [31mdebug[0m'), server.output.slice(-2000));
+      // (its stdout and the answer have no order: the log is waited for, with a bound)
+      await waitFor(() => lines().some((l) => l === 'stdout-flood: stdout-flood raw [31mdebug[0m'), 10000, 'the raw debug line', () => server.output.slice(-2000));
     });
 
     it('each line is named, cut at 8 KiB and stripped of control characters; \\t is kept', async () => {
       await call('say');
-      await settle(300);
-      assert.ok(lines().includes('stdout-flood: stdout-flood says [31mred[0m on stdout'), server.output.slice(-2000));
-      assert.ok(lines().includes('stdout-flood: stdout-flood says ]0;title on stderr'));
-      const long = lines().find((l) => l.startsWith('stdout-flood: LLLL'));
+      // (its stdout and the answer have no order: the log is waited for, with a bound)
+      await waitFor(() => lines().includes('stdout-flood: stdout-flood says [31mred[0m on stdout'), 10000, 'the stdout line', () => server.output.slice(-2000));
+      await waitFor(() => lines().includes('stdout-flood: stdout-flood says ]0;title on stderr'), 10000, 'the stderr line', () => server.output.slice(-2000));
+      const long = await waitFor(() => lines().find((l) => l.startsWith('stdout-flood: LLLL')), 10000, 'the long line', () => server.output.slice(-2000));
       assert.ok(long != null && long.endsWith('…') && Buffer.byteLength(long) <= 8 * 1024 + 'stdout-flood: '.length, String(long && long.length));
       assert.ok(!/\x1b|\x07/.test(server.output), 'no escape reached the log');
     });
@@ -78,8 +78,12 @@ for (const mode of ['enforce', 'audit']) {
       // says it at the end of the minute, or when the worker ends
       await settle(1000);
       assert.strictEqual((await post(PORT, KEY, '/unload-module', {name: 'stdout-flood'})).status, 200);
+      // (its stdout and the answer have no order: the line is waited for, with
+      // a bound; then a second one would come within the next second)
+      const dropLines = () => lines().filter((l) => /^stdout-flood: \d+ bytes of stdout dropped$/.test(l));
+      await waitFor(() => dropLines().length >= 1, 10000, 'the dropped line', () => server.output.slice(-2000));
       await settle(1000);
-      const drops = lines().filter((l) => /^stdout-flood: \d+ bytes of stdout dropped$/.test(l));
+      const drops = dropLines();
       assert.strictEqual(drops.length, 1, drops.join('\n'));
       // counted as written: each dropped line at its 8 KiB cut, prefix and newline
       assert.ok(Number(drops[0].match(/(\d+) bytes/)[1]) > 1000000, drops[0]);
@@ -118,12 +122,16 @@ describe('sandbox 50: the worker\'s own log, bounded in every mode (--moduleSand
   it('records past 1 MiB a minute are dropped and counted in one line; each is named by the main thread', async () => {
     const r = toolOutput(await mcpCall(PORT, KEY, 'stdout_flood_outservice_logflood', {n: 400}));
     assert.strictEqual(r.reached, true);
+    // (its stdout and the answer have no order: past 100 is waited for, with
+    // a bound; then the rest come within the next 500 ms)
+    const logRecords = () => server.output.split('\n').filter((l) => l.includes('stdout-flood log '));
+    await waitFor(() => logRecords().length > 100, 10000, 'past 100 records', () => `${logRecords().length} records`);
     await settle(500);
-    const records = server.output.split('\n').filter((l) => l.includes('stdout-flood log '));
+    const records = logRecords();
     assert.ok(records.length > 100 && records.length < 400, `${records.length} records written`);
     assert.ok(records.every((l) => JSON.parse(l).module === 'stdout-flood'), records[0]);
     assert.strictEqual((await post(PORT, KEY, '/unload-module', {name: 'stdout-flood'})).status, 200);
-    await settle(1000);
-    assert.match(server.output, /stdout-flood: \d+ log records \(\d+ bytes\) dropped/);
+    // (its stdout and the answer have no order: the log is waited for, with a bound)
+    await waitFor(() => /stdout-flood: \d+ log records \(\d+ bytes\) dropped/.test(server.output), 10000, 'the dropped line', () => server.output.slice(-2000));
   });
 });
