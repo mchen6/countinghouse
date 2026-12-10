@@ -206,8 +206,11 @@ Notes:
   route out.
 - Each module's `data` and `tmp` under `--moduleDataPath` are made 0700 at
   every start of the module, group and setgid bits included: they are the
-  module's private directories by design. A backup that needs them runs as
-  the runtime's user, or backs up `--moduleDataPath` as a whole.
+  module's private directories by design. On Windows the mode has no effect:
+  the folders get the access Windows gives new folders there. Keep
+  `--moduleDataPath` in a folder only the runtime's user can reach, such as
+  one under that user's profile, where the default is. A backup that needs
+  them runs as the runtime's user, or backs up `--moduleDataPath` as a whole.
 - A module's `data` and `tmp` never overlap module code. One inside (or
   holding) its own directory, a `--loadModule` directory, any module the
   runtime has loaded, or a `--modulePath` folder refuses the spawn under
