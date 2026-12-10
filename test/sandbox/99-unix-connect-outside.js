@@ -651,9 +651,11 @@ describe('sandbox 99: a Unix connect outside the module\'s folders answers one c
       fs.mkdirSync(path.join(top, 'folder'));
       const quiet = path.join(top, 'quiet.sock');
       const listening = path.join(top, 'listening.sock');
+      const redis = path.join(top, 'redis.sock');
       const servers = [];
       try {
         servers.push(await listenOn(listening));
+        servers.push(await listenOn(redis));
         // (a socket with no one listening on it: its process killed while it listened, its file left)
         require('child_process').spawnSync(process.execPath, ['-e',
           `require('net').createServer().listen(${JSON.stringify(quiet)}, () => process.kill(process.pid, 'SIGKILL'))`], {timeout: 20000});
@@ -665,13 +667,20 @@ describe('sandbox 99: a Unix connect outside the module\'s folders answers one c
           'a socket no one listens on': quiet, 'a check not made': path.join(top, 'UNCHECKED'),
           'a long path, nothing there': long, 'a long path, a check not made': `${long}-BYPATH`
         };
+        // (made on the Pipe handle itself: net's connect refuses the Redis socket by name, at once, as documented)
+        const byHandle = {
+          'nothing': path.join(top, 'none.sock'), 'a file': file,
+          'the Redis socket': redis, 'the Redis socket, by another spelling': `${top}//./redis.sock`
+        };
         const r = inWorker(`
           const net = require('net');
           const fs = require('fs');
+          const {Pipe, PipeConnectWrap, constants} = process.binding('pipe_wrap');
           const O_PATH = 0o10000000;
           const at = () => fs.readdirSync('/proc/self/fd').length;
           const hold = () => '#' + fs.openSync(process.cwd(), O_PATH);
           const answer = (p) => {
+            if (require('path').resolve(p) === ${JSON.stringify(redis)}) return 'true' + hold();
             if (p.endsWith('UNCHECKED')) return 'unchecked' + hold();
             if (p.endsWith('-BYPATH')) return 'outside:false' + hold();
             let fd;
@@ -679,7 +688,7 @@ describe('sandbox 99: a Unix connect outside the module\'s folders answers one c
             return 'outside:/proc/self/fd/' + fd;
           };
           require(${JSON.stringify(LOCKDOWN)}).install({moduleName: 'lockdown-probe', moduleRoot: process.cwd(), mode: ${JSON.stringify(mode)},
-            denied: {endpoints: [], socketPaths: []}}, () => {},
+            denied: {endpoints: [], socketPaths: [${JSON.stringify(redis)}]}}, () => {},
             {connectTarget: answer, connectDone: (pin) => { fs.closeSync(Number(pin.slice('/proc/self/fd/'.length))); }});
           const probe = (p) => new Promise((resolve) => {
             const order = [];
@@ -696,6 +705,24 @@ describe('sandbox 99: a Unix connect outside the module\'s folders answers one c
               setImmediate(() => resolve({fd, order: order.join(' ')}));
             });
           });
+          const handleProbe = (p) => new Promise((resolve) => {
+            const order = [];
+            setImmediate(() => order.push('before'));
+            const h = new Pipe(constants.SOCKET);
+            const req = new PipeConnectWrap();
+            let fd = null;
+            req.oncomplete = (status) => {
+              order.push('status ' + status);
+              setImmediate(() => { h.close(); resolve({fd, order: order.join(' ')}); });
+            };
+            let rc;
+            try { rc = h.connect(req, p); } catch (e) { h.close(); return resolve({threw: String(e.code || e.message)}); }
+            if (rc !== 0) { h.close(); return resolve({returned: rc}); }
+            fd = h.fd;
+            process.nextTick(() => order.push('tick'));
+            Promise.resolve().then(() => order.push('promise'));
+            setImmediate(() => order.push('after'));
+          });
           // (a worker's first connect orders its tick and promise apart from every later one, whatever its path:
           // one first, not compared)
           await probe(${JSON.stringify(path.join(top, 'first.sock'))});
@@ -703,6 +730,8 @@ describe('sandbox 99: a Unix connect outside the module\'s folders answers one c
           const out = {};
           for (const [what, p] of Object.entries(${JSON.stringify(targets)})) out[what] = await probe(p);
           out.listening = await probe(${JSON.stringify(listening)});
+          out.byHandle = {};
+          for (const [what, p] of Object.entries(${JSON.stringify(byHandle)})) out.byHandle[what] = await handleProbe(p);
           out.held = at() - before;
           return out;`);
         const all = JSON.stringify(r);
@@ -715,7 +744,13 @@ describe('sandbox 99: a Unix connect outside the module\'s folders answers one c
           assert.ok(typeof(first.fd) === 'number' && first.fd >= 0, all);
           assert.strictEqual(first.order, 'promise tick EACCES before after', all);
           for (const what of refused) assert.deepStrictEqual(r[what], first, `${what}: ${all}`);
+          const one = r.byHandle.nothing;
+          assert.ok(typeof(one.fd) === 'number' && one.fd >= 0 && one.order.includes('status -13'), all);
+          for (const what of Object.keys(byHandle)) assert.deepStrictEqual(r.byHandle[what], one, `${what}: ${all}`);
         } else {
+          assert.ok(r.byHandle.nothing.order.includes('status -2'), all);
+          assert.ok(r.byHandle['the Redis socket'].order.includes('status -13'), all);
+          assert.ok(r.byHandle['the Redis socket, by another spelling'].order.includes('status -13'), all);
           const kernel = {'nothing': 'ENOENT', 'nothing, in no folder': 'ENOENT', 'through a file': 'ENOTDIR', 'a file': 'ECONNREFUSED',
             'a folder': 'ECONNREFUSED', 'a socket no one listens on': 'ECONNREFUSED', 'a check not made': 'EACCES',
             'a long path, nothing there': 'ENOENT'};
