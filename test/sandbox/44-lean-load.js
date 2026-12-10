@@ -53,13 +53,13 @@ describe('sandbox 44: the lean worker loads a module and answers (lean worker st
     assert.strictEqual(thrown.errCode, 'DEVICE_INVOKE_EXCEPTION', JSON.stringify(thrown));
   });
 
-  it('a handler file that throws while it is required: LOAD_MODULE_FAIL naming the file, and its error', async () => {
+  it('a handler file that throws while it is required: LOAD_MODULE_FAIL naming the file and its error\'s kind, not its message', async () => {
     w = start();
     await w.send('set-options', {options: {}, sandbox: null});
     const r = await w.send('load-module', {path: path.join(FIXTURES, 'lean-load-throws'), name: 'lean-load-throws', version: '1.0.0', deviceConfig: null});
     assert.strictEqual(r.errCode, 'LOAD_MODULE_FAIL', JSON.stringify(r));
-    assert.match(r.errMsg, /handlers\/pingService\/ping\.js/);
-    assert.match(r.errMsg, /boom at load/);
+    assert.ok(r.errMsg.endsWith('handlers/pingService/ping.js: its load stopped (Error)'), r.errMsg);
+    assert.ok(!r.errMsg.includes('boom at load'), r.errMsg);
   });
 
   it('a worker runs one module: a second load-module is refused', async () => {

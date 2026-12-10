@@ -22,10 +22,35 @@ describe('sandbox 48: a lean worker\'s handlers are under the lockdown (enforce)
   this.timeout(120000);
   let server = null;
   let base = null;
+  // two copies of lean-lockdown-load whose handler file stops its load:
+  // [name, the file's head, the load as main names it]; loaded at the start
+  // too, where the start's list logs each failure
+  const ODD = 'String.fromCharCode(10) + String.fromCharCode(0x202e) + \'Z\'.repeat(600)';
+  const STOPPED = [
+    ['lean-load-text', `throw new TypeError('sb48-own-text' + ${ODD});`, 'handlers/loadService/ping.js: its load stopped (TypeError)'],
+    ['lean-load-code', `RegExp.prototype.test = function() { return true; };\nthrow {code: 'sb48-own-text' + ${ODD}};`, 'handlers/loadService/ping.js: its load stopped (no error code)'],
+    ['lean-load-none', 'throw null;', 'handlers/loadService/ping.js: its load stopped (no error code)'],
+    ['lean-load-coded', 'throw Object.assign(new Error(\'sb48-own-text\'), {code: \'EACCES\'});', 'handlers/loadService/ping.js: its load stopped (EACCES)']];
+  const stoppedModule = (name, head) => {
+    const dir = path.join(base, name);
+    fs.cpSync(path.join(ROOT, 'test', 'fixtures', 'lean-lockdown-load'), dir, {recursive: true});
+    const pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'));
+    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify(Object.assign(pkg, {name})));
+    fs.writeFileSync(path.join(dir, 'handlers', 'loadService', 'ping.js'), `${head}\nmodule.exports = async () => ({output: {}});\n`);
+    return dir;
+  };
+  // a copy whose handler files don't match its api.json (one more file)
+  const MISMATCHED = 'lean-load-mismatch';
+  const HINT = 'handler map (from handlers/ directory) does not match api.json; `countinghouse-validate`, run on the module\'s folder, lists the handler files that don\'t match';
   before(async () => {
     base = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-lean-46-'));
+    const atStart = [];
+    for (const [name, head] of STOPPED) atStart.push('--loadModule', stoppedModule(name, head));
+    const mismatched = stoppedModule(MISMATCHED, '');
+    fs.writeFileSync(path.join(mismatched, 'handlers', 'loadService', 'extra.js'), 'module.exports = async () => ({output: {}});\n');
+    atStart.push('--loadModule', mismatched);
     server = await startServer(PORT, ['--debug', '--debugKey', KEY, '--workerThread', '--moduleSandbox', 'enforce',
-      '--moduleDataPath', path.join(base, 'store')]);
+      '--moduleDataPath', path.join(base, 'store'), ...atStart]);
     const loaded = await post(PORT, KEY, '/load-module', {path: path.join(ROOT, 'test', 'fixtures', PROBE), name: PROBE});
     assert.strictEqual(loaded.status, 200, JSON.stringify(loaded.body));
     const attach = await post(PORT, KEY, '/load-module', {path: path.join(ROOT, 'test', 'fixtures', 'lean-attach-probe'), name: 'lean-attach-probe'});
@@ -97,12 +122,40 @@ describe('sandbox 48: a lean worker\'s handlers are under the lockdown (enforce)
     assert.strictEqual(out.facadeInCache, false, JSON.stringify(out));
   });
 
-  it('a handler file that requires a refused built-in while it loads: the load fails, naming the file', async () => {
+  it('a handler file that requires a refused built-in while it loads: the load fails, naming the file and the error\'s code', async () => {
     const r = await post(PORT, KEY, '/load-module', {path: path.join(ROOT, 'test', 'fixtures', 'lean-lockdown-load'), name: 'lean-lockdown-load'});
     assert.notStrictEqual(r.status, 200, JSON.stringify(r.body));
     assert.strictEqual(r.body.code, 'LOAD_MODULE_FAIL', JSON.stringify(r.body));
-    assert.match(r.body.message, /handlers\/loadService\/ping\.js/);
-    assert.match(r.body.message, /worker_threads/);
+    assert.match(r.body.message, /^Module load failed: lean-lockdown-load handlers\/loadService\/ping\.js: its load stopped \([A-Za-z0-9_]{1,40}\)$/);
+  });
+
+  // A worker's load error is named by its code, in the start's log and in
+  // the answer, under --debug too (that is --no-workerThread's alone), never
+  // by a handler file's own text.
+  it('a worker\'s load error is named by its code, in the log and the answer', async () => {
+    for (const [name, , line] of STOPPED) {
+      // (the start's list loads it as the server starts: its line is waited for, with a bound)
+      await waitFor(() => server.output.includes(`Module load failed: ${name} `), 10000, `${name}: logged`, () => server.output.slice(-2000));
+      // (main's own line; one tagged "module" is the module's worker's own log, which says what its code says)
+      const said = server.output.split('\n').filter((l) => l.includes(`Module load failed: ${name} `) && !l.includes('"module":'));
+      assert.ok(said.length === 1 && said[0].includes(`"Module load failed: ${name} ${line}"`), said.join('\n'));
+      const r = await post(PORT, KEY, '/load-module', {path: path.join(base, name), name});
+      assert.strictEqual(r.body.code, 'LOAD_MODULE_FAIL', JSON.stringify(r.body));
+      assert.strictEqual(r.body.message, `Module load failed: ${name} ${line}`);
+    }
+    const mains = server.output.split('\n').filter((l) => !l.includes('"module":'));
+    assert.ok(!mains.some((l) => l.includes('sb48-own-text')), mains.slice(-20).join('\n'));
+    assert.ok(!server.output.includes('its load\'s error said'), server.output.slice(-3000));
+  });
+
+  it('a worker\'s handler-mismatch refusal keeps its code, and points to countinghouse-validate', async () => {
+    const line = `Handler map does not match api.json: ${MISMATCHED} ${HINT}`;
+    await waitFor(() => server.output.includes(`api.json: ${MISMATCHED} handler map`), 10000, `${MISMATCHED}: logged`, () => server.output.slice(-2000));
+    const said = server.output.split('\n').filter((l) => l.includes(`api.json: ${MISMATCHED} handler map`) && !l.includes('"module":'));
+    assert.ok(said.length === 1 && said[0].includes(JSON.stringify(line)), said.join('\n'));
+    const r = await post(PORT, KEY, '/load-module', {path: path.join(base, MISMATCHED), name: MISMATCHED});
+    assert.strictEqual(r.body.code, 'MODULE_HANDLER_MISMATCH', JSON.stringify(r.body));
+    assert.strictEqual(r.body.message, line);
   });
 });
 
