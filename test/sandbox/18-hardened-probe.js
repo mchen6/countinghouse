@@ -109,9 +109,12 @@ describe('sandbox 18: --hardened grant probe', function() {
   // The same through a link: --modulePath a link to X, beside X_data. The
   // child works in X, its real path, so the start probes X too.
   it('the module folder\'s paths to probe: as given, and its real path when it differs', () => {
-    assert.deepStrictEqual(hardened.modulePathsWritable({modulePath: 'mods'}, '/srv', {'/srv/mods': '/srv/X'}), ['/srv/mods', '/srv/X']);
-    assert.deepStrictEqual(hardened.modulePathsWritable({modulePath: 'mods'}, '/srv', {'/srv/mods': '/srv/mods'}), ['/srv/mods']);
-    assert.deepStrictEqual(hardened.modulePathsWritable({modulePath: 'mods'}, '/srv', {}), ['/srv/mods']);
+    // (paths as this host resolves them: on Windows, on the current drive)
+    const srv = path.resolve('/srv');
+    const mods = path.join(srv, 'mods');
+    assert.deepStrictEqual(hardened.modulePathsWritable({modulePath: 'mods'}, srv, {[mods]: path.join(srv, 'X')}), [mods, path.join(srv, 'X')]);
+    assert.deepStrictEqual(hardened.modulePathsWritable({modulePath: 'mods'}, srv, {[mods]: mods}), [mods]);
+    assert.deepStrictEqual(hardened.modulePathsWritable({modulePath: 'mods'}, srv, {}), [mods]);
   });
 
   whenHardened(it)('--hardened: a module folder given through a link to X, beside X_data, exits 2 before relaunching', () => {
