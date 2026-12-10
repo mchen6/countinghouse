@@ -10,6 +10,7 @@ the auth config.
 
 ## Unreleased
 
+- Each time a module starts, and at a session's first call, the server warns about the module data folder, a module's own folder or its sessions folder when other users can write it or another user owns it, and about a folder above the module data folder that other users can write without the sticky bit. Under `--hardened` the folders above the module data folder are not checked. It changes no folder's mode or owner, and gives no such warning on Windows.
 - A module's worker sets its uncaught-error handling at boot, in every sandbox mode: its fatal-exception hook is locked, the runtime's own handler takes its uncaught errors.
 - Breaking for module authors: a module that requires `async-listener` (directly or through `continuation-local-storage`) at load does not load, and a later require of it throws: a module's worker locks its fatal-exception hook. Single-thread mode (`--no-workerThread`) is unchanged.
 - Breaking for module authors: a module's worker refuses Node's `domain` module in every sandbox mode: requiring or importing it throws an error that names it. A module's worker also locks `process.domain` to `null`, so code in strict mode that assigns it throws.
