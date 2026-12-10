@@ -522,5 +522,26 @@ describe('fs-broker 54: a declared folder is where it was found at start', funct
           {steps: ['ok', 'ok', 'EBUSY'], write: out, told: true, there: []});
       } finally { await t.done(); }
     });
+
+    // (in place, its answers name paths as the module does: never the host's)
+    it(`(${mode}) in place, a recursive mkdir answers with the first folder it made, as the module names it`, async function() {
+      const t = await setup(this, mode);
+      try {
+        const got = await t.broker.handle('mkdir', [`${t.declared}/a/b`, {recursive: true}]);
+        assert.deepStrictEqual({got, made: fs.existsSync(path.join(t.dirs.v1, 'work', 'a', 'b')), told: t.reports},
+          {got: `${t.declared}/a`, made: true, told: []});
+      } finally { await t.done(); }
+    });
+
+    it(`(${mode}) in place, a call's error names the path as the module gave it`, async function() {
+      const t = await setup(this, mode);
+      try {
+        const e = await t.broker.handle('readFile', [`${t.declared}/none`]).then(() => null, (err) => err);
+        // (on Windows the host's path, with its drive, is another text than the module's)
+        assert.deepStrictEqual({code: e && e.code, path: e && e.path, said: e != null && String(e.message).includes(`${t.declared}/none`),
+          host: WIN && e != null && String(e.message).includes(t.dirs.base)},
+        {code: 'ENOENT', path: `${t.declared}/none`, said: true, host: false});
+      } finally { await t.done(); }
+    });
   }
 });
