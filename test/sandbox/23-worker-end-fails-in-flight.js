@@ -113,9 +113,12 @@ describe('sandbox 23: work in flight when a worker ends fails at once, with why'
       const {r, ms} = await call;
       assert.strictEqual(toolErrorCode(r), 'MODULE_UNLOADED', JSON.stringify(r));
       assert.ok(ms < PROMPT_MS, `took ${ms} ms`);
+      // (its stdout and the answer have no order: the line is waited for, with
+      // a bound; then a second one would come within the next 500 ms)
+      const unloads = () => (server.output.slice(mark).match(/module: worker-end unloaded due to reason/g) || []).length;
+      await waitFor(() => unloads() >= 1, 10000, 'the unloaded line', () => server.output.slice(mark).slice(0, 2000));
       await sleep(500);
-      const since = server.output.slice(mark);
-      assert.strictEqual((since.match(/module: worker-end unloaded due to reason/g) || []).length, 1, since.slice(0, 2000));
+      assert.strictEqual(unloads(), 1, server.output.slice(mark).slice(0, 2000));
       const names = (await mcp(PORT, 'tools/list', {})).result.tools.map((t) => t.name);
       assert.ok(!names.some((n) => n.startsWith('worker_end_')), JSON.stringify(names));
     });

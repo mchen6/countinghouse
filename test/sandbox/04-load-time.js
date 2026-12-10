@@ -4,7 +4,7 @@ const assert = require('assert');
 const fs     = require('fs');
 const os     = require('os');
 const path   = require('path');
-const {ROOT, startServer, stopServer, mcpCall} = require('../helpers/sandbox-server');
+const {ROOT, startServer, stopServer, mcpCall, waitFor} = require('../helpers/sandbox-server');
 const {testPort} = require('../helpers/test-env');
 const {toolOutput, toolErrorCode} = require('../helpers/tool-result');
 
@@ -33,6 +33,9 @@ async function loaded(port, modulePath, name, server) {
 describe('sandbox 04: load-time decisions', function() {
   this.timeout(90000);
   let server = null;
+  // (a line the server logs as it answers: its stdout and the answer have
+  // no order, so a check of the log waits for it, with a bound)
+  const logged = (text) => waitFor(() => server.output.includes(text), 10000, `the log line ${text}`, () => server.output.slice(-2000));
   afterEach(() => { stopServer(server); server = null; });
 
   it('enforce refuses a module with native code, naming the problem', async () => {
@@ -40,14 +43,14 @@ describe('sandbox 04: load-time decisions', function() {
     const r = await load(testPort(9607), NATIVE, 'sandbox-native');
     assert.strictEqual(r.isError, true, JSON.stringify(r));
     assert.strictEqual(toolErrorCode(r), 'MODULE_SANDBOX_REFUSED');
-    assert.ok(server.output.includes('fake.node'), server.output.slice(-2000));
+    await logged('fake.node');
   });
 
   it('audit loads the same module and logs the problem', async () => {
     server = await startServer(testPort(9607), ['--debug', '--debugKey', KEY, '--authoringTools', '--workerThread', '--moduleSandbox', 'audit']);
     const r = await load(testPort(9607), NATIVE, 'sandbox-native');
     assert.strictEqual(r.structuredContent.loaded, true, JSON.stringify(r));
-    assert.ok(server.output.includes('module sandbox: sandbox-native would be refused under enforce'), server.output.slice(-2000));
+    await logged('module sandbox: sandbox-native would be refused under enforce');
   });
 
   it('a module with no countinghouse key loads with no refusal and no violation lines', async () => {
@@ -66,7 +69,7 @@ describe('sandbox 04: load-time decisions', function() {
       {env: {PROBE_FROM_SERVER: 's', PROBE_UNAPPROVED: 'u', PROBE_FROM_POLICY: 'server-loses'}});
     const r = await load(testPort(9607), PROBE, 'sandbox-probe');
     assert.strictEqual(r.structuredContent.loaded, true, JSON.stringify(r));
-    assert.ok(server.output.includes('module sandbox: sandbox-probe effective permissions'), server.output.slice(-2000));
+    await logged('module sandbox: sandbox-probe effective permissions');
     const env = await mcpCall(testPort(9607), KEY, 'sandbox_probe_probeservice_env', {});
     assert.deepStrictEqual(toolOutput(env).env, {PROBE_FROM_POLICY: 'p', PROBE_FROM_SERVER: 's'});
   });

@@ -17,7 +17,7 @@ const assert = require('assert');
 const fs     = require('fs');
 const os     = require('os');
 const path   = require('path');
-const {ROOT, startServer, stopServer, mcpCall, post, track, stopOn} = require('../helpers/sandbox-server');
+const {ROOT, exitedAndDrained, startServer, stopServer, mcpCall, post, track, stopOn, waitFor} = require('../helpers/sandbox-server');
 const {testPort} = require('../helpers/test-env');
 const {toolOutput} = require('../helpers/tool-result');
 const {whenHardened} = require('../helpers/hardened-node');
@@ -169,7 +169,8 @@ describe('sandbox 91: a config file the server reads is placed once, by its fold
       assert.strictEqual((await call('write', {path: path.join(w.rw, 'again.txt'), content: 'x'})).ok, false);
       assert.ok(!fs.existsSync(path.join(w.rw, 'again.txt')));
       // (and says so: what the rows above look for is there to be seen)
-      assert.ok(server.output.includes(UNAPPROVED), server.output.slice(-2000));
+      // (its stdout and the answer have no order: the log is waited for, with a bound)
+      await waitFor(() => server.output.includes(UNAPPROVED), 10000, 'the unapproved line', () => server.output.slice(-2000));
     });
   });
 
@@ -185,7 +186,7 @@ describe('sandbox 91: a config file the server reads is placed once, by its fold
       child.stderr.on('data', (d) => { stderr += d; });
       child.stdout.resume();
       const bound = setTimeout(() => { stopOn(port); }, 60000);
-      child.once('exit', (status) => { clearTimeout(bound); resolve({status, stderr}); });
+      exitedAndDrained(child, (status) => resolve({status, stderr}), () => clearTimeout(bound));
     });
     for (const [flag, file] of [['--remoteCredentials', 'creds.json'], ['--modulePolicy', 'policy.json']]) {
       for (const [how, make] of [['not JSON', (f) => fs.writeFileSync(f, 'not JSON')], ['missing', (f) => fs.unlinkSync(f)]]) {

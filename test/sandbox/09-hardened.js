@@ -5,7 +5,7 @@ const assert = require('assert');
 const fs     = require('fs');
 const os     = require('os');
 const path   = require('path');
-const {ROOT, startServer, stopServer, mcpCall, post, waitFor} = require('../helpers/sandbox-server');
+const {ROOT, exitedAndDrained, startServer, stopServer, mcpCall, post, waitFor} = require('../helpers/sandbox-server');
 const {whenHardened} = require('../helpers/hardened-node');
 const {testPort} = require('../helpers/test-env');
 const {toolOutput, toolErrorCode} = require('../helpers/tool-result');
@@ -107,7 +107,7 @@ describe('sandbox 09: --hardened', function() {
           reject(new Error(`still running after 30 s: ${stderr}`));
         }, 30000);
         child.on('error', (e) => { clearTimeout(bound); reject(e); });
-        child.on('exit', (status) => { clearTimeout(bound); resolve({status, stderr}); });
+        exitedAndDrained(child, (status) => resolve({status, stderr}), () => clearTimeout(bound));
         // (a child that ended before reading is its exit's to say, not the write's)
         if (sent !== null) {
           child.stdio[3].on('error', () => {});

@@ -12,7 +12,7 @@ const hardened = require('../../lib/hardened-launch');
 const {mkdtemp, forFile} = require('../helpers/test-tmp');
 const {whenHardened} = require('../helpers/hardened-node');
 const {testPort} = require('../helpers/test-env');
-const {stopServer, track} = require('../helpers/sandbox-server');
+const {exitedAndDrained, stopServer, track} = require('../helpers/sandbox-server');
 const {READY_LINE} = require('../helpers/wait-for-ready');
 const NO_HOME = '--hardened: no home folder could be found (the account names none, and the environment names none that is there), so the settings file\'s folder can\'t be checked before it is granted write: the start is refused';
 
@@ -849,7 +849,7 @@ describe('sandbox 18: --hardened grant probe', function() {
         try {
           const status = await new Promise((resolve) => {
             timer = setTimeout(() => resolve('still running after 20 s'), 20000);
-            child.on('exit', (code) => resolve(code));
+            exitedAndDrained(child, resolve, () => clearTimeout(timer));
           });
           assert.strictEqual(status, 2, `${mode}: ${stderr}`);
           assert.ok(stderr.includes(`holds --modulePolicy, ${policy}`), `${mode}: ${stderr}`);
@@ -1431,7 +1431,7 @@ describe('sandbox 18: --hardened grant probe', function() {
       child.stdout.on('data', seen);
       child.stderr.on('data', seen);
       timer = setTimeout(() => done('still running after 20 s'), 20000);
-      child.on('exit', (code) => done(code));
+      exitedAndDrained(child, done, () => clearTimeout(timer));
     });
     const BY_HAND = ['--permission', '--allow-fs-read=*', '--allow-fs-write=*', '--allow-worker', '--allow-child-process'];
     const placed = (options, policy) => ['--workerThread', '--debug', '--debugKey', 'k', '--store', 'local', '--storePath', options.storePath,

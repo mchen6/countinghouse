@@ -8,7 +8,7 @@ const assert = require('assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const {ROOT, startServer, stopServer, post} = require('../helpers/sandbox-server');
+const {ROOT, startServer, stopServer, post, waitFor} = require('../helpers/sandbox-server');
 const {testPort} = require('../helpers/test-env');
 const {deviceIDForName} = require('../../lib/call-address');
 
@@ -68,7 +68,9 @@ describe('sandbox 48: a lean worker\'s handlers are under the lockdown (enforce)
     const out = await call('invokeaction', {url: 'http://127.0.0.1:9'});
     assert.strictEqual(out.outcome, 'error', JSON.stringify(out));
     assert.strictEqual(out.code, 'ERR_ACCESS_DENIED', JSON.stringify(out));
-    assert.match(server.output.slice(mark), /lean-lockdown-probe violation net 127\.0\.0\.1:9/);
+    // (its stdout and the answer have no order: the log is waited for, with a bound)
+    await waitFor(() => /lean-lockdown-probe violation net 127\.0\.0\.1:9/.test(server.output.slice(mark)), 10000, 'the violation line',
+      () => server.output.slice(mark).slice(-2000));
   });
 
   it('CHUtil.recordUsage, its implementation loaded on first use under the lockdown: answers', async () => {
