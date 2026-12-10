@@ -25,6 +25,9 @@ function pick(r) {
 
 const WIN = process.platform === 'win32';
 const slash = (p) => (WIN && typeof(p) === 'string' ? p.replace(/\\/g, '/') : p);
+// (a declared root's host path, in "/" form: on Windows the host names it
+// with the working directory's drive)
+const declaredHostAs = (p) => (WIN ? slash(path.resolve(p).replace(/^[a-z]:/, (d) => d.toUpperCase())) : p);
 
 describe('fs-broker 02: namespace', () => {
   it('maps the three virtual roots and declared paths, longest match first', async () => {
@@ -32,8 +35,8 @@ describe('fs-broker 02: namespace', () => {
     assert.deepStrictEqual(pick(n.resolve('/app/handlers/x.js', '/')), {kind: 'root', host: '/srv/modules/weather/handlers/x.js', name: 'app', writable: false});
     assert.deepStrictEqual(pick(n.resolve('/data', '/')), {kind: 'root', host: '/srv/data/weather/data', name: 'data', writable: true});
     assert.deepStrictEqual(pick(n.resolve('/tmp/a/../b', '/')), {kind: 'root', host: '/srv/data/weather/tmp/b', name: 'tmp', writable: true});
-    assert.deepStrictEqual(pick(n.resolve('/var/log/app/x.log', '/')), {kind: 'root', host: '/var/log/app/x.log', name: 'declared', writable: true});
-    assert.deepStrictEqual(pick(n.resolve('/etc/weather/k', '/')), {kind: 'root', host: '/etc/weather/k', name: 'declared', writable: false});
+    assert.deepStrictEqual(pick(n.resolve('/var/log/app/x.log', '/')), {kind: 'root', host: declaredHostAs('/var/log/app/x.log'), name: 'declared', writable: true});
+    assert.deepStrictEqual(pick(n.resolve('/etc/weather/k', '/')), {kind: 'root', host: declaredHostAs('/etc/weather/k'), name: 'declared', writable: false});
   });
 
   it('does not treat a sibling with a common prefix as inside a root', async () => {
@@ -92,11 +95,18 @@ describe('fs-broker 02: namespace', () => {
     assert.strictEqual(n.resolve('file:///data/x', '/app').virtual, '/app/file:/data/x');
   });
 
+  it('a declared root\'s host path is the host\'s own form of it: on Windows with its drive and "\\\\"; as declared elsewhere and in an emulated namespace', () => {
+    const w = ns.declaredHost('/a/b', path.win32, true);
+    assert.deepStrictEqual({ends: w.endsWith('\\a\\b'), slash: w.includes('/'), drive: !WIN || /^[A-Z]:\\/.test(w)}, {ends: true, slash: false, drive: true});
+    assert.strictEqual(ns.declaredHost('/a/b', path.win32, false), '/a/b');
+    assert.strictEqual(ns.declaredHost('/a/b', path.posix, true), '/a/b');
+  });
+
   it('maps host paths back to virtual ones', async () => {
     const n = await prepared(CFG);
     assert.strictEqual(n.toVirtual('/srv/data/weather/tmp/q'), '/tmp/q');
     assert.strictEqual(n.toVirtual('/srv/modules/weather'), '/app');
-    assert.strictEqual(n.toVirtual('/var/log/app/x'), '/var/log/app/x');
+    assert.strictEqual(n.toVirtual(WIN ? path.resolve('/var/log/app/x') : '/var/log/app/x'), '/var/log/app/x');
     assert.strictEqual(n.toVirtual('/etc/passwd'), null);
   });
 
