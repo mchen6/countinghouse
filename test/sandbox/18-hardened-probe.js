@@ -123,7 +123,7 @@ describe('sandbox 18: --hardened grant probe', function() {
     fs.mkdirSync(x);
     fs.symlinkSync(x, path.join(base, 'mods'), process.platform === 'win32' ? 'junction' : 'dir');
     const r = require('child_process').spawnSync(process.execPath, [path.join(__dirname, '..', '..', 'framework.js'),
-      '--workerThread', '--hardened', '--debug', '--debugKey', 'k', '--port', String(testPort(9653)),
+      '--workerThread', '--hardened', '--moduleSandbox', 'enforce', '--debug', '--debugKey', 'k', '--port', String(testPort(9653)),
       '--modulePath', path.join(base, 'mods'), '--moduleDataPath', `${x}_data`], {encoding: 'utf8', timeout: 20000, cwd: base});
     assert.strictEqual(r.status, 2, `${r.stdout}\n${r.stderr}`);
     assert.ok(r.stderr.includes(`${x} and ${x}_data`), r.stderr);
