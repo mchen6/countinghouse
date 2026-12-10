@@ -42,7 +42,7 @@ new port adds its row here in the same PR, so the next allocation is a diff.
 | 9907 | B (2026-12-09): sandbox 96 |
 | 9908 | B (2026-12-09): sandbox 97 |
 | 9909 | B (2026-12-09): sandbox 98 |
-| 9905 | B (2026-12-09): sandbox 99 |
+| 9905 | B (2026-12-09): sandbox 100 |
 | 10840–10849 | C: run-local with CH_TEST_PORT_BASE=10840, its servers and its private Redis (10849) (2026-11-16) |
 
 ## By file
@@ -253,7 +253,7 @@ one) as well as the ports it binds.
 | `test/sandbox/96-hardened-device-config-folder.js` | 9907 |
 | `test/sandbox/97-calls-entry-not-a-string.js` | 9908 |
 | `test/sandbox/98-package-field-not-a-string.js` | 9909 |
-| `test/sandbox/99-report-kinds.js` | 9905 (audit, then enforce) |
+| `test/sandbox/100-report-kinds.js` | 9905 (audit, then enforce) |
 | `test/sandbox/79-hardened-node-options.js` | 9864 |
 | `test/sandbox/78-hardened-star-grants.js` | 9863 |
 | `test/single-thread/01-facade.js` | 9636 |

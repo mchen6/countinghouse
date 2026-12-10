@@ -45,7 +45,7 @@ const PROBE = path.join(ROOT, 'test', 'fixtures', 'sandbox-probe');
 const TOOL = 'sandbox_probe_probeservice_attempt';
 const PORT = testPort(9905);
 
-describe('sandbox 99: a report of one kind still shows after another kind passes its budget', () => {
+describe('sandbox 100: a report of one kind still shows after another kind passes its budget', () => {
   it('every kind a reporter in lib/ names is on the list, or said outside any budget', () => {
     const named = new Map();
     libFiles(LIB).forEach((f) => {
