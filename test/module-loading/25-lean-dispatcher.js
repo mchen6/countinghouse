@@ -53,6 +53,44 @@ describe('module-loading 25: the lean dispatcher (lean worker step 3)', () => {
     assert.deepStrictEqual(r.data, {reason: 'output argument not found', info: ''});
   });
 
+  // A handler file whose load throws is named by the error's code or kind,
+  // never its message, whatever was thrown: in worker mode as with
+  // --no-workerThread, under --debug too (the message is never read here)
+  describe('a handler file that throws while it loads', () => {
+    const trees = require('../helpers/test-tmp').forFile(['ch-ml25-']);
+    trees.hooks();
+    let keptDebug = null;
+    before(() => { keptDebug = optionsNow(); require('../../lib/cli-options').setOptions({workerThread: false, debug: true}); });
+    after(() => { restoreOptions(keptDebug); delete globalThis.__ml25Getter; });
+    const withHead = (head) => {
+      const dir = path.join(trees.mkdtemp('ch-ml25-'), 'lean-answers');
+      fs.cpSync(FIXTURE, dir, {recursive: true});
+      const file = path.join(dir, 'handlers', 'answerService', 'ok.js');
+      fs.writeFileSync(file, `${head}\n${fs.readFileSync(file, 'utf8')}`);
+      return dir;
+    };
+    const thrownBy = (dir) => {
+      try {
+        require('../../lib/lean-dispatcher').createDispatcher({modulePath: dir, moduleName: 'lean-answers', spec: JSON.parse(fs.readFileSync(path.join(dir, 'api.json'), 'utf8'))});
+      } catch (e) { return e; }
+      return null;
+    };
+    for (const [what, head, code] of [
+      ['null', 'throw null;', 'no error code'],
+      ['undefined', 'throw undefined;', 'no error code'],
+      ['an Error whose message is a getter', 'throw Object.defineProperty(new Error(), \'message\', {get() { globalThis.__ml25Getter = true; return \'ml25-own-text\'; }});', 'Error'],
+      ['an Error', 'throw new TypeError(\'ml25-own-text\');', 'TypeError'],
+      ['a code that is not one', 'throw {get code() { return \'ml25-own-text\' + \'Z\'.repeat(600) + String.fromCharCode(10) + String.fromCharCode(0x202e); }};', 'no error code']]) {
+      it(`${what}: the load is refused by its code or kind, never its text`, () => {
+        const e = thrownBy(withHead(head));
+        assert.ok(e != null && e.code === 'LOAD_MODULE_FAIL', String(e));
+        assert.ok(e.message.includes(`handlers/answerService/ok.js: its load stopped (${code})`), e.message);
+        assert.ok(!e.message.includes('ml25-own-text') && !e.message.includes('undefined') && !e.message.includes('null'), e.message);
+        assert.strictEqual(globalThis.__ml25Getter, undefined, 'the getter is never called');
+      });
+    }
+  });
+
   it('loads no CHDevice, Service or validator', () => {
     dispatcher();
     const loaded = Object.keys(require.cache).map((k) => path.basename(k));

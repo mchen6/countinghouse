@@ -5,7 +5,7 @@
 // answered its load in time is ended and the load fails MODULE_LOAD_TIMEOUT.
 const assert = require('assert');
 const path   = require('path');
-const {ROOT, startServer, stopServer, mcpCall} = require('../helpers/sandbox-server');
+const {ROOT, startServer, stopServer, mcpCall, waitFor} = require('../helpers/sandbox-server');
 const {testPort} = require('../helpers/test-env');
 // A copy of the options singleton, set from argv.
 const optionsFrom = (argv) => { const o = Object.create(require('../../lib/cli-options')); o.setOptions(argv); return o; };
@@ -29,7 +29,9 @@ describe('sandbox 45: a load that never answers is bounded in every mode (#144)'
     assert.match(JSON.stringify(r), /MODULE_LOAD_TIMEOUT/);
     // before the authoring tool's own 15 s answer deadline: the bound answered, not the tool
     assert.ok(took >= 2500 && took < 12000, `took ${took} ms`);
-    assert.match(server.output, /sandbox-load-trap: the load was not answered within 3 s; ending its worker/);
+    // (its stdout and the answer have no order: the log is waited for, with a bound)
+    await waitFor(() => /sandbox-load-trap: the load was not answered within 3 s; ending its worker/.test(server.output), 10000, 'the bound\'s line',
+      () => server.output.slice(-2000));
     // the server is not held: a second try is bounded the same way
     const again = await mcpCall(PORT, KEY, 'countinghouse_load_module', {path: TRAP, name: 'sandbox-load-trap', version: '1.0.0'});
     assert.match(JSON.stringify(again), /MODULE_LOAD_TIMEOUT/);

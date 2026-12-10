@@ -32,7 +32,7 @@ new port adds its row here in the same PR, so the next allocation is a diff.
 | 9840–9849 | B (2026-11-27): questions 09; metering 07 (9843, 9844); usage 30 (9845, 9846) |
 | 9860–9869 | B (2026-12-04): fs-broker 46 (9860), fs-broker 47 (9861–9862), sandbox 79 (9864), module-loading 49 (9866), module-loading 50 (9867), auth 72 (9868), sandbox 34 (9869) |
 | 9860–9869 | B (2026-12-04): fs-broker 46 (9860), fs-broker 47 (9861–9862), sandbox 78 (9863) |
-| 9870–9879 | A (2026-12-05): sandbox 82 (9870–9875) |
+| 9870–9879 | A (2026-12-05): sandbox 82 (9870–9875), sandbox 99 (9876–9877) |
 | 9880 | B (2026-12-08): module-loading 51 |
 | 9881–9889 | free (auth 71 removed with the sqlite provider) |
 | 9890–9899 | C (2026-12-07): sandbox 91 (9890–9894) |
@@ -42,6 +42,9 @@ new port adds its row here in the same PR, so the next allocation is a diff.
 | 9907 | B (2026-12-09): sandbox 96 |
 | 9910 | C (2026-12-09): sandbox 101 |
 | 9911 | C (2026-12-09): sandbox 102 |
+| 9908 | B (2026-12-09): sandbox 97 |
+| 9909 | B (2026-12-09): sandbox 98 |
+| 9905 | B (2026-12-09): sandbox 100 |
 | 10840–10849 | C: run-local with CH_TEST_PORT_BASE=10840, its servers and its private Redis (10849) (2026-11-16) |
 
 ## By file
@@ -244,12 +247,17 @@ one) as well as the ports it binds.
 | `test/sandbox/73-uninstall-store-down.js` | 9834, 9835 (its Redis proxy) |
 | `test/sandbox/81-redis-socket-forms-denied.js` | 9857, 9858 |
 | `test/sandbox/82-hardened-audit.js` | 9870, 9871, 9872, 9873, 9874, 9875 |
+| `test/sandbox/99-unix-connect-outside.js` | 9876, 9877 |
 | `test/sandbox/91-config-files-placed.js` | 9890, 9891, 9892, 9893, 9894 |
 | `test/sandbox/92-policy-unusable-refused.js` | 9900, 9901, 9902, 9903 |
 | `test/sandbox/94-module-env-node-reads.js` | 9906 |
+| `test/sandbox/95-hardened-debug-auth-file.js` | 9904 |
 | `test/sandbox/96-hardened-device-config-folder.js` | 9907 |
 | `test/sandbox/101-worker-fatal-hook.js` | 9910 |
 | `test/sandbox/102-worker-uncaught.js` | 9911 |
+| `test/sandbox/97-calls-entry-not-a-string.js` | 9908 |
+| `test/sandbox/98-package-field-not-a-string.js` | 9909 |
+| `test/sandbox/100-report-kinds.js` | 9905 (audit, then enforce) |
 | `test/sandbox/79-hardened-node-options.js` | 9864 |
 | `test/sandbox/78-hardened-star-grants.js` | 9863 |
 | `test/single-thread/01-facade.js` | 9636 |

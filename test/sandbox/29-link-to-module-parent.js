@@ -1,11 +1,12 @@
 // FB3, end to end: a module whose tree holds x -> "." and y -> "x/..", and
-// whose handler requires a file through y. Node's JS realpath says y is the
-// module's own directory; the kernel opens the directory above it. Under
+// whose handler requires a file through y. Node's JS realpath before Node
+// 26.14 says y is the module's own directory; the kernel opens the directory
+// above it. Under
 // enforce the module is refused at load, naming y; its code never runs.
 const assert = require('assert');
 const fs     = require('fs');
 const path   = require('path');
-const {ROOT, startServer, stopServer, mcpCall} = require('../helpers/sandbox-server');
+const {ROOT, startServer, stopServer, mcpCall, waitFor} = require('../helpers/sandbox-server');
 const {testPort} = require('../helpers/test-env');
 const {toolErrorCode} = require('../helpers/tool-result');
 const {mkdtemp} = require('../helpers/test-tmp');
@@ -41,6 +42,9 @@ function layout() {
 describe('sandbox 29: a link to the module\'s parent (FB3)', function() {
   this.timeout(90000);
   let server = null;
+  // (a line the server logs as it answers: its stdout and the answer have
+  // no order, so a check of the log waits for it, with a bound)
+  const logged = (text) => waitFor(() => server.output.includes(text), 10000, `the log line ${text}`, () => server.output.slice(-2000));
   let made = null;
   afterEach(() => {
     stopServer(server); server = null;
@@ -55,7 +59,7 @@ describe('sandbox 29: a link to the module\'s parent (FB3)', function() {
     const r = await mcpCall(PORT, KEY, 'countinghouse_load_module', {path: m, name: NAME, version: '1.0.0'});
     assert.strictEqual(r.isError, true, JSON.stringify(r));
     assert.strictEqual(toolErrorCode(r), 'MODULE_SANDBOX_REFUSED', JSON.stringify(r));
-    for (const said of refusals(base)) assert.ok(server.output.includes(said), server.output.slice(-2000));
+    for (const said of refusals(base)) await logged(said);
   });
 
   // Before FB3 the tree check passed y and the loader's JS realpath placed
@@ -67,16 +71,16 @@ describe('sandbox 29: a link to the module\'s parent (FB3)', function() {
     server = await startServer(PORT, ['--debug', '--debugKey', KEY, '--authoringTools', '--workerThread', '--moduleSandbox', 'audit']);
     const r = await mcpCall(PORT, KEY, 'countinghouse_load_module', {path: m, name: NAME, version: '1.0.0'});
     assert.strictEqual(r.structuredContent.loaded, true, JSON.stringify(r));
-    assert.ok(server.output.includes(`module sandbox: ${NAME} would be refused under enforce: `), server.output.slice(-2000));
-    for (const said of refusals(base)) assert.ok(server.output.includes(said), server.output.slice(-2000));
+    await logged(`module sandbox: ${NAME} would be refused under enforce: `);
+    for (const said of refusals(base)) await logged(said);
     const call = await mcpCall(PORT, KEY, r.structuredContent.toolNames[0], {name: 'z'});
     assert.strictEqual(call.isError, false, JSON.stringify(call));
     const violation = `module sandbox: ${NAME} violation require ../../y/outside.js (allowed, audit)`;
-    if (!WIN) assert.ok(server.output.includes(violation), server.output.slice(-2000));
+    if (!WIN) await logged(violation);
     // (on Windows FB3 itself -- the loader's JS realpath against the
     // kernel's -- is not what decides: every directory link is refused under
     // enforce first, as checked above. Under audit, whatever the require
     // through y gives: the file outside never comes back unreported)
-    else assert.ok(call.structuredContent.text !== 'outside' || server.output.includes(violation), `${JSON.stringify(call.structuredContent)}\n${server.output.slice(-2000)}`);
+    else if (call.structuredContent.text === 'outside') await logged(violation);
   });
 });

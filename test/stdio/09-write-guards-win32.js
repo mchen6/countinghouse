@@ -588,7 +588,7 @@ describe('stdio 09: the protected places\' checks, by text where the answer must
           const e = await answer(broker.handle(op, args));
           assert.strictEqual(e && e.code, 'ENAMETOOLONG', `${op}: ${e && e.code}`);
           for (const k of ['path', 'dest']) if (e[k] != null) assert.ok(e[k].length <= 4096, `${op} ${k}: ${e[k].length}`);
-          assert.ok(e.message.length <= 2 * 4096 + 100, `${op} message: ${e.message.length}`);
+          assert.ok(e.message.length <= 4096, `${op} message: ${e.message.length}`);
         }
       });
     });
@@ -616,7 +616,7 @@ describe('stdio 09: the protected places\' checks, by text where the answer must
         const e = await answer(broker.handle('stat', [long]));
         assert.strictEqual(e && e.code, 'ENAMETOOLONG', `${e && e.code}`);
         assert.ok(e.path.length <= 4096, `path: ${e.path.length}`);
-        assert.ok(e.message.length <= 4096 + 100, `message: ${e.message.length}`);
+        assert.ok(e.message.length <= 4096, `message: ${e.message.length}`);
       });
     });
 
@@ -631,7 +631,7 @@ describe('stdio 09: the protected places\' checks, by text where the answer must
         const e = await answer(broker.handle('copyFile', ['/data/copy-from', long]));
         assert.strictEqual(e && e.code, 'ENAMETOOLONG', `${e && e.code}`);
         assert.ok(e.dest != null && e.dest.length <= 4096, `dest: ${e.dest && e.dest.length}`);
-        assert.ok(e.message.length <= 2 * 4096 + 100, `message: ${e.message.length}`);
+        assert.ok(e.message.length <= 4096, `message: ${e.message.length}`);
       });
     });
 
@@ -818,16 +818,17 @@ describe('stdio 09: the protected places\' checks, by text where the answer must
         return lstat(p, ...rest);
       };
       await withBroker(mode, ['/chq/ch/store/.pins'], v, async ({broker, said, guards}) => {
-        // (the operator's report full of other refusals)
+        // (the operator's report full of other refusals: their kind's budget spent)
         for (let i = 0; i <= 100; i++) await answer(broker.handle('stat', [`/chq/ch/store/.pins/r${i}`]));
-        assert.ok(said.includes('suppressed '), 'the shared report is full');
+        assert.ok(said.includes('not-shown /chq/ch/store/.pins/r100'), 'the refusals\' budget is spent');
         broken = true;
         for (const g of guards) g.rules.now = () => 1e6 + 5000;
         const e = await answer(broker.handle('stat', ['/elsewhere/x']));
         assert.strictEqual(e && e.code, 'EACCES', String(e));
         assert.ok(said.includes('check-failed TypeError: a check went wrong'), said.slice(-3).join(' | '));
         // (and when its own place is full, the operator is told so)
-        const before = said.filter((l) => l === 'suppressed ').length;
+        const notShown = () => said.filter((l) => l.startsWith('not-shown TypeError: a check went wrong')).length;
+        const before = notShown();
         let n = 0;
         v.hostFs.lstat = async (p, ...rest) => {
           if (p === '/chq/ch') throw new TypeError(`a check went wrong ${n}`);
@@ -837,7 +838,37 @@ describe('stdio 09: the protected places\' checks, by text where the answer must
           for (const g of guards) g.rules.now = () => 1e6 + 5000 * (n + 2);
           await answer(broker.handle('stat', ['/elsewhere/x']));
         }
-        assert.strictEqual(said.filter((l) => l === 'suppressed ').length, before + 1, said.slice(-2).join(' | '));
+        assert.strictEqual(notShown(), before + 1, said.slice(-2).join(' | '));
+      });
+    });
+
+    it(`${mode}: an error of the runtime's own keeps its own place in the operator's report`, async function() {
+      // (POSIX paths, by POSIX rules)
+      if (process.platform === 'win32') return this.skip();
+      const v = volume(['/chq/ch/store/.pins'], ownTable);
+      let broken = false;
+      const lstat = v.hostFs.lstat;
+      v.hostFs.lstat = async (p, ...rest) => {
+        if (broken && p === '/chq/ch') throw new TypeError('a check went wrong');
+        return lstat(p, ...rest);
+      };
+      await withBroker(mode, ['/chq/ch/store/.pins'], v, async ({broker, said, guards}) => {
+        const fd = await broker.handle('open', ['/data/a/f', 'w']);
+        const e = broker.fds.get(fd);
+        // (the runtime's own errors, each of another name, past their place)
+        for (let i = 0; i <= 100; i++) {
+          e.fh.sync = async() => { throw Object.assign(new Error('broke'), {name: `Broke${i}`}); };
+          const r = await answer(broker.handle('fsync', [fd]));
+          assert.strictEqual(r && r.code, 'EACCES', String(r));
+        }
+        assert.strictEqual(said.filter((l) => l.startsWith('internal-error ')).length, 100);
+        assert.strictEqual(said.filter((l) => l.startsWith('not-shown ')).length, 1);
+        // (a check that fails is still told)
+        broken = true;
+        for (const g of guards) g.rules.now = () => 1e6 + 5000;
+        const r = await answer(broker.handle('stat', ['/elsewhere/x']));
+        assert.strictEqual(r && r.code, 'EACCES', String(r));
+        assert.ok(said.includes('check-failed TypeError: a check went wrong'), said.slice(-3).join(' | '));
       });
     });
   }
@@ -897,6 +928,8 @@ describe('stdio 09: the protected places\' checks, by text where the answer must
           args[at] = long;
           if (op === 'open' || op === 'readFile') args[1] = 'r';
           if (op === 'writeFile') args.splice(1, 1, 'x', 'w');
+          // (an operation that takes the path alone gets it alone: fs-broker 58)
+          if (op === 'realpath' || op === 'readlink' || op === 'mkdtemp' || op === 'unlink') args.length = 1;
           v.calls.length = 0;
           let e;
           const calls = await hostCallsDuring(async () => { e = await answer(broker.handle(op, args)); });
@@ -972,14 +1005,30 @@ describe('stdio 09: the protected places\' checks, by text where the answer must
     }
   });
 
-  it('an error out of the host that is not a system error is answered with its text, path and destination cut to a fixed length', () => {
+  it('a non-system error is answered by its code and the module\'s own path and destination, cut to a fixed length', () => {
     const {rewrite} = require('../../lib/fs-broker/errors');
-    const e = Object.assign(new Error('m'.repeat(10000)), {code: 'ERR_SOMETHING'});
-    const out = rewrite(e, 'open', {virtual: `/data/${'p'.repeat(5000)}`}, {virtual: `/data/${'q'.repeat(5000)}`}, null, false);
+    const e = Object.assign(new Error(`${'m'.repeat(10000)} /host/own/p`), {code: 'ERR_SOMETHING', path: '/host/own/p', dest: '/host/own/q'});
+    const placed = {host: '/host/own/p', virtual: `/data/${'p'.repeat(5000)}`};
+    const dest = {host: '/host/own/q', virtual: `/data/${'q'.repeat(5000)}`};
+    const out = rewrite(e, 'open', placed, dest, false);
     assert.strictEqual(out.code, 'ERR_SOMETHING');
     assert.ok(out.message.length <= 4096, `message: ${out.message.length}`);
     assert.ok(out.path.length <= 4096, `path: ${out.path.length}`);
     assert.ok(out.dest.length <= 4096, `dest: ${out.dest.length}`);
+    // (the module's own names, cut, and none of the error's own text)
+    assert.ok(placed.virtual.startsWith(out.path), out.path.slice(0, 40));
+    assert.ok(dest.virtual.startsWith(out.dest), out.dest.slice(0, 40));
+    assert.ok(!out.message.includes('mmm') && !out.message.includes('/host/'), out.message.slice(0, 80));
+    assert.ok(out.message.startsWith('ERR_SOMETHING, open \'/data/ppp'), out.message.slice(0, 40));
+  });
+
+  it('a system error is answered with its whole text cut to a fixed length', () => {
+    const {nodeError} = require('../../lib/fs-broker/errors');
+    const out = nodeError('EACCES', 's'.repeat(5000), `/data/${'p'.repeat(5000)}`, `/data/${'q'.repeat(5000)}`);
+    assert.strictEqual(out.code, 'EACCES');
+    assert.ok(out.message.length <= 4096, `message: ${out.message.length}`);
+    assert.ok(out.message.startsWith('EACCES: permission denied, sss'), out.message.slice(0, 40));
+    assert.ok(out.syscall.length <= 4096 && out.path.length <= 4096 && out.dest.length <= 4096);
   });
 
   it('an operation the broker doesn\'t have is refused as invalid, whatever its name', async function() {
@@ -1007,7 +1056,7 @@ describe('stdio 09: the protected places\' checks, by text where the answer must
       const e = await answer(broker.handle('o'.repeat(10000), ['/data/a']));
       assert.strictEqual(e && e.code, 'EINVAL', `${mode}: ${e && e.code}`);
       assert.ok(e.syscall.length <= 4096, `${mode} syscall: ${e.syscall.length}`);
-      assert.ok(e.message.length <= 4096 + 100, `${mode} message: ${e.message.length}`);
+      assert.ok(e.message.length <= 4096, `${mode} message: ${e.message.length}`);
     });
   });
 

@@ -140,7 +140,9 @@ the runtime's concern, transparent to the module calling it.
 
 Target modules are addressed by name, `<package>/<service>.<action>`, as
 package.json's `countinghouse.calls` declares them; the runtime resolves
-each to its device. The module holds no device ID.
+each to its device. The module holds no device ID. Each entry is a string: a module
+with an entry that is not one is refused by its check, which names
+the entry by its position (`countinghouse.calls[<i>]`).
 
 ## Running it
 
@@ -361,9 +363,11 @@ once per module: "`<module>`: its declared calls authorize as
 the debug key (--debug, no auth file)". Its hops still authorize as the
 identity the module itself names (`as`), which under `--debug` with a
 `--debugKey` must be that key, as before; billing is unchanged: the
-caller's token decides who pays. Under `--debug` with `--authConfigPath` or
-`COUNTINGHOUSE_API_KEY`, a declaration no identity runs is the startup error
-it is everywhere else.
+caller's token decides who pays. Under `--debug` the only auth file read is
+the one `--authConfigPath` names: with it, a declaration no identity runs is
+the startup error it is everywhere else; with `COUNTINGHOUSE_API_KEY` alone
+no file is read, and a declaring module is refused, pointed at
+`--authConfigPath`.
 
 Each gets a `userName` different from its key: user names are shown to callers
 (bills, `check_balance`), so a key must not double as one, and the file auth

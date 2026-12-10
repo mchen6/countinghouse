@@ -532,6 +532,26 @@ if (options.authConfigPathInvalid === true) {
   console.error('--authConfigPath needs a path');
   process.exit(2);
 }
+// --debug: the auth file --authConfigPath names is read, never made. One that
+// is not there, or can't be looked at, is refused here, before anything is
+// made; one that can't be used is refused when the provider is built
+// (startAuthProvider).
+if (options.debug === true) {
+  const named = require('./lib/auth/auth-file-defaults').providerAuthPathOf(options, process.cwd());
+  if (named != null) {
+    let code = null;
+    try { fs.statSync(named); } catch (e) { code = (e && typeof(e.code) === 'string') ? e.code : 'no error code'; }
+    if (code === 'ENOENT') {
+      console.error(`--debug: the auth file --authConfigPath names, ${named}, is not there; under --debug it is read, never made. ` +
+        'Create it, or start without --authConfigPath.');
+      process.exit(2);
+    }
+    if (code != null) {
+      console.error(`--debug: the auth file --authConfigPath names, ${named}, can't be looked at (${code}).`);
+      process.exit(2);
+    }
+  }
+}
 // --store (LM1): redis or local; local takes no Redis, so a --redisUrl is
 // one of two answers to the same question.
 if (options.store !== 'redis' && options.store !== 'local') {
@@ -618,8 +638,9 @@ if (options.hardened === true && process.permission == null) {
   var skip = Object.assign({}, precomputed);
   Object.keys(precomputed).forEach(function(k) { skip[precomputed[k]] = true; });
   // The module folder: the child creates it and checks it is writable before
-  // anything else (below), which the realpath skip does not cover (H1).
-  var probe = hardenedLaunch.probeGrants(hardenedFlags, {skip: skip, writable: [require('path').resolve(process.cwd(), options.modulePath)]});
+  // anything else (below), which the realpath skip does not cover (H1); and
+  // by its real path, where the child works in it, when that differs.
+  var probe = hardenedLaunch.probeGrants(hardenedFlags, {skip: skip, writable: hardenedLaunch.modulePathsWritable(options, process.cwd(), precomputed)});
   if (!probe.ok) {
     console.error(hardenedLaunch.refusalMessage(probe, hardenedLaunch.grantOverlaps(hardenedFlags), process.version));
     process.exit(2);
@@ -630,11 +651,12 @@ if (options.hardened === true && process.permission == null) {
   // it read-only (lib/hardened-launch.js; a grant on a file needs no file
   // there), and a file made here has its real path recorded for the child
   // as the protected paths' are (precompute ran before it existed). On Windows it is made and
-  // checked below (prepareForHardened).
-  var fileAuthPath = require('./lib/auth/auth-file-defaults').fileAuthPathOf(options, process.cwd());
+  // checked below (prepareForHardened). Under --debug the
+  // file --authConfigPath names is only checked, never made.
+  var fileAuthPath = require('./lib/auth/auth-file-defaults').providerAuthPathOf(options, process.cwd());
   if (fileAuthPath != null && process.platform !== 'win32') {
     try {
-      if (require('./lib/auth/file-provider').makeForHardened(fileAuthPath)) realpathRecorder.realpath(fileAuthPath);
+      if (require('./lib/auth/file-provider').makeForHardened(fileAuthPath, options.debug === true)) realpathRecorder.realpath(fileAuthPath);
     } catch (e) {
       console.error(e.message);
       process.exit(2);
@@ -657,9 +679,9 @@ if (options.hardened === true && process.permission == null) {
       require('./lib/identity').prepareForHardened(options);
       require('./lib/server-id').prepareForHardened(options);
       // (the auth file, when it is one: it holds API keys, read only as this
-      // user's own, B-meter-keys 4r; made here when missing)
+      // user's own, B-meter-keys 4r; made here when missing, but never under --debug)
       if (fileAuthPath != null) {
-        if (require('./lib/auth/file-provider').prepareForHardened(fileAuthPath)) realpathRecorder.realpath(fileAuthPath);
+        if (require('./lib/auth/file-provider').prepareForHardened(fileAuthPath, options.debug === true)) realpathRecorder.realpath(fileAuthPath);
       }
     } catch (e) {
       console.error(e.message);
@@ -803,10 +825,8 @@ logger.I('countinghouse@' + packageJson.version + ' start with options:' + JSON.
 // immediately -- with lazy instantiation, nothing ever printed it until
 // after someone had already tried (and failed) to make a request with no
 // key in hand yet, an unusable chicken-and-egg first-run experience.
-// Skipped entirely under --debug, which never consults AuthProvider at
-// all (see lib/user-auth.js) -- instantiating it there would be pointless
-// and could surprise an operator with an auth.json/demo key they don't
-// need. A construction failure (e.g. --authProvider couchdb without nano
+// Under --debug it is built here only with --authConfigPath, whose file is
+// read, never made. A construction failure (e.g. --authProvider couchdb without nano
 // installed, or an unreachable CouchDB) fails the whole server the same
 // way a missing module folder does above, rather than surfacing as a
 // confusing per-request 500 later.
@@ -835,13 +855,28 @@ if (options.debug === true && require('./lib/auth').identitySource(options) != n
   // not from the key, under --debug too (review of B4).
   identityReady = identity.rebuildBounded(require('./lib/auth').identitySource(options));
 } else if (options.debug !== true) {
-  var authProvider = null;
+  // The id index, from the provider's entries: built before the server
+  // listens (below), so a user with a stable id never gets a key-based id
+  // from an early call; rebuilt again on every reload.
+  identityReady = identity.rebuildBounded(startAuthProvider());
+} else {
+  // --debug with --authConfigPath: the start names that file, so the
+  // provider that composition binds declared calls by (lib/device-manager.js
+  // verifyComposition) is built here, as outside --debug, and a file the
+  // start can't use stops it here, before the composition pass. With
+  // COUNTINGHOUSE_API_KEY alone no file is read: the composition pass builds
+  // the provider, which holds that key only. The ids stay the debug key's.
+  if (options.authConfigPath != null && require('./lib/auth/auth-file-defaults').providerAuthPathOf(options, process.cwd()) != null) startAuthProvider();
+  if (options.debugKey != null) identity.addKey(options.debugKey, 'debug', true);
+}
+// The start's auth provider, or the start refused: a configuration the
+// provider refuses (an auth file not this user's own and owner-only, two
+// entries sharing an id) is an operator error, exit 2 like the other startup
+// checks; anything else is the backend failing.
+function startAuthProvider() {
   try {
-    authProvider = require('./lib/auth').getAuthProvider();
+    return require('./lib/auth').getAuthProvider();
   } catch (e) {
-    // A configuration the provider refuses (two entries sharing an id) is an
-    // operator error, exit 2 like the other startup checks; anything else is
-    // the backend failing.
     if (e != null && e.code === 'AUTH_CONFIG_INVALID') {
       console.error(e.message);
       process.exit(2);
@@ -849,12 +884,7 @@ if (options.debug === true && require('./lib/auth').identitySource(options) != n
     logger.E(new Error('AuthProvider (--authProvider ' + options.authProvider + ') failed to initialize: ' + e.message));
     process.exit(-1);
   }
-  // The id index, from the provider's entries: built before the server
-  // listens (below), so a user with a stable id never gets a key-based id
-  // from an early call; rebuilt again on every reload.
-  identityReady = identity.rebuildBounded(authProvider);
-} else if (options.debugKey != null) {
-  identity.addKey(options.debugKey, 'debug', true);
+  return null;
 }
 
 try {

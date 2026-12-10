@@ -12,12 +12,17 @@ const hardened = require('../../lib/hardened-launch');
 const {mkdtemp, forFile} = require('../helpers/test-tmp');
 const {whenHardened} = require('../helpers/hardened-node');
 const {testPort} = require('../helpers/test-env');
-const {stopServer, track} = require('../helpers/sandbox-server');
+const {exitedAndDrained, stopServer, track} = require('../helpers/sandbox-server');
 const {READY_LINE} = require('../helpers/wait-for-ready');
 const NO_HOME = '--hardened: no home folder could be found (the account names none, and the environment names none that is there), so the settings file\'s folder can\'t be checked before it is granted write: the start is refused';
 
 describe('sandbox 18: --hardened grant probe', function() {
   this.timeout(30000);
+  // (COUNTINGHOUSE_API_KEY unset while these rows run, so the runner's own
+  // shell can't change them; restored after)
+  let envKey;
+  before(() => { envKey = process.env.COUNTINGHOUSE_API_KEY; delete process.env.COUNTINGHOUSE_API_KEY; });
+  after(() => { if (envKey !== undefined) process.env.COUNTINGHOUSE_API_KEY = envKey; });
   let base = null;
   afterEach(() => { if (base) fs.rmSync(base, {recursive: true, force: true}); base = null; });
 
@@ -101,6 +106,30 @@ describe('sandbox 18: --hardened grant probe', function() {
     assert.ok(/names that do not extend another grant/.test(r.stderr), r.stderr);
   });
 
+  // The same through a link: --modulePath a link to X, beside X_data. The
+  // child works in X, its real path, so the start probes X too.
+  it('the module folder\'s paths to probe: as given, and its real path when it differs', () => {
+    // (paths as this host resolves them: on Windows, on the current drive)
+    const srv = path.resolve('/srv');
+    const mods = path.join(srv, 'mods');
+    assert.deepStrictEqual(hardened.modulePathsWritable({modulePath: 'mods'}, srv, {[mods]: path.join(srv, 'X')}), [mods, path.join(srv, 'X')]);
+    assert.deepStrictEqual(hardened.modulePathsWritable({modulePath: 'mods'}, srv, {[mods]: mods}), [mods]);
+    assert.deepStrictEqual(hardened.modulePathsWritable({modulePath: 'mods'}, srv, {}), [mods]);
+  });
+
+  whenHardened(it)('--hardened: a module folder given through a link to X, beside X_data, exits 2 before relaunching', () => {
+    base = mkdtemp('probe-');
+    const x = path.join(base, 'X');
+    fs.mkdirSync(x);
+    fs.symlinkSync(x, path.join(base, 'mods'), process.platform === 'win32' ? 'junction' : 'dir');
+    const r = require('child_process').spawnSync(process.execPath, [path.join(__dirname, '..', '..', 'framework.js'),
+      '--workerThread', '--hardened', '--moduleSandbox', 'enforce', '--debug', '--debugKey', 'k', '--port', String(testPort(9653)),
+      '--modulePath', path.join(base, 'mods'), '--moduleDataPath', `${x}_data`], {encoding: 'utf8', timeout: 20000, cwd: base});
+    assert.strictEqual(r.status, 2, `${r.stdout}\n${r.stderr}`);
+    assert.ok(r.stderr.includes(`${x} and ${x}_data`), r.stderr);
+    assert.ok(r.stderr.includes(`mkdir/access ${x} `), r.stderr);
+  });
+
   // Node 26 adds a network permission; --hardened grants it where Node has
   // the flag, so the network stays unrestricted as on Node 24. Right on both:
   // the expectation is what this Node itself says it accepts.
@@ -111,6 +140,22 @@ describe('sandbox 18: --hardened grant probe', function() {
     // pinned by value, and the relaunch gives them all)
     assert.deepStrictEqual(hardened.readerFlags(), ['--allow-worker'].concat(process.allowedNodeEnvironmentFlags.has('--allow-net') ? ['--allow-net'] : []));
     for (const f of hardened.readerFlags()) assert.ok(flags.includes(f), `${f}: ${flags.join(' ')}`);
+  });
+
+  // The file the start's provider reads under --debug: read granted, never
+  // inside a write grant, and none with no auth file.
+  it('under --debug, grants read on the file --authConfigPath names, never write, and none with no auth file', () => {
+    base = mkdtemp('probe-');
+    const keys = path.join(base, 'keys', 'keys.json');
+    const layout = {modulePath: path.join(base, 'm'), moduleDataPath: path.join(base, 'd'), debug: true};
+    const flags = hardened.permissionFlags(Object.assign({authConfigPath: keys}, layout), '/install', base);
+    const reads = flags.filter((f) => f.startsWith('--allow-fs-read=')).map((f) => f.slice('--allow-fs-read='.length));
+    const writes = flags.filter((f) => f.startsWith('--allow-fs-write=')).map((f) => f.slice('--allow-fs-write='.length));
+    const holds = (grant) => { const r = path.relative(grant, keys); return r === '' || (!r.startsWith('..') && !path.isAbsolute(r)); };
+    assert.ok(reads.some(holds), flags.join(' '));
+    assert.ok(!writes.some(holds), flags.join(' '));
+    const none = hardened.permissionFlags(layout, '/install', base);
+    assert.ok(!none.some((f) => /auth\.json|keys\.json/.test(f)), none.join(' '));
   });
 
   it('a probe that cannot run refuses, saying so', () => {
@@ -828,7 +873,7 @@ describe('sandbox 18: --hardened grant probe', function() {
         try {
           const status = await new Promise((resolve) => {
             timer = setTimeout(() => resolve('still running after 20 s'), 20000);
-            child.on('exit', (code) => resolve(code));
+            exitedAndDrained(child, resolve, () => clearTimeout(timer));
           });
           assert.strictEqual(status, 2, `${mode}: ${stderr}`);
           assert.ok(stderr.includes(`holds --modulePolicy, ${policy}`), `${mode}: ${stderr}`);
@@ -963,12 +1008,17 @@ describe('sandbox 18: --hardened grant probe', function() {
       }
     });
 
+    // --redisUrl's spelling of a socket's path: on Windows '/'-rooted, with no
+    // drive letter, which the start resolves on its working folder's drive (a
+    // drive-letter path is no Redis URL: 'a drive-letter --redisUrl refuses
+    // the start')
+    const socketUrl = (p) => process.platform === 'win32' ? `/${path.relative(path.parse(p).root, p).split(path.sep).join('/')}` : p;
     it('refuses the Redis socket (--redisUrl, a path) in the settings file\'s folder, there or not: naming it', () => {
       const {options, install} = layout();
       for (const name of ['redis.sock', 'missing.sock']) {
         const sock = path.join(base, 'conf', name);
         if (name === 'redis.sock') fs.writeFileSync(sock, '');
-        const r = hardened.settingsFolder(Object.assign({}, options, {settingsFile: path.join(base, 'conf', 's.json'), redisUrl: sock}), install, base,
+        const r = hardened.settingsFolder(Object.assign({}, options, {settingsFile: path.join(base, 'conf', 's.json'), redisUrl: socketUrl(sock)}), install, base,
           fs.realpathSync.native, {homedirs: () => [path.join(base, 'no-home')]});
         assert.ok(r.dir == null && typeof(r.refusal) === 'string' && r.refusal.includes('the Redis socket (--redisUrl)') && r.refusal.includes(sock), JSON.stringify(r));
       }
@@ -979,9 +1029,23 @@ describe('sandbox 18: --hardened grant probe', function() {
       for (const name of ['redis.sock', 'missing.sock']) {
         const sock = path.join(base, 'data', name);
         if (name === 'redis.sock') fs.writeFileSync(sock, '');
-        const said = refusal(() => hardened.permissionFlags(Object.assign({}, options, {redisUrl: sock}), install, base));
+        const said = refusal(() => hardened.permissionFlags(Object.assign({}, options, {redisUrl: socketUrl(sock)}), install, base));
         assert.ok(said != null && said.includes('the Redis socket (--redisUrl)') && said.includes(sock), `${sock}: ${said}`);
       }
+    });
+
+    // A drive-letter path is no Redis URL: the start refuses it before
+    // anything else reads --redisUrl, in every sandbox mode. (SIGKILL at the
+    // bound: a runtime that doesn't refuse ignores SIGTERM.)
+    it('a drive-letter --redisUrl refuses the start: not a Redis URL', () => {
+      const {options} = layout();
+      const sock = process.platform === 'win32' ? path.join(base, 'data', 'redis.sock') : 'D:\\a\\data\\redis.sock';
+      const r = require('child_process').spawnSync(process.execPath, [path.join(__dirname, '..', '..', 'framework.js'),
+        '--workerThread', '--moduleSandbox', 'enforce', '--debug', '--debugKey', 'k', '--port', String(testPort(9653)),
+        '--modulePath', options.modulePath, '--moduleDataPath', options.moduleDataPath, '--store', 'redis', '--redisUrl', sock],
+      {encoding: 'utf8', timeout: 20000, killSignal: 'SIGKILL', cwd: base});
+      assert.strictEqual(r.status, 2, `${r.signal} ${r.stdout}\n${r.stderr}`);
+      assert.ok(r.stderr.includes(require('../../lib/redis-url').NOT_A_REDIS_URL), r.stderr);
     });
 
     // a read-only config whose real path is elsewhere, reached through a link
@@ -1382,16 +1446,17 @@ describe('sandbox 18: --hardened grant probe', function() {
       assert.strictEqual(hardened.readOnlyInWriteFolders(Object.assign({}, options, {debug: true, authProvider: 'couchdb', authConfigPath: auth}), base, {ceiling: null}), null);
     });
 
-    // (elsewhere the key file's folder is refused first; under --debug that
-    // row doesn't count, and the auth file --authConfigPath names does)
-    it('refuses the auth file in the settings file\'s folder under --debug: naming it', () => {
+    // (the key file's folder is refused first, under --debug with
+    // --authConfigPath as elsewhere: the start reads that file, and the
+    // parent makes it when missing)
+    it('refuses the auth file in the settings file\'s folder under --debug: as the key file\'s folder', () => {
       const {options, install} = layout();
       const conf = fs.realpathSync.native(path.join(base, 'conf'));
       const auth = path.join(conf, 'auth.json');
       fs.writeFileSync(auth, '{}');
       const r = hardened.settingsFolder(Object.assign({}, options, {settingsFile: path.join(conf, 's.json'), debug: true, authConfigPath: auth}), install, base,
         fs.realpathSync.native, {homedirs: () => [path.join(base, 'no-home')], ceiling: null});
-      assert.ok(r.dir == null && typeof(r.refusal) === 'string' && r.refusal.startsWith(`--hardened: the settings file's folder, ${conf}, holds the auth file (--authConfigPath), ${auth}; `), JSON.stringify(r));
+      assert.ok(r.dir == null && typeof(r.refusal) === 'string' && r.refusal.startsWith(`--hardened: the settings file's folder, ${conf}, is the key file's folder; `), JSON.stringify(r));
     });
 
     // A start, detached and its group killed on every path (a start past the
@@ -1409,7 +1474,7 @@ describe('sandbox 18: --hardened grant probe', function() {
       child.stdout.on('data', seen);
       child.stderr.on('data', seen);
       timer = setTimeout(() => done('still running after 20 s'), 20000);
-      child.on('exit', (code) => done(code));
+      exitedAndDrained(child, done, () => clearTimeout(timer));
     });
     const BY_HAND = ['--permission', '--allow-fs-read=*', '--allow-fs-write=*', '--allow-worker', '--allow-child-process'];
     const placed = (options, policy) => ['--workerThread', '--debug', '--debugKey', 'k', '--store', 'local', '--storePath', options.storePath,

@@ -164,11 +164,11 @@ const handedOut = (port) => [...assigned.values()].includes(Number(port));
 
 // Whether the Redis the servers a test starts use answers PING: the
 // signal a step that needs a store takes, never the OS. Only a run that
-// says it has no Redis may go without one: the Windows subset workflow
-// (GITHUB_WORKFLOW, which Actions sets), or CH_TEST_NO_REDIS=1. Anywhere
-// else a Redis that doesn't answer is an error, never a quiet skip.
+// says it has no Redis may go without one: the Windows or macOS subset
+// workflow (GITHUB_WORKFLOW, which Actions sets), or CH_TEST_NO_REDIS=1.
+// Anywhere else a Redis that doesn't answer is an error, never a quiet skip.
 // (A Redis needing auth or TLS answers as none: these tests use neither.)
-const NO_REDIS_RUN = process.env.CH_TEST_NO_REDIS === '1' || process.env.GITHUB_WORKFLOW === 'Windows subset';
+const NO_REDIS_RUN = process.env.CH_TEST_NO_REDIS === '1' || ['Windows subset', 'macOS subset'].includes(process.env.GITHUB_WORKFLOW);
 const redisAnswers = (timeoutMs = 1500) => new Promise((resolve, reject) => {
   // (a Redis the run configured, CH_TEST_REDIS_URL, must answer, a no-Redis
   // run included)

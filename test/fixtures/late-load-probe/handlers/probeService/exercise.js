@@ -25,7 +25,7 @@ const STEPS = {
   // CHUtil.request to a declared host: postman-request (preloaded with net)
   request: () => new Promise((resolve) => CHUtil.request({url: URL_DECLARED, timeout: 1000}, (err) => resolve(ended(err)))),
   // CHUtil.redis: redis-api's client, made at boot
-  // (with no store, as on the Windows subset's runner, the test says so
+  // (with no store, as on the Windows and macOS subsets' runners, the test says so
   // and the step is skipped, saying so: a command that never answers would
   // hold it)
   redis: (ctx, input) => (input.noStore === true ? Promise.resolve('skipped: no store') : new Promise((resolve) => {

@@ -10,7 +10,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const request = require('supertest');
-const {ROOT, startServer, stopServer} = require('../helpers/sandbox-server');
+const {ROOT, startServer, stopServer, waitFor} = require('../helpers/sandbox-server');
 const {testPort} = require('../helpers/test-env');
 
 const PORT = testPort(9654);
@@ -75,7 +75,9 @@ describe('sandbox 61: a module\'s question over HTTP: across a restart, and in s
     const replay = await call({what: 'it'}, accept(used.result.requestState, {yes: true}));
     assert.strictEqual(codeOf(replay), 'ASK_STATE_INVALID', JSON.stringify(replay).slice(0, 500));
     // as used, and for no other reason (the runtime's own line; the caller is told one text whatever failed)
-    assert.ok(/a retry's answer was refused \(ASK_STATE_INVALID: used\)/.test(server.output), server.output.split('\n').filter((l) => /refused/.test(l)).join('\n').slice(0, 600));
+    // (its stdout and the answer have no order: the log is waited for, with a bound)
+    await waitFor(() => /a retry's answer was refused \(ASK_STATE_INVALID: used\)/.test(server.output), 10000, 'the refused line',
+      () => server.output.split('\n').filter((l) => /refused/.test(l)).join('\n').slice(0, 600));
     const kept = await call({what: 'that'}, accept(unused.result.requestState, {yes: false}));
     assert.ok(kept.result != null && kept.result.structuredContent != null, JSON.stringify(kept).slice(0, 500));
     assert.deepStrictEqual([kept.result.structuredContent.asked, kept.result.structuredContent.answer], [true, {yes: false}]);

@@ -235,10 +235,9 @@ own `/data` and `/tmp`.
 **Other Windows limits** (from running every sandbox and file-broker test on
 a Windows runner, each failure given its cause):
 
-- **`--hardened` loads no module in a Windows worker yet.** Every module
-  load there fails with Node's "Access to this API has been restricted",
-  a read the permission model refuses (which read is not pinned yet). It
-  fails closed. ch-local doesn't pass `--hardened`.
+- **On Windows, no module loads under `--moduleSandbox audit` together with `--hardened`:**
+  each load fails with an error, so it fails closed. `--moduleSandbox enforce`
+  with `--hardened` is not affected. ch-local doesn't pass `--hardened`.
 - **The Redis store is untested on Windows.** CI's Windows runners have no
   Redis, so the tests that use it run on Linux only. On Windows, ch-local
   runs the local store (`--store local`), which is tested there.
@@ -278,6 +277,13 @@ a Windows runner, each failure given its cause):
   file-broker suites run on Windows only when the Windows subset workflow is
   dispatched by hand with them: no pull request or merge runs them there.
 
+**On macOS, the sandbox and file-broker suites are not part of CI.** CI runs
+them on Linux, and chosen ones run on a Windows or macOS runner when a subset
+is started by hand; on macOS, CI runs the stdio and local-store tests only,
+some of which start a module's worker under the sandbox. What this document
+says of the sandbox and the file broker on macOS beyond those and the
+hand-started rounds is read from the code.
+
 **A hard link through a symbolic link.** On macOS `link` follows a
 symbolic link in its source, and Windows documents the same; on Linux it
 does not. So a hard link made from a symbolic link that points outside a
@@ -300,8 +306,8 @@ with `O_CREAT`.
 the link is resolved, whether or not its target exists, under `audit` and
 `enforce`, as the POSIX kernel does. An `open` with the module's own
 `O_NOFOLLOW` at a link in any of its folders, a read-only one included,
-answers `ELOOP` the same way (`EEXIST` if it asks `O_EXCL` too; on Linux,
-`ENOTDIR` if it asks `O_DIRECTORY`). So neither answer tells a module
+answers `ELOOP` the same way (`EEXIST` if it asks `O_EXCL` too; on Linux and
+macOS, `ENOTDIR` if it asks `O_DIRECTORY`). So neither answer tells a module
 whether a file outside its folders exists.
 This is about a link at the name itself: a path that passes through a link
 to a folder outside is outside, and is refused as before.
@@ -372,14 +378,7 @@ a link in a folder the module can write, or where, when the module starts,
 its way passes through a folder the module can write and can't be read to
 its end (such as a name missing, a link that can't be read, or too many
 links) or leads somewhere other than where the system found the folder.
-Under `--hardened` the runtime can't look at folders
-above the ones it was granted, so a declared folder's own way can't be read
-there: a declared folder out of place, or one not there yet that was kept as
-written, answers as outside (`ENOENT` under `enforce`) for every path
-under it and for itself. An exclusive create by its own name doesn't answer
-`EEXIST`, under `enforce` a declared folder swapped for a link into a
-protected folder answers `ENOENT` rather than `EACCES`, and such a folder
-not there yet can't be made by the module: create it before starting.
+Under `--hardened` a declared folder is not granted at all (see `--hardened`).
 
 **A write at a link in a read-only folder** (`/app`, or a path declared
 `r`) without `O_NOFOLLOW` (above) answers `ENOENT` under `enforce`,
@@ -480,17 +479,20 @@ user confirms, which an operator's ceiling can forbid and an own module
 refuses, and on Windows it falls back to `audit` only where `enforce` is
 not available.
 
-**Only `enforce` hides files.** Under `audit` and `off` reads outside a
+**Only `enforce` hides files.** Under `audit` reads outside a
 module's namespace pass through to the host, except the always-denied set,
-the protected paths above, and a path the broker can't place (one through a
+the protected paths above (of the install directory, only its top-level dot
+entries and a top-level `auth.json`), and a path the broker can't place (one through a
 link to nothing, a link whose target takes a `..` past a name that isn't
 there, a loop, a folder it can't search, or, on Windows, a drive or share
-that can't be reached), which is refused:
-under `audit` a module can read any other
+that can't be reached), which is refused. Under `off` they all pass
+through, those included.
+Under `audit` a module can read any other
 file the OS user can -- the operator's project directory, the current
-directory, `~/.npmrc`, `~/.ssh` -- and each read is logged (the first 100
-distinct reports per worker start; then one line says the rest were
-suppressed). So don't run
+directory, `~/.npmrc`, `~/.ssh` -- and each read is logged (each kind of report up to a budget; past
+it, a line says how many of that kind weren't shown so far, at the
+first, the tenth and the hundredth, and as the file broker closes). So
+don't run
 untrusted packs under `audit` on a machine that holds secrets: use
 `enforce`. In `audit` every check runs, a violation is logged once per
 (module, rule, target), and a read goes ahead. In
@@ -712,10 +714,12 @@ any module code). Stops:
   path to the same socket is refused too: a link to it or to a folder on
   its way (one the system has, such as `/var/run` → `/run`, or one the
   module makes), a hard link, or a `/proc/self/root/…` spelling. Before a
-  module connects to a Unix socket path, the main thread opens that path as
-  the connect would resolve it and compares the file with the Redis socket;
-  the connect is refused when it is the socket, or when the check can't be
-  made. On Linux the connect is then made to the very file checked, so a
+  module connects to any Unix socket path, the main thread opens that path
+  as the connect would resolve it, compares the file with the Redis socket,
+  and tells whether the path is outside the module's folders by every place
+  the system's walk to it passes, each step up to a parent folder and each
+  link as it is met; while Redis is on a Unix socket, the connect is refused when it
+  is the socket, or when the check can't be made. On Linux the connect is then made to the very file checked, so a
   link or file the module changes after the check changes nothing. On other
   systems the connect goes by its path, and a module that changes a link or
   file of its own between the check and the connect can still reach the
@@ -724,8 +728,9 @@ any module code). Stops:
   `redis`, and one refused because the check couldn't be made under
   `connect-check`; both are refused under `audit` too, and logged as
   blocked. Under `--hardened` the main thread may look only at what it is
-  granted (see `--hardened`): a module's connect to a socket outside the
-  granted folders can't be checked, and is refused. A socket inside them,
+  granted (see `--hardened`): while Redis is on a Unix socket, a module's
+  connect to a socket outside the granted folders can't be checked, and is
+  refused. A socket inside them,
   such as one in the module's own data folder (under `--moduleDataPath`),
   is checked as above. Declaring a folder for a module grants the main thread
   nothing. The
@@ -765,7 +770,8 @@ main thread. There one broker per module checks it and runs it with Node's
 async `fs`. Synchronous calls wait on shared memory; the main thread never
 blocks. The list fails closed: a key a later Node adds throws until it has
 been reviewed. Watching (`fs.watch`, `watchFile`, `promises.watch`) answers
-`ERR_FEATURE_UNAVAILABLE_ON_PLATFORM`.
+`ERR_FEATURE_UNAVAILABLE_ON_PLATFORM`, and so does `fs.mkstemp`, added in
+Node 26.14 (`mkstemp`, `mkstempSync`, `promises.mkstemp`).
 
 A module sees its own namespace, in every mode:
 
@@ -857,7 +863,7 @@ starts, above). Under `audit` that holds however it is named: directly,
 through `..`, a symlink or a hard link to the settings files. Under
 `enforce` it holds directly, through `..` or a hard link to the settings
 files; a symlink that leads there leads outside the module's roots, and
-answers as outside (`ENOENT`, recorded as an escape). The policy file and the `--remoteCredentials` file are refused by
+answers as outside (`ENOENT`, recorded as an escape). The policy file, the `--remoteCredentials` file and the stored results' files are refused by
 their paths, not by identity as the settings files and the auth
 configuration are: a hard link to one of them, under a name outside these
 directories, is another path and is not refused. A module cannot make one
@@ -1185,6 +1191,8 @@ network is left to the OS. One exception: while Redis is on a Unix socket,
 a module's connect to a socket outside the granted folders is refused (see
 the Redis endpoint). A systemd unit example is in
 [the example below](#hardening-with-systemd).
+
+Folders and files a module declares are not granted: the module can't reach them under `--hardened`. A read there answers `ENOENT`, as for a missing file, and other calls are refused, whether or not anything is there. Run a module that declares folders or files on a server of its own, without `--hardened`.
 
 What `--hardened` doesn't hold: on Node 22.23, 24.14 and later, Node's
 permission model lets the server copy a tree that holds symbolic links
@@ -1981,8 +1989,10 @@ and every one is bounded.
   checks the owner and the session as well, so knowing a URI isn't enough
   to read it. One answer serves an unknown, an expired and another
   caller's result alike. The files are owner-only, in a directory of the
-  runtime's, never under a module's data path, so no module reaches them
-  through the file broker.
+  runtime's, never under a module's data path. Under `enforce` a module's
+  file calls can't read them; under `audit` they are refused (`EACCES`),
+  but `audit` does not confine a module; under `off` nothing keeps a
+  module from them.
 - **Module resource URIs** (`countinghouse://m/<module>/<path>`) are parsed
   by one strict function. Anything that doesn't match a loaded template
   exactly is "not found". A variable holds no raw `/`, and is decoded
@@ -2431,9 +2441,16 @@ and the short list of what the in-process sandbox cannot give.
   root-level privileges); ssh-agent's, through which it can sign with the
   user's SSH keys; the desktop session's D-Bus; any countinghouse runtime's
   session socket or pipe, this one's included, guarded only by its
-  handshake. By connecting to a path it can also learn whether any file or
-  folder exists there, under `enforce` too. Apart from that exception, a
-  connection made with `fetch` or `WebSocket` isn't reported at all; the
+  handshake. Under `enforce`, a connect to a path outside the module's
+  folders that a socket there accepts is connected to. On Linux, one that
+  fails fails with one code, `EACCES`, and in the same way, whatever is or
+  isn't at that path; a connect through `net` to the Redis socket's own
+  path, as configured, is refused at once (see the Redis endpoint). Each
+  such connect is reported once for its path
+  under the rule `connect-outside`; under `audit` it is reported, and the
+  system's own answer stands. Apart
+  from the Redis socket and those connects, a connection made with `fetch`
+  or `WebSocket` isn't reported at all; the
   others show at most the "uses" notice for the network module it loads
   (`net`, `http`, …). `--hardened` doesn't change this, except that while
   Redis is on a Unix socket, a connect to a socket outside the folders it
@@ -2450,8 +2467,9 @@ and the short list of what the in-process sandbox cannot give.
   module may read outside paths (under `audit` it may not write them), the
   loader's lookups answer truthfully, and a module may learn whether a host
   path exists, and its type. Under `enforce` those lookups answer missing,
-  except that connecting to a path still shows whether something exists
-  there (see "No network permission is enforced yet").
+  and a connect to a path outside the module's folders answers `EACCES`
+  unless a socket there accepts it (see "No network permission is enforced
+  yet").
 - **Host processes can race the checks.** A process outside countinghouse
   writing inside a module's data directory or a declared path at the same
   moment can swap a path between the broker's check and the operation. Under
@@ -2466,7 +2484,12 @@ and the short list of what the in-process sandbox cannot give.
   likewise remembers that answer for up to 1 s, but only when the path leads outside or finds a folder missing (never
   for another errno), so a change there can also go unseen for up to 1 s.
   A link a host process made, or one made before 8.0.0, is not covered by
-  that.
+  that. The check of a connect to a Unix socket path: outside Linux and
+  Windows, the connect goes by its path after the check, so a link a host process changes
+  between the two can lead the connect elsewhere, and its answer is then the
+  system's own. On Linux the connect is made to the file the check opened. A
+  module can't make such a link: the links it may make stay inside its
+  folders. The time a check takes can differ with what is at the path.
   An open whose parent directory did not exist when the broker checked it,
   and appeared before the open, is decided on where it really landed, under
   `enforce`, and under `audit` for an open for writing; a name there that is

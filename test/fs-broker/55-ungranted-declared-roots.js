@@ -109,7 +109,7 @@ const CHILD = `const uncaught = [];
     if (spec.rewrite != null) {
       const {rewrite} = require(${LIB('errors')});
       out.rewritten = spec.rewrite.map(([fields, syscall, enforce]) => {
-        const e = rewrite(Object.assign(new Error('refused'), fields), syscall, {virtual: '/v'}, null, null, enforce);
+        const e = rewrite(Object.assign(new Error('refused'), fields), syscall, {virtual: '/v'}, null, enforce);
         return [e.code, e.syscall, e.path].join(' ');
       });
     }
@@ -326,6 +326,65 @@ describe('fs-broker 55: a declared folder outside the permission model\'s grants
       assert.deepStrictEqual(listing(at), before, mode);
     }
   });
+
+  // On a declared folder not granted, rw or read-only, every call answers a
+  // name not there as it answers one there, and reports the same: each name
+  // there swapped for one not there; each name not there made present, in
+  // the folder and in the granted one; the folder itself not there, a file,
+  // or a link to a protected folder or to a granted one. Calls on the folder
+  // itself too. mkdtemp takes a prefix, which has no name to be there.
+  for (const mode of ['enforce', 'audit']) {
+    it(`a declared folder not granted, rw and read-only: every call answers a name not there as one there, ${mode}`, function() {
+      // (six children under --permission for each folder, each bounded at 25 s)
+      this.timeout(12 * 25000);
+      const there = ['f', 'l', 'd'];
+      const notThere = ['n', 'w', 'v2', 'c1', 'k1', 'k3', 'v4', 'c3', 's'];
+      const onRoot = (at, kind) => [['access', [at(kind)]], ['exists', [at(kind)]], ['stat', [at(kind)]], ['lstat', [at(kind)]],
+        ['realpath', [at(kind)]], ['readdir', [at(kind)]], ['statfs', [at(kind)]], ['mkdir', [at(kind)]], ['rmdir', [at(kind)]],
+        ['rm', [at(kind)]], ['open', [at(kind), 'r']], ['rename', [at(kind), `${at(kind)}x`]], ['rename', [at(kind), at('in', 'z')]],
+        ['symlink', ['f', at(kind)]], ['writeFile', [at(kind), 'x']]];
+      for (const kind of ['out', 'outr']) {
+        const want = kind === 'out' ? OUT : OUTR(readOnlyAnswer(mode));
+        // (each folder's names, or the code its listing gets: a folder here may
+        // be missing or a file)
+        const names = (at) => ['in', 'out', 'outr', 'else'].map((d) => {
+          try { return `${d}: ${fs.readdirSync(at(d)).sort().join(' ')}`; } catch (e) { return `${d}: ${e.code}`; }
+        });
+        // (the answers, and the reports with the fixture's own folder taken out
+        // and a name's twin named as the name: a report names the path called)
+        const twin = new RegExp(`/${kind}/(${there.join('|')})2$`);
+        const run = (prep, name = (at) => at) => {
+          const {at, ns, grants} = fixture();
+          prep(at);
+          const before = names(at);
+          const ops = calls(name(at), kind).concat(onRoot(at, kind));
+          const out = underPermission(grants, {mode, ns, ops});
+          assert.deepStrictEqual(names(at), before, `${mode} ${kind}: nothing changes`);
+          return {answers: out.answers.map((a, i) => `${ops[i][0]} ${a}`), reports: out.reports.map((r) => r.split(base).join('<base>').replace(twin, `/${kind}/$1`)),
+            uncaught: out.uncaught};
+        };
+        const asIs = run(() => {});
+        assert.deepStrictEqual(asIs.answers.slice(0, want.length), want, `${mode} ${kind}`);
+        assert.strictEqual(asIs.uncaught, 0, `${mode} ${kind}`);
+        const cases = {
+          'names not there': [() => {}, (at) => (d, n) => ((d === kind && there.includes(n)) ? at(d, `${n}2`) : at(d, n))],
+          'names made present': [(at) => {
+            for (const n of notThere) fs.writeFileSync(at(kind, n), 'x');
+            fs.mkdirSync(at(kind, 'm'));
+            for (const n of ['v3', 'c2', 'k2']) fs.writeFileSync(at('in', n), 'x');
+          }],
+          'the folder not there': [(at) => fs.rmSync(at(kind), {recursive: true})],
+          'the folder a file': [(at) => { fs.rmSync(at(kind), {recursive: true}); fs.writeFileSync(at(kind), 'x'); }],
+          'the folder a link to a protected folder': [(at) => { fs.rmSync(at(kind), {recursive: true}); fs.symlinkSync(at('store'), at(kind)); }],
+          'the folder a link to a granted folder': [(at) => { fs.rmSync(at(kind), {recursive: true}); fs.symlinkSync(at('in'), at(kind)); }]
+        };
+        for (const [label, [prep, name]] of Object.entries(cases)) {
+          const got = run(prep, name);
+          assert.deepStrictEqual(got, asIs, `${mode} ${kind}, ${label}`);
+        }
+      }
+    });
+  }
 
   // A symlink refused for want of the whole file system answers as the
   // broker's own refusal of one, the target as its path and the link as its

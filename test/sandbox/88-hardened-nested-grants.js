@@ -33,6 +33,11 @@ const folders = () => true;
 
 describe('sandbox 88: --hardened drops a grant inside another of its kind', function() {
   this.timeout(60000);
+  // (COUNTINGHOUSE_API_KEY unset while these rows run, so the runner's own
+  // shell can't change them; restored after)
+  let envKey;
+  before(() => { envKey = process.env.COUNTINGHOUSE_API_KEY; delete process.env.COUNTINGHOUSE_API_KEY; });
+  after(() => { if (envKey !== undefined) process.env.COUNTINGHOUSE_API_KEY = envKey; });
 
   describe('outermostGrants', () => {
     it('drops a grant inside another, whichever comes first, and keeps the rest in their order', () => {
@@ -145,6 +150,25 @@ describe('sandbox 88: --hardened drops a grant inside another of its kind', func
       const flags = hardened.permissionFlags({moduleDataPath: x, modulePath: path.join(x, 'modules'), deviceConfigPath: tmp.mkdtemp('ch-nested88-'), debug: true}, INSTALL, x);
       for (const list of [reads(flags), writes(flags)]) {
         assert.ok(list.includes(path.join(x, 'modules')) && list.indexOf(x) < list.indexOf(path.join(x, 'modules')), flags.join(' '));
+      }
+      const probe = hardened.probeGrants(flags);
+      assert.strictEqual(probe.ok, true, JSON.stringify(probe));
+    });
+
+    it('a module folder, data folder and store given through links: each granted by its real path too, read and write, and the probe passes', () => {
+      const {x} = layout();
+      const real = {};
+      const options = {store: 'local', deviceConfigPath: tmp.mkdtemp('ch-nested88-'), debug: true};
+      for (const [key, name] of [['modulePath', 'modules'], ['moduleDataPath', 'data'], ['storePath', 'store']]) {
+        real[key] = fs.realpathSync.native(tmp.mkdtemp('ch-nested88-'));
+        fs.symlinkSync(real[key], path.join(x, name));
+        options[key] = path.join(x, name);
+      }
+      const flags = hardened.permissionFlags(options, INSTALL, x);
+      for (const key of Object.keys(real)) {
+        for (const list of [reads(flags), writes(flags)]) {
+          assert.ok(list.includes(options[key]) && list.includes(real[key]), `${key}: ${flags.join(' ')}`);
+        }
       }
       const probe = hardened.probeGrants(flags);
       assert.strictEqual(probe.ok, true, JSON.stringify(probe));

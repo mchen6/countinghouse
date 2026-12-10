@@ -84,7 +84,9 @@ describe('sandbox 17: POST /uninstall-module', function() {
     assert.deepStrictEqual({deleted: r.body.dataDeleted, kept: r.body.kept}, {deleted: false, kept: [data]});
     assert.ok(fs.existsSync(path.join(peer, 'package.json')), 'the other module\'s code survives');
     assert.strictEqual(fs.existsSync(path.join(store(), 'fs-probe', 'tmp')), false, 'its tmp, which the runtime made, is removed');
-    assert.match(server.output, /fs-probe.*data was not made by this runtime \(no ownership mark for it\), so it is not removed/);
+    // (its stdout and the answer have no order: the log is waited for, with a bound)
+    await waitFor(() => /fs-probe.*data was not made by this runtime \(no ownership mark for it\), so it is not removed/.test(server.output), 10000,
+      'the kept line', () => server.output.slice(-2000));
   });
 
   for (const mode of ['enforce', 'audit']) {
