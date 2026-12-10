@@ -286,7 +286,9 @@ describe('sandbox 05: worker lockdown', function() {
     // (loadFileOutside is refused under audit too since #425's final review:
     // a path that isn't the module's is never loaded as the runtime's; it is
     // still reported, below)
-    const AUDIT_REFUSED = new Set(['loadFileOutside']);
+    // (and below Node 26, repl: it loads domain, which a module's worker
+    // refuses in every mode, lib/sandbox-refusal.js)
+    const AUDIT_REFUSED = new Set(['loadFileOutside', ...(require('../../lib/sandbox-refusal').REPL_LOADS_DOMAIN ? ['repl'] : [])]);
     ROUTES.forEach(([what, arg]) => {
       it(`${AUDIT_REFUSED.has(what) ? 'refuses' : 'allows'} ${what} and logs it`, async () => {
         const r = await mcpCall(testPort(9609), KEY, TOOL, arg != null ? {what: what, arg: arg} : {what: what});
@@ -492,7 +494,8 @@ describe('sandbox 05: the built-in allowlist', () => {
     'sqlite', 'test', 'test/reporters', 'sea', 'repl', 'trace_events',
     '_tls_wrap', '_tls_common',   // Node's tls internals: a module needs tls, which carries the lockdown's wrappers
     '_stream_wrap',   // DEP0125; its JSStreamSocket extends the real net.Socket, past the guard
-    'ffi'];   // Node 26: a foreign-function interface, native code from JavaScript
+    'ffi',   // Node 26: a foreign-function interface, native code from JavaScript
+    'domain'];   // refused by name in every mode (lib/sandbox-refusal.js)
 
   it('refuses each left-out built-in, with or without node:', () => {
     REFUSED.forEach((id) => {

@@ -29,6 +29,8 @@ const TAG = '(countinghouse module sandbox)';
 // the fixture's list, read from its file so the two never differ
 // the fixture's own list of its changes (its CHANGES' keys)
 const CHANGES = require(path.join(FIXTURE, 'handlers', 'probeService', 'probe.js')).CHANGE_NAMES;
+// (refused by name, not answered as not found: lib/sandbox-refusal.js)
+const REFUSED_BY_NAME = new Set(require('../../lib/sandbox-refusal').REFUSED_IN_AUDIT);
 const BLOCKED = Module.builtinModules.filter((b) => !b.startsWith('internal/') && !ALLOWED_BUILTIN_IDS.includes(b.replace(/^node:/, '')));
 // files outside the module's root, distinct for each change (each
 // reported once under audit) and harmless to load: other fixtures' api.json
@@ -256,10 +258,16 @@ for (const {mode, port} of [{mode: 'enforce', port: testPort(9714)}, {mode: 'aud
         const shown = JSON.stringify(out);
         if (mode === 'enforce') {
           for (const b of BLOCKED) {
+            const byName = REFUSED_BY_NAME.has(b.replace(/^node:/, ''));
             assert.strictEqual(out.builtins[b].outcome, 'refused', `require(${b}): ${shown}`);
-            assert.strictEqual(out.builtins[b].code, 'MODULE_NOT_FOUND', `require(${b}): ${shown}`);
+            assert.strictEqual(out.builtins[b].code, byName ? 'ERR_ACCESS_DENIED' : 'MODULE_NOT_FOUND', `require(${b}): ${shown}`);
             assert.ok(out.builtins[b].message.includes(TAG), `require(${b}) refused by the lockdown: ${shown}`);
-            assert.deepStrictEqual(out.getBuiltin[b], {outcome: 'refused', code: 'undefined'}, `getBuiltinModule(${b}): ${shown}`);
+            if (byName) {
+              assert.strictEqual(out.getBuiltin[b].code, 'ERR_ACCESS_DENIED', `getBuiltinModule(${b}): ${shown}`);
+              assert.ok(out.getBuiltin[b].message.includes(TAG), `getBuiltinModule(${b}) refused by the lockdown: ${shown}`);
+            } else {
+              assert.deepStrictEqual(out.getBuiltin[b], {outcome: 'refused', code: 'undefined'}, `getBuiltinModule(${b}): ${shown}`);
+            }
           }
           assert.strictEqual(out.outsidePath.outcome, 'refused', `CHUtil.loadFile outside the root: ${shown}`);
           assert.strictEqual(out.outsidePath.code, 'MODULE_NOT_FOUND', shown);

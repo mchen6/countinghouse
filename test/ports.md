@@ -40,6 +40,8 @@ new port adds its row here in the same PR, so the next allocation is a diff.
 | 9900–9909 | B (2026-12-08): sandbox 92 (9900–9903) |
 | 9906 | B (2026-12-08): sandbox 94 |
 | 9907 | B (2026-12-09): sandbox 96 |
+| 9910 | C (2026-12-09): sandbox 101 |
+| 9911 | C (2026-12-09): sandbox 102 |
 | 9908 | B (2026-12-09): sandbox 97 |
 | 9909 | B (2026-12-09): sandbox 98 |
 | 9905 | B (2026-12-09): sandbox 100 |
@@ -251,6 +253,8 @@ one) as well as the ports it binds.
 | `test/sandbox/94-module-env-node-reads.js` | 9906 |
 | `test/sandbox/95-hardened-debug-auth-file.js` | 9904 |
 | `test/sandbox/96-hardened-device-config-folder.js` | 9907 |
+| `test/sandbox/101-worker-fatal-hook.js` | 9910 |
+| `test/sandbox/102-worker-uncaught.js` | 9911 |
 | `test/sandbox/97-calls-entry-not-a-string.js` | 9908 |
 | `test/sandbox/98-package-field-not-a-string.js` | 9909 |
 | `test/sandbox/100-report-kinds.js` | 9905 (audit, then enforce) |
