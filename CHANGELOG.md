@@ -10,6 +10,7 @@ the auth config.
 
 ## Unreleased
 
+- Each kind of sandbox report has its own budget. Past it, the log says how many of that kind weren't shown so far, and the latest.
 - Under `--debug`, the auth file `--authConfigPath` names is the only one read. A start whose named file is not there or can't be used stops, naming it, and writes none. With `COUNTINGHOUSE_API_KEY` alone, no `auth.json` in the working folder is read, and a module that declares calls needs `--authConfigPath`. Under `--debug --hardened`, the named file is readable, and a module that declares calls is bound by it.
 - A `countinghouse.permissions` env entry or fs access that is not a string, or a package.json name that is not a string in a module loaded in place, is refused by its field, never its value.
 - A module whose load stops on an error before it answers is refused with `LOAD_MODULE_FAIL` naming the error's code, never its message.

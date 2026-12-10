@@ -487,9 +487,10 @@ there, a loop, a folder it can't search, or, on Windows, a drive or share
 that can't be reached), which is refused:
 under `audit` a module can read any other
 file the OS user can -- the operator's project directory, the current
-directory, `~/.npmrc`, `~/.ssh` -- and each read is logged (the first 100
-distinct reports per worker start; then one line says the rest were
-suppressed). So don't run
+directory, `~/.npmrc`, `~/.ssh` -- and each read is logged (each kind of report up to a budget; past
+it, a line says how many of that kind weren't shown so far, at the
+first, the tenth and the hundredth, and as the file broker closes). So
+don't run
 untrusted packs under `audit` on a machine that holds secrets: use
 `enforce`. In `audit` every check runs, a violation is logged once per
 (module, rule, target), and a read goes ahead. In
