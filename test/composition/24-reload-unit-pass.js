@@ -275,3 +275,59 @@ describe('composition 24: a failed re-verification in single-thread mode, under 
     assert.strictEqual(dev._composition, null, 'the first pass\'s delayed bind landed over the later failed verdict');
   });
 });
+
+// The composition pass and an auth provider whose build throws (one the start
+// did not build: framework.js startAuthProvider stops the start on its
+// own): the declaring module is refused as unbound, by the auth store and
+// the error's code, never its text, and nothing throws out of the pass.
+describe('composition 24: an auth provider that throws when built', () => {
+  const auth = require('../../lib/auth');
+  const options = require('../../lib/cli-options');
+  const OPTIONS = ['debug', 'authConfigPath', 'authProvider', 'singleIdentity'];
+  let saved = null;
+  let real = null;
+  let thrown = null;
+  before(() => {
+    // (outside --debug, so the pass builds the provider: the stub's throw)
+    saved = OPTIONS.map((k) => [k, options[k]]);
+    options.debug = false;
+    options.authConfigPath = undefined;
+    options.authProvider = 'file';
+    options.singleIdentity = false;
+    real = auth.getAuthProvider;
+    auth.getAuthProvider = () => { throw thrown; };
+  });
+  after(() => {
+    auth.getAuthProvider = real;
+    for (const [k, v] of saved) options[k] = v;
+  });
+  const verify = () => new Promise((resolve, reject) => {
+    const dm = Object.create(DeviceManager.prototype);
+    dm.deviceMap = {};
+    dm.moduleManager = {};
+    try {
+      dm.verifyComposition('dev', {device: {friendlyName: 'caller'}}, {name: 'caller', countinghouse: {calls: ['a/svc.act']}}, '/m/caller', 'caller',
+        (err) => resolve(err));
+    } catch (e) {
+      reject(e);
+    }
+  });
+
+  it('refuses the declaring module, MODULE_COMPOSITION_INVALID, by the store and the code', async () => {
+    thrown = Object.assign(new Error('text of the failure-sb95'), {code: 'ERR_ACCESS_DENIED'});
+    const err = await verify();
+    assert.ok(err != null && err.code === 'MODULE_COMPOSITION_INVALID', String(err && err.message));
+    assert.match(err.message, /could not be read \(ERR_ACCESS_DENIED\)/);
+    assert.ok(!err.message.includes('text of the failure-sb95'), err.message);
+  });
+
+  it('a code that is not a short upper-case name is not printed: "no error code"', async () => {
+    for (const code of ['not a code; text-c24', 42, null]) {
+      thrown = Object.assign(new Error('text of the failure-c24'), {code});
+      const err = await verify();
+      assert.ok(err != null && err.code === 'MODULE_COMPOSITION_INVALID', String(err && err.message));
+      assert.match(err.message, /could not be read \(no error code\)/, String(code));
+      assert.ok(!err.message.includes('text-c24') && !err.message.includes('text of the failure-c24'), err.message);
+    }
+  });
+});

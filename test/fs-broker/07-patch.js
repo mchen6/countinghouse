@@ -9,10 +9,22 @@ const S = (name) => path.join(__dirname, 'scripts', name);
 describe('fs-broker 07: the worker patch', function() {
   this.timeout(60000);
 
-  it('handles every fs, fs.promises and FileHandle method, or knows it as data; replacements are locked', async () => {
-    const m = await runBrokered(S('keys.js'));
+  // Node's own methods the patch refuses: no broker operation serves them,
+  // so the sweep (F4-6) locks each to throw, as it does anything it doesn't
+  // know. Known here, so a method a later Node adds still fails the row
+  // below until it is reviewed. (Node 26.14: mkstemp)
+  const REFUSED = {fs: ['mkstemp', 'mkstempSync'], promises: ['mkstemp']};
+
+  it('handles every fs, fs.promises and FileHandle method, or knows it as data or as refused; replacements are locked', async () => {
+    const m = await runBrokered(S('keys.js'), {extra: {refused: REFUSED}});
     assert.strictEqual(m.ok, true, JSON.stringify(m));
-    assert.deepStrictEqual(m.r, {fs: [], promises: [], fileHandle: [], locked: true});
+    const {refused, ...r} = m.r;
+    const known = (where) => r[where].filter((k) => !REFUSED[where].includes(k));
+    assert.deepStrictEqual(Object.assign({}, r, {fs: known('fs'), promises: known('promises')}), {fs: [], promises: [], fileHandle: [], locked: true});
+    // (a refused one this Node has is refused: never Node's own, run)
+    const has = [].concat(r.fs.map((k) => `fs.${k}`), r.promises.map((k) => `promises.${k}`));
+    assert.deepStrictEqual(Object.keys(refused).sort(), has.sort());
+    for (const [k, v] of Object.entries(refused)) assert.strictEqual(v, 'ERR_FEATURE_UNAVAILABLE_ON_PLATFORM', k);
   });
 
   it('locks what it handles nowhere -- each shape a later Node might add it in -- to one that throws, and says which (F4-6)', async () => {

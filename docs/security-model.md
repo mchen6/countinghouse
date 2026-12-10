@@ -758,7 +758,8 @@ main thread. There one broker per module checks it and runs it with Node's
 async `fs`. Synchronous calls wait on shared memory; the main thread never
 blocks. The list fails closed: a key a later Node adds throws until it has
 been reviewed. Watching (`fs.watch`, `watchFile`, `promises.watch`) answers
-`ERR_FEATURE_UNAVAILABLE_ON_PLATFORM`.
+`ERR_FEATURE_UNAVAILABLE_ON_PLATFORM`, and so does `fs.mkstemp`, added in
+Node 26.14 (`mkstemp`, `mkstempSync`, `promises.mkstemp`).
 
 A module sees its own namespace, in every mode:
 
