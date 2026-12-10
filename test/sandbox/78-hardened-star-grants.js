@@ -23,6 +23,11 @@ const subjectOf = (what, p) => (what.startsWith('--') ? `${what} (${p})` : `${wh
 
 describe('sandbox 78: --hardened refuses a granted path that holds a *', function() {
   this.timeout(30000);
+  // (COUNTINGHOUSE_API_KEY unset while these rows run, so the runner's own
+  // shell can't change them; restored after)
+  let envKey;
+  before(() => { envKey = process.env.COUNTINGHOUSE_API_KEY; delete process.env.COUNTINGHOUSE_API_KEY; });
+  after(() => { if (envKey !== undefined) process.env.COUNTINGHOUSE_API_KEY = envKey; });
   const base = {modulePath: '/m', moduleDataPath: '/d', debug: true, localModulePath: '/m/x'};
   const refusalOf = (fn) => {
     try { fn(); } catch (e) { return e.refusal; }

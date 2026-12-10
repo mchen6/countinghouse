@@ -247,6 +247,7 @@ one) as well as the ports it binds.
 | `test/sandbox/91-config-files-placed.js` | 9890, 9891, 9892, 9893, 9894 |
 | `test/sandbox/92-policy-unusable-refused.js` | 9900, 9901, 9902, 9903 |
 | `test/sandbox/94-module-env-node-reads.js` | 9906 |
+| `test/sandbox/95-hardened-debug-auth-file.js` | 9904 |
 | `test/sandbox/96-hardened-device-config-folder.js` | 9907 |
 | `test/sandbox/97-calls-entry-not-a-string.js` | 9908 |
 | `test/sandbox/98-package-field-not-a-string.js` | 9909 |
