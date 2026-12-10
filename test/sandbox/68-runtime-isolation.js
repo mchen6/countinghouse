@@ -16,8 +16,8 @@ const {whenHardened} = require('../helpers/hardened-node');
 const {testPort, redisAnswers} = require('../helpers/test-env');
 
 // (whether the servers this test starts have a Redis that answers: the
-// Windows subset's runner has none, so a step that needs one is skipped
-// there, saying so)
+// Windows and macOS subsets' runners have none, so a step that needs one is
+// skipped there, saying so)
 let noStore = false;
 
 const KEY = 'aabbcc';

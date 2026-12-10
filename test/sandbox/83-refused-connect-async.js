@@ -1,8 +1,10 @@
 'use strict';
 // A connect the lockdown refuses at the native handle (a denied socket by
 // another path, a denied endpoint through a rewritten connect) fails as the
-// kernel's own failure would: the handle's connect starts nothing and its
-// request completes later, from the event loop, with the code. On Node 22,
+// kernel's own failure would: its request completes later, from the event
+// loop, with the code. A TCP connect refused there starts nothing; a Unix
+// socket one is made to a place that is no socket, and fails there
+// (sandbox 99). On Node 22,
 // http attaches its socket's error listener a tick after the connect starts,
 // so a code returned at once became an unhandled 'error' there (the worker
 // logged it and lived on, and the module's request saw ECONNRESET), not the
@@ -93,7 +95,7 @@ describe('sandbox 83: a connect refused at the handle fails on its request, as t
           const req = {oncomplete(status, h, q, readable, writable) {
             calls++;
             if (calls > 1) return;
-            first = {status, sameHandle: h === handle, sameReq: q === req, readable, writable, afterReturn: returned, fd: handle.fd};
+            first = {status, sameHandle: h === handle, sameReq: q === req, readable, writable, afterReturn: returned, fd: handle.fd >= 0 ? 'set' : 'none'};
             // closed after its error, as net closes it: no second completion, and the close completes
             handle.close(() => { first.closed = true; });
             setTimeout(() => resolve(Object.assign(first, {calls})), 300);
@@ -119,9 +121,10 @@ describe('sandbox 83: a connect refused at the handle fails on its request, as t
       assert.strictEqual(r.httpLink, 'error EACCES', all);
       assert.strictEqual(r.httpTcp, 'error EACCES', all);
       assert.strictEqual(r.net, 'connecting, then EACCES, closed, errors 1', all);
-      // the handle's connect starts nothing and answers its own request later, in the shape the native side does
+      // the handle's connect answers its own request later, in the shape the native side does: a Unix socket's is
+      // made where no socket is (its handle has a socket), and fails there
       assert.strictEqual(r.ownReturned, 0, all);
-      assert.deepStrictEqual(r.own, {status: -13, sameHandle: true, sameReq: true, readable: false, writable: false, afterReturn: true, fd: -1, closed: true, calls: 1}, all);
+      assert.deepStrictEqual(r.own, {status: -13, sameHandle: true, sameReq: true, readable: false, writable: false, afterReturn: true, fd: 'set', closed: true, calls: 1}, all);
       // (asked once for each connect by the link: http, net and the handle's own)
       assert.strictEqual(r.askedLink, 3, all);
       assert.strictEqual(r.allowed, 'connected', all);

@@ -696,7 +696,7 @@ const STEPS = {
     try {
       await new Promise((resolve) => CHUtil.recordUsage('isolation-probe', 'window', 0, () => resolve()));
       await new Promise((resolve) => { try { CHUtil.request({url: 'http://isolation.example.invalid/', timeout: 500}, () => resolve()); } catch (e) { resolve(); } });
-      // (with no store, as on the Windows subset's runner, the test says so
+      // (with no store, as on the Windows and macOS subsets' runners, the test says so
       // and the store's part is skipped, saying so: a command that never
       // answers would hold the step, and the module's wrap with it)
       if (input.noStore === true) skipped = true;

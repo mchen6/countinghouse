@@ -83,7 +83,8 @@ describe('sandbox 38: the Redis denial reads the host as Node does', function() 
   // TCP or a pipe, is an EACCES and nothing more: the connection stays as it
   // was (L1 round 5).
   it('a refused connect leaves the module\'s own live connection open', () => {
-    const r = inWorker(`${install({mode: 'audit', denied: {endpoints: [{host: '127.0.0.1', port: 6379}], socketPaths: []}})}
+    // (the main thread's answer for the pipe, a socket of the module's own: connect by the path)
+    const r = inWorker(`${install({mode: 'audit', denied: {endpoints: [{host: '127.0.0.1', port: 6379}], socketPaths: []}}, '{connectTarget: () => false}')}
       const net = require('net');
       // a unix socket; on Windows a named pipe (a socket file there is EACCES)
       const pipe = process.platform === 'win32' ? '\\\\\\\\.\\\\pipe\\\\ch-38-live-' + process.pid

@@ -146,7 +146,20 @@ describe('sandbox 81: the Redis socket a --redisUrl names is denied, in every fo
       return new FsBroker({name: 'socket-ask', mode: 'enforce', namespace: ns, cwd: '/app', report: (rule, target) => { if (reports != null) reports.push(`${rule} ${target}`); },
         schedule: async(fn) => fn(), deniedSockets: () => denied, now});
     };
-    const ask = (b, p) => b.handle('connectTarget', [p]).then((v) => v, (e) => `throws ${e && e.code}`);
+    // (these rows are about the Redis socket, and the paths they ask about are outside the module's folders: an
+    // answer that comes marked so, sandbox 99's row, is compared without its mark)
+    const unmarked = (a) => {
+      if (typeof(a) !== 'string' || !a.startsWith('outside:')) return a;
+      return a === 'outside:false' ? false : a.slice('outside:'.length);
+    };
+    // (a file held for the connect, its number after '#', is let go of as the worker does: connectDone)
+    const released = async(b, a) => {
+      if (typeof(a) !== 'string' || !a.includes('#')) return a;
+      await b.handle('connectDone', [`/proc/self/fd/${a.slice(a.indexOf('#') + 1)}`]);
+      const rest = a.slice(0, a.indexOf('#'));
+      return rest === 'true' ? true : rest;
+    };
+    const ask = (b, p) => b.handle('connectTarget', [p]).then((a) => released(b, a)).then(unmarked, (e) => `throws ${e && e.code}`);
     const done = (b, pin) => b.handle('connectDone', [pin]);
     // (the answer that lets a connect go on: a pin on Linux, false elsewhere; a pin is let go at once)
     const goesOn = async(b, p, what) => {
@@ -202,9 +215,10 @@ describe('sandbox 81: the Redis socket a --redisUrl names is denied, in every fo
         assert.strictEqual(await ask(b, 'run/r.sock'), 'throws EINVAL', 'a relative path');
         assert.strictEqual(await ask(b, ''), 'throws EINVAL', 'an empty path');
         assert.strictEqual(b.pins.size, 0, 'a pin was kept');
-        // (no Redis socket denied: nothing is, and nothing is pinned)
+        // (no Redis socket denied: asked all the same, and the connect goes on, by a pin on Linux)
         const none = await brokerFor(trees.mkdtemp('ch-sandbox-81-'), []);
-        assert.strictEqual(await ask(none, sock), false, 'nothing denied');
+        await goesOn(none, sock, 'nothing denied');
+        assert.strictEqual(none.pins.size, 0, 'a pin was kept');
       } finally {
         await closeAllOf(servers);
       }
@@ -339,11 +353,8 @@ describe('sandbox 81: the Redis socket a --redisUrl names is denied, in every fo
         assert.strictEqual(hits.sock, 1);
         const b = await brokerFor(top, config.deniedEndpoints(sock, null).socketPaths);
         const viaOwn = await ask(b, `/proc/self/fd/${own._handle.fd}`);
-        if (viaOwn !== true) {
-          assert.ok(PIN.test(viaOwn), String(viaOwn));
-          assert.notStrictEqual(await connectTo(viaOwn), 'connected', 'the runtime\'s own connection reached');
-          await done(b, viaOwn);
-        }
+        // (refused as a check not made: a connection's /proc/self/fd entry has no real path)
+        assert.strictEqual(viaOwn, 'unchecked');
         const pin = await ask(b, other);
         const viaPin = await ask(b, pin);
         assert.ok(PIN.test(viaPin), String(viaPin));
@@ -478,7 +489,13 @@ describe('sandbox 81: the Redis socket a --redisUrl names is denied, in every fo
             const targets = ${JSON.stringify({own, outside: other, redis: sock, 'redis by a link outside': path.join(dirs.out, 'to-redis'),
               'redis by a link in the data folder': path.join(ns.data, 'to-redis'), 'redis by /proc/self/root': `/proc/self/root${sock}`})};
             for (const [name, p] of Object.entries(targets)) {
-              const a = await b.handle('connectTarget', [p]).then((v) => v, (e) => 'throws ' + (e && e.code));
+              let a = await b.handle('connectTarget', [p]).then((v) => v, (e) => 'throws ' + (e && e.code));
+              // (a file held for the connect, its number after '#', let go of as the worker does)
+              if (typeof(a) === 'string' && a.includes('#')) {
+                await b.handle('connectDone', ['/proc/self/fd/' + a.slice(a.indexOf('#') + 1)]);
+                a = a.slice(0, a.indexOf('#'));
+                if (a === 'true') a = true;
+              }
               out.answers[name] = a;
               if (typeof(a) === 'string' && a.startsWith('/proc/self/fd/')) {
                 out.answers[name + ': the connect by its pin'] = await connectIn(a);
@@ -490,7 +507,7 @@ describe('sandbox 81: the Redis socket a --redisUrl names is denied, in every fo
             // the path it now resolves to isn't granted: no check is made, and none is tried)
             const moved = new FsBroker({name: 'probe', mode: ${JSON.stringify(mode)}, namespace: n, cwd: '/app', report: () => {}, schedule: async(fn) => fn(),
               deniedSockets: () => denied.concat([${JSON.stringify(other)}])});
-            out.answers['own, a denied socket not granted'] = await moved.handle('connectTarget', [${JSON.stringify(own)}]).then((v) => v, (e) => 'throws ' + (e && e.code));
+            out.answers['own, a denied socket not granted'] = await moved.handle('connectTarget', [${JSON.stringify(own)}]).then((v) => String(v).split('#')[0], (e) => 'throws ' + (e && e.code));
             await moved.closeAll();
             // (22.16's uncaught error comes a turn or more after the refused call: give it time to arrive)
             await new Promise((res) => setTimeout(res, 300));
@@ -501,7 +518,7 @@ describe('sandbox 81: the Redis socket a --redisUrl names is denied, in every fo
               declared: [{path: ${JSON.stringify(dirs.decl)}, access: 'r'}], protectedPaths: []});
             out.declaredPrepare = await d.prepare().then(() => 'ok', (e) => 'refused ' + (e && (e.code || e.message)));
             const bd = new FsBroker({name: 'probe', mode: ${JSON.stringify(mode)}, namespace: d, cwd: '/app', report: () => {}, schedule: async(fn) => fn(), deniedSockets: () => denied});
-            out.answers['in a declared folder'] = await bd.handle('connectTarget', [${JSON.stringify(db)}]).then((v) => v, (e) => 'throws ' + (e && e.code));
+            out.answers['in a declared folder'] = await bd.handle('connectTarget', [${JSON.stringify(db)}]).then((v) => String(v).split('#')[0], (e) => 'throws ' + (e && e.code));
             await bd.closeAll();
             process.stdout.write(JSON.stringify(out));
           })().catch((e) => { process.stdout.write(JSON.stringify({failed: String(e && e.stack)})); });`;
@@ -576,13 +593,12 @@ describe('sandbox 81: the Redis socket a --redisUrl names is denied, in every fo
     });
   });
 
-  // (the worker: it asks about every Unix socket path a module connects to while a Redis socket is denied, by the
+  // (the worker: it asks about every Unix socket path a module connects to, a Redis socket denied or not, by the
   // path resolved, once for each connect; it connects by the path as given on no, by a pin on a pin, then lets the
   // pin go however the connect ended; answers a code as the connect would; and refuses on anything else -- yes, a
-  // throw (no answer), anything else, no one to ask. An abstract name isn't asked, nor any path while no socket is
-  // denied.)
+  // throw (no answer), anything else, no one to ask. An abstract name isn't asked.)
   for (const mode of ['audit', 'enforce']) {
-    it(`${mode}: the worker connects only as the main thread answers, and asks only while a socket is denied`, async function() {
+    it(`${mode}: the worker connects only as the main thread answers, and asks about every path, a socket denied or not`, async function() {
       if (process.platform === 'win32') return this.skip();
       const net = require('net');
       const top = trees.mkdtemp('ch-sandbox-81-');
@@ -676,9 +692,14 @@ describe('sandbox 81: the Redis socket a --redisUrl names is denied, in every fo
           fs.unlinkSync(flip);
           fs.symlinkSync(other, flip);
         }
+        // (no socket denied: asked all the same, and answered as above)
         const nothing = run(config.deniedEndpoints(null, null), true);
-        assert.strictEqual(nothing.asked, 0, `no socket denied, nothing asked: ${JSON.stringify(nothing)}`);
-        for (const a of ['no', 'yes', 'throws', 'maybe', 'unchecked', 'ENOENT']) assert.strictEqual(nothing[a], 'connected', `no socket denied, ${a}: ${JSON.stringify(nothing)}`);
+        assert.strictEqual(nothing.thrown, undefined, JSON.stringify(nothing));
+        assert.strictEqual(nothing.asked, LINUX ? 8 : 7, `no socket denied, still asked: ${JSON.stringify(nothing)}`);
+        assert.strictEqual(nothing.no, 'connected', JSON.stringify(nothing));
+        for (const a of ['yes', 'throws', 'maybe', 'unchecked', '/proc/self/fd/']) assert.strictEqual(nothing[a], 'refused EACCES', `no socket denied, ${a}: ${JSON.stringify(nothing)}`);
+        assert.strictEqual(nothing.ENOENT, 'refused ENOENT', JSON.stringify(nothing));
+        if (LINUX) assert.strictEqual(nothing.pin, 'connected', JSON.stringify(nothing));
       } finally {
         for (const srv of servers) await new Promise((res) => srv.close(res));
       }
