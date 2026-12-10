@@ -162,6 +162,7 @@ the auth config.
 - `--remoteCredentials` and `--modulePolicy` are read, and kept from modules, as the one file each path opens.
 - A file id of all ones (as a stat reads -1) is taken as no file id, as 0 is, where the file broker and the module's declared folders compare files: what a volume reporting 0 has refused or kept as written there, one reporting all ones has too.
 - A module's `fs.mkdtemp`, in every form and in `mkdtempDisposable`, now answers the prefix as the module gave it, then the six characters made, as Node does: a relative prefix gives a relative path, and `.`, a parent-folder step or a doubled `/` stay as written, and on Windows a drive path or a `\` stays as written. Before, it answered the absolute path the prefix resolved to. The folder is made where it was before.
+- On Windows under `--moduleSandbox enforce`, a module's connect to a name outside the pipe namespace is refused (`EACCES`).
 
 ## 8.0.0
 

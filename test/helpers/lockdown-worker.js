@@ -20,8 +20,10 @@ function inWorker(body, opts) {
   const flags = (opts != null && opts.permission === true) ? PERMISSION : [];
   // (opts.nodeArgs: Node flags of the process, which its worker inherits)
   const nodeArgs = (opts != null && Array.isArray(opts.nodeArgs)) ? opts.nodeArgs : [];
+  // (opts.cwd: the process's directory, which its worker shares)
+  const cwd = (opts != null && typeof(opts.cwd) === 'string') ? opts.cwd : undefined;
   const r = spawnSync(process.execPath, flags.concat(nodeArgs, ['-e', script]),
-    {encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30000});
+    {encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30000, cwd});
   try {
     return JSON.parse(String(r.stdout).trim().split('\n').pop());
   } catch (e) {

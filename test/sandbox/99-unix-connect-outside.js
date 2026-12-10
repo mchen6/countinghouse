@@ -862,21 +862,24 @@ describe('sandbox 99: a Unix connect outside the module\'s folders answers one c
       }
     });
 
-    // (kernel: under audit, the code each target answers, where it is known)
-    const held = (r, targets, kernel) => {
+    // (kernel: under audit, the code each target answers, where it is known; answering: what the one that
+    // answers gets under enforce -- connected, where it is a name in the pipe namespace)
+    const held = (r, targets, kernel, answering = 'connected') => {
       const all = JSON.stringify(r);
       assert.strictEqual(r.thrown, undefined, all);
       assert.strictEqual(r.asked, 0, all);
-      assert.strictEqual(r.answers['one that answers'], 'connected', all);
+      assert.strictEqual(r.answers['one that answers'], mode === 'enforce' ? answering : 'connected', all);
       for (const what of Object.keys(targets)) {
         if (what === 'one that answers') continue;
         if (mode === 'enforce') assert.strictEqual(r.answers[what], 'EACCES', `${what}: ${all}`);
         else if (kernel != null) assert.strictEqual(r.answers[what], kernel[what], `${what}, the kernel's answer: ${all}`);
         else assert.notStrictEqual(r.answers[what], 'EACCES', `${what}, not refused: ${all}`);
       }
-      assert.strictEqual(r.outside, new Set(Object.values(targets)).size, `one line for each path: ${all}`);
+      // (one line for each path a name resolves to: names that resolve alike share it)
+      assert.strictEqual(r.outside, new Set(Object.values(targets).map((t) => path.resolve(t))).size, `one line for each path: ${all}`);
     };
 
+    // (over this system's sockets no name is one in the pipe namespace: under enforce each is refused)
     it(`${mode}: as on Windows, every connect is one outside the module's folders, with nothing asked`, async function() {
       if (process.platform === 'win32') return this.skip();
       const top = trees.mkdtemp('ch-sandbox-99-');
@@ -888,9 +891,77 @@ describe('sandbox 99: a Unix connect outside the module\'s folders answers one c
       try {
         servers.push(await listenOn(targets['one that answers']));
         held(connects(targets, 'win32'), targets, {'a file': 'ECONNREFUSED', 'a folder': 'ECONNREFUSED', nothing: 'ENOENT',
-          'nothing, in no folder': 'ENOENT'});
+          'nothing, in no folder': 'ENOENT'}, 'EACCES');
       } finally {
         await closeAll(servers);
+      }
+    });
+
+    // (the worker told it is on Windows, over this system's own sockets: a name in the pipe namespace, either
+    // slash, any case, goes to the connect -- here a relative name of that shape, a socket in the worker's directory,
+    // is connected to; any other name, under enforce, is refused with no connect made -- the handle gets no socket
+    // -- as the Redis socket's own name is; under audit it is made as written)
+    it(`${mode}: as on Windows, only a name in the pipe namespace is connected to under enforce`, async function() {
+      if (process.platform === 'win32') return this.skip();
+      const top = trees.mkdtemp('ch-sandbox-99-');
+      fs.writeFileSync(path.join(top, 'file'), '');
+      const redis = path.join(top, 'redis.sock');
+      const on = '\\\\.\\pipe\\ch-99-on';
+      const inside = {'a pipe': '\\\\.\\pipe\\ch-99-none', 'a pipe, verbatim': '\\\\?\\pipe\\ch-99-none',
+        'a pipe, other slashes': '//./PIPE/ch-99-none', 'a pipe, mixed': '\\\\./pipe\\ch-99-none'};
+      const other = {'a file': path.join(top, 'file'), 'a relative name': 'ch-99-none', 'a drive path': 'C:\\ch-99\\none',
+        'a file, as a device': '\\\\.\\C:\\ch-99\\none', 'a file, verbatim': '\\\\?\\C:\\ch-99\\none',
+        'out of the pipe namespace by ..': '\\\\.\\pipe\\..\\C:\\ch-99\\none', 'the same, other slashes': '//./pipe/../ch-99-none',
+        'a . step': '\\\\?\\pipe\\.\\ch-99-none', 'the namespace itself': '\\\\.\\pipe\\', 'no separator': '\\\\.\\pipe',
+        'an empty step first': '\\\\.\\pipe\\\\ch-99-none', 'an empty step, then out by ..': '\\\\.\\pipe\\a\\\\..\\..\\C:\\ch-99\\none',
+        'an empty step last': '\\\\.\\pipe\\ch-99-none\\', 'the Redis socket': redis};
+      const servers = [];
+      let r;
+      try {
+        servers.push(await listenOn(path.join(top, on)));
+        r = await inWorker(`
+        const net = require('net');
+        Object.defineProperty(process, 'platform', {value: 'win32'});
+        // (taken before install: process.binding is refused to module code under enforce)
+        const {Pipe, PipeConnectWrap} = process.binding('pipe_wrap');
+        require(${JSON.stringify(LOCKDOWN)}).install({moduleName: 'lockdown-probe', moduleRoot: process.cwd(), mode: ${JSON.stringify(mode)},
+          denied: {endpoints: [], socketPaths: [${JSON.stringify(redis)}]}}, (rule, target) => reports.push(rule + ' ' + target),
+          {connectTarget: () => false, connectDone: () => {}});
+        const reports = [];
+        const tried = (p) => new Promise((resolve) => {
+          const h = new Pipe(0);
+          const req = new PipeConnectWrap();
+          req.oncomplete = (status) => { h.close(); resolve({made, status}); };
+          const rc = h.connect(req, p);
+          const made = h.fd >= 0;
+          if (rc < 0) { h.close(); resolve({made, status: rc}); }
+        });
+        const out = {};
+        for (const [what, p] of Object.entries(${JSON.stringify({...inside, 'one that answers': on, ...other})})) out[what] = await tried(p);
+        out.reports = reports;
+        return out;`, {cwd: top});
+      } finally {
+        await closeAll(servers);
+      }
+      const all = JSON.stringify(r);
+      assert.strictEqual(r.thrown, undefined, all);
+      assert.deepStrictEqual(r['one that answers'], {made: true, status: 0}, `one that answers, connected: ${all}`);
+      // (no socket at these names: a connect made, and failed as the kernel's failure, EACCES under enforce)
+      for (const what of Object.keys(inside)) {
+        assert.deepStrictEqual(r[what], {made: true, status: mode === 'enforce' ? -13 : -2}, `${what}, a connect made: ${all}`);
+      }
+      // (every name but the Redis socket's reported once as a connect outside, by the path it resolves to; the Redis
+      // socket's as such)
+      const names = Object.values({...inside, 'one that answers': on, ...other}).filter((n) => n !== redis);
+      const outside = r.reports.filter((l) => l.startsWith('connect-outside ')).sort();
+      assert.deepStrictEqual(outside, [...new Set(names.map((n) => `connect-outside ${path.resolve(top, n)}`))].sort(), all);
+      assert.deepStrictEqual(r.reports.filter((l) => !l.startsWith('connect-outside ')), [`redis ${redis}`], all);
+      for (const what of Object.keys(other)) {
+        if (mode === 'enforce' || what === 'the Redis socket') {
+          assert.deepStrictEqual(r[what], {made: false, status: -13}, `${what}, refused with no connect made: ${all}`);
+        } else {
+          assert.strictEqual(r[what].made, true, `${what}, made as written under audit: ${all}`);
+        }
       }
     });
 
@@ -904,7 +975,10 @@ describe('sandbox 99: a Unix connect outside the module\'s folders answers one c
       const targets = {'a file': file, 'a folder': path.join(top, 'folder'), nothing: path.join(top, 'none'),
         'nothing, in no folder': path.join(top, 'no-folder', 'none'), 'through a file': path.join(file, 'x'),
         'a file, verbatim': `\\\\?\\${file}`, 'nothing, verbatim': `\\\\?\\${path.join(top, 'none')}`,
-        'a file, as a device': `\\\\.\\${file}`, 'no such pipe': pipe('none'), 'one that answers': pipe('on')};
+        'a file, as a device': `\\\\.\\${file}`, 'a file, out of the pipe namespace': `\\\\.\\pipe\\..\\${file}`,
+        'a file, out after an empty step': `\\\\.\\pipe\\a\\\\..\\..\\${file}`,
+        'no such pipe, after an empty step': `\\\\.\\pipe\\\\ch-99-${mode}-none-${process.pid}`,
+        'no such pipe': pipe('none'), 'one that answers': pipe('on')};
       const servers = [];
       try {
         servers.push(await listenOn(targets['one that answers']));
