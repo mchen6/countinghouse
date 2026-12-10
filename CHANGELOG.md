@@ -10,6 +10,7 @@ the auth config.
 
 ## Unreleased
 
+- Each time a module starts, and at a session's first call, the server warns about the module data folder, a module's own folder or its sessions folder when other users can write it or another user owns it, and about a folder above the module data folder that other users can write without the sticky bit. Under `--hardened` the folders above the module data folder are not checked. It changes no folder's mode or owner, and gives no such warning on Windows.
 - On macOS, a module's `open` with `O_NOFOLLOW` and `O_DIRECTORY` at a link in its folders is answered `ENOTDIR`, as the macOS kernel answers it, no longer `ELOOP`.
 - Each kind of sandbox report has its own budget. Past it, the log says how many of that kind weren't shown so far, and the latest.
 - Under `--debug` with `--no-workerThread`, a module's own load error is logged with its message, cut and cleaned, never its stack. In worker mode the error is named by its code, as with `--no-workerThread`.

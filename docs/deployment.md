@@ -213,6 +213,13 @@ Notes:
   `--moduleDataPath` in a folder only the runtime's user can reach, such as
   one under that user's profile, where the default is. A backup that needs
   them runs as the runtime's user, or backs up `--moduleDataPath` as a whole.
+  When it prepares a module's folders (each time a module starts, and at a
+  session's first call), the server warns about the module data folder, a
+  module's own folder or its sessions folder when other users can write it or
+  another user owns it, and about a folder above the module data folder that
+  other users can write without the sticky bit. It changes no folder's mode or
+  owner, and gives no such warning on Windows. Under `--hardened` the folders
+  above it are not checked.
 - A module's `data` and `tmp` never overlap module code. One inside (or
   holding) its own directory, a `--loadModule` directory, any module the
   runtime has loaded, or a `--modulePath` folder refuses the spawn under
