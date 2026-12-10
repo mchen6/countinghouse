@@ -10,6 +10,11 @@ the auth config.
 
 ## Unreleased
 
+- A module's worker sets its uncaught-error handling at boot, in every sandbox mode: its fatal-exception hook is locked, the runtime's own handler takes its uncaught errors.
+- Breaking for module authors: a module that requires `async-listener` (directly or through `continuation-local-storage`) at load does not load, and a later require of it throws: a module's worker locks its fatal-exception hook. Single-thread mode (`--no-workerThread`) is unchanged.
+- Breaking for module authors: a module's worker refuses Node's `domain` module in every sandbox mode: requiring or importing it throws an error that names it. A module's worker also locks `process.domain` to `null`, so code in strict mode that assigns it throws.
+- Breaking for module authors: in a module's worker, the module's own `process.on('uncaughtException')` listener is not called, and `process.setUncaughtExceptionCaptureCallback` (and `process.addUncaughtExceptionCaptureCallback`) throw `ERR_ACCESS_DENIED`. Below Node 26, requiring `repl`, which loads `domain`, gets `domain`'s error under `audit`, as under `off`.
+- Breaking for module authors: under `--moduleSandbox audit`, `inspector` is not found, as under `enforce`.
 - On macOS, a module's `open` with `O_NOFOLLOW` and `O_DIRECTORY` at a link in its folders is answered `ENOTDIR`, as the macOS kernel answers it, no longer `ELOOP`.
 - Each kind of sandbox report has its own budget. Past it, the log says how many of that kind weren't shown so far, and the latest.
 - Under `--debug` with `--no-workerThread`, a module's own load error is logged with its message, cut and cleaned, never its stack. In worker mode the error is named by its code, as with `--no-workerThread`.

@@ -263,13 +263,16 @@ const STEPS = {
     try { return require('@compat/target').name === 'target' ? 'works' : 'answered another file'; } catch (e) { return `no alias (${said(e)})`; }
   },
   // a hook on what each require returns, by replacing Module.prototype.require
+  // and process.getBuiltinModule: a built-in seen by each
   'require-in-the-middle': () => {
     const {Hook} = require('require-in-the-middle');
-    let seen = false;
-    const hook = new Hook(['os'], (exports) => { seen = true; return exports; });
+    const seen = new Set();
+    const hook = new Hook(['os', 'path'], (exports, name) => { seen.add(name); return exports; });
     try {
       require('os');
-      return seen ? 'works' : 'no hook';
+      process.getBuiltinModule('path');
+      if (!seen.has('os')) return 'no hook';
+      return seen.has('path') ? 'works' : 'no hook by getBuiltinModule';
     } finally {
       try { hook.unhook(); } catch (e) { /* as it is */ }
     }

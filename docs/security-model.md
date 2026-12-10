@@ -456,6 +456,7 @@ unreported.
 traffic only. What `enforce` refuses beyond them, the lockdown reports under `audit`
 and then allows: `child_process` and the other blocked built-ins,
 `worker_threads`, `process.dlopen` and native addons, and `process.binding`.
+**`inspector`** is refused under `audit` too, as under `enforce`.
 Under `--hardened`, `audit` refuses those too, as `enforce` does, along with
 Node's diagnostic reports, taking over a descriptor, compile caches, loader
 hooks, sending signals and listening on a Unix socket or named pipe, since
@@ -515,8 +516,8 @@ any module code). Stops:
 - every built-in not on a written-out allowlist (Node 24.21's built-ins,
   less `child_process`, `cluster`, `worker_threads`, `inspector`, `v8`,
   `wasi`, `sqlite` (its `loadExtension` loads native code), `test` (its
-  `run()` starts unsandboxed child processes), `sea`, `repl` and
-  `trace_events`; Node 26's `ffi`, which calls native code, is not on it
+  `run()` starts unsandboxed child processes), `sea`, `repl`,
+  `trace_events` and `domain`; Node 26's `ffi`, which calls native code, is not on it
   either; nor are Node's TLS internals `_tls_wrap` and `_tls_common` (a
   module needs `tls`), nor `_stream_wrap` on Node 24, whose
   `JSStreamSocket` extends the real `net.Socket` (Node 26 has removed
@@ -2715,6 +2716,29 @@ and the short list of what the in-process sandbox cannot give.
   and logs them, as it always has. The restart policy applies to workers
   that actually end: `process.exit`, the heap limit, kills by the external
   memory or blocked-loop limits, and worker errors.
+- **A module's worker locks its fatal-exception hook.** It is locked at boot,
+  in every sandbox mode, and code that tries to replace it has no effect or
+  throws. A dependency that wraps the hook, such as `async-listener` (which
+  `continuation-local-storage` loads), throws `TypeError: Cannot redefine
+  property: _fatalException` when it is required: a module that requires it
+  at load does not load.
+- **`domain` is refused in a module's worker.** In every sandbox mode, a
+  module that requires or imports Node's `domain` module gets an error that
+  names it. `domain` is deprecated in Node, and nothing countinghouse ships
+  uses it.
+- **A module's worker locks `process.domain` to `null`.** It is locked at
+  boot, in every sandbox mode. Code in strict mode that assigns it throws
+  `TypeError: Cannot assign to read only property 'domain' of object
+  '#<process>'` where it assigns; elsewhere the assignment has no effect.
+- **A module's own `uncaughtException` listener is not called in its
+  worker.** A module handles an error by catching it where it is thrown. Its
+  own `unhandledRejection` listener still receives its rejections, and its
+  `uncaughtExceptionMonitor` listener still runs first: if that listener
+  throws, the worker ends and is restarted (under `off`, the module is
+  unloaded). The runtime takes every other uncaught error in a module's
+  worker.
+- **Under `--moduleSandbox off`, this handling of uncaught errors is not
+  guaranteed:** `off` does not confine a module.
 - **A restart refused under `enforce` suspends the module at once.** If
   `package.json` or the policy changed so that the module no longer passes
   (for example it gained a native dependency), the restart is refused with
