@@ -818,16 +818,17 @@ describe('stdio 09: the protected places\' checks, by text where the answer must
         return lstat(p, ...rest);
       };
       await withBroker(mode, ['/chq/ch/store/.pins'], v, async ({broker, said, guards}) => {
-        // (the operator's report full of other refusals)
+        // (the operator's report full of other refusals: their kind's budget spent)
         for (let i = 0; i <= 100; i++) await answer(broker.handle('stat', [`/chq/ch/store/.pins/r${i}`]));
-        assert.ok(said.includes('suppressed '), 'the shared report is full');
+        assert.ok(said.includes('not-shown /chq/ch/store/.pins/r100'), 'the refusals\' budget is spent');
         broken = true;
         for (const g of guards) g.rules.now = () => 1e6 + 5000;
         const e = await answer(broker.handle('stat', ['/elsewhere/x']));
         assert.strictEqual(e && e.code, 'EACCES', String(e));
         assert.ok(said.includes('check-failed TypeError: a check went wrong'), said.slice(-3).join(' | '));
         // (and when its own place is full, the operator is told so)
-        const before = said.filter((l) => l === 'suppressed ').length;
+        const notShown = () => said.filter((l) => l.startsWith('not-shown TypeError: a check went wrong')).length;
+        const before = notShown();
         let n = 0;
         v.hostFs.lstat = async (p, ...rest) => {
           if (p === '/chq/ch') throw new TypeError(`a check went wrong ${n}`);
@@ -837,7 +838,7 @@ describe('stdio 09: the protected places\' checks, by text where the answer must
           for (const g of guards) g.rules.now = () => 1e6 + 5000 * (n + 2);
           await answer(broker.handle('stat', ['/elsewhere/x']));
         }
-        assert.strictEqual(said.filter((l) => l === 'suppressed ').length, before + 1, said.slice(-2).join(' | '));
+        assert.strictEqual(notShown(), before + 1, said.slice(-2).join(' | '));
       });
     });
 
@@ -861,7 +862,7 @@ describe('stdio 09: the protected places\' checks, by text where the answer must
           assert.strictEqual(r && r.code, 'EACCES', String(r));
         }
         assert.strictEqual(said.filter((l) => l.startsWith('internal-error ')).length, 100);
-        assert.strictEqual(said.filter((l) => l === 'suppressed ').length, 1);
+        assert.strictEqual(said.filter((l) => l.startsWith('not-shown ')).length, 1);
         // (a check that fails is still told)
         broken = true;
         for (const g of guards) g.rules.now = () => 1e6 + 5000;
