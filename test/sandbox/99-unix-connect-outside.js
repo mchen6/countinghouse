@@ -924,16 +924,18 @@ describe('sandbox 99: a Unix connect outside the module\'s folders answers one c
       const top = trees.mkdtemp('ch-sandbox-99-');
       const none = path.join(top, 'none.sock');
       const r = inWorker(`
-        // (Node's own Agent: the class of the global dispatcher, there once fetch has been used)
+        // (Node's own Agent: the class of the global dispatcher, there once fetch has been used -- in the second
+        // slot where there is one, as the first then holds a wrapper with the older interface)
         await fetch('http://127.0.0.1:1/').catch(() => {});
-        const BuiltinAgent = Object.getPrototypeOf(globalThis[Symbol.for('undici.globalDispatcher.1')]).constructor;
+        const slot = globalThis[Symbol.for('undici.globalDispatcher.2')] || globalThis[Symbol.for('undici.globalDispatcher.1')];
+        const BuiltinAgent = Object.getPrototypeOf(slot).constructor;
         const asked = [];
         const reports = [];
         require(${JSON.stringify(LOCKDOWN)}).install({moduleName: 'lockdown-probe', moduleRoot: process.cwd(), mode: ${JSON.stringify(mode)},
           denied: {endpoints: [], socketPaths: []}}, (rule, target) => reports.push(rule + ' ' + target),
           {connectTarget: (p) => { asked.push(p); return 'outside:ENOENT'; }, connectDone: () => {}});
         const codeOf = (e) => (e && e.cause && e.cause.code) || (e && e.code) || String(e);
-        const out = {};
+        const out = {agent: BuiltinAgent.name};
         out.builtin = await fetch('http://x.invalid/', {dispatcher: new BuiltinAgent({connect: {socketPath: ${JSON.stringify(none)}}})})
           .then(() => 'connected', codeOf);
         out.asked = asked;
@@ -941,6 +943,7 @@ describe('sandbox 99: a Unix connect outside the module\'s folders answers one c
         return out;`);
       const all = JSON.stringify(r);
       assert.strictEqual(r.thrown, undefined, all);
+      assert.strictEqual(r.agent, 'Agent', all);
       const code = mode === 'enforce' ? 'EACCES' : 'ENOENT';
       assert.strictEqual(r.builtin, code, all);
       assert.deepStrictEqual(r.asked, [none], all);
