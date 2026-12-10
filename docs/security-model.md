@@ -2472,7 +2472,9 @@ and the short list of what the in-process sandbox cannot give.
   writing inside a module's data directory or a declared path at the same
   moment can swap a path between the broker's check and the operation. Under
   `enforce` an open that lands outside is caught by the verification after
-  open; a `stat` or other non-opening call can see the swapped target. The
+  open; a `stat` or other non-opening call can see the swapped target, and a
+  call that creates, renames or removes an entry, or changes its mode, owner
+  or times, can act on it. The
   broker caches directory real paths for up to 1 s, so a host process's
   change can go unseen for that long; under `enforce` every open is still
   verified, and under `audit` every open for writing. A module cannot make a
