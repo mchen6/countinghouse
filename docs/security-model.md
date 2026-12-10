@@ -316,8 +316,8 @@ to a folder outside is outside, and is refused as before.
 should be, a folder that can't be searched, or too many links on the way)
 gets the kernel's own answer only when the broker finds the failure inside
 the module's folders, and it looks only there: a file of the module's own
-on the way answers `ENOTDIR`. Anywhere else the path answers as one that
-leads outside: `ENOENT` under `enforce`. Under `audit` a read is reported;
+on the way answers `ENOTDIR`. Anywhere else, under `enforce`, the path is
+refused. Under `audit` a read is reported;
 it is first located by its nearest folder that is there and judged against
 the protected folders and files at that place, and it is refused (`EACCES`)
 there, or where the broker can't tell where it leads (a link to nothing, a
@@ -325,8 +325,7 @@ loop, a folder it can't search, or, on Windows, a drive or share that can't
 be reached). Otherwise it gets the error the system
 gives that read, looking no further along the path than the check did. If that look succeeds, the folder can't be looked
 at, or Node's permission model refuses the check, the check's own answer
-stands. A write is refused `EACCES`. So under `enforce`, whatever lies out there (a file, a folder, a
-loop or nothing), the module gets the same answer. The broker follows links
+stands. A write is refused `EACCES`. The broker follows links
 on the way as the kernel does (as many as the system allows: 40 on Linux, 32
 on macOS) while they stay in the module's folders. A link whose target
 leaves them by `..` counts as outside where it then applies a `..` to a name
@@ -863,7 +862,7 @@ starts, above). Under `audit` that holds however it is named: directly,
 through `..`, a symlink or a hard link to the settings files. Under
 `enforce` it holds directly, through `..` or a hard link to the settings
 files; a symlink that leads there leads outside the module's roots, and
-answers as outside (`ENOENT`, recorded as an escape). The policy file, the `--remoteCredentials` file and the stored results' files are refused by
+is refused, recorded as an escape. The policy file, the `--remoteCredentials` file and the stored results' files are refused by
 their paths, not by identity as the settings files and the auth
 configuration are: a hard link to one of them, under a name outside these
 directories, is another path and is not refused. A module cannot make one
@@ -1210,8 +1209,7 @@ Under `audit` with `--hardened`, a module reads outside its own folders
 only countinghouse's installation and the code it depends on, without the
 installation's secrets. The file broker refuses other modules' folders, the module data
 folder, and the server's stores and configuration, in `audit` as in
-`enforce`. Node's permission model refuses anything else (a read
-there answers `ENOENT`, as a path outside does under `enforce`), and that
+`enforce`. Node's permission model refuses anything else, and that
 refusal may not be logged.
 Under `audit` with `--hardened`, a module gets the reduced `module`, but
 Node's own `Module` stays reachable through its `module` object's
