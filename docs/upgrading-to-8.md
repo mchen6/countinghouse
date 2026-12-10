@@ -965,7 +965,8 @@ in 8.0.0 will not find that data after a downgrade. Copy what you need out of
 - **On Windows, no module loads under `--moduleSandbox audit` together with `--hardened`:**
   each load fails with an error, so it fails closed. `--moduleSandbox enforce`
   with `--hardened` is not affected, except for a module whose folder is given
-  by a short name (such as `RUNNER~1`): give its full name. ch-local doesn't
+  by a short name (such as `RUNNER~1`): give its full name (fixed in 9.0.0).
+  ch-local doesn't
   pass `--hardened`.
 - On Windows, a module's declared host paths (`countinghouse.permissions.fs`)
   are limited ([#204](https://github.com/mchen6/countinghouse/issues/204)):

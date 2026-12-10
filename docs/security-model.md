@@ -237,9 +237,7 @@ a Windows runner, each failure given its cause):
 
 - **On Windows, no module loads under `--moduleSandbox audit` together with `--hardened`:**
   each load fails with an error, so it fails closed. `--moduleSandbox enforce`
-  with `--hardened` is not affected, except for a module whose folder is given
-  by a short name (such as `RUNNER~1`): give its full name. ch-local doesn't
-  pass `--hardened`.
+  with `--hardened` is not affected. ch-local doesn't pass `--hardened`.
 - **The Redis store is untested on Windows.** CI's Windows runners have no
   Redis, so the tests that use it run on Linux only. On Windows, ch-local
   runs the local store (`--store local`), which is tested there.
