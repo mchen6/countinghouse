@@ -669,7 +669,7 @@ describe('sandbox 99: a Unix connect outside the module\'s folders answers one c
         };
         // (made on the Pipe handle itself: net's connect refuses the Redis socket by name, at once, as documented)
         const byHandle = {
-          'nothing': path.join(top, 'none.sock'), 'a file': file,
+          'nothing': path.join(top, 'none.sock'), 'a file': file, 'a check not made': path.join(top, 'by-handle-UNCHECKED'),
           'the Redis socket': redis, 'the Redis socket, by another spelling': `${top}//./redis.sock`
         };
         const r = inWorker(`
@@ -749,8 +749,10 @@ describe('sandbox 99: a Unix connect outside the module\'s folders answers one c
           for (const what of Object.keys(byHandle)) assert.deepStrictEqual(r.byHandle[what], one, `${what}: ${all}`);
         } else {
           assert.ok(r.byHandle.nothing.order.includes('status -2'), all);
-          assert.ok(r.byHandle['the Redis socket'].order.includes('status -13'), all);
-          assert.ok(r.byHandle['the Redis socket, by another spelling'].order.includes('status -13'), all);
+          const refusedHere = r.byHandle['a check not made'];
+          assert.ok(typeof(refusedHere.fd) === 'number' && refusedHere.order.includes('status -13'), all);
+          assert.deepStrictEqual(r.byHandle['the Redis socket'], refusedHere, all);
+          assert.deepStrictEqual(r.byHandle['the Redis socket, by another spelling'], refusedHere, all);
           const kernel = {'nothing': 'ENOENT', 'nothing, in no folder': 'ENOENT', 'through a file': 'ENOTDIR', 'a file': 'ECONNREFUSED',
             'a folder': 'ECONNREFUSED', 'a socket no one listens on': 'ECONNREFUSED', 'a check not made': 'EACCES',
             'a long path, nothing there': 'ENOENT'};

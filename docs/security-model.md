@@ -2436,7 +2436,9 @@ and the short list of what the in-process sandbox cannot give.
   handshake. Under `enforce`, a connect to a path outside the module's
   folders that a socket there accepts is connected to. On Linux, one that
   fails fails with one code, `EACCES`, and in the same way, whatever is or
-  isn't at that path. Each such connect is reported once for its path
+  isn't at that path; a connect through `net` to the Redis socket's own
+  path, as configured, is refused at once (see the Redis endpoint). Each
+  such connect is reported once for its path
   under the rule `connect-outside`; under `audit` it is reported, and the
   system's own answer stands. Apart
   from the Redis socket and those connects, a connection made with `fetch`
