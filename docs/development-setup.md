@@ -12,12 +12,12 @@ handful of things that fail quietly if you skip them.
   later, where Node's own hook covers it. The floor rises to 24.15, and the
   shim goes, when Node 22 reaches its end of life
   ([upgrading to 8.0](upgrading-to-8.md)). CI runs the suite on 22.16.0,
-  24.15.0, the newest 24.x and the newest 26.x (the stdio tests in a job of
-  their own, on the newest 24.x), and the sandbox, file broker and
-  single-thread tests on the newest 22.x, 24.0 and 24.14.
+  the newest 24.x and the newest 26.x (the stdio tests in a job of their own,
+  on the newest 24.x). Before each release, the sandbox, file broker and
+  single-thread tests also run on the newest 22.x, 24.0.0, 24.14 and 24.15.0.
 - **`--hardened`** needs a release build of Node 22.22.2 or later on 22,
-  24.14.1 or later on 24, 25.8.2 or later on 25, or 26 and later. On a CI
-  leg below that (22.16.0 and 24.0.0) a test that starts a `--hardened` server is skipped, its title
+  24.14.1 or later on 24, 25.8.2 or later on 25, or 26 and later. On a Node
+  below that (CI's 22.16.0, and 24.0.0 in the pre-release round) a test that starts a `--hardened` server is skipped, its title
   saying why, and sandbox 10 checks the refusal.
 - **Redis** reachable at `redis://127.0.0.1:6379`. Most of the suite needs it —
   metering, rate limiting and the job queue all use it. Check with

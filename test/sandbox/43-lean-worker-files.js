@@ -64,6 +64,8 @@ const ALLOWED = [
   'lib/fs-broker/client.js',
   'lib/fs-broker/roots.js',
   'lib/module-lockdown.js',
+  // (the lockdown's report budgets, by kind)
+  'lib/sandbox-report-kinds.js',
   'lib/module-permissions.js',
   'lib/loopback-names.js',
   'node_modules/uuid-1345/',
@@ -91,7 +93,11 @@ const ALLOWED = [
   'lib/supported-redis-commands.json',
   'node_modules/redis-commands/',
   'lib/bind-address.js',
-  'lib/live-options.js'
+  'lib/live-options.js',
+  // the runtime's uncaught-error handler and the sandbox's refusal text, at
+  // boot in every mode
+  'lib/worker-uncaught.js',
+  'lib/sandbox-refusal.js'
 ];
 
 // What one routed ctx.call may add to the above: nothing of the device

@@ -70,7 +70,8 @@ describe('sandbox 07: restart and suspend', function() {
       const r = await mcpCall(testPort(9611), KEY, tool('ping'), {});
       assert.strictEqual(toolErrorCode(r), 'MODULE_SUSPENDED');
       assert.strictEqual(await listed(testPort(9611)), true);
-      assert.ok(server.output.includes('module sandbox: sandbox-hog suspended'), server.output.slice(-2000));
+      // (its stdout and the answer have no order: the log is waited for, with a bound)
+      await waitFor(() => server.output.includes('module sandbox: sandbox-hog suspended'), 10000, 'the suspended line', () => server.output.slice(-2000));
     });
 
     it('a restart with a wrong path leaves the suspended module as it was', async () => {
@@ -195,7 +196,8 @@ describe('sandbox 07: restart and suspend', function() {
       // (the next test calls ping through pingOk, which checks the name).
       const r = await mcpCall(testPort(9612), KEY, tool('ping'), {}, {allowUnknownTool: true});
       assert.ok(/unknown tool/.test(String(r.message)), JSON.stringify(r));
-      assert.ok(server.output.includes('unloaded due to reason: WORKER EXIT WITH CODE: 3'), server.output.slice(-2000));
+      // (its stdout and the answer have no order: the log is waited for, with a bound)
+      await waitFor(() => server.output.includes('unloaded due to reason: WORKER EXIT WITH CODE: 3'), 10000, 'the unloaded line', () => server.output.slice(-2000));
     });
 
     it('calls in flight are not failed with MODULE_RESTARTING', async () => {

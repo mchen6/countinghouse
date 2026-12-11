@@ -37,11 +37,15 @@ new port adds its row here in the same PR, so the next allocation is a diff.
 | 9881–9889 | free (auth 71 removed with the sqlite provider) |
 | 9890–9899 | C (2026-12-07): sandbox 91 (9890–9894) |
 | 9895 | C (2026-12-07): sandbox 10 |
+| 9896–9897 | C (2026-12-10): metering 11 |
 | 9900–9909 | B (2026-12-08): sandbox 92 (9900–9903) |
 | 9906 | B (2026-12-08): sandbox 94 |
 | 9907 | B (2026-12-09): sandbox 96 |
+| 9910 | C (2026-12-09): sandbox 101 |
+| 9911 | C (2026-12-09): sandbox 102 |
 | 9908 | B (2026-12-09): sandbox 97 |
 | 9909 | B (2026-12-09): sandbox 98 |
+| 9905 | B (2026-12-09): sandbox 100 |
 | 10840–10849 | C: run-local with CH_TEST_PORT_BASE=10840, its servers and its private Redis (10849) (2026-11-16) |
 
 ## By file
@@ -152,6 +156,7 @@ one) as well as the ports it binds.
 | `test/mcp-contract/capture-error-shape.js` | 9658–9659 |
 | `test/mcp-contract/capture-tools-list.js` | 9530 |
 | `test/metering/07-exit-drains-and-bills.js` | 9843, 9844 |
+| `test/metering/11-setting-required-unbilled.js` | 9896, 9897 |
 | `test/module-authoring/03-authoring-tools-gating.js` | 9550–9552 |
 | `test/module-authoring/04-authoring-loop.js` | 9550, 9552–9554 |
 | `test/module-loading/01-load-failure-diagnostics.js` | 9571–9573 |
@@ -250,8 +255,11 @@ one) as well as the ports it binds.
 | `test/sandbox/94-module-env-node-reads.js` | 9906 |
 | `test/sandbox/95-hardened-debug-auth-file.js` | 9904 |
 | `test/sandbox/96-hardened-device-config-folder.js` | 9907 |
+| `test/sandbox/101-worker-fatal-hook.js` | 9910 |
+| `test/sandbox/102-worker-uncaught.js` | 9911 |
 | `test/sandbox/97-calls-entry-not-a-string.js` | 9908 |
 | `test/sandbox/98-package-field-not-a-string.js` | 9909 |
+| `test/sandbox/100-report-kinds.js` | 9905 (audit, then enforce) |
 | `test/sandbox/79-hardened-node-options.js` | 9864 |
 | `test/sandbox/78-hardened-star-grants.js` | 9863 |
 | `test/single-thread/01-facade.js` | 9636 |

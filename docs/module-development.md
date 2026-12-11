@@ -1225,6 +1225,8 @@ under every `--moduleSandbox` mode: Node doesn't offer them in a worker.
 `http` and similar still work in this release, and the first use of each is
 logged; `fs` goes through the file broker ([Files and paths](#files-and-paths)).
 
+A module's worker refuses `domain` in every sandbox mode: requiring or importing it throws an error that names it, with the code `ERR_ACCESS_DENIED`. Below Node 26, `repl`, which loads `domain`, gets the same error wherever the list above lets it load. A module's worker also locks `process.domain` to `null`, so code in strict mode that assigns it throws.
+
 **Limits, restart and suspend.** A module that exceeds its heap limit, its
 external memory limit, or blocks its event loop longer than `maxBlockMs` is
 terminated, as is one whose worker exits or errors (an uncaught exception

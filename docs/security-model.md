@@ -306,8 +306,8 @@ with `O_CREAT`.
 the link is resolved, whether or not its target exists, under `audit` and
 `enforce`, as the POSIX kernel does. An `open` with the module's own
 `O_NOFOLLOW` at a link in any of its folders, a read-only one included,
-answers `ELOOP` the same way (`EEXIST` if it asks `O_EXCL` too; on Linux,
-`ENOTDIR` if it asks `O_DIRECTORY`). So neither answer tells a module
+answers `ELOOP` the same way (`EEXIST` if it asks `O_EXCL` too; on Linux and
+macOS, `ENOTDIR` if it asks `O_DIRECTORY`). So neither answer tells a module
 whether a file outside its folders exists.
 This is about a link at the name itself: a path that passes through a link
 to a folder outside is outside, and is refused as before.
@@ -316,8 +316,8 @@ to a folder outside is outside, and is refused as before.
 should be, a folder that can't be searched, or too many links on the way)
 gets the kernel's own answer only when the broker finds the failure inside
 the module's folders, and it looks only there: a file of the module's own
-on the way answers `ENOTDIR`. Anywhere else the path answers as one that
-leads outside: `ENOENT` under `enforce`. Under `audit` a read is reported;
+on the way answers `ENOTDIR`. Anywhere else, under `enforce`, the path is
+refused. Under `audit` a read is reported;
 it is first located by its nearest folder that is there and judged against
 the protected folders and files at that place, and it is refused (`EACCES`)
 there, or where the broker can't tell where it leads (a link to nothing, a
@@ -325,8 +325,7 @@ loop, a folder it can't search, or, on Windows, a drive or share that can't
 be reached). Otherwise it gets the error the system
 gives that read, looking no further along the path than the check did. If that look succeeds, the folder can't be looked
 at, or Node's permission model refuses the check, the check's own answer
-stands. A write is refused `EACCES`. So under `enforce`, whatever lies out there (a file, a folder, a
-loop or nothing), the module gets the same answer. The broker follows links
+stands. A write is refused `EACCES`. The broker follows links
 on the way as the kernel does (as many as the system allows: 40 on Linux, 32
 on macOS) while they stay in the module's folders. A link whose target
 leaves them by `..` counts as outside where it then applies a `..` to a name
@@ -456,6 +455,7 @@ unreported.
 traffic only. What `enforce` refuses beyond them, the lockdown reports under `audit`
 and then allows: `child_process` and the other blocked built-ins,
 `worker_threads`, `process.dlopen` and native addons, and `process.binding`.
+**`inspector`** is refused under `audit` too, as under `enforce`.
 Under `--hardened`, `audit` refuses those too, as `enforce` does, along with
 Node's diagnostic reports, taking over a descriptor, compile caches, loader
 hooks, sending signals and listening on a Unix socket or named pipe, since
@@ -478,17 +478,20 @@ user confirms, which an operator's ceiling can forbid and an own module
 refuses, and on Windows it falls back to `audit` only where `enforce` is
 not available.
 
-**Only `enforce` hides files.** Under `audit` and `off` reads outside a
+**Only `enforce` hides files.** Under `audit` reads outside a
 module's namespace pass through to the host, except the always-denied set,
-the protected paths above, and a path the broker can't place (one through a
+the protected paths above (of the install directory, only its top-level dot
+entries and a top-level `auth.json`), and a path the broker can't place (one through a
 link to nothing, a link whose target takes a `..` past a name that isn't
 there, a loop, a folder it can't search, or, on Windows, a drive or share
-that can't be reached), which is refused:
-under `audit` a module can read any other
+that can't be reached), which is refused. Under `off` they all pass
+through, those included.
+Under `audit` a module can read any other
 file the OS user can -- the operator's project directory, the current
-directory, `~/.npmrc`, `~/.ssh` -- and each read is logged (the first 100
-distinct reports per worker start; then one line says the rest were
-suppressed). So don't run
+directory, `~/.npmrc`, `~/.ssh` -- and each read is logged (each kind of report up to a budget; past
+it, a line says how many of that kind weren't shown so far, at the
+first, the tenth and the hundredth, and as the file broker closes). So
+don't run
 untrusted packs under `audit` on a machine that holds secrets: use
 `enforce`. In `audit` every check runs, a violation is logged once per
 (module, rule, target), and a read goes ahead. In
@@ -512,8 +515,8 @@ any module code). Stops:
 - every built-in not on a written-out allowlist (Node 24.21's built-ins,
   less `child_process`, `cluster`, `worker_threads`, `inspector`, `v8`,
   `wasi`, `sqlite` (its `loadExtension` loads native code), `test` (its
-  `run()` starts unsandboxed child processes), `sea`, `repl` and
-  `trace_events`; Node 26's `ffi`, which calls native code, is not on it
+  `run()` starts unsandboxed child processes), `sea`, `repl`,
+  `trace_events` and `domain`; Node 26's `ffi`, which calls native code, is not on it
   either; nor are Node's TLS internals `_tls_wrap` and `_tls_common` (a
   module needs `tls`), nor `_stream_wrap` on Node 24, whose
   `JSStreamSocket` extends the real `net.Socket` (Node 26 has removed
@@ -859,7 +862,7 @@ starts, above). Under `audit` that holds however it is named: directly,
 through `..`, a symlink or a hard link to the settings files. Under
 `enforce` it holds directly, through `..` or a hard link to the settings
 files; a symlink that leads there leads outside the module's roots, and
-answers as outside (`ENOENT`, recorded as an escape). The policy file and the `--remoteCredentials` file are refused by
+is refused, recorded as an escape. The policy file, the `--remoteCredentials` file and the stored results' files are refused by
 their paths, not by identity as the settings files and the auth
 configuration are: a hard link to one of them, under a name outside these
 directories, is another path and is not refused. A module cannot make one
@@ -1206,8 +1209,7 @@ Under `audit` with `--hardened`, a module reads outside its own folders
 only countinghouse's installation and the code it depends on, without the
 installation's secrets. The file broker refuses other modules' folders, the module data
 folder, and the server's stores and configuration, in `audit` as in
-`enforce`. Node's permission model refuses anything else (a read
-there answers `ENOENT`, as a path outside does under `enforce`), and that
+`enforce`. Node's permission model refuses anything else, and that
 refusal may not be logged.
 Under `audit` with `--hardened`, a module gets the reduced `module`, but
 Node's own `Module` stays reachable through its `module` object's
@@ -1985,8 +1987,10 @@ and every one is bounded.
   checks the owner and the session as well, so knowing a URI isn't enough
   to read it. One answer serves an unknown, an expired and another
   caller's result alike. The files are owner-only, in a directory of the
-  runtime's, never under a module's data path, so no module reaches them
-  through the file broker.
+  runtime's, never under a module's data path. Under `enforce` a module's
+  file calls can't read them; under `audit` they are refused (`EACCES`),
+  but `audit` does not confine a module; under `off` nothing keeps a
+  module from them.
 - **Module resource URIs** (`countinghouse://m/<module>/<path>`) are parsed
   by one strict function. Anything that doesn't match a loaded template
   exactly is "not found". A variable holds no raw `/`, and is decoded
@@ -2468,7 +2472,9 @@ and the short list of what the in-process sandbox cannot give.
   writing inside a module's data directory or a declared path at the same
   moment can swap a path between the broker's check and the operation. Under
   `enforce` an open that lands outside is caught by the verification after
-  open; a `stat` or other non-opening call can see the swapped target. The
+  open; a `stat` or other non-opening call can see the swapped target, and a
+  call that creates, renames or removes an entry, or changes its mode, owner
+  or times, can act on it. The
   broker caches directory real paths for up to 1 s, so a host process's
   change can go unseen for that long; under `enforce` every open is still
   verified, and under `audit` every open for writing. A module cannot make a
@@ -2710,6 +2716,29 @@ and the short list of what the in-process sandbox cannot give.
   and logs them, as it always has. The restart policy applies to workers
   that actually end: `process.exit`, the heap limit, kills by the external
   memory or blocked-loop limits, and worker errors.
+- **A module's worker locks its fatal-exception hook.** It is locked at boot,
+  in every sandbox mode, and code that tries to replace it has no effect or
+  throws. A dependency that wraps the hook, such as `async-listener` (which
+  `continuation-local-storage` loads), throws `TypeError: Cannot redefine
+  property: _fatalException` when it is required: a module that requires it
+  at load does not load.
+- **`domain` is refused in a module's worker.** In every sandbox mode, a
+  module that requires or imports Node's `domain` module gets an error that
+  names it. `domain` is deprecated in Node, and nothing countinghouse ships
+  uses it.
+- **A module's worker locks `process.domain` to `null`.** It is locked at
+  boot, in every sandbox mode. Code in strict mode that assigns it throws
+  `TypeError: Cannot assign to read only property 'domain' of object
+  '#<process>'` where it assigns; elsewhere the assignment has no effect.
+- **A module's own `uncaughtException` listener is not called in its
+  worker.** A module handles an error by catching it where it is thrown. Its
+  own `unhandledRejection` listener still receives its rejections, and its
+  `uncaughtExceptionMonitor` listener still runs first: if that listener
+  throws, the worker ends and is restarted (under `off`, the module is
+  unloaded). The runtime takes every other uncaught error in a module's
+  worker.
+- **Under `--moduleSandbox off`, this handling of uncaught errors is not
+  guaranteed:** `off` does not confine a module.
 - **A restart refused under `enforce` suspends the module at once.** If
   `package.json` or the policy changed so that the module no longer passes
   (for example it gained a native dependency), the restart is refused with

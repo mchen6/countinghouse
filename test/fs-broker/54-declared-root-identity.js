@@ -14,6 +14,12 @@ const {FsBroker} = brokerLib;
 const tmp = require('../helpers/test-tmp').forFile(['root-identity-']);
 
 const WIN = process.platform === 'win32';
+// (a declared folder as a module names it: on Windows its path on the
+// working directory's drive, with no drive letter and '/' between names;
+// a path with a drive letter is outside, as the namespace takes it)
+const declaredAs = (p) => (WIN ? p.slice(2).split(path.sep).join('/') : p);
+const sameDrive = (p) => !WIN || p.slice(0, 2).toUpperCase() === process.cwd().slice(0, 2).toUpperCase();
+
 // (a name the broker takes but the volume doesn't: 256 bytes, past the 255
 // a name holds here; a recursive mkdir makes the folders above it, then
 // fails)
@@ -26,6 +32,7 @@ const answer = (pr) => pr.then(() => 'ok', (e) => e.code || String(e));
 // unless given); `make` adds to the layout before the namespace is prepared.
 async function setup(ctx, mode, {declare, make, hooks} = {}) {
   const base = fs.realpathSync(tmp.mkdtemp('root-identity-'));
+  if (!sameDrive(base)) ctx.skip();
   const dirs = {base, app: path.join(base, 'app'), data: path.join(base, 'data'), tmp: path.join(base, 'tmp'),
     v1: path.join(base, 'v1'), H: path.join(base, 'H'), cur: path.join(base, 'cur')};
   for (const k of ['app', 'data', 'tmp']) fs.mkdirSync(dirs[k]);
@@ -34,7 +41,7 @@ async function setup(ctx, mode, {declare, make, hooks} = {}) {
   fs.mkdirSync(dirs.H);
   fs.symlinkSync(dirs.v1, dirs.cur, 'dir');
   if (make != null) make(dirs);
-  const declared = declare != null ? declare(dirs) : path.join(dirs.cur, 'work');
+  const declared = declaredAs(declare != null ? declare(dirs) : path.join(dirs.cur, 'work'));
   const namespace = createNamespace({moduleRoot: dirs.app, dataDir: dirs.data, tmpDir: dirs.tmp, mode,
     declared: [{path: declared, access: 'rw'}], protectedPaths: []});
   await namespace.prepare();
@@ -49,7 +56,6 @@ const repoint = (dirs, to) => { fs.unlinkSync(dirs.cur); fs.symlinkSync(to, dirs
 describe('fs-broker 54: a declared folder is where it was found at start', function() {
   this.timeout(30000);
   tmp.hooks();
-  before(function() { if (WIN) this.skip(); }); // (declared folders by their drive-letter paths, and links: the namespace's Windows cases)
 
   for (const mode of ['enforce', 'audit']) {
     // (a write outside answers by the mode; a look outside, ENOENT in both)
@@ -263,7 +269,7 @@ describe('fs-broker 54: a declared folder is where it was found at start', funct
         }
         kept.realpath = fsp.realpath;
         fsp.realpath = async(p, ...rest) => {
-          if (refused != null && String(p) === refused) {
+          if (refused != null && (String(p) === refused || String(p) === declaredAs(refused))) {
             refusals += 1;
             throw Object.assign(new Error(`Access to this API has been restricted: ${p}`), {code: 'ERR_ACCESS_DENIED'});
           }
@@ -284,6 +290,7 @@ describe('fs-broker 54: a declared folder is where it was found at start', funct
       }
 
       it(`(${mode}) where its way leads elsewhere once checked: a recursive mkdir refused part-way answers as outside`, async function() {
+        if (WIN) this.skip(); // (NTFS holds a name of 255 UTF-16 units, as the broker does: none passes the one and fails the other)
         const t = await setup(this, mode, {make: (d) => fs.mkdirSync(path.join(d.H, 'work'))});
         try {
           ahead = () => repoint(t.dirs, t.dirs.H);
@@ -293,6 +300,7 @@ describe('fs-broker 54: a declared folder is where it was found at start', funct
       });
 
       it(`(${mode}) a link in /data into it led elsewhere once checked: a recursive mkdir through it that is refused answers as outside`, async function() {
+        if (WIN) this.skip(); // (NTFS holds a name of 255 UTF-16 units, as the broker does: none passes the one and fails the other)
         const t = await setup(this, mode, {make: (d) => {
           fs.mkdirSync(path.join(d.v1, 'work', 'sub'));
           fs.mkdirSync(path.join(d.H, 'dir'));
@@ -310,22 +318,23 @@ describe('fs-broker 54: a declared folder is where it was found at start', funct
       for (const [above, access, want] of [['a root the module can write', 'rw', {got: out, told: true, refused: true}],
         ['no root the module can write', 'r', {got: 'ok', told: false, refused: true, made: true}]]) {
         const title = want.got === out ? 'a mkdir in it answers as outside' : 'a mkdir in it works, and nothing is said';
-        it(`(${mode}) Node refusing to resolve it once checked, with the folder above it in ${above}: ${title}`, async() => {
+        it(`(${mode}) Node refusing to resolve it once checked, with the folder above it in ${above}: ${title}`, async function() {
           const base = fs.realpathSync(tmp.mkdtemp('root-identity-'));
+          if (!sameDrive(base)) this.skip();
           const dirs = {app: path.join(base, 'app'), data: path.join(base, 'data'), tmp: path.join(base, 'tmp'), proj: path.join(base, 'proj')};
           Object.values(dirs).forEach((d) => fs.mkdirSync(d));
           const held = path.join(dirs.proj, 'mid', 'inner');
           fs.mkdirSync(held, {recursive: true});
           const namespace = createNamespace({moduleRoot: dirs.app, dataDir: dirs.data, tmpDir: dirs.tmp, mode, protectedPaths: [],
-            declared: [{path: dirs.proj, access}, {path: path.dirname(held), access: 'r'}, {path: held, access: 'rw'}]});
+            declared: [{path: declaredAs(dirs.proj), access}, {path: declaredAs(path.dirname(held)), access: 'r'}, {path: declaredAs(held), access: 'rw'}]});
           await namespace.prepare();
           const reports = [];
           const broker = new FsBroker({name: 'm', mode, namespace, cwd: '/', report: (rule, target) => reports.push(`${rule} ${target}`)});
           try {
             refusals = 0;
             ahead = () => { refused = held; };
-            const got = await answer(broker.handle('mkdir', [`${held}/w1`]));
-            const seen = {got, told: reports.some((r) => r.startsWith(`escape ${held}/w1`)), refused: refusals >= 1};
+            const got = await answer(broker.handle('mkdir', [`${declaredAs(held)}/w1`]));
+            const seen = {got, told: reports.some((r) => r.startsWith(`escape ${declaredAs(held)}/w1`)), refused: refusals >= 1};
             if (want.made != null) seen.made = fs.existsSync(path.join(held, 'w1'));
             assert.deepStrictEqual(seen, want);
           } finally {
@@ -339,6 +348,7 @@ describe('fs-broker 54: a declared folder is where it was found at start', funct
 
     it(`(${mode}) one that couldn't be looked at at start, and answers otherwise now: answers as outside`, async function() {
       if (typeof(process.getuid) === 'function' && process.getuid() === 0) this.skip(); // (a folder's mode holds no one back who runs as root)
+      if (WIN) this.skip(); // (nor, on Windows, anyone: no folder's mode holds a call back there)
       let shut = null;
       let t = null;
       try {
@@ -410,6 +420,7 @@ describe('fs-broker 54: a declared folder is where it was found at start', funct
 
     it(`(${mode}) not there at start: a recursive mkdir in it refused for its own reason answers with that reason`, async function() {
       if (typeof(process.getuid) === 'function' && process.getuid() === 0) this.skip(); // (a folder's mode holds no one back who runs as root)
+      if (WIN) this.skip(); // (nor, on Windows, anyone: no folder's mode holds a call back there)
       let t = null;
       try {
         t = await setup(this, mode, {declare: (d) => path.join(d.cur, 'later')});
@@ -509,6 +520,27 @@ describe('fs-broker 54: a declared folder is where it was found at start', funct
         const write = await answer(t.broker.handle('writeFile', [`${t.declared}/f`, 'module', 'w', 0o666]));
         assert.deepStrictEqual({steps, write, told: t.reports.some((r) => r.startsWith('escape ')), there: fs.readdirSync(path.join(t.dirs.v1, 'later'))},
           {steps: ['ok', 'ok', 'EBUSY'], write: out, told: true, there: []});
+      } finally { await t.done(); }
+    });
+
+    // (in place, its answers name paths as the module does: never the host's)
+    it(`(${mode}) in place, a recursive mkdir answers with the first folder it made, as the module names it`, async function() {
+      const t = await setup(this, mode);
+      try {
+        const got = await t.broker.handle('mkdir', [`${t.declared}/a/b`, {recursive: true}]);
+        assert.deepStrictEqual({got, made: fs.existsSync(path.join(t.dirs.v1, 'work', 'a', 'b')), told: t.reports},
+          {got: `${t.declared}/a`, made: true, told: []});
+      } finally { await t.done(); }
+    });
+
+    it(`(${mode}) in place, a call's error names the path as the module gave it`, async function() {
+      const t = await setup(this, mode);
+      try {
+        const e = await t.broker.handle('readFile', [`${t.declared}/none`]).then(() => null, (err) => err);
+        // (on Windows the host's path, with its drive, is another text than the module's)
+        assert.deepStrictEqual({code: e && e.code, path: e && e.path, said: e != null && String(e.message).includes(`${t.declared}/none`),
+          host: WIN && e != null && String(e.message).includes(t.dirs.base)},
+        {code: 'ENOENT', path: `${t.declared}/none`, said: true, host: false});
       } finally { await t.done(); }
     });
   }

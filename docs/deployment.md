@@ -122,7 +122,9 @@ run, give their values in one file with `--moduleSettings <file>`:
   `url` value must be inside the module's granted `permissions.net`.
 - A setting the module declares `required` and the file leaves unset refuses
   that module's load, and the log says which setting.
-- No module can read the file, as with `--modulePolicy`.
+- As with `--modulePolicy`, a module's file calls can't read it under
+  `enforce` and are refused (`EACCES`) under `audit`, but `audit` does not
+  confine a module; under `off` nothing keeps a module from it.
 - A file that cannot be read, or is not an object of objects, stops the start
   (exit 2).
 
@@ -206,8 +208,18 @@ Notes:
   route out.
 - Each module's `data` and `tmp` under `--moduleDataPath` are made 0700 at
   every start of the module, group and setgid bits included: they are the
-  module's private directories by design. A backup that needs them runs as
-  the runtime's user, or backs up `--moduleDataPath` as a whole.
+  module's private directories by design. On Windows the mode has no effect:
+  the folders get the access Windows gives new folders there. Keep
+  `--moduleDataPath` in a folder only the runtime's user can reach, such as
+  one under that user's profile, where the default is. A backup that needs
+  them runs as the runtime's user, or backs up `--moduleDataPath` as a whole.
+  When it prepares a module's folders (each time a module starts, and at a
+  session's first call), the server warns about the module data folder, a
+  module's own folder or its sessions folder when other users can write it or
+  another user owns it, and about a folder above the module data folder that
+  other users can write without the sticky bit. It changes no folder's mode or
+  owner, and gives no such warning on Windows. Under `--hardened` the folders
+  above it are not checked.
 - A module's `data` and `tmp` never overlap module code. One inside (or
   holding) its own directory, a `--loadModule` directory, any module the
   runtime has loaded, or a `--modulePath` folder refuses the spawn under
@@ -349,7 +361,9 @@ answered and a task's pass its job runner was running are each recorded as
 a cancelled call (nothing sent, the time it had run).
 A stopped task's job, under Redis, is BullMQ's to run again: its lock runs
 out (30 seconds) and a worker's stall check (every 30 seconds) runs it again
-as a call of its own, charged again if it succeeds. A job stopped twice in
+as a call of its own, charged again if it succeeds; so does a run whose lock
+runs out for any other reason, such as a long pause in the server or a slow
+Redis. A job stopped twice in
 its life is failed (BullMQ's `maxStalledCount` of 1, kept so a job is not
 charged again and again). Under `--store local` the queue is in memory and
 ends with the process: a job waiting when it stops is lost. SIGTERM ends

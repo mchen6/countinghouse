@@ -16,6 +16,8 @@
 const assert = require('assert');
 const fs     = require('fs');
 const http   = require('http');
+const path   = require('path');
+const {spawnSync} = require('child_process');
 const waitForReady = require('../helpers/wait-for-ready');
 const {testPort, redisFlag, startShell, stopAll} = require('../helpers/test-env');
 const {toolOutput, toolErrorCode} = require('../helpers/tool-result');
@@ -78,6 +80,22 @@ function recordFor(moduleName) {
   return errorRecords().filter((r) => r.indexOf(moduleName) !== -1).join('\n');
 }
 
+// In worker mode the load's refusal names no handler file: it keeps its code
+// and points to countinghouse-validate, which lists what doesn't match.
+const HINT = 'handler map (from handlers/ directory) does not match api.json; `countinghouse-validate`, run on the module\'s folder, lists the handler files that don\'t match';
+function refusedWithHint(moduleName) {
+  const rec = recordFor(moduleName);
+  assert.notStrictEqual(rec, '', 'the failure must not be silent');
+  assert.ok(rec.includes(`Handler map does not match api.json: ${moduleName} ${HINT}`), rec);
+}
+// what countinghouse-validate says of the module's folder
+function validated(moduleName) {
+  const r = spawnSync(process.execPath, [path.join(__dirname, '..', '..', 'bin', 'countinghouse-validate.js'),
+    path.join(__dirname, '..', 'fixtures', moduleName)], {encoding: 'utf8', timeout: 60000});
+  assert.strictEqual(r.status, 1, `${r.stdout}${r.stderr}`);
+  return `${r.stdout}${r.stderr}`;
+}
+
 describe('module-loading 05: handler-map assembly, end to end', function() {
   this.timeout(0);
 
@@ -129,28 +147,28 @@ describe('module-loading 05: handler-map assembly, end to end', function() {
     });
   });
 
-  it('a declared action with no handler fails loudly, naming module/stage/action/fix', () => {
-    const rec = recordFor('handler-map-missing-action');
-    assert.notStrictEqual(rec, '', 'the failure must not be silent');
+  it('a declared action with no handler: refused with the hint, and countinghouse-validate names module/stage/action/fix', () => {
+    refusedWithHint('handler-map-missing-action');
+    const rec = validated('handler-map-missing-action');
     assert.ok(rec.indexOf('stage=assembleHandlerMap') !== -1, rec);
     assert.ok(rec.indexOf('greetService.hello') !== -1, rec);
     assert.ok(/Add it, or remove the action/.test(rec), `must say how to fix it: ${rec}`);
   });
 
-  it('an undeclared handler fails loudly, listing what api.json does declare', () => {
-    const rec = recordFor('handler-map-undeclared-action');
-    assert.notStrictEqual(rec, '', 'the failure must not be silent');
+  it('an undeclared handler: refused with the hint, and countinghouse-validate lists what api.json does declare', () => {
+    refusedWithHint('handler-map-undeclared-action');
+    const rec = validated('handler-map-undeclared-action');
     assert.ok(rec.indexOf('greetService.goodbye') !== -1, rec);
     assert.ok(/Actions declared on .*: hello/.test(rec), `must list the declared actions: ${rec}`);
     assert.ok(/typo/.test(rec), rec);
   });
 
-  it('an unresolvable service short name fails loudly, and says short-name-not-URN', () => {
-    const rec = recordFor('handler-map-unknown-service');
-    assert.notStrictEqual(rec, '', 'the failure must not be silent');
+  it('an unresolvable service short name: refused with the hint, and countinghouse-validate says short-name-not-URN', () => {
+    refusedWithHint('handler-map-unknown-service');
+    const rec = validated('handler-map-unknown-service');
     assert.ok(rec.indexOf('greetingService') !== -1, rec);
     assert.ok(rec.indexOf('service short names') !== -1, `must explain the key format: ${rec}`);
-    // both directions reported from one load, not just the first
+    // both directions reported at once, not just the first
     assert.ok(/2 problem\(s\)/.test(rec), `must report every mismatch at once: ${rec}`);
   });
 

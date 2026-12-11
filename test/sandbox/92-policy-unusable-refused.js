@@ -346,7 +346,8 @@ describe('sandbox 92: a module stays down while its --modulePolicy can\'t be use
         const said = `Module load failed: ${NAME} ${reasonOf(w.file, why)}`;
         assert.ok(r.body.message.startsWith(said) && r.body.message.endsWith('; the module starts once the file can be used'), `${what}: ${r.body.message}`);
         assert.ok(!r.body.message.includes(MARKER), `${what}: ${r.body.message}`);
-        assert.ok(server.output.includes(said), `${what}: logged`);
+        // (its stdout and the answer have no order: the log is waited for, with a bound)
+        await until(() => server.output.includes(said), 10000, `${what}: logged`);
         // a caller of its tools: what a crashed module answers, its reason
         // "load refused", never the file or why
         const down = await mcpCall(port, KEY, TOOL, {}, {allowUnknownTool: true});

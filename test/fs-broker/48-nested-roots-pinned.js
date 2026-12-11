@@ -268,7 +268,7 @@ describe('fs-broker 48: a read-only root inside a writable root is pinned there'
           const vendor = vjoin(t.V, 'x/y/vendor');
           assert.deepStrictEqual(t.namespace.refusedAtStart, [{path: vendor, reason: `is inside ${t.V}, which the module can write, and isn't there yet: create it before starting`}]);
           assert.deepStrictEqual(t.namespace.refused, []);
-          assert.ok(t.namespace.roots.some((r) => r.host === vendor && !r.writable), 'kept, read-only');
+          assert.ok(t.namespace.roots.some((r) => r.vroot === vendor && !r.writable), 'kept, read-only');
           // (its folders not there either: outside, as on master)
           assert.strictEqual(await answer(t.broker.handle('mkdir', [`${vendor}/a`, {recursive: true}])), mode === 'enforce' ? 'ENOENT' : 'EACCES');
           assert.ok(!fs.existsSync(path.join(t.W, 'x', 'y', 'vendor')), 'nothing made');
@@ -499,7 +499,7 @@ describe('fs-broker 48: a read-only root inside a writable root is pinned there'
             declared: [{path: t.V, access: 'rw'}, {path: vjoin(t.V, 'ro'), access: 'r'}, {path: cache, access: 'rw'}], protectedPaths: []});
           await ns.prepare();
           assert.deepStrictEqual([ns.refused, ns.refusedAtStart], [[], []]);
-          assert.strictEqual(ns.roots.find((r) => r.host === cache).real, path.join(t.W, 'l', 'cache'), 'kept as written');
+          assert.strictEqual(ns.roots.find((r) => r.vroot === cache).real, path.join(t.W, 'l', 'cache'), 'kept as written');
           const reports = [];
           broker = new FsBroker({name: 'm', mode, namespace: ns, cwd: '/', report: (rule, target) => reports.push(`${rule} ${target}`)});
           const got = {mkdir: await answer(broker.handle('mkdir', [cache, {recursive: true}])), writeFile: await answer(broker.handle('writeFile', [`${cache}/f`, 'module', 'w', 0o666])), reports};
@@ -706,7 +706,7 @@ describe('fs-broker 48: a read-only root inside a writable root is pinned there'
           const ns = createNamespace({moduleRoot: 'C:\\srv\\app', dataDir: 'C:\\srv\\data', tmpDir: 'C:\\srv\\tmp', mode, platform: 'win32',
             declared: [{path: 'c:\\srv\\w', access: 'rw'}, {path: 'D:\\srv\\v', access: 'r'}], protectedPaths: []});
           await ns.prepare();
-          assert.deepStrictEqual(['c:\\srv\\w', 'D:\\srv\\v'].map((h) => ns.roots.find((r) => r.host === h).real), ['C:\\real\\w', 'D:\\real\\v']);
+          assert.deepStrictEqual(['c:\\srv\\w', 'D:\\srv\\v'].map((h) => ns.roots.find((r) => r.vroot === h).real), ['C:\\real\\w', 'D:\\real\\v']);
         });
       });
 
@@ -947,7 +947,7 @@ describe('fs-broker 48: a read-only root inside a writable root is pinned there'
             await ns.prepare();
             refuse.realpathTo = null;
             refuse.ino = null;
-            const r = ns.roots.find((x) => x.host === declared);
+            const r = ns.roots.find((x) => x.vroot === declared);
             assert.strictEqual(r.closed, true, JSON.stringify({real: r.real, written: r.written, closed: r.closed}));
             assert.deepStrictEqual([...asked].sort(), ino == null ? [] : [...alike].sort(), 'both folders\' ids read as given');
           } finally { await t.done(); }
@@ -1011,7 +1011,7 @@ describe('fs-broker 48: a read-only root inside a writable root is pinned there'
         try {
           const declared = path.join(t.W, 'x', 'w');
           const starts = await startCounted(t, [{path: declared, access: 'rw'}], declared);
-          const rows = starts.map(([row, ns]) => [row, ns.roots.find((x) => x.host === declared).closed === true]);
+          const rows = starts.map(([row, ns]) => [row, ns.roots.find((x) => x.vroot === declared).closed === true]);
           assert.deepStrictEqual(rows, [['0 known both', false], ['0 unknown both', false], ['0 the first of the two unknown', true], ['0 the second of the two unknown', true],
             ['-1 known both', false], ['-1 unknown both', false], ['-1 the first of the two unknown', true], ['-1 the second of the two unknown', true]]);
         } finally { await t.done(); }
@@ -1338,7 +1338,7 @@ describe('fs-broker 48: a read-only root inside a writable root is pinned there'
         const fsb = await t.run;
         try {
           assert.deepStrictEqual(t.said.filter(([rule]) => rule === 'declared'), [['declared', `${t.inner} (${reason(t)}; refused under enforce)`]]);
-          assert.ok(fsb.namespace.roots.some((r) => r.host === t.inner && !r.writable), 'kept, read-only');
+          assert.ok(fsb.namespace.roots.some((r) => r.vroot === t.inner && !r.writable), 'kept, read-only');
         } finally { await fsb.bridge.close(); }
       });
     });

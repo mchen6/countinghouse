@@ -12,7 +12,7 @@ const hardened = require('../../lib/hardened-launch');
 const {mkdtemp, forFile} = require('../helpers/test-tmp');
 const {whenHardened} = require('../helpers/hardened-node');
 const {testPort} = require('../helpers/test-env');
-const {stopServer, track} = require('../helpers/sandbox-server');
+const {exitedAndDrained, stopServer, track} = require('../helpers/sandbox-server');
 const {READY_LINE} = require('../helpers/wait-for-ready');
 const NO_HOME = '--hardened: no home folder could be found (the account names none, and the environment names none that is there), so the settings file\'s folder can\'t be checked before it is granted write: the start is refused';
 
@@ -873,7 +873,7 @@ describe('sandbox 18: --hardened grant probe', function() {
         try {
           const status = await new Promise((resolve) => {
             timer = setTimeout(() => resolve('still running after 20 s'), 20000);
-            child.on('exit', (code) => resolve(code));
+            exitedAndDrained(child, resolve, () => clearTimeout(timer));
           });
           assert.strictEqual(status, 2, `${mode}: ${stderr}`);
           assert.ok(stderr.includes(`holds --modulePolicy, ${policy}`), `${mode}: ${stderr}`);
@@ -1008,12 +1008,17 @@ describe('sandbox 18: --hardened grant probe', function() {
       }
     });
 
+    // --redisUrl's spelling of a socket's path: on Windows '/'-rooted, with no
+    // drive letter, which the start resolves on its working folder's drive (a
+    // drive-letter path is no Redis URL: 'a drive-letter --redisUrl refuses
+    // the start')
+    const socketUrl = (p) => process.platform === 'win32' ? `/${path.relative(path.parse(p).root, p).split(path.sep).join('/')}` : p;
     it('refuses the Redis socket (--redisUrl, a path) in the settings file\'s folder, there or not: naming it', () => {
       const {options, install} = layout();
       for (const name of ['redis.sock', 'missing.sock']) {
         const sock = path.join(base, 'conf', name);
         if (name === 'redis.sock') fs.writeFileSync(sock, '');
-        const r = hardened.settingsFolder(Object.assign({}, options, {settingsFile: path.join(base, 'conf', 's.json'), redisUrl: sock}), install, base,
+        const r = hardened.settingsFolder(Object.assign({}, options, {settingsFile: path.join(base, 'conf', 's.json'), redisUrl: socketUrl(sock)}), install, base,
           fs.realpathSync.native, {homedirs: () => [path.join(base, 'no-home')]});
         assert.ok(r.dir == null && typeof(r.refusal) === 'string' && r.refusal.includes('the Redis socket (--redisUrl)') && r.refusal.includes(sock), JSON.stringify(r));
       }
@@ -1024,9 +1029,23 @@ describe('sandbox 18: --hardened grant probe', function() {
       for (const name of ['redis.sock', 'missing.sock']) {
         const sock = path.join(base, 'data', name);
         if (name === 'redis.sock') fs.writeFileSync(sock, '');
-        const said = refusal(() => hardened.permissionFlags(Object.assign({}, options, {redisUrl: sock}), install, base));
+        const said = refusal(() => hardened.permissionFlags(Object.assign({}, options, {redisUrl: socketUrl(sock)}), install, base));
         assert.ok(said != null && said.includes('the Redis socket (--redisUrl)') && said.includes(sock), `${sock}: ${said}`);
       }
+    });
+
+    // A drive-letter path is no Redis URL: the start refuses it before
+    // anything else reads --redisUrl, in every sandbox mode. (SIGKILL at the
+    // bound: a runtime that doesn't refuse ignores SIGTERM.)
+    it('a drive-letter --redisUrl refuses the start: not a Redis URL', () => {
+      const {options} = layout();
+      const sock = process.platform === 'win32' ? path.join(base, 'data', 'redis.sock') : 'D:\\a\\data\\redis.sock';
+      const r = require('child_process').spawnSync(process.execPath, [path.join(__dirname, '..', '..', 'framework.js'),
+        '--workerThread', '--moduleSandbox', 'enforce', '--debug', '--debugKey', 'k', '--port', String(testPort(9653)),
+        '--modulePath', options.modulePath, '--moduleDataPath', options.moduleDataPath, '--store', 'redis', '--redisUrl', sock],
+      {encoding: 'utf8', timeout: 20000, killSignal: 'SIGKILL', cwd: base});
+      assert.strictEqual(r.status, 2, `${r.signal} ${r.stdout}\n${r.stderr}`);
+      assert.ok(r.stderr.includes(require('../../lib/redis-url').NOT_A_REDIS_URL), r.stderr);
     });
 
     // a read-only config whose real path is elsewhere, reached through a link
@@ -1455,7 +1474,7 @@ describe('sandbox 18: --hardened grant probe', function() {
       child.stdout.on('data', seen);
       child.stderr.on('data', seen);
       timer = setTimeout(() => done('still running after 20 s'), 20000);
-      child.on('exit', (code) => done(code));
+      exitedAndDrained(child, done, () => clearTimeout(timer));
     });
     const BY_HAND = ['--permission', '--allow-fs-read=*', '--allow-fs-write=*', '--allow-worker', '--allow-child-process'];
     const placed = (options, policy) => ['--workerThread', '--debug', '--debugKey', 'k', '--store', 'local', '--storePath', options.storePath,
