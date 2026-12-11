@@ -952,6 +952,10 @@ in 8.0.0 will not find that data after a downgrade. Copy what you need out of
   an ES module show its host path.
 - `--hardened` does not support pnpm installs
   ([nodejs/node#66812](https://github.com/nodejs/node/issues/66812)).
+- When `--hardened` relaunches the server, it doesn't grant the folders and
+  files a module declares (`countinghouse.permissions.fs`): the module can't
+  reach them. Run a module that declares them on a server of its own,
+  without `--hardened`.
 - On Windows, `--hardened` with an npm-hoisted install (countinghouse's
   dependencies beside it in `node_modules`) is refused before it relaunches:
   Node 24.22's permission model refuses grants whose names extend each
