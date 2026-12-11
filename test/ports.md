@@ -37,6 +37,7 @@ new port adds its row here in the same PR, so the next allocation is a diff.
 | 9881–9889 | free (auth 71 removed with the sqlite provider) |
 | 9890–9899 | C (2026-12-07): sandbox 91 (9890–9894) |
 | 9895 | C (2026-12-07): sandbox 10 |
+| 9896–9897 | C (2026-12-10): metering 11 |
 | 9900–9909 | B (2026-12-08): sandbox 92 (9900–9903) |
 | 9906 | B (2026-12-08): sandbox 94 |
 | 9907 | B (2026-12-09): sandbox 96 |
@@ -155,6 +156,7 @@ one) as well as the ports it binds.
 | `test/mcp-contract/capture-error-shape.js` | 9658–9659 |
 | `test/mcp-contract/capture-tools-list.js` | 9530 |
 | `test/metering/07-exit-drains-and-bills.js` | 9843, 9844 |
+| `test/metering/11-setting-required-unbilled.js` | 9896, 9897 |
 | `test/module-authoring/03-authoring-tools-gating.js` | 9550–9552 |
 | `test/module-authoring/04-authoring-loop.js` | 9550, 9552–9554 |
 | `test/module-loading/01-load-failure-diagnostics.js` | 9571–9573 |
