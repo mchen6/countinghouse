@@ -2443,7 +2443,11 @@ and the short list of what the in-process sandbox cannot give.
   folders that a socket there accepts is connected to. On Linux, one that
   fails fails with one code, `EACCES`, and in the same way, whatever is or
   isn't at that path; a connect through `net` to the Redis socket's own
-  path, as configured, is refused at once (see the Redis endpoint). Each
+  path, as configured, is refused at once (see the Redis endpoint).
+  On Windows, under `enforce`, a connect to a name outside the pipe
+  namespace (`\\.\pipe\` or `\\?\pipe\`, either slash, any case) is
+  refused with `EACCES`; a pipe in it that accepts the connect is connected
+  to. Each
   such connect is reported once for its path
   under the rule `connect-outside`; under `audit` it is reported, and the
   system's own answer stands. Apart
