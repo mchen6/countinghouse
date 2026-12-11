@@ -169,6 +169,7 @@ the auth config.
 - Under `--hardened`, a start is refused when the settings file's folder (`--settingsFile`) holds the device config folder or the `--remoteCredentials`, `--moduleSettings` or `--modulePolicy` file, whether it is there yet or not, or is inside the device config folder. A settings file in the store is held to these refusals, by the store's path.
 - `--remoteCredentials` and `--modulePolicy` are read, and kept from modules, as the one file each path opens.
 - A file id of all ones (as a stat reads -1) is taken as no file id, as 0 is, where the file broker and the module's declared folders compare files: what a volume reporting 0 has refused or kept as written there, one reporting all ones has too.
+- On Windows under `--moduleSandbox enforce`, a module's connect to a name outside the pipe namespace is refused (`EACCES`).
 - A module's `fs.mkdtemp`, in every form and in `mkdtempDisposable`, answers the prefix as the module gave it, then the six characters made, as Node does: a relative prefix gives a relative path, and `.`, a parent-folder step or a doubled `/` stay as written, and on Windows a drive path or a `\` stays as written. The folder is made where it was before.
 
 ## 8.0.0
