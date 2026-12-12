@@ -24,14 +24,11 @@ new port adds its row here in the same PR, so the next allocation is a diff.
 | 9790–9799 | B (2026-11-14) |
 | 9800–9809 | A: kind caller, usage 24 (2026-11-19) |
 | 9820–9829 | B (2026-11-20) |
-| 9834–9839 | B (2026-11-27): validation 38, sandbox 73, auth 64 and 65 |
-| 9834–9839 | B (2026-11-27): validation 38, sandbox 73, auth 64 |
-| 9834–9839 | B (2026-11-27): validation 38, sandbox 73, auth 64 and 65 |
-| 9840–9849 | B (2026-11-27): questions 09; metering 07 (9843, 9844); usage 30 (9845, 9846); usage 31 (9847, 9848, 9849) |
-| 9853–9859 | B (2026-12-05): store 12 (9853, 9854), store 13 (9855, 9856) |
-| 9840–9849 | B (2026-11-27): questions 09; metering 07 (9843, 9844); usage 30 (9845, 9846) |
-| 9860–9869 | B (2026-12-04): fs-broker 46 (9860), fs-broker 47 (9861–9862), sandbox 79 (9864), module-loading 49 (9866), module-loading 50 (9867), auth 72 (9868), sandbox 34 (9869) |
-| 9860–9869 | B (2026-12-04): fs-broker 46 (9860), fs-broker 47 (9861–9862), sandbox 78 (9863) |
+| 9834–9839 | B (2026-11-27): sandbox 73 (9834, 9835), auth 65 (9836), validation 38 (9837, 9838), auth 64 (9839) |
+| 9840–9849 | B (2026-11-27): questions 09 (9840–9842); metering 07 (9843, 9844); usage 30 (9845, 9846); usage 31 (9847, 9848, 9849) |
+| 9850–9852 | taken with no block row (2026-11-30 to 12-04): sandbox 02 (9850), stdio 56 (9851), auth 32 (9852) |
+| 9853–9859 | B (2026-12-05): store 12 (9853, 9854), store 13 (9855, 9856), sandbox 81 (9857, 9858) |
+| 9860–9869 | B (2026-12-04): fs-broker 46 (9860), fs-broker 47 (9861–9862), sandbox 78 (9863), sandbox 79 (9864), remote 20 (9865), module-loading 49 (9866), module-loading 50 (9867), auth 72 (9868), sandbox 34 (9869) |
 | 9870–9879 | A (2026-12-05): sandbox 82 (9870–9875), sandbox 99 (9876–9877) |
 | 9880 | B (2026-12-08): module-loading 51 |
 | 9881–9889 | free (auth 71 removed with the sqlite provider) |
@@ -91,7 +88,6 @@ one) as well as the ports it binds.
 | `test/auth/54-routes-listing-scope.js` | 9794 |
 | `test/auth/56-job-queue-per-server.js` | 9733, 9796, 9674 |
 | `test/auth/57-server-id.js` | none (in-process) |
-| `test/auth/58-pre8-device-grants.js` | 9675, 9676 |
 | `test/auth/58-pre8-device-grants.js` | 9675, 9676, 9677 |
 | `test/auth/59-unauth-limit.js` | 9822, 9823, 9824, 9825 |
 | `test/auth/60-overview-scope.js` | 9826, 9827 |
@@ -312,8 +308,7 @@ one) as well as the ports it binds.
 | `test/usage/31-direct-hop-receipt.js` | 9847, 9848, 9849 (its stand-in) |
 | `test/validation/02-stray-output-rejected.js` | 9575 |
 | `test/validation/19-output-not-json.js` | 9576 |
-| `test/validation/20-output-not-json-hop.js` | 9577 |
-| `test/validation/20-output-not-json-hop.js` | 9578 |
+| `test/validation/20-output-not-json-hop.js` | 9577, 9578 |
 | `test/validation/35-rate-limit-options.js` | 9829 (a start that exits 2 before it listens) |
 | `test/validation/38-no-server-outlives-its-file.js` | 9837, 9838 (its fixture's servers) |
 | `test/questions/09-ask-state-gate.js` | 9840, 9841, 9842 |
