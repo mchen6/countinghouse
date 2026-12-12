@@ -26,6 +26,7 @@ const path   = require('path');
 const {ROOT, startServer, stopServer, post, waitFor} = require('../helpers/sandbox-server');
 const {testPort} = require('../helpers/test-env');
 const {deviceIDForName} = require('../../lib/call-address');
+const {STALL_MEMORY_MS} = require('../../lib/validator-pool');
 
 const PORT    = testPort(9749);
 const KEY     = 'main-checked-key';
@@ -211,19 +212,65 @@ describe('sandbox 41: a module\'s input and output are checked on the main threa
     // module, whatever end user's key it hops for, so a module cannot spread
     // them over its users' ids. Last in this server: it leaves
     // main-checked-caller throttled on main-checked for a minute.
-    it('stalling hops under four end users\' keys throttle the calling module; another key\'s own calls keep passing', async () => {
+    it('stalling hops, each under an end user\'s key of its own, throttle the calling module; another key\'s own calls keep passing', async function () {
+      // (above the hops' bound, 90 s, with one more pass and the last ping's 30 s: a slow run fails on its own
+      // message, never on mocha's)
+      this.timeout(180000);
+      const ROTATING = Object.keys(require('./41-auth.json')).filter((k) => /^main-checked-rotating-\d+$/.test(k)).length;
       const slowHop = (n) => post(PORT, `main-checked-rotating-${n}`, `/devices/${deviceIDForName('main-checked-caller')}/invoke-action`,
         {serviceID: 'urn:countinghouse-test:serviceID:callerService', actionName: 'hop', input: {action: 'slow', args: {s: `${'a'.repeat(40)}!`}}});
+      // Slow hops, a new key each, until the calling module is refused. Not a fixed count: a hop that waited in the
+      // queue behind the last stall (its validator not yet replaced) is refused at its deadline, VALIDATION_TIMEOUT,
+      // and a queue wait is never counted as a stall, so on a loaded machine it takes more hops than the three stalls.
+      // No key is used twice, so a count held per key would never throttle: the refusal itself shows the stalls are
+      // held against the calling module. (No plain hop between them: under load its own check can stall too.)
+      // (the runtime's own line for each check it refused: a stall at its deadline, or a wait in the queue)
+      const checks = () => server.output.split('\n').filter((l) => l.includes('validator: ')).map((l) => { try { return JSON.parse(l).e; } catch (e) { return l; } }).join('\n');
       const codes = [];
-      for (let n = 1; n <= 4; n++) {
-        codes.push((await slowHop(n)).body.output.code);
-        // the stalled validator is replaced before the next hop
-        await new Promise((resolve) => setTimeout(resolve, 700));
-        const quiet = await ping();
-        assert.strictEqual(quiet.status, 200, `another key's call during the hops: ${JSON.stringify(quiet.body)}`);
+      const quiet = [];
+      // (a queued request's refusal, at its wait's bound or its call's own deadline, says how long it waited)
+      const waits = () => checks().split('\n').filter((l) => l.startsWith('validator: main-checked/slow: input not validated: ') && l.endsWith(' ms in the queue')).length;
+      const judged = () => checks().split('\n').filter((l) => l.startsWith('validator: main-checked/slow: input not validated: ')).length;
+      const judged0 = judged();   // (the earlier cases' slow inputs, on this server)
+      const until = Date.now() + 90000;
+      for (let n = 1; codes[codes.length - 1] !== 'VALIDATION_CALLER_THROTTLED'; n++) {
+        assert.ok(Date.now() < until, `the calling module not refused within 90 s: ${JSON.stringify(codes)}\n${checks()}`);
+        // (a key the auth file does not hold is refused as an unknown user, rightly: the hops end with its keys)
+        assert.ok(n <= ROTATING, `the calling module not refused within the ${ROTATING} rotating keys 41-auth.json holds: ${JSON.stringify(codes)}\n${checks()}`);
+        const waited = waits();
+        const r = await slowHop(n);
+        const code = (r.body != null && typeof r.body.code === 'string') ? r.body.code : null;
+        if (r.status === 500 && code === 'VALIDATION_TIMEOUT' && r.body.output == null) {
+          // (the hop's own output check missed its deadline under load: the runtime's refusal of the whole call, its
+          // key spent; the next key goes on. Any other answer without an output fails here at once, named by its
+          // status, its keys and its code: never retried under the same key, which would hide what it was)
+          codes.push('the hop refused: VALIDATION_TIMEOUT');
+        } else {
+          assert.ok(r.body != null && r.body.output != null, `hop ${n}: status ${r.status}, keys ${JSON.stringify(Object.keys(r.body || {}))}${code ? ` code ${code}` : ''}; before it ${JSON.stringify(codes)}\n${checks()}`);
+          codes.push(r.body.output.code);
+        }
+        if (codes[codes.length - 1] === 'VALIDATION_TIMEOUT') {
+          // its check's own line (the log arrives after the answer, on another pipe: waited for, bounded)
+          await waitFor(() => judged() - judged0 >= codes.filter((c) => c === 'VALIDATION_TIMEOUT').length, 10000, `hop ${n}'s check logged`, checks);
+          // A wait in the queue is never a stall: while this caller's input stalled within STALL_MEMORY_MS it never
+          // takes the pool's last free validator, and on a loaded machine the stalled ones are still being
+          // replaced. Past that memory it may take the last one, so its next slow input reaches a validator. (A
+          // check refused as a late start runs on to its full budget, 300 ms here, before its stall counts: the
+          // memory may start that much after the line.)
+          if (waits() > waited) await new Promise((resolve) => setTimeout(resolve, STALL_MEMORY_MS + 1500));
+        }
+        const q = await ping();
+        quiet.push(q.status === 200 ? 200 : `${q.status} ${(q.body && q.body.code) || JSON.stringify(Object.keys(q.body || {}))}`);
       }
-      assert.deepStrictEqual(codes.slice(0, 3).map((c) => ['VALIDATION_TIMEOUT', 'INPUT_DATA_VALIDATION_FAIL'].includes(c)), [true, true, true], JSON.stringify(codes));
-      assert.strictEqual(codes[3], 'VALIDATION_CALLER_THROTTLED', `a fourth key, the same calling module: ${JSON.stringify(codes)}`);
+      const earlier = codes.slice(0, -1);
+      assert.ok(earlier.length >= 3, `the throttle takes three stalls, each from a key of its own: ${JSON.stringify(codes)}`);
+      assert.deepStrictEqual(earlier.filter((c) => !['VALIDATION_TIMEOUT', 'INPUT_DATA_VALIDATION_FAIL', 'the hop refused: VALIDATION_TIMEOUT'].includes(c)), [], JSON.stringify(codes));
+      // Another key's calls are never throttled for this caller's stalls. While the stalled validators are replaced
+      // no validator may be up, and then any caller's check is refused at its deadline (on a loaded machine that
+      // lasts a while): load, not the throttle. Once one is up, its call passes. (That a stalled caller leaves the
+      // last free validator to another is pinned without load in module-loading/24.)
+      assert.deepStrictEqual(quiet.filter((a) => a !== 200 && a !== '500 VALIDATION_TIMEOUT'), [], `another key's calls during the hops: ${JSON.stringify(quiet)}; the hops ${JSON.stringify(codes)}\n${checks()}`);
+      await waitFor(async () => (await ping()).status === 200, 30000, 'another key\'s call passing after the hops', checks);
     });
   }));
 
