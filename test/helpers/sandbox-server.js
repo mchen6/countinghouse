@@ -25,8 +25,10 @@ const ROOT = path.join(__dirname, '..', '..');
 // a stop waits for the port too. Not covered: servers spawned other than
 // through startServer or recorded by track(); a start still waiting for its port when a file's
 // stopOn() for that port runs, or one begun after the root afterAll (neither
-// bumps the generation stopAll does); and a mocha ended by a signal (timeout's
-// SIGTERM: no 'exit' event, so its servers outlive it, as before).
+// bumps the generation stopAll does). A mocha ended by a signal (timeout's
+// SIGTERM, SIGINT, SIGHUP) has no 'exit' event and runs no root hook:
+// test/helpers/stop-on-signal.js runs stopAll then, and the signal still ends
+// the run.
 const live = new Map();
 // (bumped by stopAll: a start still waiting for its port when everything was
 // stopped never spawns)
@@ -53,6 +55,7 @@ function stopAll() {
   return Promise.all(exits);
 }
 process.on('exit', stopAll);
+require('./stop-on-signal').register(stopAll);
 
 // A server a test file spawned itself (test3.js to test7.js fork theirs), recorded as startServer records its own, so
 // stopAll, the exit-time stop and stopOn(port) cover it. It must be spawned detached: its own process group, which

@@ -21,6 +21,7 @@ const request = require('supertest');
 const waitForReady = require('../helpers/wait-for-ready');
 const {toolOutput} = require('../helpers/tool-result');
 const {testPort, redisArgs} = require('../helpers/test-env');
+const {track} = require('../helpers/sandbox-server');
 
 const ROOT    = path.join(__dirname, '..', '..');
 const FIXTURE = path.join(ROOT, 'test', 'fixtures', 'reload-fresh-code');
@@ -48,6 +49,7 @@ function startServer(port, extraArgs, cwd, done) {
     [path.join(ROOT, 'framework.js'), '--bindAddr', '127.0.0.1', '--port', String(port)].concat(extraArgs, redisArgs()),
     {cwd, env: Object.assign({}, process.env, {NODE_PATH: path.join(ROOT, 'lib')}),
      stdio: ['ignore', 'pipe', 'ignore'], detached: true});
+  track(server, port);
   server.output = '';
   server.stdout.on('data', (chunk) => { server.output += chunk.toString(); });
   waitForReady(server, (err) => done(err, server));

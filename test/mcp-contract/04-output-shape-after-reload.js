@@ -19,6 +19,7 @@ const net     = require('net');
 const spawn   = require('child_process').spawn;
 const request = require('supertest');
 const waitForReady = require('../helpers/wait-for-ready');
+const {track} = require('../helpers/sandbox-server');
 
 const ROOT    = path.join(__dirname, '..', '..');
 const FIXTURE = path.join(ROOT, 'test', 'fixtures', 'reload-output-schema');
@@ -109,6 +110,7 @@ describe('mcp-contract 04: the result shape follows the module after a reload', 
       server = spawn(process.execPath, [path.join(ROOT, 'framework.js'), '--workerThread', '--debug', '--debugKey', KEY,
         '--authoringTools', '--bindAddr', '127.0.0.1', '--port', String(port)],
       {cwd: ROOT, stdio: ['ignore', 'pipe', 'ignore'], detached: true});
+      track(server, port);
       server.output = '';
       server.stdout.on('data', (c) => { server.output += c.toString(); });
       waitForReady(server, (err) => (err ? reject(err) : resolve()));

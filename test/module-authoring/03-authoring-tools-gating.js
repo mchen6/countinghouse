@@ -35,6 +35,7 @@ const waitForReady = require('../helpers/wait-for-ready');
 const request = require('supertest');
 const {toolErrorCode} = require('../helpers/tool-result');
 const {testPort, redisFlag, redisArgs, startShell, stopAll} = require('../helpers/test-env');
+const {track} = require('../helpers/sandbox-server');
 
 const ROOT = path.join(__dirname, '..', '..');
 const AUTHORING_NAMES = [
@@ -80,6 +81,7 @@ function startServer(port, extraArgs, done) {
                   '--debugKey', 'aabbcc'].concat(extraArgs, redisArgs());
     const server = spawn(path.join(ROOT, 'bin', 'countinghouse'), args,
                          {cwd: ROOT, stdio: ['ignore', 'pipe', 'ignore'], detached: true}); // args: --no-workerThread
+    track(server, port);
     waitForReady(server, (readyErr) => {
       if (readyErr) throw readyErr;
       done(server);

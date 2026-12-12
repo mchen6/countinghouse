@@ -13,6 +13,7 @@ const spawn   = require('child_process').spawn;
 const waitForReady = require('../helpers/wait-for-ready');
 const request = require('supertest');
 const {testPort} = require('../helpers/test-env');
+const {track} = require('../helpers/sandbox-server');
 
 const ROOT    = path.join(__dirname, '..', '..');
 const FIXTURE = path.join(ROOT, 'test', 'fixtures', 'handler-map-convention');
@@ -76,6 +77,7 @@ describe('the authoring loop', function() {
                      ['--debug', '--bindAddr', '127.0.0.1', '--port', String(PORT),
                       '--debugKey', 'aabbcc', '--authoringTools', '--workerThread'],
                      {cwd: ROOT, stdio: ['ignore', 'pipe', 'ignore'], detached: true});
+      track(server, PORT);
       waitForReady(server, done);
     });
   });

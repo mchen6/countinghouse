@@ -13,6 +13,7 @@ const http = require('http');
 const {spawn} = require('child_process');
 const waitForReady = require('../helpers/wait-for-ready');
 const {testPort, redisArgs} = require('../helpers/test-env');
+const {track} = require('../helpers/sandbox-server');
 
 const ROOT = path.join(__dirname, '..', '..');
 const PORT = testPort(9600);
@@ -62,6 +63,7 @@ describe('module-loading 34: single-thread mode refuses a reload\'s bad icon bef
     const v2 = moduleAt(path.join(home, 'v2'), '2.0.0', '<svg xmlns="http://www.w3.org/2000/svg"/>', 'icons/go.svg');
     server = spawn(process.execPath, [path.join(ROOT, 'framework.js'), '--no-workerThread', '--debug', '--debugKey', KEY, '--bindAddr', '127.0.0.1', '--port', String(PORT),
       '--moduleDataPath', path.join(home, 'module_data'), '--loadModule', v1].concat(redisArgs()), {cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'], detached: true});
+    track(server, PORT);
     waitForReady(server, async (err) => {
       try {
         if (err) throw err;

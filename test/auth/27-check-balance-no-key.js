@@ -11,6 +11,7 @@ const spawn   = require('child_process').spawn;
 const request = require('supertest');
 const Ajv2020 = require('ajv/dist/2020');
 const waitForReady = require('../helpers/wait-for-ready');
+const {track} = require('../helpers/sandbox-server');
 
 const ROOT  = path.join(__dirname, '..', '..');
 const ALICE = `k-alice-27-${process.pid}`;
@@ -30,6 +31,7 @@ async function start(extra) {
   const port = await freePort();
   const server = spawn(process.execPath, [path.join(ROOT, 'framework.js'), '--no-workerThread', '--bindAddr', '127.0.0.1',
     '--port', String(port)].concat(extra), {cwd: ROOT, stdio: ['ignore', 'pipe', 'ignore'], detached: true});
+  track(server, port);
   server.output = '';
   server.stdout.on('data', (c) => { server.output += c.toString(); });
   await new Promise((resolve, reject) => waitForReady(server, (err) => (err ? reject(err) : resolve())));

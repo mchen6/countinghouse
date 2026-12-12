@@ -114,6 +114,8 @@ function stopAll(done, delayMs = 0) {
   }
   if (typeof done === 'function') setTimeout(done, delayMs);
 }
+// (a run ended by a signal runs no after(): the shell-started servers are stopped then too)
+require('./stop-on-signal').register(() => stopAll());
 
 // -> Promise<{url, pid, stop()}>. Refuses a port something already answers on:
 // that is someone else's.
