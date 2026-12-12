@@ -1217,8 +1217,14 @@ unload; `{id, ok: false, code, message}` otherwise.
 The runtime to ch-local, unasked (no id, as the session table's tells):
 
 ```
-{type: 'module-stopped', name: '<top-level package>', code: '<code>', when: 'start' | 'restart'}
+{type: 'module-stopped', name: '<top-level package>', code: '<code>', when: 'start' | 'restart', reason?: '<the runtime's own sentence>'}
 ```
+
+`reason` may come with `when: 'start'` only, for a load that failed there:
+the runtime's own sentence, at most 500 characters (the module's name, the
+file where it's known, and a code of at most 40 letters, digits and `_`,
+which the module's error may have set), never the module's error message. A
+ch-local that doesn't know the field reads the rest.
 
 - **load**: loads the modules of the closure that are not loaded, the
   top-level module listed, the others unlisted. Refused when the name is
@@ -1311,6 +1317,12 @@ with a control channel:
 - A top-level module of the start plan that the runtime refused is in the
   last state from the beginning (nothing of it was loaded), and is told with
   `when: 'start'` and the load's code.
+- A module of the start plan whose load fails later, in its worker, takes
+  its units to the same state a load of them over the channel would leave:
+  each top-level module whose closure holds it is unloaded whole, then told
+  with `when: 'start'`, once the whole start plan has been answered. A start
+  the supervisor tries again (`MODULE_START_WAITING`,
+  `MODULE_POLICY_UNUSABLE`) is not final, and is not told.
 - A module that recovers from "restarting" was never told stopped, so a
   later `enabled.<module> off` unloads it like any loaded module.
 - On `module-stopped`, ch-local takes the module out of what it holds as
