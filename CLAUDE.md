@@ -98,8 +98,6 @@ status, read the code and git history (there is no plan doc).
   a one-off server in the same command that stops it (`timeout` or a
   `trap`). Never pipe a server-starting script into `head`: SIGPIPE skips
   its cleanup, and the leaked server takes other runs' BullMQ jobs.
-- sqlite3 is built for one Node version: after switching Node, run
-  `npm rebuild sqlite3` (a mismatch segfaults; mocha exits 139, silently).
 - A change to the sandbox or module resolution: also run the touched files
   on the floor Node (`run-in-docker.js --node 22`); below 24.15 the resolve
   shim takes a different path.
@@ -127,6 +125,14 @@ status, read the code and git history (there is no plan doc).
   grants is an explicit operator flag. A loosening never outlives the
   session that made it. A tightening (turning a module off, lowering a cap)
   is never refused.
+- One stated exception: `COUNTINGHOUSE_HARDENED_REALPATHS`, the --hardened
+  relaunch's marker. A start under Node's permission model with it set reads
+  its start configuration from fd 3 -- its grants' real paths and links, the
+  settings file's and config files' places, and the ceiling -- and a missing,
+  closed, junk or never-written fd 3 refuses the start; a start outside the
+  permission model ignores it. It loosens only for whoever already chooses the
+  process's environment and descriptors, who chooses how it starts anyway (the
+  threat baseline).
 - A call that isn't billed still counts against the per-key rate limit,
   and a cancel never loses billing.
 - Text a module supplies is cut and cleaned at egress (module-text); values
