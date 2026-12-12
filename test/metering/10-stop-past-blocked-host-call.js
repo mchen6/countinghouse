@@ -114,19 +114,27 @@ linux('metering 10: the runtime\'s exit with a host call blocked in the system',
   const LIB = path.join(__dirname, '..', '..', 'lib');
   // (past this the process is taken as hung, and killed by its group)
   const HUNG_MS = 15000;
-  // -> {code, signal, out, flushed} once it ended, or {hung: true, out}
+  // -> {code, signal, out, flushed (once, with the exit's code)} once it
+  // ended, or {hung: true, out}
   // marked: true, a host call recorded and never ended; a number, one begun
   // as the stop begins that ends that many ms later (past the drain, within
   // the exit's wait for it). second: a call still running holds the first
   // signal's drain, and a second signal exits at once, with a host call
   // begun just before it that ends 600 ms later, within the wait a drained
-  // exit would give it
-  const exitOf = (dir, {fifo, marked, second}) => new Promise((resolve) => {
+  // exit would give it. throws: an exit listener before the flush and one
+  // after it, each throwing this, in a process that logs an uncaught error
+  // and goes on, as the runtime's does (framework.js), with something still
+  // open
+  const exitOf = (dir, {fifo, marked, second, throws}) => new Promise((resolve) => {
     const flushed = path.join(dir, 'flushed');
     const script = `
       const fs = require('fs');
-      // (an exit listener of the runtime's, registered at its start: the local store's flush)
-      process.on('exit', () => fs.writeFileSync(${JSON.stringify(flushed)}, 'flushed'));
+      ${throws !== undefined ? `process.on('exit', () => { throw ${throws}; });` : ''}
+      // (an exit listener of the runtime's, registered at its start: the local store's flush, a line each time it runs)
+      process.once('exit', (code) => fs.appendFileSync(${JSON.stringify(flushed)}, 'flushed ' + code + '\\n'));
+      ${throws !== undefined ? `process.on('exit', () => { throw ${throws}; });
+      process.on('uncaughtException', (e) => { process.stderr.write('logged: ' + e.message + '\\n'); });
+      setInterval(() => {}, 1000);` : ''}
       ${fifo ? `fs.promises.open(${JSON.stringify(path.join(dir, 'fifo'))}, 'r').catch(() => {});` : ''}
       ${marked === true ? `try { require(${JSON.stringify(path.join(LIB, 'fs-broker', 'host-calls.js'))}).begun(); } catch (e) { /* a lib without the record */ }` : ''}
       ${second === true ? `const sd = require(${JSON.stringify(path.join(LIB, 'shutdown'))}); sd.resetForTests({repeatMs: 0}); sd.holdCall();
@@ -151,7 +159,7 @@ linux('metering 10: the runtime\'s exit with a host call blocked in the system',
     }, HUNG_MS);
     child.on('exit', (code, signal) => {
       clearTimeout(t);
-      resolve({code, signal, out, flushed: fs.existsSync(flushed)});
+      resolve({code, signal, out, flushed: fs.existsSync(flushed) && fs.readFileSync(flushed, 'utf8') === 'flushed 0\n'});
     });
   });
   const KILLED = /exit: 1 file call on the host still blocked in the system, which the exit would wait for: the process ends by SIGKILL/;
@@ -185,6 +193,21 @@ linux('metering 10: the runtime\'s exit with a host call blocked in the system',
     assert.deepStrictEqual([r.code, r.signal, r.flushed], [null, 'SIGKILL', true], r.out);
     assert.ok(KILLED.test(r.out), r.out);
   });
+
+  for (const [what, throws, said] of [
+    ['an error', "new Error('a listener of another kind')", 'a listener of another kind'],
+    ['a value with no text form', 'Object.create(null)', 'an error with no message']
+  ]) {
+    it(`exit listeners that throw ${what}, with a pool thread blocked: every other listener still runs, once, then the process ends by SIGKILL, saying why`, async() => {
+      const dir = tmp.mkdtemp('ch-metering-10-');
+      execFileSync('mkfifo', [path.join(dir, 'fifo')]);
+      const r = await exitOf(dir, {fifo: true, marked: true, throws});
+      assert.ok(r.hung !== true, `the exit hung: ${r.out}`);
+      assert.deepStrictEqual([r.code, r.signal, r.flushed], [null, 'SIGKILL', true], r.out);
+      assert.ok(KILLED.test(r.out), r.out);
+      assert.strictEqual(r.out.split(`exit: a step failed: ${said}\n`).length - 1, 2, r.out);
+    });
+  }
 
   it('no host call recorded: the exit is the plain one, its code kept', async() => {
     const r = await exitOf(tmp.mkdtemp('ch-metering-10-'), {fifo: false, marked: false});
