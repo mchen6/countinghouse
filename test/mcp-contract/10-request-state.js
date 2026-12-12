@@ -340,8 +340,10 @@ describe('mcp-contract 10: requestState, the shared helper (MCP completeness M12
   // The key is derived from the identity secret, so every process that
   // shares the secret verifies a state, and a restart strands no dialog.
   // Each case is a child process with its own secret: identity keeps one
-  // per process.
-  describe('the key, derived from the identity secret', () => {
+  // per process. A test starts up to six, one after another.
+  describe('the key, derived from the identity secret', function () {
+    const CHILD_MS = 20000;
+    this.timeout(6 * CHILD_MS + 10000);
     const SECRET = crypto.randomBytes(32).toString('hex');
     const inChild = (body, {secret = SECRET, init = true} = {}) => {
       const script = `
@@ -350,7 +352,7 @@ describe('mcp-contract 10: requestState, the shared helper (MCP completeness M12
         const out = (v) => process.stdout.write('OUT ' + JSON.stringify(v) + '\\n');
         const run = () => { try { ${body} } catch (e) { out({threw: e.message}); } };
         ${init ? `identity.init({moduleDataPath: ${JSON.stringify(path.join(os.tmpdir(), 'ch-identity-unused'))}}).then(run, (e) => { process.stderr.write(e.message); process.exit(1); });` : 'run();'}`;
-      const r = spawnSync(process.execPath, ['-e', script], {encoding: 'utf8', timeout: 20000,
+      const r = spawnSync(process.execPath, ['-e', script], {encoding: 'utf8', timeout: CHILD_MS,
         env: Object.assign({}, process.env, {COUNTINGHOUSE_IDENTITY_SECRET: secret})});
       const line = (r.stdout || '').split('\n').find((l) => l.startsWith('OUT '));
       assert.ok(line != null, `no output: ${r.stdout} ${r.stderr}`);
