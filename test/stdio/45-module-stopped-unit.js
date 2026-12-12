@@ -247,6 +247,159 @@ describe('stdio 45: a unit the runtime gives up on, and the start plan (M4b medi
     }
   });
 
+  // A start's own loads that fail (startLoadFailed): what is told, and when.
+  // The loads are stubbed at loadModuleFromPath; the list's loop, the unit
+  // records and the self-unload are the module manager's own.
+  describe('a start-list module whose load fails', () => {
+    const {CountinghouseError} = require('../../lib/countinghouse-error');
+    const {snapshot, restore} = require('../helpers/options-scope');
+    const channel = require('../../lib/control-channel');
+    const real = {tell: channel.tell, enqueue: channel.enqueue};
+    let kept = null;
+    let up = true;
+    let told = [];
+    let queue = [];
+    const given = (loadModule) => cli.setOptions({controlChannel: 'ipc', workerThread: true, moduleSandbox: 'enforce', modulesRoot: [path.join(root, 'store')], loadModule});
+    beforeEach(() => {
+      kept = snapshot();
+      given(['/m']);
+      up = true;
+      told = [];
+      queue = [];
+      channel.tell = (m) => { if (up) told.push(m); return up; };
+      channel.enqueue = (fn) => { if (up) queue.push(fn); return up; };
+    });
+    afterEach(() => {
+      Object.assign(channel, real);
+      restore(kept);
+    });
+    const drain = async () => { while (queue.length > 0) await queue.shift()(); };
+    const named = (name, sentence) => new CountinghouseError('LOAD_MODULE_FAIL', name, sentence);
+    // answers: module name -> the error its load answers (none: loaded);
+    // units: top-level module -> the modules its unit holds
+    function starting(answers, units = {}) {
+      const mm = runtime();
+      const names = Object.keys(answers);
+      mm.supervisor = {waits: new Set(), status: (n) => (mm.supervisor.waits.has(n) ? {state: 'restarting'} : null)};
+      const load = mm.loadModuleFromPath;
+      mm.loadModuleFromPath = (p, name, version, cb) => {
+        mm.generations[name] = (mm.generations[name] || 0) + 1;
+        const err = answers[name];
+        if (err == null) { load(p, name, version, () => cb(null)); return; }
+        if (err.code === 'MODULE_START_WAITING' || err.code === 'MODULE_POLICY_UNUSABLE') mm.supervisor.waits.add(name);
+        setImmediate(() => cb(err));
+      };
+      mm.getModuleInfoFromPath = () => names.map((name) => ({path: `/m/${name}`, name, version: '1.0.0'}));
+      mm.packsInPlace = new Map(Object.entries(units).map(([top, held]) => [top, {dir: `/m/${top}`,
+        modules: new Map(held.map((n) => [n, {path: `/m/${n}`, version: '1.0.0', listed: n === top}])), tools: new Set(), prompts: new Set()}]));
+      mm.startPlan = {load: [], owners: new Map()};
+      return mm;
+    }
+    // the list's every load answered
+    async function listLoaded(mm) {
+      mm.loadAllModules();
+      for (let i = 0; i < 200 && mm.startFailed == null; i++) await new Promise((r) => setImmediate(r));
+      assert.ok(mm.startFailed != null, 'the list was answered');
+    }
+    const stop = (name, reason) => Object.assign({type: 'module-stopped', name, code: 'LOAD_MODULE_FAIL', when: 'start'}, reason != null ? {reason} : {});
+
+    it('told in the list\'s order, its unit\'s record gone; a start that waits is not told', async () => {
+      const mm = starting({'@t/a': named('@t/a', 'its load stopped (TypeError)'), '@t/w': new CountinghouseError('MODULE_START_WAITING'),
+        '@t/p': CountinghouseError.withFields('MODULE_POLICY_UNUSABLE', {module: '@t/p', reason: 'x'}),
+        '@t/ok': null, '@t/b': named('@t/b', 'handlers/svc/run.js: its load stopped (ERR_ACCESS_DENIED)')},
+      Object.fromEntries(['@t/a', '@t/w', '@t/p', '@t/ok', '@t/b'].map((n) => [n, [n]])));
+      await listLoaded(mm);
+      await drain();
+      assert.deepStrictEqual(told, [stop('@t/a', 'Module load failed: @t/a its load stopped (TypeError)'),
+        stop('@t/b', 'Module load failed: @t/b handlers/svc/run.js: its load stopped (ERR_ACCESS_DENIED)')]);
+      assert.deepStrictEqual([...mm.packsInPlace.keys()], ['@t/w', '@t/p', '@t/ok']);
+    });
+
+    it('a failure before the channel is up is told once it is, and once only', async () => {
+      const mm = starting({'@t/a': named('@t/a', 'its load stopped (TypeError)')}, {'@t/a': ['@t/a']});
+      up = false;
+      await listLoaded(mm);
+      assert.deepStrictEqual(queue, []);
+      up = true;
+      mm.tellStartRefused();
+      mm.tellStartRefused();
+      await drain();
+      assert.deepStrictEqual(told, [stop('@t/a', 'Module load failed: @t/a its load stopped (TypeError)')]);
+    });
+
+    it('two modules of one unit failed: the unit is told once', async () => {
+      const mm = starting({'@t/top': named('@t/top', 'its load stopped (TypeError)'), '@t/part': named('@t/part', 'its load stopped (RangeError)')},
+        {'@t/top': ['@t/top', '@t/part']});
+      await listLoaded(mm);
+      await drain();
+      assert.deepStrictEqual(told, [stop('@t/top', 'Module load failed: @t/top its load stopped (TypeError)')]);
+    });
+
+    it('a module loaded since is left alone and not told', async () => {
+      const mm = starting({'@t/a': named('@t/a', 'its load stopped (TypeError)')}, {'@t/a': ['@t/a']});
+      await listLoaded(mm);
+      mm.modules['@t/a'] = {hostModuleName: '@t/a'};
+      await drain();
+      assert.deepStrictEqual(told, []);
+      assert.ok(mm.packsInPlace.has('@t/a'));
+    });
+
+    it('a part that failed again in another unit\'s load since: the start\'s own unit is still told', async () => {
+      const mm = starting({'@t/top': null, 'ch-step-x': named('ch-step-x', 'its load stopped (TypeError)')}, {'@t/top': ['@t/top', 'ch-step-x']});
+      await listLoaded(mm);
+      await assert.rejects(loadPf(mm), (e) => e.code === 'LOAD_MODULE_FAIL');
+      await drain();
+      assert.deepStrictEqual(told, [stop('@t/top', 'Module load failed: ch-step-x its load stopped (TypeError)')]);
+      assert.deepStrictEqual([Object.keys(mm.modules), [...mm.packsInPlace.keys()]], [[], []]);
+    });
+
+    it('a load superseded: told when nothing of it runs or is on its way at its turn, else left alone', async () => {
+      const names = ['@t/gone', '@t/runs', '@t/comes'];
+      const mm = starting(Object.fromEntries(names.map((n) => [n, new CountinghouseError('MODULE_LOAD_SUPERSEDED', n)])), Object.fromEntries(names.map((n) => [n, [n]])));
+      await listLoaded(mm);
+      mm.modules['@t/runs'] = {hostModuleName: '@t/runs'};
+      mm.loadsPending = new Map([['@t/comes', mm.generations['@t/comes']]]);
+      await drain();
+      assert.deepStrictEqual(told, [{type: 'module-stopped', name: '@t/gone', code: 'MODULE_LOAD_SUPERSEDED', when: 'start'}]);
+      assert.deepStrictEqual([...mm.packsInPlace.keys()], ['@t/runs', '@t/comes']);
+    });
+
+    it('a module whose package.json can\'t be read any more is told by the name the start read', async () => {
+      const dir = writeModule(path.join(root, 'store', 'ch-step-gone', '1.0.0'), {name: 'ch-step-gone'});
+      given([dir]);
+      const mm = starting({'ch-step-gone': named('ch-step-gone', 'its package.json could not be read (ENOENT)')});
+      // the start's own expansion, then the file goes before the load
+      delete mm.getModuleInfoFromPath;
+      mm.packsInPlace = null;
+      const load = mm.loadModuleFromPath;
+      mm.loadModuleFromPath = (...a) => { fs.rmSync(path.join(dir, 'package.json')); return load(...a); };
+      await listLoaded(mm);
+      await drain();
+      assert.deepStrictEqual(told, [{type: 'module-stopped', name: 'ch-step-gone', code: 'LOAD_MODULE_FAIL', when: 'start',
+        reason: 'Module load failed: ch-step-gone its package.json could not be read (ENOENT)'}]);
+      assert.strictEqual(mm.packsInPlace.size, 0);
+    });
+
+    it('a sentence that may quote the module is not told: the code alone', async () => {
+      const sentences = ['its worker\'s load does not match api.json as the main thread read it: actions api.json does not declare: said by the module',
+        'handlers/svc/run.js: its load stopped (said by the module)', 'handlers/svc/run.js: its load stopped (Error) said by the module', `handlers/svc/${'x'.repeat(101)}.js: its load stopped (Error)`];
+      const names = sentences.map((x, i) => `@t/q${i}`);
+      const mm = starting(Object.fromEntries([...names.map((n, i) => [n, named(n, sentences[i])]), ['@t/raw', Object.assign(new Error('said by the module'), {code: 'SAID_BY_IT'})]]),
+        Object.fromEntries([...names, '@t/raw'].map((n) => [n, [n]])));
+      await listLoaded(mm);
+      await drain();
+      assert.deepStrictEqual(told, [...names, '@t/raw'].map((n) => stop(n)));
+    });
+
+    it('a start whose expansion threw, with no unit records: the failed module is told by its own name', async () => {
+      const mm = starting({'@t/a': named('@t/a', 'its load stopped (TypeError)')});
+      mm.startPlan = null;
+      await listLoaded(mm);
+      await drain();
+      assert.deepStrictEqual(told, [stop('@t/a', 'Module load failed: @t/a its load stopped (TypeError)')]);
+    });
+  });
+
   // the medium review of #429's high fixes
   describe('the medium review of the high fixes', () => {
     const storeDir = (name, version) => path.join(root, 'store', ...name.split('/'), version);

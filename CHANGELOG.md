@@ -171,6 +171,7 @@ the auth config.
 - A file id of all ones (as a stat reads -1) is taken as no file id, as 0 is, where the file broker and the module's declared folders compare files: what a volume reporting 0 has refused or kept as written there, one reporting all ones has too.
 - On Windows under `--moduleSandbox enforce`, a module's connect to a name outside the pipe namespace is refused (`EACCES`).
 - A module's `fs.mkdtemp`, in every form and in `mkdtempDisposable`, answers the prefix as the module gave it, then the six characters made, as Node does: a relative prefix gives a relative path, and `.`, a parent-folder step or a doubled `/` stay as written, and on Windows a drive path or a `\` stays as written. The folder is made where it was before.
+- With a control channel, when a module given at the start fails to load, the host that started the server is told, with the runtime's code for the failure and, where it has one, its own sentence for it. Every top-level module that includes the failed one is unloaded, as when a load over the channel fails, and the host can then load it again under the same name.
 
 ## 8.0.0
 

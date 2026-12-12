@@ -2196,7 +2196,12 @@ directory of each module of its closure:
   unloaded by the runtime itself, on the channel's own chain; only once
   nothing of it is left is ch-local told `module-stopped`, so ch-local and
   the runtime never disagree about what is loaded. A top-level module the
-  start refused is told the same way, with `when: "start"`. Without a
+  start refused, or whose load or a part's load failed at the start, is
+  told the same way, with `when: "start"`. A failed load may come with a
+  `reason`: the runtime's own sentence (the module's name, the file where
+  it's known, and a code of at most 40 letters, digits and `_`, which the
+  module's error may have set), never the module's error message. A start
+  the supervisor tries again is not told. Without a
   control channel a suspended module stays suspended and listed until
   `POST /restart-module`.
 - **Settings re-read, never an unload.** `{type: "reread", what:
