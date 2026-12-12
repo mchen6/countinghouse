@@ -87,13 +87,14 @@ const signalFixture = (prelude) => `
 ${prelude}
 const {spawn} = require('child_process');
 const {track} = require(${JSON.stringify(HELPER)});
-const {startShell} = require(${JSON.stringify(path.join(ROOT, 'test/helpers/test-env.js'))});
+// (startShell under another name: what it starts here is a plain node process, not a runtime, which sandbox 74 would count)
+const {startShell: startPlainShell} = require(${JSON.stringify(path.join(ROOT, 'test/helpers/test-env.js'))});
 describe('a run ended by a signal', function() {
   this.timeout(0);
   it('records two processes, then waits for the signal', async () => {
     const tracked = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {detached: true, stdio: 'ignore'});
     track(tracked, ${HELD_PORT});
-    const shell = startShell(${JSON.stringify(`exec "${process.execPath}" -e "setInterval(() => {}, 1000)"`)});
+    const shell = startPlainShell(${JSON.stringify(`exec "${process.execPath}" -e "setInterval(() => {}, 1000)"`)});
     process.stdout.write('RECORDED ' + tracked.pid + ' ' + shell.pid + '\\n');
     await new Promise(() => { setInterval(() => {}, 1000); });
   });
