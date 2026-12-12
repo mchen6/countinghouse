@@ -145,39 +145,80 @@ describe('sandbox 41: a module\'s input and output are checked on the main threa
     // (the review of #165), so a flood's own key would wait behind it
     const ping = () => post(PORT, OTHER_KEY, `/devices/${deviceIDForName('main-checked-caller')}/invoke-action`,
       {serviceID: 'urn:countinghouse-test:serviceID:callerService', actionName: 'ping', input: {}});
+    // the runtime's own line for each check it refused: a stall at its deadline, or a wait in the queue (an error's
+    // text is its `e`, a warning's its `msg`)
+    const textOf = (l) => { try { const o = JSON.parse(l); return (typeof o.e === 'string') ? o.e : (typeof o.msg === 'string') ? o.msg : l; } catch (e) { return l; } };
+    const checkLines = () => server.output.split('\n').filter((l) => l.includes('validator: ')).map(textOf);
+    // a queued check's refusal, or a check started late (its wait used most of its deadline), refused as a wait
+    // and never a stall of its own; or one its call's own deadline cut: never a stall, a strike or a cool-down
+    const WAIT = / input not validated: (its wait in the queue|its call's own deadline) \(\d+ ms\)(; it waited \d+ ms in the queue|; its validator idle \S+ s before it, checking \d+ ms)$/;
+    const refusedOf = (action) => checkLines().filter((l) => l.startsWith(`validator: main-checked/${action}: `) && l.includes(' not validated: '));
+    // Another module's call during a slow check: answered, with its output, within 10 s, and the runtime refused
+    // none of its checks (no line names its module: no wait in the queue, no stall, no strike, no cool-down).
+    // No clock: the slow input never finishes validating (slow's pattern on 40 a's and a '!' backtracks 2^40
+    // times), so an answer at all shows the main thread was free (and the flood, valid but slow, is refused at its
+    // deadline, which a check on the main thread would pass); that another module's check is taken by a
+    // validator at once is pinned without load in module-loading/24 (the fairness during a flood, one caller's slow
+    // inputs to A while B is taken at once, and an input's stall replacing the validator and nothing else).
+    async function pingAnswered(label) {
+      const linesBefore = checkLines().length;
+      const r = await Promise.race([ping(), new Promise((resolve) => setTimeout(() => resolve(null), 10000).unref())]);
+      assert.ok(r != null, `${label}: another module's call not answered within 10 s\n${checkLines().join('\n')}`);
+      assert.ok(r.status === 200 && r.body != null && r.body.output != null && r.body.output.pong === true, `${label}: status ${r.status}, ${JSON.stringify(r.body)}\n${checkLines().join('\n')}`);
+      const named = checkLines().slice(linesBefore).filter((l) => l.startsWith('validator: main-checked-caller/') || l.startsWith('validator: main-checked-caller:'));
+      assert.deepStrictEqual(named, [], `${label}: the runtime refused a check of another module's call`);
+    }
+    // KEY's plain call to main-checked/slow until it is served. A validator that missed a deadline is being replaced,
+    // and a module holds at most all but one of the validators that are up, so on a loaded machine the call may wait
+    // in the queue and be refused at its deadline: load, never a cool-down. Each refusal on the way must be the
+    // runtime's own line for a wait in the queue; any other answer, or a line naming anything else (a stall, a
+    // strike, a throttle), fails at once with the lines. (A queue wait is never a stall: KEY is never throttled.)
+    async function servedAfterQueueWaits(label) {
+      const until = Date.now() + 30000;
+      for (let n = 1; ; n++) {
+        const before = refusedOf('slow').length;
+        const r = await invoke('slow', {s: 'abc'});
+        if (r.status === 200) return r;
+        const code = (r.body != null) ? r.body.code : undefined;
+        assert.ok(r.status === 500 && code === 'VALIDATION_TIMEOUT', `${label}, try ${n}: status ${r.status}, code ${code}\n${checkLines().join('\n')}`);
+        // (the log arrives after the answer, on another pipe: waited for, bounded)
+        await waitFor(() => refusedOf('slow').length > before, 10000, `${label}, try ${n}: its refusal logged`, () => checkLines().join('\n'));
+        const fresh = refusedOf('slow').slice(before);
+        assert.deepStrictEqual(fresh.filter((l) => !WAIT.test(l)), [], `${label}, try ${n}: refused, but not as a wait in the queue`);
+        assert.ok(Date.now() < until, `${label}: not served within 30 s\n${checkLines().join('\n')}`);
+      }
+    }
 
     it('a value its validation takes seconds over is refused at the deadline, and another module answers meanwhile', async () => {
+      const slowBefore = refusedOf('slow').length;
       const slow = flood('slow', {s: `${'a'.repeat(40)}!`});
       await new Promise((r) => setTimeout(r, 50));
-      const started = Date.now();
-      const other = await ping();
-      assert.strictEqual(other.status, 200, JSON.stringify(other.body));
-      assert.ok(Date.now() - started < 250, `another module's call answered in ${Date.now() - started} ms`);
+      await pingAnswered('during the slow input');
       const r = await slow;
       assert.ok(['VALIDATION_TIMEOUT', 'INPUT_DATA_VALIDATION_FAIL'].includes(r.body.code), JSON.stringify(r.body));
-      // a validator still working on the slow input holds the caller's one
-      // validation in flight (the review of #165) until it is replaced
-      await new Promise((resolve) => setTimeout(resolve, 700));
-      // an input's stall cools nothing down: the module is served at once
-      assert.strictEqual((await invoke('slow', {s: 'abc'})).status, 200, 'a plain value is validated');
+      // (its own line first, so it is never read as the plain call's below)
+      if (r.body.code === 'VALIDATION_TIMEOUT') await waitFor(() => refusedOf('slow').length > slowBefore, 10000, 'the slow input\'s refusal logged', () => checkLines().join('\n'));
+      // An input's stall cools nothing down: another caller's plain value to the module is validated, once a
+      // validator is free (the stalled one is being replaced). That nothing else follows a stall is pinned without
+      // load in module-loading/24.
+      await servedAfterQueueWaits('a plain value after the stall');
     });
 
     // (That a call timed out in the queue is never validated nor sent on is
     // shown server-free, by the pool's count of what it sent: module-loading 24.)
     it('during a flood of one module\'s slow inputs, another module answers at once, and the flood is refused at the deadline', async () => {
+      const stallBefore = refusedOf('stall').length;
       const stalling = Array.from({length: 20000}, (_, i) => ({i}));
       const flooded = Array.from({length: 4}, () => flood('stall', {items: stalling}));
       await new Promise((r) => setTimeout(r, 100));
-      for (let i = 0; i < 3; i++) {
-        const started = Date.now();
-        const r = await ping();
-        assert.strictEqual(r.status, 200, `${JSON.stringify(r.body)}\n${server.output.slice(-3000)}`);
-        assert.ok(Date.now() - started < 250, `${Date.now() - started} ms`);
-      }
-      for (const r of await Promise.all(flooded)) assert.ok(['VALIDATION_TIMEOUT', 'VALIDATION_CALLER_THROTTLED'].includes(r.body.code), JSON.stringify(r.body));
-      // the flood's last validators finish or are replaced before this key's
-      // next calls (one validation in flight per caller)
-      await new Promise((resolve) => setTimeout(resolve, 1500));
+      for (let i = 0; i < 3; i++) await pingAnswered(`during the flood, call ${i + 1}`);
+      const floodAnswers = await Promise.all(flooded);
+      for (const r of floodAnswers) assert.ok(['VALIDATION_TIMEOUT', 'VALIDATION_CALLER_THROTTLED'].includes(r.body.code), JSON.stringify(r.body));
+      // each refusal at the deadline logged first (a throttled call is refused before it is queued, with no line)
+      const timedOut = floodAnswers.filter((r) => r.body.code === 'VALIDATION_TIMEOUT').length;
+      await waitFor(() => refusedOf('stall').length - stallBefore >= timedOut, 10000, 'the flood\'s refusals logged', () => checkLines().join('\n'));
+      // the flood's last validators finish or are replaced before the next cases' calls: KEY's plain call is served
+      await servedAfterQueueWaits('a plain value after the flood');
     });
 
     it('an output over --maxOutputBytes is refused in the module\'s worker, naming the module and the action', async () => {
