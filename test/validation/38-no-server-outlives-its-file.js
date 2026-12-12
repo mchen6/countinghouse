@@ -77,8 +77,14 @@ describe('a start on the port it holds', function() {
 // misses it. The fixture records one process with the helper's track() and
 // one with test-env's startShell, prints both pids, then waits; this file
 // sends the signal to the fixture's process group, as timeout does, once both
-// are printed.
-const SIGNAL_FIXTURE = `
+// are printed. It runs without the repo's mocha config: that config's run
+// home (private-home.js) is removed by a root afterAll, which a run ended by
+// a signal never reaches. Its prelude runs before the helpers load: the local
+// store's own SIGINT/SIGTERM handler (lib/store/json-file.js) raises the
+// signal again only when it is the last listener left, so it must still end
+// the run when it is registered first.
+const signalFixture = (prelude) => `
+${prelude}
 const {spawn} = require('child_process');
 const {track} = require(${JSON.stringify(HELPER)});
 const {startShell} = require(${JSON.stringify(path.join(ROOT, 'test/helpers/test-env.js'))});
@@ -149,15 +155,22 @@ describe('validation 38: no server a test starts outlives its file', function() 
   // (no 'exit' event and no root hook: a signal handler stops what the helpers recorded, then the signal ends the run;
   // not on win32, where this describe returns: no process groups to miss, and a signal sent there ends a process
   // without running its handlers)
-  const SIGNALS = ['SIGTERM', 'SIGINT', 'SIGHUP'];
-  for (const sig of SIGNALS) {
-    it(`a run ended by ${sig} leaves no process the helpers recorded, and still ends by ${sig}`, async () => {
+  const STORE_FIRST = `require(${JSON.stringify(path.join(ROOT, 'lib/store/json-file.js'))}).flushAllOnExit();`;
+  const CASES = [
+    {sig: 'SIGTERM', prelude: '', name: ''},
+    {sig: 'SIGINT', prelude: '', name: ''},
+    {sig: 'SIGHUP', prelude: '', name: ''},
+    {sig: 'SIGTERM', prelude: STORE_FIRST, name: ', the local store\'s handler registered first'},
+    {sig: 'SIGINT', prelude: STORE_FIRST, name: ', the local store\'s handler registered first'}
+  ];
+  for (const {sig, prelude, name} of CASES) {
+    it(`a run ended by ${sig} leaves no process the helpers recorded, and still ends by ${sig}${name}`, async () => {
       const dir = trees.mkdtemp('ch-validation-38-');
       const file = path.join(dir, 'signal-fixture.js');
-      fs.writeFileSync(file, SIGNAL_FIXTURE);
+      fs.writeFileSync(file, signalFixture(prelude));
       const env = Object.assign({}, process.env, {NO_COLOR: '1'});
       delete env.CH_TEST_PORT_BASE;
-      const mocha = spawn(process.execPath, [path.join(ROOT, 'node_modules/mocha/bin/mocha.js'), '--no-color', file],
+      const mocha = spawn(process.execPath, [path.join(ROOT, 'node_modules/mocha/bin/mocha.js'), '--no-color', '--no-config', file],
         {cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'], detached: true});
       let out = '';
       let pids = [];
@@ -167,7 +180,7 @@ describe('validation 38: no server a test starts outlives its file', function() 
         mocha.stderr.on('data', (c) => { out += c; });
         mocha.stdout.on('data', (c) => {
           out += c;
-          const m = /^RECORDED (\d+) (\d+)$/m.exec(out);
+          const m = /^RECORDED (\d+) (\d+)\n/m.exec(out);   // (a whole line: a chunk can end mid-pid)
           if (m != null && pids.length === 0) {
             pids = [Number(m[1]), Number(m[2])];
             named.push(...pids);
