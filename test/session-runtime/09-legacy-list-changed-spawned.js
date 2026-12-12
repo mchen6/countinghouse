@@ -11,6 +11,7 @@ const {spawn} = require('child_process');
 const handshake = require('../../lib/session-transport/handshake');
 const shim = require('../session-transport/helpers/shim');
 const {dirsOf} = require('../helpers/module-dirs');
+const {track} = require('../helpers/sandbox-server');
 const tmp = require('../helpers/test-tmp').forFile(['ch-ll-'], {base: require('os').tmpdir()});
 
 const ROOT = path.join(__dirname, '..', '..');
@@ -42,6 +43,7 @@ function runtime(home, packs) {
   const child = spawn(process.execPath, [FRAMEWORK, '--no-workerThread', '--store', 'local', '--storePath', path.join(home, 'store'),
     '--modulePath', path.join(home, 'modules'), '--moduleDataPath', path.join(home, 'module_data'), '--controlChannel', 'ipc',
     '--modulesRoot', packs, '--sessionSocket', socket], {stdio: ['pipe', 'pipe', 'pipe', 'ipc'], detached: true, env: Object.assign({}, process.env, {COUNTINGHOUSE_GITHUB_TOKEN: ''})});
+  track(child, null);   // (no port: it serves a session socket)
   const r = {child, socket, run, err: ''};
   child.stderr.on('data', (d) => { r.err += d; });
   r.exited = new Promise((res) => child.on('exit', res));

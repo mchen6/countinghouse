@@ -15,6 +15,7 @@ const http = require('http');
 const {spawn} = require('child_process');
 const waitForReady = require('../helpers/wait-for-ready');
 const {testPort, redisArgs} = require('../helpers/test-env');
+const {track} = require('../helpers/sandbox-server');
 
 const ROOT = path.join(__dirname, '..', '..');
 const PORT = testPort(9640);
@@ -69,6 +70,7 @@ describe('module-loading 44: single-thread mode refuses a module that declares s
     server = spawn(process.execPath, [path.join(ROOT, 'framework.js'), '--no-workerThread', '--debug', '--debugKey', KEY, '--bindAddr', '127.0.0.1', '--port', String(PORT),
       '--moduleDataPath', path.join(home, 'module_data'), '--loadModule', declaring, '--loadModule', plainV1].concat(redisArgs()),
     {cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'], detached: true});
+    track(server, PORT);
     server.stderr.on('data', (d) => { stderr += d; });
     server.stdout.on('data', (d) => { stderr += d; });
     waitForReady(server, async (err) => {

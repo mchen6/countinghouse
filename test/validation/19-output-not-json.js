@@ -13,6 +13,7 @@ const net    = require('net');
 const path   = require('path');
 const spawn  = require('child_process').spawn;
 const {testPort} = require('../helpers/test-env');
+const {track} = require('../helpers/sandbox-server');
 
 const PORT = testPort(9576);
 const ROOT = path.join(__dirname, '..', '..');
@@ -146,6 +147,7 @@ describe('validation 19: a module output that is not JSON is refused OUTPUT_NOT_
         ['--workerThread', '--debug', '--bindAddr', '127.0.0.1', '--port', String(PORT), '--debugKey', KEY,
          '--loadModule', path.join(ROOT, 'test', 'fixtures', 'not-json-output-module')],
         {cwd: ROOT, stdio: 'ignore', detached: true});
+      track(server, PORT);
       const deadline = Date.now() + 60000;
       const poll = () => get('/device-list', (e, list) => {
         const hit = (!e && Array.isArray(list)) ? list.filter((d) => d.device && d.device.friendlyName === 'not-json-output-module')[0] : null;

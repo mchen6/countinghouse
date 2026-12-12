@@ -20,7 +20,7 @@ const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 const {spawnSync} = require('child_process');
-const {ROOT} = require('../helpers/sandbox-server');
+const {ROOT, track} = require('../helpers/sandbox-server');
 const {whenHardened} = require('../helpers/hardened-node');
 const {startRemoteServer} = require('../helpers/remote-mcp-server');
 const {testPort} = require('../helpers/test-env');
@@ -367,6 +367,7 @@ describe('remote 08: --remoteOriginMap sends a declared origin\'s calls to a loc
         '--store', 'local', '--storePath', path.join(root, 'store'), '--moduleDataPath', path.join(root, 'md'), '--modulePath', path.join(root, 'modules'),
         '--authConfigPath', path.join(root, 'auth.json'), '--remoteOriginMap', `${GITHUB}=http://127.0.0.1:9`],
       {env: {...process.env, COUNTINGHOUSE_ACCEPTANCE: '1'}, stdio: ['ignore', 'pipe', 'pipe'], detached: true});
+      track(child, HARDENED_PORT);
       let out = '';
       child.stdout.on('data', (d) => { out += d; });
       child.stderr.on('data', (d) => { out += d; });

@@ -13,7 +13,7 @@ const os      = require('os');
 const path    = require('path');
 const {spawn, spawnSync} = require('child_process');
 const request = require('supertest');
-const {ROOT, startServer, stopServer} = require('../helpers/sandbox-server');
+const {ROOT, startServer, stopServer, track} = require('../helpers/sandbox-server');
 const {testPort} = require('../helpers/test-env');
 const waitForReady = require('../helpers/wait-for-ready');
 
@@ -256,6 +256,7 @@ describe('auth 31: the opaque per-user id, its secret, and the operator\'s looku
       proc = spawn(process.execPath, [path.join(ROOT, 'framework.js'), '--bindAddr', '127.0.0.1', '--port', String(PORT), '--workerThread',
         '--authProvider', 'file', '--authConfigPath', authPath, '--moduleDataPath', path.join(base, 'store')],
       {cwd: ROOT, env: Object.assign({}, process.env, {COUNTINGHOUSE_IDENTITY_SECRET: SECRET}), stdio: ['ignore', 'pipe', 'pipe'], detached: true});
+      track(proc, PORT);
       proc.output = '';
       proc.stdout.on('data', (c) => { proc.output += c.toString(); });
       await new Promise((resolve, reject) => waitForReady(proc, (err) => (err ? reject(err) : resolve())));

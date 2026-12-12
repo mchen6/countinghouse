@@ -8,7 +8,7 @@
 const assert = require('assert');
 const path = require('path');
 const {spawn} = require('child_process');
-const {ROOT, startServer, stopServer} = require('../helpers/sandbox-server');
+const {ROOT, startServer, stopServer, track} = require('../helpers/sandbox-server');
 const {testPort} = require('../helpers/test-env');
 
 // framework.js with exactly these flags (no --bindAddr added); resolves on its
@@ -17,6 +17,7 @@ function run(args) {
   return new Promise((resolve) => {
     const child = spawn(process.execPath, [path.join(ROOT, 'framework.js')].concat(args),
       {cwd: ROOT, env: Object.assign({}, process.env, {NODE_PATH: path.join(ROOT, 'lib')}), stdio: ['ignore', 'pipe', 'pipe'], detached: true});
+    track(child, Number(args[args.indexOf('--port') + 1]));
     let out = '';
     const done = (r) => { try { process.kill(-child.pid, 'SIGKILL'); } catch (e) { /* gone */ } resolve(r); };
     const timer = setTimeout(() => done({timeout: true, out: out}), 30000);

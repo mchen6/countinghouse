@@ -24,6 +24,7 @@ const net    = require('net');
 const spawn  = require('child_process').spawn;
 const waitForReady = require('../helpers/wait-for-ready');
 const {testPort} = require('../helpers/test-env');
+const {track} = require('../helpers/sandbox-server');
 const tmp = require('../helpers/test-tmp').forFile(['golden-01-']);
 
 const PORT    = testPort(9531);
@@ -101,6 +102,7 @@ function startServer(done) {
 
     home = tmp.mkdtemp('golden-01-');
     server = spawn(path.join(ROOT, 'bin', 'countinghouse'), args, {cwd: home, stdio: ['ignore', 'pipe', 'ignore'], detached: true}); // args: --no-workerThread
+    track(server, PORT);
     waitForReady(server, done);
   });
 }

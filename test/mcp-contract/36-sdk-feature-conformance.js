@@ -17,6 +17,7 @@ const path = require('path');
 const net = require('net');
 const {spawn} = require('child_process');
 const waitForReady = require('../helpers/wait-for-ready');
+const {track} = require('../helpers/sandbox-server');
 const {redisArgsFor} = require('../helpers/test-env');
 
 const ROOT = path.join(__dirname, '..', '..');
@@ -53,6 +54,7 @@ describe('mcp-contract 36: the official SDK client accepts each feature\'s answe
     const args = [path.join(ROOT, 'framework.js'), '--workerThread', '--bindAddr', '127.0.0.1', '--port', String(port), '--store', 'local', '--storePath', path.join(tmp, 'store'),
       '--authConfigPath', auth, '--moduleDataPath', path.join(tmp, 'module_data'), '--listPageSize', '10', ...modules, '--loadModule', FIXTURE, '--loadModule', PROGRESS, '--loadModule', COMPLETING];
     server = spawn(process.execPath, args.concat(redisArgsFor(args)), {cwd: ROOT, stdio: ['ignore', 'pipe', 'ignore'], detached: true});
+    track(server, port);
     server.output = '';
     server.stdout.on('data', (c) => { server.output += c.toString(); });
     await new Promise((resolve, reject) => waitForReady(server, (err) => (err ? reject(err) : resolve())));

@@ -13,6 +13,7 @@ const {spawn} = require('child_process');
 const http = require('http');
 const waitForReady = require('../helpers/wait-for-ready');
 const {testPort, redisArgs} = require('../helpers/test-env');
+const {track} = require('../helpers/sandbox-server');
 
 describe('module-loading 33: a start with no --loadModule', function() {
   this.timeout(120000);
@@ -45,6 +46,7 @@ describe('module-loading 33: a start with no --loadModule', function() {
     const server = spawn(process.execPath, [path.join(ROOT, 'framework.js'), '--no-workerThread', '--debug', '--debugKey', 'aabbcc', '--bindAddr', '127.0.0.1',
       '--port', String(PORT), '--modulePath', path.join(h, 'modules'), '--moduleDataPath', path.join(h, 'module_data')].concat(redisArgs()),
     {cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'], detached: true});
+    track(server, PORT);
     const stop = (err) => { try { process.kill(-server.pid, 'SIGKILL'); } catch (e) { /* gone */ } done(err); };
     waitForReady(server, (err) => {
       if (err) return stop(err);

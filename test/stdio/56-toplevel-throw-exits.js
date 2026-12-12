@@ -12,7 +12,7 @@ const cwdTmp = require('../helpers/test-tmp').forFile(['ch-stdio56-cwd-']);
 const path = require('path');
 const net = require('net');
 const {spawn} = require('child_process');
-const {startServer, stopServer, waitFor, redisArgsFor, ROOT} = require('../helpers/sandbox-server');
+const {startServer, stopServer, waitFor, redisArgsFor, ROOT, track} = require('../helpers/sandbox-server');
 const {startStdio} = require('../helpers/stdio-client');
 const {testPort} = require('../helpers/test-env');
 
@@ -184,6 +184,7 @@ describe('stdio 56: a throw at the top level ends the start non-zero, with one l
     const child = spawn(process.execPath, PRELOAD.concat([path.join(ROOT, 'framework.js'), '--bindAddr', '127.0.0.1', '--port', String(PORT), '--no-workerThread'],
       redisArgsFor(['--no-workerThread'])),
       {cwd: serverCwd, env: Object.assign({}, process.env, {NODE_PATH: path.join(ROOT, 'lib'), CH_TEST_THROW_IN_LOAD: '1'}), stdio: ['ignore', 'pipe', 'pipe'], detached: true});
+    track(child, PORT);
     child.output = '';
     child.stdout.on('data', (c) => { child.output += c; });
     child.stderr.on('data', (c) => { child.output += c; });

@@ -15,6 +15,7 @@ const net    = require('net');
 const path   = require('path');
 const spawn  = require('child_process').spawn;
 const {testPort} = require('../helpers/test-env');
+const {track} = require('../helpers/sandbox-server');
 
 const PORT = testPort(9575);
 const ROOT = path.join(__dirname, '..', '..');
@@ -89,6 +90,7 @@ describe('validation 02: a module returning an undeclared argument is refused, e
         ['--workerThread', '--debug', '--bindAddr', '127.0.0.1', '--port', String(PORT), '--debugKey', KEY,
          '--loadModule', path.join(ROOT, 'test', 'fixtures', 'stray-output-module')],
         {cwd: ROOT, stdio: 'ignore', detached: true});
+      track(server, PORT);
 
       setTimeout(() => {
         get('/device-list', (err, list) => {

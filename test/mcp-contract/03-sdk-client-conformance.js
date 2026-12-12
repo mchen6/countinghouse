@@ -22,6 +22,7 @@ const request = require('supertest');
 const Ajv2020 = require('ajv/dist/2020');
 const addFormats = require('ajv-formats');
 const waitForReady = require('../helpers/wait-for-ready');
+const {track} = require('../helpers/sandbox-server');
 
 const ROOT    = path.join(__dirname, '..', '..');
 const FIXTURE = path.join(ROOT, 'test', 'fixtures', 'mcp-conformance-module');
@@ -142,6 +143,7 @@ function startServer(port, tmp, done) {
     const args = [path.join(ROOT, 'framework.js'), '--workerThread', '--moduleSandbox', 'audit', '--bindAddr', '127.0.0.1', '--port', String(port),
       '--authProvider', 'file', '--authConfigPath', writeAuth(tmp), '--moduleDataPath', dataDir].concat(moduleArgs());
     const server = spawn(process.execPath, args, {cwd: ROOT, stdio: ['ignore', 'pipe', 'ignore'], detached: true});
+  track(server, port);
     server.output = '';
     server.stdout.on('data', (c) => { server.output += c.toString(); });
     waitForReady(server, (err) => done(err, server));
