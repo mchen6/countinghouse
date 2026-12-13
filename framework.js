@@ -35,7 +35,8 @@ if (process.env.COUNTINGHOUSE_TEST_REQUIRE_THREAD_FLAG === '1' &&
 // (--stdio's own listener on its output still ends it: lib/mcp/stdio.js.)
 const brokenPipe = (e) => e != null && e.code === 'EPIPE';
 process.stdout.on('error', (e) => { if (!brokenPipe(e)) throw e; });
-process.stderr.on('error', (e) => { if (!brokenPipe(e)) throw e; });
+// (an error of stderr's own has nowhere else to be said: none is thrown)
+process.stderr.on('error', () => {});
 
 // A throw while the top level below runs -- before anything is served --
 // ends the start, exit 1 and one line: only logged, the process would end 0,
