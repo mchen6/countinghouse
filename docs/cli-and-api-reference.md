@@ -16,7 +16,7 @@ internal ones.
 
 | Flag | Default | Purpose |
 |---|---|---|
-| `--workerThread` | on (8.0.0) | Run each device module in its own `worker_threads.Worker` — the isolation this project is built around. `--no-workerThread` (or `--workerThread false`) selects single-thread mode, which is for debugging modules: no module sandbox, and startup logs a warning saying so. |
+| `--workerThread` | on (8.0.0) | Run each device module in its own `worker_threads.Worker` — its own heap and message boundary, inside the runtime's one process ([limit](security-model.md#workers-share-one-process)). `--no-workerThread` (or `--workerThread false`) selects single-thread mode, which is for debugging modules: no module sandbox, and startup logs a warning saying so. |
 | `--bindAddr` | `127.0.0.1` | Address to bind the HTTP server to. Remote clients need it set (e.g. `0.0.0.0`); it was the first non-internal IPv4 address before 8.0.0. |
 | `--port` | `9527` | HTTP port. |
 | `--stdio` | off | Serve MCP over stdin and stdout instead of HTTP: newline-delimited JSON-RPC, one response line per request, batches and notifications as over HTTP. The log goes to stderr, and nothing but JSON-RPC is written to stdout. No port is opened, and `--port` with `--stdio` is refused (exit 2). The key is the process's own, from the single-identity profile, or `COUNTINGHOUSE_API_KEY`, and is never printed. When stdin closes, the calls in flight drain (up to `--requestTimeout`) and the process exits 0, or 1 if the drain ran out. Clients start it through `countinghouse-stdio` (`bin/countinghouse-stdio.js`), a pure JavaScript entry. `bin/countinghouse` is a shell script that pipes the log through bunyan, so it is not for stdio. |

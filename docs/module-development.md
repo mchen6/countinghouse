@@ -1091,7 +1091,8 @@ user's client sessions, `--sessionSocket`):
   suspend the module for that session alone (`MODULE_SESSION_PAUSED`,
   retryable), until the
   ten minutes pass, the module is reloaded, or the session ends. Other
-  sessions' workers aren't affected.
+  sessions' workers aren't affected by that worker's end; a fault in native
+  code can still end the whole process ([limit](security-model.md#workers-share-one-process)).
 
 **Lifetime of the storage.**
 
@@ -1770,9 +1771,10 @@ it without a human editing JSON. The four tools are
 `countinghouse_load_module` and `countinghouse_call_tool`; they are admin-only
 and absent from `tools/list` unless the flag is set. Keep the default worker
 mode: `countinghouse_load_module` runs a module's main entry in the runtime,
-and worker mode is what turns a crash or `process.exit()` there into a
-reported failure. Under `--no-workerThread` the same crash takes the whole
-server down.
+and worker mode is what turns a `process.exit()` there into a reported
+failure; a fault in native code can still end the server
+([limit](security-model.md#workers-share-one-process)). Under `--no-workerThread` a
+`process.exit()` there ends the whole server.
 
 The repo ships the skill that drives them at
 `.claude/skills/countinghouse-module/SKILL.md`.

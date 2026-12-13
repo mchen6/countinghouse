@@ -611,6 +611,12 @@ user.
   - the main and worker uncaught-exception paths keep the stack, on 24 and 26;
   - Redis going down and coming back doesn't end the process;
   - a crashing module leaves the server up;
+
+    > Note (9.0.0): workers share one process, so this holds for a module's
+    > uncaught error, heap exhaustion and `process.exit()`, not for a fault in
+    > native code it drives, which can end the process
+    > (docs/security-model.md#workers-share-one-process).
+
   - the catalogue coverage test;
   - client shapes byte-identical through part 1 (existing tests plus the
     golden);
