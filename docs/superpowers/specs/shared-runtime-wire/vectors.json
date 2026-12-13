@@ -610,14 +610,14 @@
     "stderr": "the shared runtime failed (<reason>); this session runs its own"
   },
   "sessionCantFallBackAnswer": {
-    "rule": "exact apart from the id: a mid-session fallback refused because the shim holds a record (its session's tightenings would be lost); each held and later request gets it, then the shim exits non-zero",
-    "json": "{\"jsonrpc\":\"2.0\",\"id\":7,\"error\":{\"code\":-32603,\"message\":\"countinghouse's shared runtime failed, and this session's tightened settings can't move to a runtime of its own: restart the session\",\"data\":{\"countinghouse/code\":\"SESSION_CANT_FALL_BACK\",\"retryable\":false}}}",
-    "stderr": "the shared runtime failed (<reason>), and this session's tightened settings can't move to a runtime of its own: restart the session"
+    "rule": "exact apart from the id: a mid-session fallback refused because the shim holds a record (a limit or a refusal it holds would be lost); each held and later request gets it, then the shim exits non-zero",
+    "json": "{\"jsonrpc\":\"2.0\",\"id\":7,\"error\":{\"code\":-32603,\"message\":\"countinghouse's shared runtime failed, and this session can't move to a runtime of its own without losing a limit or a refusal it holds: restart the session\",\"data\":{\"countinghouse/code\":\"SESSION_CANT_FALL_BACK\",\"retryable\":false}}}",
+    "stderr": "the shared runtime failed (<reason>), and this session can't move to a runtime of its own without losing a limit or a refusal it holds: restart the session"
   },
   "sessionTighteningsLostAnswer": {
     "rule": "exact apart from the id, from either side: the shim gives it to a session it refuses because it lost one of its tightenings (a record it could not keep, so a new session cannot be given it back), each held and later request, then exits non-zero; the runtime gives it to every request of a session whose replay or restore it answered not kept. A mid-session failure, and a session told to run its own runtime, keep sessionCantFallBackAnswer (its words, the shared runtime failed, reused knowingly for the second: the action is the same)",
-    "json": "{\"jsonrpc\":\"2.0\",\"id\":7,\"error\":{\"code\":-32603,\"message\":\"this session's own limits (a lower output cap or timeout it set) can no longer be kept, so its requests are refused rather than run with looser limits; start a new session (restart your client, or open a new conversation)\",\"data\":{\"countinghouse/code\":\"SESSION_TIGHTENINGS_LOST\",\"countinghouse/kind\":\"runtime\"}}}",
-    "stderr": "ch-shim: a setting this session tightened can no longer be kept, so its requests are refused: start a new session"
+    "json": "{\"jsonrpc\":\"2.0\",\"id\":7,\"error\":{\"code\":-32603,\"message\":\"this session's own limits or refusals can no longer be kept, so its requests are refused rather than run without them; start a new session (restart your client, or open a new conversation)\",\"data\":{\"countinghouse/code\":\"SESSION_TIGHTENINGS_LOST\",\"countinghouse/kind\":\"runtime\"}}}",
+    "stderr": "ch-shim: a limit or a refusal this session holds can no longer be kept, so its requests are refused: start a new session"
   },
   "secretFiles": {
     "accepted": [
