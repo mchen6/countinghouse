@@ -12,7 +12,7 @@ const {writePrivate} = require('../helpers/private-auth');
 const {testPort} = require('../helpers/test-env');
 const {toolOutput} = require('../helpers/tool-result');
 const {MODERN_META} = require('../helpers/stdio-client');
-const tmp = require('../helpers/test-tmp').forFile(['ch-metering-12-']);
+const tmp = require('../helpers/test-tmp').forFile(['ch-stdio-61-']);
 
 const TOOL = 'local_store_probe_probeservice_remember';
 // the shell's limit on a file's size, in its blocks (512 or 1024 bytes), and
@@ -38,14 +38,14 @@ function speaker(dir) {
   return at;
 }
 
-describe('metering 12: a server whose output can\'t be written', function() {
+describe('stdio 61: a server whose output can\'t be written', function() {
   this.timeout(150000);
   const KEY = `k${crypto.randomBytes(12).toString('hex')}`;
   const port = testPort(9881);
   let child = null;
   let dir = null;
   let fds = [];
-  beforeEach(() => { dir = tmp.mkdtemp('ch-metering-12-'); });
+  beforeEach(() => { dir = tmp.mkdtemp('ch-stdio-61-'); });
   afterEach(() => {
     stopServer(child);
     child = null;
