@@ -44,7 +44,9 @@ instead; that mode is for debugging modules and has no sandbox at all
   corresponding module rather than letting a worker's end take down the
   whole process. Under `--moduleSandbox audit` and `enforce` the module is
   then restarted with backoff, or suspended after repeated exits; with
-  `off` it stays down.
+  `off` it stays down. That holds for a worker's end; a fault in native code
+  a module drives can still end the process
+  ([limit](#workers-share-one-process)).
 
 ### What the module sandbox adds, and what it does not stop
 
@@ -2771,6 +2773,24 @@ and the short list of what the in-process sandbox cannot give.
 - **No OS-level isolation.** `worker_threads` share the same process, same
   OS user and same network stack as the main thread. Outside `--hardened`
   the main thread can open any file the OS user can.
+- <a id="workers-share-one-process"></a>**Workers share one process.** A
+  module's uncaught error is logged and its worker goes on; its
+  `process.exit()`, or running out of its heap, ends only its worker. Workers
+  share the runtime's process, so a fault in native code a module drives can
+  end the whole process, and every session on it; so can memory a module takes
+  outside its heap, if it passes what the system allows the process, and so
+  can its `process.kill`, under `--moduleSandbox off` or under `audit` without
+  `--hardened`. Under ch-local the shared runtime is then restarted: a call
+  that was in flight is answered with a retryable error that says it may have
+  run, and the next calls work once the runtime is back; if it keeps ending,
+  each session moves to a runtime of its own. Some can't: a session that has
+  tightened a limit or been asked to confirm a setting, and an interactive
+  Claude Code session where ch-local found a hook that could answer such a
+  question, a plugin or marketplace named in the project's settings, or a
+  configuration it couldn't check. Their calls are answered with an error that
+  says to restart the session. A session on a runtime of its own has to
+  reconnect. A server you start yourself comes back only if your service
+  manager restarts it (for systemd, `Restart=on-failure`).
 - **Native code in the main thread is outside all of this.** The lockdown
   stops module code from loading native addons. The server's own optional
   native addons (msgpackr-extract, used by bullmq through msgpackr;
@@ -3035,7 +3055,9 @@ these are the checks that predate them and still apply:
   mode, it runs in a disposable child process given only `PATH`, `HOME` and
   `NODE_PATH`. Until 8.0.0 it always ran in a child process with the
   server's whole environment and no sandbox, which was weaker than a load.
-  A hang, a crash or a `process.exit()` ends only that worker or child. The
+  A hang, an uncaught error or a `process.exit()` stays in that worker or
+  child; in a worker, a fault in native code can still end the whole process
+  ([limit](#workers-share-one-process)). The
   tool is gated behind `--authoringTools` plus an admin key, like every
   authoring tool. **The result describes a module; it is not a check a
   hostile module cannot fool:** the module runs beside the validator and
@@ -3229,6 +3251,7 @@ hostnames are used anywhere (Redis URL, module hosts):
 ExecStart=/usr/bin/node /opt/countinghouse/framework.js --workerThread --hardened --moduleSandbox enforce --modulePolicy /etc/countinghouse/policy.json --modulePath /var/lib/countinghouse/modules --moduleDataPath /var/lib/countinghouse/module_data --authConfigPath /var/lib/countinghouse/auth/auth.json
 WorkingDirectory=/var/lib/countinghouse
 User=countinghouse
+Restart=on-failure
 # a stop's SIGTERM ends the runtime with status 143 (its exit work done): a clean stop
 SuccessExitStatus=143
 # the stop's SIGTERM to the --hardened launcher only, which forwards it to the
