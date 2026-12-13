@@ -1313,9 +1313,10 @@ Three limits remain:
 - On Redis, a charge whose reply was lost is listed for the operator rather
   than charged: at most the calls in flight when the connection dropped.
 - If a charge can't be written and the journal can't be written either,
-  the charge is only logged, as "not journaled". A journal write that
-  failed after its bytes reached the file can leave the entry there anyway;
-  it's then settled once, like any other.
+  the charge is only logged, as "not journaled", and lost if the log can't
+  be written: at most the calls in flight each time the writes begin to
+  fail. A journal write that failed after its bytes reached the file can
+  leave the entry there anyway; it's then settled once, like any other.
 
 A charge owed by a runtime whose data directory is gone is lost with it.
 
