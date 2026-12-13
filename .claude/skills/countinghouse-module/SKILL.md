@@ -11,10 +11,11 @@ with the user approving the design before code exists.
 
 ## Decide what it may return, before what it does
 
-The output schema is the guarantee. A tool whose output schema is
-`{type: 'object'}` promises nothing; a tool whose output schema has fields for
-findings and counts and no field that can hold a file cannot leak a file, no
-matter what its handler does or what a model asks it to do.
+The output schema decides what the answer can hold. A tool whose output schema
+is `{type: 'object'}` promises nothing; a tool whose output schema has fields
+for findings and counts, and no field that can hold a file, has nowhere in its
+answer to put one, whatever a model asks it to do. That is about the answer
+only: the schema doesn't stop a handler from sending data over the network.
 
 So the first question is not "what does this tool do" but **"what is this tool
 allowed to return?"** Ask the user. If they say "summarize our logs", ask

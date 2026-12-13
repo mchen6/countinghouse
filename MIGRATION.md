@@ -2,6 +2,8 @@
 
 ## 8.x -> 9.0.0
 
+Coming from 8.0.0, the breaking changes of 8.0.1 apply too: see [its section in CHANGELOG.md](CHANGELOG.md#801).
+
 ### The sqlite auth provider
 
 `--authProvider sqlite` and the `countinghouse-auth-sqlite` command are
@@ -110,11 +112,17 @@ node -e "const {DatabaseSync} = require('node:sqlite'); const db = new DatabaseS
 Each line is a module's name, its version and its folder: give that folder
 to `--loadModule`.
 
-### Also breaking for operators
+### Also breaking for operators and module authors
 
+- Breaking for operators and module authors: `--moduleSandbox` now defaults to `enforce` (it was `audit`). A module can't start processes or workers or load native code: under `enforce` these can't be granted. It reads files outside its own directory, or gets an environment variable, only when it declares it in its package.json and the operator approves it in `--modulePolicy`. Network hosts are declared and approved there too, but a module's own connections aren't held to them yet: only `CHUtil.request` checks the host (see the security model). A module installed with directory links (pnpm, workspaces, `npm link`) is refused: install it flat. `audit`, which reports these and lets them run, is now an explicit choice: start with `--moduleSandbox audit` to keep the old behaviour. With `--hardened`, `audit` refuses processes, workers and native code too. A module that reads a directory chosen per setup (such as the repo-review example's `defaultRoot`) needs that directory declared and approved, or `audit`. With `--no-workerThread` there is no sandbox (it applies only to module workers), as before, and the start says so. On Windows, `enforce` needs a free drive letter (D: to Z:); with none, the runtime refuses to start rather than run under `audit`.
+- Breaking for module authors and operators: a module's remote must declare `tools`, the remote's tools it calls (up to 64 names, visible ASCII); one that names none is refused at load, and `countinghouse-validate` says so with the fix form. The runtime calls no other tool on that remote with its credential, and refuses any other with `REMOTE_TOOL_UNDECLARED` before the call is charged or the remote hears of it. The credential still goes on the connection and the listing of the remote's tools, which holds only the declared ones. A `--remoteCredentials` version 2 binding is always `{slot, url, headers, tools}` with a tool list: a bare slot, or `tools: null`, is refused, in the file and in a load message. A version 1 file (the operator's origin → variables allowance) is unchanged. A module adds its tools to `countinghouse.remotes[].tools`; an operator's version 2 file gives each binding its `url`, `headers` and `tools`.
+- Breaking for operators: `--dbUrl` has no default: `--authProvider couchdb` without it is refused at start (exit 2), and `lib/couchdb-adapter/init-db.js` needs it too. A `--dbUrl` that is not a valid URL is refused the same way, before anything can print it. What `init-db.js` prints never shows the URL's user or password.
+- Breaking for operators: a `--redisUrl` that names a database, carries a query, gives a user without a password, names port 0 or is a `unix:` URL is refused at start. The refusal says what to give instead.
 - Breaking for operators: a start is now refused where `--modulePath`, `--moduleDataPath` or `--storePath` (with `--store local`) is or holds a file countinghouse only reads, whether it is there yet or not, or is inside the device config folder. The files are: the device config folder (by default `config/devices` in the working folder), the `--remoteCredentials`, `--moduleSettings` or `--modulePolicy` file, the auth file while the file provider reads it (by default `auth.json` in the working folder), and the operator's ceiling. This holds under `--moduleSandbox` `enforce` and `audit`. Under `--hardened` it holds in every mode, and the Redis socket (`--redisUrl` a path) is held to the same. A file reached through a link or a folder that sits in a folder modules write in counts as held there, as does the auth file `--authConfigPath` names under `--debug`. A link whose target isn't UTF-8 anywhere on the way to one of those files refuses the start. Where `--hardened` sets Node's permission flags itself, the settings file's folder may not hold the auth file, the operator's ceiling or the Redis socket either. Move the file, or the folder, so that neither holds the other.
 - Breaking for operators: under `--debug`, `--authConfigPath` naming a file that is not there stops the start; no demo key file is written. `COUNTINGHOUSE_API_KEY` alone no longer reads an `auth.json` from the working folder, so a module that declares calls is bound under `--debug` only through `--authConfigPath` (or, with neither, to the debug key).
 - Breaking for `--hardened` operators: `--hardened` now refuses to start on Node 23, and on a Node older than 22.22.2 on 22, 24.14.1 on 24 or 25.8.2 on 25: it exits 2 and names the Node it needs. Node 26 and later is accepted, and only a release build is accepted on any line. Starts without `--hardened` keep the 22.16 minimum.
+- Breaking for operators: more starts are refused, and the refusal names the reason. Refused are a `--requestTimeout` that isn't a number of seconds (such as `1h`), and an `auth.json` that is a JSON array, holds an entry that is not an object, or gives an entry's `devices` as anything but an array. With `--hardened`: Node's permission flags and files of settings or flags for Node, in `NODE_OPTIONS` or on the command line, and a path with a `*` in it. With `--settingsFile`: a `--requestTimeout` or `--maxOutputBytes` above the operator's ceiling, and a looser sandbox where the ceiling forbids one. The [9.0.0 section of CHANGELOG.md](CHANGELOG.md#900) gives each rule.
+- Breaking for module authors: `CHDevice.updateDeviceSpec` is removed, with its error code `DEVICE_SPEC_UPDATE_FAIL`. Nothing in countinghouse called it, and it changed what `tools/list` shows without telling clients; in a worker it never reached the runtime's own list at all. A module changes its tools by being reloaded.
 
 ## 7.x -> 8.0.0: a module's errors
 
@@ -508,7 +516,7 @@ Two reasons:
 The auth story it did have was real — a handshake-time apiKey check plus a
 per-`subscribe` device-access check, the same `AuthProvider` every HTTP/MCP
 route uses. That is deliberately kept written down in
-[`docs/cross-cutting-matrix.md`](https://github.com/mchen6/countinghouse/blob/v8.0.0/docs/cross-cutting-matrix.md)'s event-channel
+[`docs/cross-cutting-matrix.md`](https://github.com/mchen6/countinghouse/blob/v9.0.0/docs/cross-cutting-matrix.md)'s event-channel
 row, as the bar to meet if event delivery is ever reinstated. MCP's own
 server-to-client notification mechanism is the more likely shape for that, not
 a second socket.io server.
@@ -537,7 +545,7 @@ Those breaking changes, all documented below:
   which is app-layer bookkeeping and never touches balance. Balance is now
   deducted exactly once per cross-worker call by the platform itself (the
   "billing authority" rule — see
-  [`docs/design-decisions.md`](https://github.com/mchen6/countinghouse/blob/v8.0.0/docs/design-decisions.md)). A module that
+  [`docs/design-decisions.md`](https://github.com/mchen6/countinghouse/blob/v9.0.0/docs/design-decisions.md)). A module that
   metered itself under 3.x was double-billing and must drop that call.
 - **The authorization model was rebuilt around `AuthProvider`**
   (`--authProvider file|sqlite|couchdb`), replacing the inline
@@ -545,7 +553,7 @@ Those breaking changes, all documented below:
   user schema keep working via the `couchdb` backend, but the default is now
   a flat `auth.json` and a separate `admin` capability gates the
   module-lifecycle endpoints. See
-  [`docs/authentication.md`](https://github.com/mchen6/countinghouse/blob/v8.0.0/docs/authentication.md).
+  [`docs/authentication.md`](https://github.com/mchen6/countinghouse/blob/v9.0.0/docs/authentication.md).
 - **The metering identity is unified on
   `encodeLegacyTool(deviceID, serviceID, actionName)`** across every entry
   path. Per-tool pricing or free-call quotas keyed by the old MCP tool name

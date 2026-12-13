@@ -46,8 +46,8 @@ which did).
 
 ## From an agent
 
-Start the runtime with `--authoringTools` and call it with an admin key. Four
-tools appear:
+Start the runtime with `--authoringTools` and call it with an admin key. The
+authoring tools appear:
 
 | Tool | Purpose |
 |---|---|
@@ -56,6 +56,7 @@ tools appear:
 | `countinghouse_load_module` | Load a module from a local path into the running runtime. Returns the tool names it made callable, plus `discoveryComplete`. |
 | `countinghouse_call_tool` | Invoke a tool by name — so a just-loaded module can be called without waiting for the client to refresh its tool list. |
 | `countinghouse_reload_auth` | Re-read the auth configuration without a restart, the same as `POST /reload-auth`. |
+| `countinghouse_lookup_identity` | The user behind an opaque caller id this server issued, the same as `POST /identity-lookup`. |
 
 ### The loop
 
@@ -75,9 +76,10 @@ The skill that drives this ships in the repo at
 so pointing a coding agent at a clone is enough — nothing to install.
 
 Its first rule is the one worth repeating here: **decide what a tool is
-allowed to return before deciding what it does.** The output schema is the
-guarantee. A tool whose schema has no field that can hold a file cannot leak
-a file, whatever its handler does or a model asks of it.
+allowed to return before deciding what it does.** The output schema decides
+what the answer can hold: a tool whose schema has no field that can hold a file
+has nowhere in its answer to put one, whatever a model asks of it. The schema
+doesn't stop a handler from sending data over the network.
 
 ## Composing: `countinghouse.calls`
 

@@ -22,7 +22,8 @@ Two built-in implementations ship, chosen with `--authProvider file|couchdb`
 
 - **`FileAuthProvider`** (default) — a flat JSON file, zero external
   dependencies, and a zero-config first run: no `auth.json` yet means a
-  demo key gets generated and printed automatically. This is the
+  demo key gets generated and written to `auth.json`, owner-only; its path is
+  printed, never the key. This is the
   quickstart-friendly default specifically so a fresh checkout is
   immediately usable without standing up anything first.
 - **`CouchDBAuthProvider`** — for an existing CouchDB-backed deployment.
@@ -315,7 +316,9 @@ keeping them in step, so any one of them can drift, and the contract
 (`api.json`) and the implementation (the handler) are tangled together in the
 same file rather than being separable.
 
-So 6.0.0 makes a module its handlers:
+So 6.0.0 makes a module its handlers (8.0.0 keeps only the `handlers/` files:
+the handler map and the discovery described here are
+[retired](module-development.md#retired-main-entries-and-dynamic-discovery)):
 
 ```js
 module.exports = {

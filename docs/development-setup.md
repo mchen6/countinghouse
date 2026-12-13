@@ -73,8 +73,7 @@ npm run test:peer-standalone
 npx mocha ./test/test6.js
 ```
 
-Expected on a healthy checkout as of 7.0.0: **452 passing, 3 pending, 0
-failing**. The whole run takes roughly 25 minutes, most of it in the auth and
+Expected on a healthy checkout: **0 failing**, with a few tests pending. The whole run takes roughly 25 minutes, most of it in the auth and
 composition segments, which start real server processes and wait for them.
 
 Two useful subsets:
@@ -84,9 +83,9 @@ npm run lint     # eslint only
 npm run golden   # the tools/list contract only — fast
 ```
 
-### What the 3 pending tests are
+### What the pending CouchDB tests are
 
-All three are in `test/auth/04-couchdb-provider.js`. They skip because the
+They are in `test/auth/04-couchdb-provider.js`. They skip because the
 CouchDB `AuthProvider` needs the `nano` package, which **is not a declared
 dependency** — `lib/couchdb-adapter/` requires it lazily, inside functions, so
 the rest of the runtime is unaffected and the tests skip rather than fail.

@@ -94,7 +94,7 @@ friction (a container, say), set this environment variable instead. That
 key gets wildcard access without `auth.json` needing to exist at all, and
 works independently of (and in addition to) whatever the file contains.
 
-**Security boundary**: the auto-generated demo key is for local
+**Before exposing it**: the auto-generated demo key is for local
 development and evaluation only — it grants wildcard access to every
 device, with no expiry and no way to distinguish it from a real key once
 issued. Replace it (edit `auth.json`, or set `COUNTINGHOUSE_API_KEY`)

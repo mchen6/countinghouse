@@ -153,8 +153,8 @@ Known limits of this rule:
   reachable through the require cache until the runtime's own loads move
   off it (#194).
 
-**Modes.** `--moduleSandbox off|audit|enforce`, default `enforce` (`audit` up to 8.0.0). The sandbox
-needs worker mode; without it the mode is `off`. countinghouse 8 needs Node
+**Modes.** `--moduleSandbox off|audit|enforce`, default `enforce` (`audit` before 9.0.0). The sandbox
+needs worker mode; without it the mode is `off`. countinghouse needs Node
 22.16 or later. `--hardened` needs a release build of Node 22.22.2 or
 later on 22, 24.14.1 or later on 24, 25.8.2 or later on 25, or 26 and
 later, and refuses to start on any other. Below 24.15 a compatibility shim routes `require.resolve`
@@ -221,8 +221,9 @@ its current directory and its stack frames as `<V>:\app\...`, V a drive
 letter the host does not have, picked once per process, because Node there
 loads a file only by a URL with a drive (`file:///<V>:/app/...`). The
 runtime names them `/app/...`, and the file broker maps `<V>:\app`,
-`<V>:\data` and `<V>:\tmp` to `/app`, `/data` and `/tmp`, so every rule
-above applies on Windows as it does elsewhere. With no free drive letter,
+`<V>:\data` and `<V>:\tmp` to `/app`, `/data` and `/tmp`, so the
+rules above are applied to the same virtual paths on Windows; where Windows
+differs, the limits below say so. With no free drive letter,
 `--moduleSandbox enforce` refuses to start on Windows, saying so.
 
 **On Windows, a module's declared host paths are limited**
@@ -384,8 +385,7 @@ Under `--hardened` a declared folder is not granted at all (see `--hardened`).
 **A write at a link in a read-only folder** (`/app`, or a path declared
 `r`) without `O_NOFOLLOW` (above) answers `ENOENT` under `enforce`,
 whether the link's target exists or not, reported as `link-dangling` when
-it doesn't. Before, a link to nothing answered `EROFS`, so the answer told
-a module whether a file outside its folders exists.
+it doesn't.
 
 **Volumes without file ids.** The broker tells files apart by their volume
 and file id. On a volume that reports no file id (0, or all ones), as some network
@@ -915,9 +915,8 @@ the environment there), brokered operations in flight are capped globally
 and scheduled round-robin across workers, each worker has a queue of 4096
 calls (`EMFILE` past it) and at most 256 descriptors, and a transfer is at
 most 16 MB, with `readFile` served in chunks. Calls waiting on a lock are
-not counted in that queue, and there is no budget on the bytes queued (a
-fix in 1.1). A brokered call
-that takes over 30 s answers `ETIMEDOUT`.
+not counted in that queue, and there is no budget on the bytes queued. A
+brokered call that takes over 30 s answers `ETIMEDOUT`.
 
 **3. The bounded loader** (`lib/fs-broker/identity.js`). Node's loader reads
 files through the same `fs`, so the loader hooks decide that traffic. Module
@@ -2291,8 +2290,9 @@ What keeps one session out of another's:
 ### What this explicitly does NOT provide (accepted gaps and limits)
 
 The following are known, accepted, and not hidden by the layers above.
-The sandbox isolates modules from each other and from tenants' data inside
-one process; it does not isolate countinghouse from the host. Run it as an
+Under `--moduleSandbox enforce` the sandbox keeps modules apart from each
+other and from tenants' data inside one process, within the limits below; it
+does not isolate countinghouse from the host. Run it as an
 unprivileged user in a container with limits and the default seccomp
 profile: [deployment.md](deployment.md) gives the posture, a reference setup,
 and the short list of what the in-process sandbox cannot give.
@@ -2367,7 +2367,7 @@ and the short list of what the in-process sandbox cannot give.
   the library is reached. Under `audit` such a request is allowed and
   reported, and postman-request then loads after the lockdown (the net
   says so), so a module can plant `require.cache` entries for it first:
-  audit isn't a boundary,
+  `audit` does not confine a module,
   and the request carries only the options the module itself passes, so
   the late load exposes nothing it didn't already hold (preloading it on
   every audit worker would cost about 240 files at each boot).
@@ -3294,7 +3294,7 @@ under `--moduleDataPath`.
 
 | Approach | Isolation strength | Density / cold start | Operational cost |
 |---|---|---|---|
-| **worker_threads** (current, with the module sandbox) | Separate V8 heap + execution context; in-process lockdown, permissions, a brokered per-module file namespace and limits on top; shared OS process, and shared network until parts 3-4 | Very high density (threads, not processes); near-zero cold start | Minimal — no extra infra |
+| **worker_threads** (current, with the module sandbox) | Separate V8 heap + execution context; in-process lockdown, permissions, a brokered per-module file namespace and limits on top; shared OS process, and shared network until parts 3-4 | Very high density (threads, not processes); a worker starts without a new process | Minimal — no extra infra |
 | Linux containers (Docker/OCI, no extra sandboxing) | Separate filesystem/network namespace, cgroup resource limits; shared host kernel | High density; cold start ~100ms–1s | Moderate — container orchestration |
 | gVisor (or similar user-space kernel) | Syscalls intercepted/emulated by a sandboxed kernel; strong defense against kernel-exploit-based escape | Medium density; cold start adds tens of ms over a bare container | Moderate-high — gVisor runtime + monitoring |
 | Micro-VMs (Firecracker, etc.) | Full hardware-virtualized isolation; separate kernel per tenant | Lower density than containers; cold start ~100ms+ (improving) | High — VM-level infra, harder multi-tenant bin-packing |
@@ -3318,10 +3318,9 @@ vetted by the platform operator (structural verification, and in practice,
 human review) before being loaded, not open to anonymous, unreviewed code
 execution. It does **not** provide hard isolation equivalent to containers,
 gVisor, or micro-VMs, and should not be marketed as such. The honest pitch
-is: this is a reasonable, low-overhead boundary for modules from developers
-the operator has a relationship with and has reviewed, not a boundary
-suitable for running arbitrary, adversarial, unreviewed code from the open
-internet. (countinghouse itself runs no marketplace — modules are
+is: this is a reasonable sandbox for modules from developers the operator has
+a relationship with and has reviewed. It is not suitable for running
+arbitrary, adversarial, unreviewed code from the open internet. (countinghouse itself runs no marketplace — modules are
 distributed over npm — so "marketplace" described the trust posture, not a
 feature of this project; see
 `docs/superpowers/specs/2026-09-04-marketplace-backend-design.md` for why

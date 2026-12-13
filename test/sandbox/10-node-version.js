@@ -1,4 +1,4 @@
-// countinghouse 8 needs Node 22.16, the first 22 with module.registerHooks.
+// countinghouse needs Node 22.16, the first 22 with module.registerHooks.
 // Below 24.15 those hooks do not see require.resolve or
 // createRequire().resolve, so a compatibility shim routes them through the
 // sandbox's hooks (lib/module-lockdown.js; docs/superpowers/specs/
@@ -16,7 +16,7 @@ describe('sandbox 10: Node version floor', () => {
   });
 
   it('says what it needs and what it got', () => {
-    assert.strictEqual(nodeVersion.message('v20.20.2'), 'countinghouse 8 needs Node 22.16 or later (this is v20.20.2)');
+    assert.strictEqual(nodeVersion.message('v20.20.2'), 'countinghouse needs Node 22.16 or later (this is v20.20.2)');
   });
 
   it('accepts the Node running this test', () => {

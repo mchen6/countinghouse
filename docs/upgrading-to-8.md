@@ -127,7 +127,8 @@ you have to do. What the sandbox does and does not protect is in
   under `/app` are fine.
 - **Load names equal to package.json names.** A load whose name differs from
   the module's package.json name is refused with `MODULE_NAME_MISMATCH`, in
-  every mode. Check registry entries, `load_module` calls and composite
+  every mode. Check registry entries
+  (removed in 9.0.0: see [MIGRATION.md](../MIGRATION.md)), `load_module` calls and composite
   `runsModules` bindings before upgrading. `POST /load-module` may leave
   `name` out.
 - **`runsModules` names the module.** A composing module's identity is
@@ -137,7 +138,7 @@ you have to do. What the sandbox does and does not protect is in
   `echo-device-client`), list the module name; one identity runs a module,
   all its devices. Under `--authProvider sqlite`, bind with
   `countinghouse-auth-sqlite bind-module <moduleName>`, with the identity's
-  key on stdin. Remove the
+  key on stdin (removed in 9.0.0: see [MIGRATION.md](../MIGRATION.md)). Remove the
   old friendlyName entries too (from `runsModules`, or with
   `unbind-module <friendlyName>`): a stale entry still binds whatever module
   is loaded under that name. A module left unbound is unloaded at startup
@@ -145,7 +146,7 @@ you have to do. What the sandbox does and does not protect is in
   `tools/list`.
 - **Worker mode is the default.** `--no-workerThread` keeps single-thread
   mode, which is now for debugging modules only and has no sandbox. In
-  worker mode the sandbox runs in `audit` by default (`enforce` after 8.0.0), which changes some
+  worker mode the sandbox runs in `audit` by default (`enforce` from 9.0.0), which changes some
   module behaviour (next section); `--moduleSandbox off` turns its lockdown,
   limits and logging off, but not the file broker.
 - **pnpm installs and `--hardened`.** `--hardened` does not work with a pnpm
@@ -750,7 +751,7 @@ says how to write a module for this.
   `--loadModule` no longer reads the CDIF-era registry database
   (`lib/device-db`, `sqlite3`) or loads modules from it: it loads nothing,
   and serves the platform tools. Pass `--moduleRegistry` to keep the old
-  behaviour. Under `--hardened`, such a start no longer gets
+  behaviour (removed in 9.0.0: see [MIGRATION.md](../MIGRATION.md)). Under `--hardened`, such a start no longer gets
   `--allow-addons` either ([reference](cli-and-api-reference.md)).
 - **`POST /reload-auth`** (admin key), and the authoring tool
   `countinghouse_reload_auth`, re-read the auth configuration without a
@@ -897,7 +898,7 @@ examples show the shape.
 **For operators.**
 
 - Bind each composing module to its internal identity (`runsModules`, by the
-  module's package.json name, or sqlite's `bind-module`), as
+  module's package.json name, or, on 8.x, sqlite's `bind-module`), as
   [Before you upgrade](#before-you-upgrade) says, and grant that identity
   the targets.
 - Add an `id` to an auth entry **before** you rotate its key: without one,
@@ -933,11 +934,8 @@ maintainer's VM; treat these as orders of magnitude and measure your own.
   Brokered file I/O costs tens of times the direct path. Modules doing
   occasional file I/O will not notice; modules doing thousands of small
   synchronous operations per request will.
-- **Restarts are faster than in 7.1.2.** `POST /restart-module` until a
-  small module answers again took a median of about 1.3 s at `cd411ee`
-  against about 4.2 s on 7.1.2, same module and machine, 2 CPUs. What part 2
-  adds to each start is the walk of `/data` and `/tmp`: about 0.7-1.5 s per
-  10 000 entries on the maintainer's VM, depending on the disk.
+- **Each start walks `/data` and `/tmp`**, so start-up time grows with their
+  entries.
 
 ## Going back to 7.x
 

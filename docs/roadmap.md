@@ -10,8 +10,7 @@ within bounds: which hosts it contacted, which files it touched, and how
 much. On a client machine that is the user, checking privacy; on a hosted
 runtime it is the operator, spotting a module that misbehaves or costs too
 much. So the records gain each module's file and network traffic, in both
-deployments, through the same usage files and `countinghouse_usage_report`
-that LM1 adds.
+deployments, through the same usage files and `countinghouse_usage_report`.
 
 **What can be measured, and how far it can be trusted** (investigated
 2026-11-13 against master):

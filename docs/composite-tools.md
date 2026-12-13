@@ -58,9 +58,8 @@ still metered once. Full reference:
 an identity other than the one identity bound to this module
 (`runsModules` binds exactly one), or a module that legitimately needs to
 act as *two* different identities for different targets. `composite-demo`,
-this document's subject, stays on `ctx.serviceClient` on purpose so both
-paths keep a live example and test coverage — see
-[Running it](#running-it) below.
+this document's subject, uses `ctx.call`; `echo-device-client-module` uses
+`ctx.serviceClient`.
 
 Either way, in worker mode (the default) a module reaches only what it
 declared. The main thread checks every hop against the calling module's
@@ -253,8 +252,8 @@ and some modules (e.g. `echo-device-client-module`) pass it straight
 through as their own action's return value, so an extra field injected
 into it would fail that pass-through's own output schema validation. The
 handler
-(`pre-installed-packages/composite-demo/com-countinghouse-compositeService-run.js`)
-reads `platformMetering.charged`/`.balance` off that 3rd argument to build
+(`pre-installed-packages/composite-demo/handlers/compositeService/run.js`)
+reads `platformMetering.charged`/`.balance` from `ctx.call`'s `{detail: true}` answer to build
 the `bill` array that becomes part of the tool's own MCP-visible output,
 so a caller can see exactly which inner modules were invoked and what each
 hop cost, without needing separate observability tooling.
@@ -424,7 +423,7 @@ to read. A production composition feature would need to address these:
   Still open here: `checkBalance`/`rateLimit` are applied at the outer call,
   not independently per hop.
 - **Per-hop cost is hardcoded** (`HOP_COST = 1` in
-  `com-countinghouse-compositeService-run.js`), not looked up from each
+  `handlers/compositeService/run.js`), not looked up from each
   target module's own declared pricing.
 - **Metering runs on the main thread only** (review M6). Every worker
   thread used to build its own `meteringProvider` on db 0, the balance

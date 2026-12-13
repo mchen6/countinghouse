@@ -1,8 +1,9 @@
 # Deployment posture
 
-countinghouse's module sandbox isolates **modules from each other, and from
-tenants' data,** inside one Node process. It does **not** isolate
-countinghouse from the host. The two are layers: run countinghouse as an
+Under `--moduleSandbox enforce`, countinghouse's module sandbox keeps modules
+apart **from each other, and from tenants' data,** inside one Node process,
+within the limits the [security model](security-model.md) lists. It does
+**not** isolate countinghouse from the host. The two are layers: run countinghouse as an
 unprivileged user, in a container with memory and CPU limits and the
 default seccomp profile, and let the sandbox do the part only it can do.
 "Sandboxed" never means "no container needed".
@@ -40,9 +41,10 @@ In order of weight:
    kernel. Native code is denied (`process.dlopen`, `.node` files,
    `process.binding`, `node:ffi`), which removes the easiest route but not
    the shared process.
-2. **The boundary depends on enumerating Node's surface.** The file broker on
-   the main thread is a real boundary, but the patch that routes a module's
-   calls to it runs inside the worker and covers a list of entry points.
+2. **The sandbox depends on enumerating Node's surface.** The file broker
+   decides on the main thread, outside the module's worker, but the patch that
+   routes a module's calls to it runs inside the worker and covers a list of
+   entry points.
    Every Node release can add one: Node 26 added `fs.openAsBlobSync`, which a
    completeness test caught. The coming network broker will have the same
    shape over a larger surface (`fetch`'s own sockets, `dns`, `dgram`,
