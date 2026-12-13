@@ -154,7 +154,7 @@ Known limits of this rule:
   off it (#194).
 
 **Modes.** `--moduleSandbox off|audit|enforce`, default `enforce` (`audit` before 9.0.0). The sandbox
-needs worker mode; without it the mode is `off`. countinghouse 8 needs Node
+needs worker mode; without it the mode is `off`. countinghouse needs Node
 22.16 or later. `--hardened` needs a release build of Node 22.22.2 or
 later on 22, 24.14.1 or later on 24, 25.8.2 or later on 25, or 26 and
 later, and refuses to start on any other. Below 24.15 a compatibility shim routes `require.resolve`
