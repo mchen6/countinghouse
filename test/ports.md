@@ -31,7 +31,8 @@ new port adds its row here in the same PR, so the next allocation is a diff.
 | 9860–9869 | B (2026-12-04): fs-broker 46 (9860), fs-broker 47 (9861–9862), sandbox 78 (9863), sandbox 79 (9864), remote 20 (9865), module-loading 49 (9866), module-loading 50 (9867), auth 72 (9868), sandbox 34 (9869) |
 | 9870–9879 | A (2026-12-05): sandbox 82 (9870–9875), sandbox 99 (9876–9877) |
 | 9880 | B (2026-12-08): module-loading 51 |
-| 9881–9889 | free (auth 71 removed with the sqlite provider) |
+| 9881 | B (2026-12-12): stdio 61 |
+| 9882–9889 | free (auth 71 removed with the sqlite provider) |
 | 9890–9899 | C (2026-12-07): sandbox 91 (9890–9894) |
 | 9895 | C (2026-12-07): sandbox 10 |
 | 9896–9897 | C (2026-12-10): metering 11 |
@@ -265,6 +266,7 @@ one) as well as the ports it binds.
 | `test/single-thread/03-resolve.js` | 9727 |
 | `test/stdio/03-module-data-dirs.js` | 9733 (a `--redisUrl` nothing listens on) |
 | `test/stdio/56-toplevel-throw-exits.js` | 9851 |
+| `test/stdio/61-output-unwritable.js` | 9881 |
 | `test/store/08-blob-options.js` | 9579 |
 | `test/store/12-redis-url-forms.js` | 9853 (a start that exits 2 before it listens), 9854 (its Redis stand-in, which counts connections) |
 | `test/store/13-rejected-password-not-printed.js` | 9855 (its Redis stand-in, which refuses the password), 9856 (the start, which serves) |
