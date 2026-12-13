@@ -723,7 +723,7 @@ any module code). Stops:
   is the socket, or when the check can't be made. On Linux the connect is then made to the very file checked, so a
   link or file the module changes after the check changes nothing. On other
   systems the connect goes by its path, and a module that changes a link or
-  file of its own between the check and the connect can still reach the
+  folder of its own between the check and the connect can still reach the
   socket. On Windows there is no such check: another path to the socket
   reaches it. A connect refused as the socket is logged under the rule
   `redis`, and one refused because the check couldn't be made under
