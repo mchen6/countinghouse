@@ -87,10 +87,11 @@ describe('stdio 61: a server whose output can\'t be written', function() {
           {cwd: ROOT, env: env(), detached: true, stdio: ['ignore', which === 'stderr' ? 'ignore' : fd, which === 'stdout' ? 'ignore' : fd]}), port);
         await serving(() => fs.readFileSync(log, 'utf8').slice(-1500));
         fs.truncateSync(log, PAST_LIMIT);
+        fs.writeSync(fd, '\n');   // (a byte of the test's own: the next write starts past the limit)
         for (const value of ['one', 'two', 'three']) await remember(value);
         process.kill(child.pid, 'SIGTERM');
         assert.deepStrictEqual(await ended(child), {code: 143, signal: null});
-        assert.strictEqual(fs.statSync(log).size, PAST_LIMIT, 'nothing was written there');
+        assert.strictEqual(fs.statSync(log).size, PAST_LIMIT + 1, 'nothing was written there');
       });
     }
   });
