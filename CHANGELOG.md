@@ -8,7 +8,7 @@ This project follows [semantic versioning](https://semver.org/), where the
 public surface is the CLI flags, the MCP contract, the module format, and
 the auth config.
 
-## Unreleased
+## 9.0.0
 
 9.0.0 removes the sqlite auth provider and the module registry, runs modules under `--moduleSandbox enforce` by default, and refuses some starts that 8.x accepted. Read [MIGRATION.md](MIGRATION.md#8x---900) before you upgrade. Coming from 8.0.0, read 8.0.1's section below too.
 

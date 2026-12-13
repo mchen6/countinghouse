@@ -516,7 +516,7 @@ Two reasons:
 The auth story it did have was real — a handshake-time apiKey check plus a
 per-`subscribe` device-access check, the same `AuthProvider` every HTTP/MCP
 route uses. That is deliberately kept written down in
-[`docs/cross-cutting-matrix.md`](https://github.com/mchen6/countinghouse/blob/v8.0.0/docs/cross-cutting-matrix.md)'s event-channel
+[`docs/cross-cutting-matrix.md`](https://github.com/mchen6/countinghouse/blob/v9.0.0/docs/cross-cutting-matrix.md)'s event-channel
 row, as the bar to meet if event delivery is ever reinstated. MCP's own
 server-to-client notification mechanism is the more likely shape for that, not
 a second socket.io server.
@@ -545,7 +545,7 @@ Those breaking changes, all documented below:
   which is app-layer bookkeeping and never touches balance. Balance is now
   deducted exactly once per cross-worker call by the platform itself (the
   "billing authority" rule — see
-  [`docs/design-decisions.md`](https://github.com/mchen6/countinghouse/blob/v8.0.0/docs/design-decisions.md)). A module that
+  [`docs/design-decisions.md`](https://github.com/mchen6/countinghouse/blob/v9.0.0/docs/design-decisions.md)). A module that
   metered itself under 3.x was double-billing and must drop that call.
 - **The authorization model was rebuilt around `AuthProvider`**
   (`--authProvider file|sqlite|couchdb`), replacing the inline
@@ -553,7 +553,7 @@ Those breaking changes, all documented below:
   user schema keep working via the `couchdb` backend, but the default is now
   a flat `auth.json` and a separate `admin` capability gates the
   module-lifecycle endpoints. See
-  [`docs/authentication.md`](https://github.com/mchen6/countinghouse/blob/v8.0.0/docs/authentication.md).
+  [`docs/authentication.md`](https://github.com/mchen6/countinghouse/blob/v9.0.0/docs/authentication.md).
 - **The metering identity is unified on
   `encodeLegacyTool(deviceID, serviceID, actionName)`** across every entry
   path. Per-tool pricing or free-call quotas keyed by the old MCP tool name
