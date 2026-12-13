@@ -31,7 +31,8 @@ new port adds its row here in the same PR, so the next allocation is a diff.
 | 9860–9869 | B (2026-12-04): fs-broker 46 (9860), fs-broker 47 (9861–9862), sandbox 78 (9863), sandbox 79 (9864), remote 20 (9865), module-loading 49 (9866), module-loading 50 (9867), auth 72 (9868), sandbox 34 (9869) |
 | 9870–9879 | A (2026-12-05): sandbox 82 (9870–9875), sandbox 99 (9876–9877) |
 | 9880 | B (2026-12-08): module-loading 51 |
-| 9881–9889 | free (auth 71 removed with the sqlite provider) |
+| 9881 | B (2026-12-12): metering 12 |
+| 9882–9889 | free (auth 71 removed with the sqlite provider) |
 | 9890–9899 | C (2026-12-07): sandbox 91 (9890–9894) |
 | 9895 | C (2026-12-07): sandbox 10 |
 | 9896–9897 | C (2026-12-10): metering 11 |
@@ -154,6 +155,7 @@ one) as well as the ports it binds.
 | `test/mcp-contract/capture-tools-list.js` | 9530 |
 | `test/metering/07-exit-drains-and-bills.js` | 9843, 9844 |
 | `test/metering/11-setting-required-unbilled.js` | 9896, 9897 |
+| `test/metering/12-output-unwritable.js` | 9881 |
 | `test/module-authoring/03-authoring-tools-gating.js` | 9550–9552 |
 | `test/module-authoring/04-authoring-loop.js` | 9550, 9552–9554 |
 | `test/module-loading/01-load-failure-diagnostics.js` | 9571–9573 |
