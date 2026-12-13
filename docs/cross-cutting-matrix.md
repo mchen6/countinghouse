@@ -321,6 +321,4 @@ finds the ledger answering again. A local ledger whose write fails is refused th
 
 **What this does not cover.** The two direct-peer-channel rows remain
 unlimited, per the decision above — this change did not reopen it. `tools/list`
-is also still unlimited, and now has the distinction of being the last
-authenticated tenant-facing path with no limit; it was left out of 7.0.0's
-scope deliberately rather than by omission.
+and the other lists are covered: they count against the key's budget.

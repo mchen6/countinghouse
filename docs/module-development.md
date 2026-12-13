@@ -579,8 +579,12 @@ validator workers, which all modules share:
   reference, `{mimeType, bytes, block}` (`bytes` its decoded size, `block`
   its index in `content`), and `tools/list` advertises that shape for the
   field. A result can carry at most 16 such values (an array counts each
-  item), else `TOO_MANY_BINARY_VALUES`. Another media type is still sent as
-  its base64 string for now. `ctx.call` and HTTP `invoke-action` always get
+  item), else `TOO_MANY_BINARY_VALUES`. Any other media type is sent
+  as a `resource` block, or as a `resource_link`: a link when it doesn't fit
+  in what is left of the result's inline budget (`--inlineContentBytes`),
+  which the values use up in schema order. An image or audio value that
+  doesn't fit is a link too, and its reference is `{mimeType, bytes, uri}`.
+  `ctx.call` and HTTP `invoke-action` always get
   the base64 string itself.
 - what you write with `process.stdout.write` and `process.stderr.write`
   reaches the operator's log line by line, prefixed with your module's name: each line
@@ -1062,8 +1066,9 @@ user's client sessions, `--sessionSocket`):
   prompts and resources needs no worker.
 - **Its own storage per session:** its own `ctx.redis` keys, `/data` and
   `/tmp`. Write the module as if it had one user. It never sees a session id
-  (not in its options, environment, `ctx`, paths or error texts), and it
-  can't reach another session's worker or storage.
+  (not in its options, environment, `ctx`, paths or error texts), and
+  `--moduleSandbox enforce` keeps it from another session's worker and
+  storage, within the [security model](security-model.md)'s limits.
 - **Hops into it go through the main thread.** Each hop is routed to the
   calling session's worker by its own call's token, never over a direct
   peer channel. That costs one main-thread round trip per hop into a
@@ -1513,8 +1518,8 @@ names the identity: `as` is refused since R2-1 with "identities come from the
 operator's runsModules binding; remove `as`", and a module with no binding
 gets `CTX_CALL_UNBOUND`. A module that needs two identities is two modules.
 
-`pre-installed-packages/composite-demo` stays on `ctx.serviceClient`
-deliberately, so both paths keep a live example and test coverage; see
+`pre-installed-packages/echo-device-client-module` uses `ctx.serviceClient`,
+and `pre-installed-packages/composite-demo` uses `ctx.call`; see
 [`composite-tools.md`](composite-tools.md#every-composing-module-needs-its-internal-identity-granted).
 
 ## Calling a remote MCP server
@@ -1759,15 +1764,16 @@ the log's stage when it is refused.
 
 ### Letting an agent write the module
 
-Full reference for the authoring toolchain — the four tools, the loop, the
+Full reference for the authoring toolchain — the tools, the loop, the
 security boundary and its known limits — is in
 [`module-authoring.md`](module-authoring.md).
 
 Start the runtime with `--authoringTools` and an admin key, and a coding
 agent can validate a design, write the module, validate it, load it and call
-it without a human editing JSON. The four tools are
+it without a human editing JSON. The authoring tools are
 `countinghouse_validate_plan`, `countinghouse_validate_module`,
-`countinghouse_load_module` and `countinghouse_call_tool`; they are admin-only
+`countinghouse_load_module`, `countinghouse_call_tool`,
+`countinghouse_reload_auth` and `countinghouse_lookup_identity`; they are admin-only
 and absent from `tools/list` unless the flag is set. Keep the default worker
 mode: `countinghouse_load_module` runs a module's main entry in the runtime,
 and worker mode is what turns a crash or `process.exit()` there into a
@@ -1777,7 +1783,7 @@ server down.
 The repo ships the skill that drives them at
 `.claude/skills/countinghouse-module/SKILL.md`.
 
-## The callback form (deprecated, removed in 7.0.0)
+## The callback form (deprecated)
 
 Before 6.0.0 a handler took a Node-style callback. That form still works, and
 every 5.x handler keeps running unchanged:
@@ -1786,7 +1792,7 @@ every 5.x handler keeps running unchanged:
 module.exports = (input, ctx, callback) => callback(null, {output: {...}});
 ```
 
-**It is deprecated and will be removed in 7.0.0.** Write new handlers as
+**It is deprecated.** Write new handlers as
 `async (input, ctx)`; the migrator converts old ones for you
 (`npx countinghouse-migrate-module ./my-module`).
 

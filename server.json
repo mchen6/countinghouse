@@ -39,7 +39,7 @@
         {
           "type": "named",
           "name": "--workerThread",
-          "description": "Run in multi-thread mode. Required for the MCP Tasks extension (tasks/get, tasks/list, tasks/cancel, and task-augmented tools/call) -- without it, only the synchronous tools/list and tools/call methods are available.",
+          "description": "Run modules in worker threads. On by default; `--no-workerThread` turns it off, and the MCP Tasks extension with it.",
           "isRequired": false
         }
       ]

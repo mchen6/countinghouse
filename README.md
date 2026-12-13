@@ -71,8 +71,8 @@ the secret detector. **To find out whether you had leaked a credential, you
 sent the credential to a third party.** Written as a composite tool instead,
 the source moves between worker threads and a few kilobytes of findings come
 back — and the guarantee is not that the model behaved. Open the tool's output
-schema: there is no field that can hold a source file. There is no shape for
-it to travel in.
+schema: there is no field that can hold a source file. The answer has no shape
+for it to travel in.
 
 ## See it
 
@@ -205,7 +205,7 @@ without saying so. CI enforces the same thing.
 | **Tasks** | A long-running action (`longRunning`) runs as a task: the MCP 2026-07-28 `io.modelcontextprotocol/tasks` extension (`tasks/get`/`update`/`cancel`) for a client that declares it, and the legacy era's tasks (`tasks/get`/`result`/`list`/`cancel`), over a job engine that predates both. |
 | **Rate limiting** | Per-API-key and global calls/second caps. |
 | **Stateless transport** | Streamable HTTP only. Legacy HTTP+SSE is deliberately not implemented. |
-| **Local mode** | `--store local` runs with no Redis: metering, a module's `ctx.redis` data and jobs in files under `--storePath` and in memory, for a client machine. Over `--stdio` (being built) without an auth file it runs as one user: one key, made at start and written nowhere, every call recorded and none refused for balance or rate. See [`docs/deployment.md`](https://github.com/mchen6/countinghouse/blob/v8.0.0/docs/deployment.md). |
+| **Local mode** | `--store local` runs with no Redis: metering, a module's `ctx.redis` data and jobs in files under `--storePath` and in memory, for a client machine. Over `--stdio` without an auth file it runs as one user: one key, made at start and written nowhere, every call recorded and none refused for balance or rate. See [`docs/deployment.md`](https://github.com/mchen6/countinghouse/blob/v8.0.0/docs/deployment.md). |
 
 Flags and endpoints: [`docs/cli-and-api-reference.md`](https://github.com/mchen6/countinghouse/blob/v8.0.0/docs/cli-and-api-reference.md).
 Which guarantee applies on which entry path: [`docs/cross-cutting-matrix.md`](https://github.com/mchen6/countinghouse/blob/v8.0.0/docs/cross-cutting-matrix.md).
@@ -246,15 +246,10 @@ worker-to-worker directly by default, skipping the main thread
 The rationale behind this and other architecture decisions is collected in
 [`docs/design-decisions.md`](https://github.com/mchen6/countinghouse/blob/v8.0.0/docs/design-decisions.md).
 
-**On performance, honestly.** In-process hops are cheaper than crossing a
-process boundary — at 1MB payloads, one hop costs 3.30 ms in-process against
-44.2 ms over stdio and 16.0 ms over HTTP. But the largest per-hop saving
-measured is 13.9 ms, so any tool whose own work takes more than ~139 ms sees
-even that as under 10% of the call. Per call, transport rounds to nothing.
-What does not round away is the CPU across a session: a hundred such hops cost
-7.72 seconds of CPU in-process against 91.5 over stdio. That is capacity, not
-latency. (Medians of three runs, 2-vCPU VMware guest, Intel i7-6600U, Node
-v24.21.0, commit `3d9599d`.) [Tables, methodology and caveats](https://github.com/mchen6/countinghouse/blob/v8.0.0/docs/direct-peer-channels.md#benchmark-transport-overhead-vs-other-tool-to-tool-mechanisms).
+**On performance, honestly.** A call between modules on one runtime stays in
+the process; a call between servers crosses a process boundary. What that is
+worth depends on the payload and on the tool's own work, and for a tool that
+calls an API, a database or a model it is small. [Dated measurements, methodology and caveats](https://github.com/mchen6/countinghouse/blob/v8.0.0/docs/direct-peer-channels.md#benchmark-transport-overhead-vs-other-tool-to-tool-mechanisms).
 
 **On token cost, honestly.** With a model as the client, one composite call
 cost $0.024–0.026 per run at every size measured. The same model chaining the
@@ -276,7 +271,7 @@ at a fifth to a third of their token cost ([results](https://github.com/mchen6/c
 In-process composition works only between modules on the same runtime. Modules
 must be written to this runtime's format — though not by hand: start with
 `--authoringTools` and a coding agent can design, validate, load and call a
-module for you, using the four authoring tools and the skill this repo ships at
+module for you, using the authoring tools and the skill this repo ships at
 `.claude/skills/countinghouse-module/`. `npx countinghouse-validate ./my-module`
 is the same check from a shell — see [`docs/module-authoring.md`](https://github.com/mchen6/countinghouse/blob/v8.0.0/docs/module-authoring.md). An importer for servers built on the official
 MCP TypeScript SDK is planned and does not exist yet.
