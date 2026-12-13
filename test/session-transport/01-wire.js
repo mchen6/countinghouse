@@ -79,7 +79,7 @@ describe('sessions 01: the wire (contract 2)', () => {
     assert.strictEqual(JSON.parse(v.json).error.message, CODES.SESSION_TIGHTENINGS_LOST.en);
     assert.strictEqual(JSON.parse(v.json).error.data['countinghouse/kind'], CODES.SESSION_TIGHTENINGS_LOST.kind);
     assert.strictEqual(JSON.parse(v.json).error.data['countinghouse/code'], 'SESSION_TIGHTENINGS_LOST');
-    assert.strictEqual(v.stderr, 'ch-shim: a setting this session tightened can no longer be kept, so its requests are refused: start a new session');
+    assert.strictEqual(v.stderr, 'ch-shim: a limit or a refusal this session holds can no longer be kept, so its requests are refused: start a new session');
     // (SESSION_CANT_FALL_BACK stays for a mid-session failure and a session
     // that can't share)
     assert.match(V.sessionCantFallBackAnswer.json, /SESSION_CANT_FALL_BACK/);

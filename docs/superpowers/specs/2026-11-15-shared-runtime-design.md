@@ -616,7 +616,7 @@ A daemon that gave up says so in `<home>/run/daemon/failed.json`, so the shims f
 - **The fallback mid-session:** a session that was live loses the daemon, reattaches, and finds a fresh `failed.json`. Its in-flight requests already had their crash answers (section 1).
   - **Never looser.** A session's tightenings live only in the runtime's memory and the shim's records, never in `settings.json`. A per-session runtime starts at the file's values and takes no `replay` (it speaks MCP on stdio, with no `C` frames). So **a shim holding any record refuses the mid-session fallback**:
     - it answers each held request, and each later one, with `sessionCantFallBackAnswer` (exact apart from the id);
-    - it says on stderr: `the shared runtime failed (<reason>), and this session's tightened settings can't move to a runtime of its own: restart the session`;
+    - it says on stderr: `the shared runtime failed (<reason>), and this session can't move to a runtime of its own without losing a limit or a refusal it holds: restart the session`;
     - then it exits non-zero.
   - **With no record**, the per-session runtime it starts has never seen this client's `initialize`, so the shim:
     1. replays its recorded `initialize` line, then `notifications/initialized`, and drops that `initialize`'s answer, since the client already has one. Once that answer comes with an object `result`, the client is sent `notifications/tools/list_changed`, and `notifications/prompts/list_changed` and `notifications/resources/list_changed` for each list whose `result.capabilities.<list>.listChanged` is `true` (its lists may be others than the shared runtime's); the answer is looked for among at most 64 lines of the runtime's output, each held only up to 1 MiB;

@@ -210,9 +210,9 @@ const out = {
     stderr: 'the shared runtime failed (<reason>); this session runs its own'
   },
   sessionCantFallBackAnswer: {
-    rule: 'exact apart from the id: a mid-session fallback refused because the shim holds a record (its session\'s tightenings would be lost); each held and later request gets it, then the shim exits non-zero',
-    json: '{"jsonrpc":"2.0","id":7,"error":{"code":-32603,"message":"countinghouse\'s shared runtime failed, and this session\'s tightened settings can\'t move to a runtime of its own: restart the session","data":{"countinghouse/code":"SESSION_CANT_FALL_BACK","retryable":false}}}',
-    stderr: 'the shared runtime failed (<reason>), and this session\'s tightened settings can\'t move to a runtime of its own: restart the session'
+    rule: 'exact apart from the id: a mid-session fallback refused because the shim holds a record (a limit or a refusal it holds would be lost); each held and later request gets it, then the shim exits non-zero',
+    json: '{"jsonrpc":"2.0","id":7,"error":{"code":-32603,"message":"countinghouse\'s shared runtime failed, and this session can\'t move to a runtime of its own without losing a limit or a refusal it holds: restart the session","data":{"countinghouse/code":"SESSION_CANT_FALL_BACK","retryable":false}}}',
+    stderr: 'the shared runtime failed (<reason>), and this session can\'t move to a runtime of its own without losing a limit or a refusal it holds: restart the session'
   },
   sessionTighteningsLostAnswer: {
     // (countinghouse's error catalogue row, word for word: the runtime's own
@@ -223,7 +223,7 @@ const out = {
     json: JSON.stringify({jsonrpc: '2.0', id: 7, error: {code: -32603,
       message: 'this session\'s own limits or refusals can no longer be kept, so its requests are refused rather than run without them; start a new session (restart your client, or open a new conversation)',
       data: {'countinghouse/code': 'SESSION_TIGHTENINGS_LOST', 'countinghouse/kind': 'runtime'}}}),
-    stderr: 'ch-shim: a setting this session tightened can no longer be kept, so its requests are refused: start a new session'
+    stderr: 'ch-shim: a limit or a refusal this session holds can no longer be kept, so its requests are refused: start a new session'
   },
   secretFiles: {
     accepted: [`${hex(secret)}`, `${hex(secret)}\n`],
