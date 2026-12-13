@@ -284,8 +284,8 @@ call, and the failure is on the caller's side.
 
 The caller gets a clear error, never a crash. `ctx.call` (or
 `ServiceClient.invoke`) rejects with `DEVICE_INVOKE_EXCEPTION`, "a module's
-result could not be read". If the decode instead runs the caller's worker
-out of memory, that worker ends, as any out-of-memory worker does: its
+result could not be read". If the decode instead exhausts the caller's
+worker's heap, that worker ends, as any worker out of heap does: its
 pending calls are answered with the code that says why, and the supervisor
 restarts it. A hop refused before it reaches the caller is not billed, as
 before. That covers a result over `--maxOutputBytes`, one that fails the

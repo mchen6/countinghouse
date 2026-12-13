@@ -310,9 +310,11 @@ that the feature is present. That property is structural: the disabled
 response is produced by the same line of code as a genuinely unknown tool, not
 by a second call site kept in sync by hand.
 
-`countinghouse_validate_module` runs the module under test in a **spawned
-child process**, so a crash or a `process.exit()` in caller-supplied code
-kills the child, not the gateway — and a re-validated module is never served
+`countinghouse_validate_module` runs the module under test in a throwaway
+worker set up as a load of that module would be (a child process under
+`--moduleSandbox off` and in single-thread mode), so an uncaught error or a
+`process.exit()` in caller-supplied code stays in that worker or child and
+doesn't reach the gateway ([limit](security-model.md#workers-share-one-process)) — and a re-validated module is never served
 from a stale `require` cache.
 
 **This is a local development flow**: an agent holding an admin key against a
@@ -323,8 +325,10 @@ runtime the user started. It is not a multi-tenant feature.
 - **`load_module` loads into the runtime and cannot be isolated.** A module
   whose entry calls `process.exit()` will take the server down when running
   without `--workerThread`. **Use `--workerThread` when authoring** — the
-  worker dies instead, and the call returns a reported failure after a bounded
-  15s wait. Running `validate_module` first (step 4) catches this case anyway.
+  worker ends instead, and the call returns a reported failure after a bounded
+  15s wait (a fault in native code can still end the server:
+  [limit](security-model.md#workers-share-one-process)). Running `validate_module` first (step 4) catches a
+  `process.exit()` at load anyway.
 - **`discoveryComplete: false`** means the post-load discovery wait ran out;
   `toolNames` may be incomplete. Retry rather than treating it as final.
 - **`validate_plan` is deliberately provisional.** It catches a subset of what

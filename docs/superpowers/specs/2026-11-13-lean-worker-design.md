@@ -16,6 +16,11 @@ So the goal is single-thread-like start-up time and memory while keeping one
 module per worker thread, which is what isolates a crash, an out-of-memory
 condition or an endless loop to one module.
 
+> Note (9.0.0): workers share one process, so this holds for a module's
+> uncaught error, heap exhaustion and `process.exit()`, not for a fault in
+> native code it drives, which can end the process
+> (docs/security-model.md#workers-share-one-process).
+
 ## What was measured (implementer A, 2026-11-13, Docker on 2 CPUs, pack 1)
 
 | | Today |
@@ -401,6 +406,12 @@ handler-map module has no device class.
 - Crash isolation unchanged: a module that throws at load, throws in a
   handler, exhausts its heap, loops forever, or calls `process.exit` ends only
   its own lean worker; the others keep answering; the supervisor restarts it.
+
+  > Note (9.0.0): workers share one process, so this holds for a module's
+  > uncaught error, heap exhaustion and `process.exit()`, not for a fault in
+  > native code it drives, which can end the process
+  > (docs/security-model.md#workers-share-one-process).
+
 - Validation in validator workers: a bad input never reaches the worker; a
   bad output is refused with today's code and text; a module that tampers
   with globals in its worker cannot make an invalid output pass; a

@@ -53,7 +53,8 @@ In order of weight:
    shares its worker's runtime and can reach its state (through
    `require.cache`, for instance). Everything that protects other tenants is
    decided on the main thread, so a module tampering with its own worker
-   hurts only itself. But nothing like a container's kernel boundary sits
+   hurts only itself, short of ending the process they share
+   ([limit](security-model.md#workers-share-one-process)). But nothing like a container's kernel boundary sits
    between a module and the code that guards it.
 4. **No kernel-level resource isolation.** Containers have cgroups;
    countinghouse has per-worker heap limits, message-rate caps, disk quotas,

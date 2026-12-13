@@ -122,10 +122,11 @@ whatever npm package has that name.
 On a hosted runtime, the authoring tools need the runtime started with
 `--authoringTools` and an admin key. If they are missing from `tools/list`,
 that is why (under ch-local, see below). Keep the
-default worker mode: a module whose handler file crashes or calls
+default worker mode: a module whose handler file calls
 `process.exit()` while being required by `countinghouse_load_module` is a
 reported failure in worker mode, but takes the whole runtime down under
-`--no-workerThread`.
+`--no-workerThread`. A handler file that throws is a reported failure in both.
+A fault in native code can end the runtime in either mode.
 
 ## Under ch-local
 

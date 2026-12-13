@@ -169,6 +169,7 @@ the auth config.
 - A module's `fs.mkdtemp`, in every form and in `mkdtempDisposable`, answers the prefix as the module gave it, then the six characters made, as Node does: a relative prefix gives a relative path, and `.`, a parent-folder step or a doubled `/` stay as written, and on Windows a drive path or a `\` stays as written. The folder is made where it was before.
 - With a control channel, when a module given at the start fails to load, the host that started the server is told, with the runtime's code for the failure and, where it has one, its own sentence for it. Every top-level module that includes the failed one is unloaded, as when a load over the channel fails, and the host can then load it again under the same name.
 - The runtime goes on, and stops as usual, when its own output can't be written.
+- A module's `process.exit()` ends only its worker, but a fault in native code a module drives can end the whole runtime process; earlier docs said any crash in a module ends only its worker. Under ch-local the shared runtime is then restarted; a server you start yourself comes back only if your service manager restarts it (security-model, Workers share one process).
 
 ## 8.0.1
 
