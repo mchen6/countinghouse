@@ -116,7 +116,11 @@ status, read the code and git history (there is no plan doc).
   from what a worker announces. Permission decisions stay on main.
 - A caller gets the same answer for every tool it can't use, whatever the
   reason (no probing which modules exist).
-- A crash in a module ends only that worker, never the runtime.
+- A module's fault ends at most its worker, never the runtime, except as
+  docs/security-model.md#workers-share-one-process lists: a fault below
+  JavaScript (native code a module drives, memory outside its heap), or the
+  module's `process.kill` under `--moduleSandbox off` or `audit` without
+  `--hardened`, can end the shared process; how it comes back is there too.
 - A session reaches only its own per-session workers; hops into them go
   through main, routed by each call's token.
 - A forged or stale call token never runs a handler, even with Redis down
