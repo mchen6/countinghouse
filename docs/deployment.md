@@ -223,14 +223,19 @@ Notes:
   other users can write without the sticky bit. It changes no folder's mode or
   owner, and gives no such warning on Windows. Under `--hardened` the folders
   above it are not checked.
-- A module's `data` and `tmp` never overlap module code. One inside (or
-  holding) its own directory, a `--loadModule` directory, any module the
-  runtime has loaded, or a `--modulePath` folder refuses the spawn under
-  `--moduleSandbox enforce`, is reported under `audit`, and its `tmp` is
-  never emptied; so does a module whose own code is inside, or holds, a
-  known module's data (its data root, or its `data` and `tmp` where they
-  really are). `--moduleDataPath` may sit in `--modulePath` beside the modules.
-  Don't install modules inside another module's data directory.
+- A module's `data` and `tmp` must not overlap module code. Under `enforce`
+  and `audit`, a module doesn't start if its data folder is, holds, or is
+  inside another module's folder (one installed in a `--modulePath` folder, a
+  `--loadModule` directory, or any module the runtime has loaded), or if it is
+  or holds a `--modulePath` folder. An overlap of `data` or `tmp` with the
+  module's own directory is refused under `enforce`, and under `audit` with
+  `--hardened`; plain `audit` reports it and never empties a `tmp` that
+  overlaps. A module whose own code is inside, or holds, a known module's data
+  (its data root, or its `data` and `tmp` where they really are) is also
+  refused under `enforce`, and under `audit` with `--hardened`; plain `audit`
+  reports it.
+  `--moduleDataPath` may sit in `--modulePath` beside the modules. Don't
+  install modules inside another module's data directory.
 - `--modulePath` and `--moduleDataPath` are distinct names: under
   `--hardened`, a granted directory whose name another grant extends is
   refused (`X` beside `X_data`; see
