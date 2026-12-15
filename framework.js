@@ -230,10 +230,11 @@ if (options.requestTimeoutInvalid != null) {
     (typeof(v) === 'boolean' ? 'no value' : JSON.stringify(String(v))) + ')');
   process.exit(2);
 }
-// --moduleQuestions (ctx.ask): on or off, and nothing else
-if (options.moduleQuestionsInvalid != null) {
-  console.error('--' + options.moduleQuestionsInvalid.name + ' must be ' + options.moduleQuestionsInvalid.what + ' (got ' +
-    JSON.stringify(String(options.moduleQuestionsInvalid.value)) + ')');
+// --moduleQuestions (ctx.ask): on or off, and nothing else; --hardened and
+// --meter: given alone, or as true or false
+for (const invalid of [options.moduleQuestionsInvalid, options.hardenedInvalid, options.meterInvalid]) {
+  if (invalid == null) continue;
+  console.error('--' + invalid.name + ' must be ' + invalid.what + ' (got ' + JSON.stringify(String(invalid.value)) + ')');
   process.exit(2);
 }
 // --autoUpgrade (what ch-local runs; the settings tool shows it): on or off, and nothing else; its raw tokens judged

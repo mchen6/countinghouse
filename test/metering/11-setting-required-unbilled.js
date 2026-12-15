@@ -88,7 +88,7 @@ describe('metering 11: COUNTINGHOUSE_TEST_RATE_WINDOW_MS can only lengthen the p
 });
 
 // one runtime, metered, its key's balance seeded; gated-probe's required setting unset (no settings given at all)
-function runtime(port, {env = {}, limit = null} = {}) {
+function runtime(port, {env = {}, limit = null, meter = ['--meter']} = {}) {
   const dir = tmpTrees.mkdtemp('ch-metering-11-');
   const KEY = `k${crypto.randomBytes(12).toString('hex')}`;
   // (the wait for the listing asks with keys of its own, a fresh one per poll: the per-key limit
@@ -102,7 +102,7 @@ function runtime(port, {env = {}, limit = null} = {}) {
   const auth = path.join(dir, 'auth.json');
   fs.writeFileSync(auth, JSON.stringify(Object.fromEntries([[KEY, {userName: 'k', devices: ['*']}], ...LISTERS.map((l) => [l, {userName: 'l', devices: ['*']}])])), {mode: 0o600});
   const args = ['--workerThread', '--authProvider', 'file', '--authConfigPath', auth,
-    '--store', 'local', '--storePath', store, '--meter', '--mcpToolCallCost', '1', '--moduleDataPath', path.join(dir, 'module_data'),
+    '--store', 'local', '--storePath', store, ...meter, '--mcpToolCallCost', '1', '--moduleDataPath', path.join(dir, 'module_data'),
     ...(limit != null ? ['--apiKeyRateLimit', String(limit)] : []),
     '--loadModule', writeModule(dir, GATED, {region: {type: 'string', required: true, title: 'Region'}}), '--loadModule', writeModule(dir, OPEN, null)];
   const mcp = (method, params, key = KEY) => request(`http://127.0.0.1:${port}`).post('/mcp').set('X-CH-Key', key)
@@ -165,6 +165,27 @@ describe('metering 11: a call refused SETTING_REQUIRED still counts against the 
     const third = await rt.call(OPEN);
     assert.strictEqual(codeOf(third), 'RATE_LIMIT_EXCEEDED', JSON.stringify(third));
   });
+
+  tmpTrees.hooks();
+});
+
+describe('metering 11: --meter given with its value', function() {
+  this.timeout(120000);
+  let server = null;
+  afterEach(() => { if (server != null) stopServer(server); server = null; });
+
+  // (only a metered runtime of the local store keeps --apiKeyRateLimit)
+  for (const [meter, metered] of [[['--meter=true'], true], [['--meter', 'true'], true], [['--meter=false'], false]]) {
+    it(`${meter.join(' ')}: the per-key limit is ${metered ? 'kept' : 'not'}`, async () => {
+      const rt = runtime(testPort(9897), {env: {COUNTINGHOUSE_TEST_RATE_WINDOW_MS: '60000'}, limit: 1, meter});
+      server = await rt.start();
+      const first = await rt.call(OPEN);
+      assert.ok(first != null && first.isError !== true, JSON.stringify(first));
+      const second = await rt.call(OPEN);
+      if (metered) assert.strictEqual(codeOf(second), 'RATE_LIMIT_EXCEEDED', JSON.stringify(second));
+      else assert.ok(second != null && second.isError !== true, JSON.stringify(second));
+    });
+  }
 
   tmpTrees.hooks();
 });
