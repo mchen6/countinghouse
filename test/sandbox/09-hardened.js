@@ -157,8 +157,9 @@ describe('sandbox 09: --hardened', function() {
   // own block, beneath it, which the module gets as the broker's answer,
   // ENOENT; under enforce the broker answers the file as missing first --
   // the next case)
-  whenHardened(it)('runs under the permission model and blocks /proc/self/environ and /proc/self/mem', async () => {
-    server = await startServer(testPort(9614), ['--debug', '--debugKey', KEY, '--workerThread', '--hardened', '--moduleSandbox', 'audit',
+  // (the flag given with its value too: the same server, as hardened)
+  for (const flag of [['--hardened'], ['--hardened=true'], ['--hardened', 'true']]) whenHardened(it)(`${flag.join(' ')} runs under the permission model and blocks /proc/self/environ and /proc/self/mem`, async () => {
+    server = await startServer(testPort(9614), ['--debug', '--debugKey', KEY, '--workerThread', ...flag, '--moduleSandbox', 'audit',
       '--modulePath', root, '--loadModule', path.join(root, 'sandbox-probe')]);
     assert.ok(server.output.includes('module sandbox: hardened -- running under --permission'), server.output.slice(-2000));
     for (const file of ['/proc/self/environ', '/proc/self/mem']) {

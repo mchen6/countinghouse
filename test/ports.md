@@ -267,6 +267,7 @@ one) as well as the ports it binds.
 | `test/stdio/03-module-data-dirs.js` | 9733 (a `--redisUrl` nothing listens on) |
 | `test/stdio/56-toplevel-throw-exits.js` | 9851 |
 | `test/stdio/61-output-unwritable.js` | 9881 |
+| `test/stdio/62-switch-values.js` | 9655 |
 | `test/store/08-blob-options.js` | 9579 |
 | `test/store/12-redis-url-forms.js` | 9853 (a start that exits 2 before it listens), 9854 (its Redis stand-in, which counts connections) |
 | `test/store/13-rejected-password-not-printed.js` | 9855 (its Redis stand-in, which refuses the password), 9856 (the start, which serves) |
