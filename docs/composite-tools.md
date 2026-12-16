@@ -54,12 +54,10 @@ still metered once. Full reference:
 [`module-development.md`](module-development.md#calling-other-modules).
 
 **`ctx.serviceClient(opts, cb)` — call by deviceID, the escape hatch.**
-`ctx.call` deliberately doesn't cover two cases: authorizing a single hop as
-an identity other than the one identity bound to this module
-(`runsModules` binds exactly one), or a module that legitimately needs to
-act as *two* different identities for different targets. `composite-demo`,
-this document's subject, uses `ctx.call`; `echo-device-client-module` uses
-`ctx.serviceClient`.
+It reaches the same declared targets by device ID instead of by name, as the
+same one identity the operator bound to the module. A module that needs two
+identities is two modules. `composite-demo`, this document's subject, uses
+`ctx.call`; `echo-device-client-module` uses `ctx.serviceClient`.
 
 Either way, in worker mode (the default) a module reaches only what it
 declared. The main thread checks every hop against the calling module's

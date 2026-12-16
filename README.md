@@ -164,26 +164,23 @@ module.exports = async (input, ctx) => ({
 ```
 
 `input` is already validated against the schema. `ctx` carries the
-authenticated caller, this device's identity, a logger, and
-`ctx.serviceClient` — which is how a module calls another module:
+authenticated caller, this device's identity, a logger, and `ctx.call`,
+which is how a module calls another module:
 
 ```js
 module.exports = async (input, ctx) => {
-  // clientFor/invoke are thin promise wrappers around ctx.serviceClient and
-  // client.invoke; `as` is the identity each hop is authorized with.
-  const scan   = await clientFor(ctx, SCAN_DEVICE_ID,   SCAN_SERVICE);
-  const detect = await clientFor(ctx, DETECT_DEVICE_ID, DETECT_SERVICE);
+  // each address is declared in this module's package.json, under countinghouse.calls
+  const scan    = await ctx.call('repo-scan/scanService.scan', {path: input.path});                   // megabytes, in-process
+  const secrets = await ctx.call('secret-detect/detectService.detect', {files: scan.output.files});   // never leaves the process
 
-  const files   = await invoke(scan,   'scan',   {root: input.root}); // megabytes, in-process
-  const secrets = await invoke(detect, 'detect', {files});            // never leaves the process
-
-  return {output: {findings: secrets.findings}};                      // kilobytes, to the client
+  return {output: {findings: secrets.output.findings}};                                               // kilobytes, to the client
 };
 ```
 
-Each inner hop is *authorized* as a fixed internal identity (via `as`) and
-*billed* to the outer caller — the split that lets a composite expose one
-tool while the tools underneath it stay private. Full reference:
+Each inner hop is *authorized* as the one identity the operator binds to the
+module (`runsModules` in the auth file) and *billed* to the outer caller — the
+split that lets a composite expose one tool while the tools underneath it stay
+private. Full reference:
 [`docs/module-development.md`](https://github.com/mchen6/countinghouse/blob/v9.0.0/docs/module-development.md).
 Migrating a 5.x module is one command: `npx countinghouse-migrate-module ./my-module`
 (4.x specs need `npx countinghouse-migrate-spec` first — see
